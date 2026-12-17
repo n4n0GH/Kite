@@ -141,6 +141,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         preferences.session_history_max_length = pages as i64;
     }
     preferences.dom_intersection_observer_enabled = true;
+    // (Every browser has CompositionEvent; kweb fires them for input methods anyway.)
+    preferences.dom_composition_event_enabled = true;
     preferences.dom_adoptedstylesheet_enabled = true;
     preferences.dom_indexeddb_enabled = true;
     preferences.dom_fontface_enabled = true;
@@ -830,36 +832,127 @@ fn date_picks() -> &'static std::sync::Mutex<HashMap<u64, u64>> {
     PICKS.get_or_init(Default::default)
 }
 
-/// The views whose requests are told to them (`View::watch_network`), and the network
-/// code's one function for it, set when the first view asks.
-fn watch_network(id: servo::WebViewId, shared: Option<Arc<Shared>>) {
-    use std::sync::Mutex;
-    static WATCHED: Mutex<Vec<(servo::WebViewId, Arc<Shared>)>> = Mutex::new(Vec::new());
+/// The views whose requests are told to them (`View::watch_network`).
+static WATCHED: std::sync::Mutex<Vec<(servo::WebViewId, Arc<Shared>)>> = std::sync::Mutex::new(Vec::new());
+
+/// The network code's one function for it, set when the first view asks (or at start,
+/// for `KWEB_NET_LOG`).
+fn set_network_observer() {
     static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| {
+        net::kweb_observer::set_observer(Box::new(|observed| {
+            use net::kweb_observer::Observed;
+            net_log(&observed);
+            let webview = match &observed {
+                Observed::Answered(answered) => answered.webview,
+                Observed::Cached { answer, .. } => answer.webview,
+                Observed::Finished { webview, .. } | Observed::Failed { webview, .. } => *webview,
+            };
+            let shared = WATCHED.lock().ok().and_then(|watched| {
+                watched.iter().find(|(id, _)| Some(*id) == webview).map(|(_, shared)| shared.clone())
+            });
+            if let Some(shared) = shared {
+                shared.push(Event::Network(observed));
+            }
+        }));
+    });
+}
+
+fn watch_network(id: servo::WebViewId, shared: Option<Arc<Shared>>) {
     let Ok(mut watched) = WATCHED.lock() else {
         return;
     };
     watched.retain(|(watched, _)| *watched != id);
     if let Some(shared) = shared {
         watched.push((id, shared));
-        SET.call_once(|| {
-            net::kweb_observer::set_observer(Box::new(|observed| {
-                use net::kweb_observer::Observed;
-                let webview = match &observed {
-                    Observed::Answered(answered) => answered.webview,
-                    Observed::Cached { answer, .. } => answer.webview,
-                    Observed::Finished { webview, .. } | Observed::Failed { webview, .. } => *webview,
-                };
-                let shared = WATCHED.lock().ok().and_then(|watched| {
-                    watched.iter().find(|(id, _)| Some(*id) == webview).map(|(_, shared)| shared.clone())
-                });
-                if let Some(shared) = shared {
-                    shared.push(Event::Network(observed));
-                }
-            }));
-        });
+        set_network_observer();
     }
-    net::kweb_observer::set_watching(!watched.is_empty());
+    net::kweb_observer::set_watching(!watched.is_empty() || net_log_file().is_some());
+}
+
+/// `KWEB_NET_LOG=<file>`: every view's requests written to a file, for tests: the
+/// answer's status and address, then its length (and, for addresses that contain
+/// `KWEB_NET_LOG_SHOW`, the start of the content).
+fn net_log_file() -> Option<&'static std::sync::Mutex<std::fs::File>> {
+    static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    FILE.get_or_init(|| {
+        let path = std::env::var_os("KWEB_NET_LOG")?;
+        std::fs::File::create(path).ok().map(std::sync::Mutex::new)
+    })
+    .as_ref()
+}
+
+/// Turns the network log on when `KWEB_NET_LOG` asks for it (called at start).
+pub(crate) fn start_net_log() {
+    if net_log_file().is_some() {
+        set_network_observer();
+        net::kweb_observer::set_watching(true);
+    }
+}
+
+fn net_log(observed: &net::kweb_observer::Observed) {
+    use net::kweb_observer::Observed;
+    use std::io::Write;
+    use std::sync::Mutex;
+    static URLS: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+    let Some(file) = net_log_file() else {
+        return;
+    };
+    let show = std::env::var("KWEB_NET_LOG_SHOW").ok();
+    let line = match observed {
+        Observed::Answered(a) => {
+            if let Ok(mut urls) = URLS.lock() {
+                urls.push((a.id, a.url.clone()));
+                if urls.len() > 4000 {
+                    urls.drain(..1000);
+                }
+            }
+            let mut line = format!("head {} {} {} {}", a.id, a.status, a.method, a.url);
+            if show.as_ref().is_some_and(|show| a.url.contains(show.as_str())) {
+                // (Cookies by name only.)
+                let header = |(name, value): &(String, String)| {
+                    if name.eq_ignore_ascii_case("cookie") {
+                        let names: Vec<&str> = value.split(';').map(|c| c.trim().split('=').next().unwrap_or("")).collect();
+                        format!("\n    {name}: {}", names.join(" "))
+                    } else if name.eq_ignore_ascii_case("set-cookie") {
+                        format!("\n    {name}: {}", value.split('=').next().unwrap_or(""))
+                    } else {
+                        format!("\n    {name}: {value}")
+                    }
+                };
+                line.push_str("\n  request:");
+                a.request_headers.iter().for_each(|h| line.push_str(&header(h)));
+                line.push_str("\n  answer:");
+                a.response_headers.iter().for_each(|h| line.push_str(&header(h)));
+            }
+            line
+        },
+        Observed::Finished { id, content, length, .. } => {
+            let url = URLS.lock().ok().and_then(|u| u.iter().find(|(i, _)| i == id).map(|(_, u)| u.clone()));
+            let mut line = format!("done {id} {length}");
+            if let (Some(show), Some(url)) = (&show, &url) {
+                if url.contains(show.as_str()) {
+                    let start = String::from_utf8_lossy(&content[..content.len().min(300)]).replace('\n', " ");
+                    line.push_str(&format!(" {url} | {start}"));
+                }
+            }
+            line
+        },
+        Observed::Cached { answer, content, .. } => format!(
+            "cache {} {} {} {}",
+            answer.id,
+            answer.status,
+            content.as_ref().map(|c| c.1).unwrap_or(0),
+            answer.url
+        ),
+        Observed::Failed { id, request, error, .. } => format!(
+            "fail {id} {} {error}",
+            request.as_ref().map(|r| r.url.as_str()).unwrap_or("")
+        ),
+    };
+    if let Ok(mut file) = file.lock() {
+        let _ = writeln!(file, "{line}");
+    }
 }
 
 fn json(value: &JSValue) -> String {

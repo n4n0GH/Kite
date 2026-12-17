@@ -190,7 +190,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'After',
          'Animate',
          'Append',
-@@ -509,6 +613,10 @@
+@@ -462,6 +566,18 @@
+     'no_gc': ['GetWillValidate'],
+ },
+ 
++'IdleDeadline': {
++    'cx': ['TimeRemaining'],
++},
++
++'PaintRequest': {
++    'cx': ['ClientRect'],
++},
++
++'PopupBlockedEvent': {
++    'cx': ['PopupWindowURI'],
++},
++
+ 'Event': {
+     'cx': ['TimeStamp'],
+     'additionalTraits': ["crate::traits::DomEventTrait<Self>"],
+@@ -509,6 +625,10 @@
      'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
  },
  
@@ -201,7 +220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'FormData': {
      'cx': ['Append', 'Append_', 'Set', 'Set_'],
  },
-@@ -666,8 +774,33 @@
+@@ -666,8 +786,33 @@
      'weakReferenceable': True,
  },
  
@@ -236,7 +255,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['WillValidate'],
  },
  
-@@ -694,6 +827,7 @@
+@@ -694,6 +839,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -244,7 +263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -708,6 +842,9 @@
+@@ -708,6 +854,9 @@
          'GetOuterText',
          'InnerText',
          'Style',
@@ -254,7 +273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
  },
  
-@@ -730,11 +867,12 @@
+@@ -730,11 +879,12 @@
  },
  
  'HTMLImageElement': {
@@ -268,7 +287,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'CheckValidity',
          'GetLabels',
          'GetValueAsDate',
-@@ -745,6 +883,7 @@
+@@ -745,6 +895,7 @@
          'SetCustomValidity',
          'SetRangeText',
          'SetRangeText_',
@@ -276,7 +295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'StepDown',
          'StepUp',
          'ValidationMessage',
-@@ -897,7 +1036,29 @@
+@@ -897,7 +1048,29 @@
  },
  
  'KeyframeEffect': {
@@ -307,7 +326,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -915,7 +1076,7 @@
+@@ -915,7 +1088,7 @@
  },
  
  'MathMLElement': {
@@ -316,7 +335,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaDevices': {
-@@ -931,10 +1092,18 @@
+@@ -931,10 +1104,18 @@
      'weakReferenceable': True,
  },
  
@@ -335,7 +354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -977,7 +1146,7 @@
+@@ -977,7 +1158,7 @@
  
  'Navigator': {
      'cx': ['Bluetooth', 'Credentials', 'Clipboard', 'Geolocation', 'Gpu', 'MimeTypes', 'Languages', 'SendBeacon', 'ServiceWorker', 'Servo',
@@ -344,7 +363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'WakeLock': {
-@@ -989,7 +1158,52 @@
+@@ -989,7 +1170,52 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -397,7 +416,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,12 +1262,36 @@
+@@ -1048,12 +1274,36 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -435,7 +454,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Permissions': {
-@@ -1071,6 +1309,10 @@
+@@ -1071,6 +1321,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -446,7 +465,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1128,6 +1370,7 @@
+@@ -1128,6 +1382,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -454,7 +473,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1204,8 +1447,12 @@
+@@ -1204,8 +1459,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -468,7 +487,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1370,7 +1617,18 @@
+@@ -1370,7 +1629,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -487,7 +506,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1458,6 +1716,7 @@
+@@ -1458,6 +1728,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -495,7 +514,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1731,7 @@
+@@ -1472,6 +1743,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -503,6 +522,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
+@@ -1498,6 +1770,18 @@
+         'TrustedTypes',
+         'WebdriverException',
+         'IndexedDB',
++        'Locationbar',
++        'Menubar',
++        'Personalbar',
++        'Scrollbars',
++        'Statusbar',
++        'Toolbar',
++        'External',
++        'GetInstallTrigger',
++        'Netscape',
++        'ScrollByLines',
++        'ScrollByPages',
++        'GetDefaultComputedStyle',
+     ],
+     'cx_no_gc': ['QueueMicrotask'],
+ },
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/codegen.py b/servo-script-bindings/codegen/codegen.py
 --- a/servo-script-bindings/codegen/codegen.py
 +++ b/servo-script-bindings/codegen/codegen.py
@@ -625,7 +663,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          template = info.template
          default = info.default
          declType = info.declType
-@@ -3828,17 +3877,34 @@
+@@ -3353,6 +3402,13 @@
+             assert isinstance(func, list) and len(func) == 1
+             conditions.append(f"D::{func[0]}(cx, aObj)")
+ 
++        # (kweb) Interfaces whose objects Firefox doesn't put on the global, hidden
++        # under kweb's Firefox identity. Their interfaces stay (their children's
++        # prototypes come from them), so this can't be a Func: only the global's name
++        # goes. (WebIDL forbids a conditional parent of unconditional children.)
++        if iface.identifier.name in ("WebGLObject",):
++            conditions.append("D::Window::not_under_firefox_identity(cx, aObj)")
++
+         secure = iface.getExtendedAttribute("SecureContext")
+         if secure:
+             conditions.append("""
+@@ -3828,17 +3884,34 @@
                """
          interface = self.descriptor.interface
          for m in interface.members:
@@ -661,7 +713,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                             global.handle()));
                      if is_satisfied {
                        rooted!(&in(cx) let mut temp = UndefinedValue());
-@@ -3850,7 +3916,8 @@
+@@ -3850,7 +3923,8 @@
                        }
                      }
                      """,
@@ -671,7 +723,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ret += 'true\n'
          return CGGeneric(ret)
  
-@@ -3981,6 +4048,18 @@
+@@ -3981,6 +4055,18 @@
                      rooted!(&in(cx) let mut prototype = ptr::null_mut::<JSObject>());
                      prototype.set(create_interface::<D>(cx, init, global, cache));
                      """)]
@@ -690,7 +742,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.descriptor.hasNamedPropertiesObject():
                   assert not self.haveUnscopables
  
-@@ -4478,9 +4557,12 @@
+@@ -4478,9 +4564,12 @@
          self.arguments = arguments
          self.argCount = len(arguments)
          cgThings: list[CGThing] = []
@@ -704,7 +756,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                           i in range(argConversionStartsAt, self.argCount)])
  
          errorResult = None
-@@ -5784,7 +5866,7 @@
+@@ -5784,7 +5873,7 @@
              Err(_) => Err(()),
              Ok((None, search)) => {{
                  Ok(ConversionResult::Failure(
@@ -713,7 +765,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ))
              }}
              Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
-@@ -9779,12 +9861,12 @@
+@@ -9779,12 +9868,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
@@ -815,6 +867,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/interface.rs b/servo-script-bindings/interface.rs
 --- a/servo-script-bindings/interface.rs
 +++ b/servo-script-bindings/interface.rs
+@@ -39,7 +39,7 @@
+ use crate::constant::{ConstantSpec, define_constants};
+ use crate::conversions::{DOM_OBJECT_SLOT, get_dom_class};
+ use crate::guard::Guard;
+-use crate::js::{JS_DefineProperty, JS_NewObject, JS_NewObjectWithGivenProto, PropertyFlags};
++use crate::js::{JS_DefineProperty, JS_NewObjectWithGivenProto, PropertyFlags};
+ use crate::principals::ServoJSPrincipals;
+ use crate::utils::{
+     DOM_PROTOTYPE_SLOT, DOMJSClass, JSCLASS_DOM_GLOBAL, ProtoOrIfaceArray, get_proto_or_iface_array,
 @@ -147,7 +147,11 @@
  
      let mut options = RealmOptions::default();
@@ -888,6 +949,51 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  /// Choose the compartment to create a new global object in.
  fn select_compartment(cx: &mut js::context::JSContext, options: &mut RealmOptions) {
      type Data = *mut Compartment;
+@@ -244,10 +301,20 @@
+     mut rval: MutableHandleObject,
+ ) {
+     assert!(!constants.is_empty());
+-    rval.set(JS_NewObject(cx, None));
++    // (kweb) A legacy callback interface object is a function that throws when called
++    // or constructed (<https://webidl.spec.whatwg.org/#legacy-callback-interface-object>),
++    // as in every browser (`typeof NodeFilter` is "function"); Servo made a plain object.
++    // JS_NewFunction gives it its `length` (0) and `name`.
++    unsafe {
++        let fun = JS_NewFunction(cx, Some(invalid_constructor), 0, JSFUN_CONSTRUCTOR, name.as_ptr());
++        assert!(!fun.is_null());
++        rval.set(JS_GetFunctionObject(fun));
++    }
+     assert!(!rval.is_null());
+-    define_guarded_constants::<D>(cx, rval.handle(), constants, global);
++    // (Defined now, so that they come first among its own names, as in Firefox.)
++    define_length(cx, rval.handle(), 0);
+     define_name(cx, rval.handle(), name);
++    define_guarded_constants::<D>(cx, rval.handle(), constants, global);
+     define_on_global_object(cx, global, name, rval.handle());
+ }
+ 
+@@ -444,6 +511,11 @@
+     }
+ }
+ 
++/// (kweb) Names of interface objects the embedding keeps off a global (set once by
++/// the script crate): an interface whose children are there, so that its own
++/// object is made, but whose name a browser being imitated doesn't have.
++pub static HIDDEN_ON_GLOBAL: std::sync::OnceLock<fn(&CStr) -> bool> = std::sync::OnceLock::new();
++
+ /// Define a property with a given name on the global object. Should be called
+ /// through the resolve hook.
+ pub(crate) fn define_on_global_object(
+@@ -452,6 +524,9 @@
+     name: &CStr,
+     obj: HandleObject,
+ ) {
++    if HIDDEN_ON_GLOBAL.get().is_some_and(|hidden| hidden(name)) {
++        return;
++    }
+     unsafe {
+         assert!(JS_DefineProperty3(
+             cx,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/interfaces.rs b/servo-script-bindings/interfaces.rs
 --- a/servo-script-bindings/interfaces.rs
 +++ b/servo-script-bindings/interfaces.rs
@@ -1233,6 +1339,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  interface AudioTrack {
    readonly attribute DOMString id;
    readonly attribute DOMString kind;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/BarProp.webidl b/servo-script-bindings/webidls/BarProp.webidl
+--- a/servo-script-bindings/webidls/BarProp.webidl
++++ b/servo-script-bindings/webidls/BarProp.webidl
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://html.spec.whatwg.org/multipage/#barprop
++// (kweb)
++[Exposed=Window]
++interface BarProp {
++  readonly attribute boolean visible;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/BaseAudioContext.webidl b/servo-script-bindings/webidls/BaseAudioContext.webidl
 --- a/servo-script-bindings/webidls/BaseAudioContext.webidl
 +++ b/servo-script-bindings/webidls/BaseAudioContext.webidl
@@ -1773,6 +1893,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  // (kweb) https://drafts.csswg.org/css-conditional-5/#dom-cssmediarule-matches
 +  readonly attribute boolean matches;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSMozDocumentRule.webidl b/servo-script-bindings/webidls/CSSMozDocumentRule.webidl
+--- a/servo-script-bindings/webidls/CSSMozDocumentRule.webidl
++++ b/servo-script-bindings/webidls/CSSMozDocumentRule.webidl
+@@ -0,0 +1,8 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) Firefox's own: the @-moz-document rule (for user style sheets). Never made by kweb; the name is there as in Firefox.
++[Exposed=Window, Func="Window::under_firefox_identity"]
++interface CSSMozDocumentRule : CSSConditionRule {
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSNumericArray.webidl b/servo-script-bindings/webidls/CSSNumericArray.webidl
 --- a/servo-script-bindings/webidls/CSSNumericArray.webidl
 +++ b/servo-script-bindings/webidls/CSSNumericArray.webidl
@@ -2533,6 +2665,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
             attribute EventHandler onpopstate;
             attribute EventHandler onrejectionhandled;
             attribute EventHandler onstorage;
+@@ -160,6 +163,22 @@
+            attribute EventHandler onpointercancel;
+            attribute EventHandler onpointerout;
+            attribute EventHandler onpointerleave;
++           // (kweb) Every browser has these (pointer capture; raw updates in Firefox and Chromium).
++           attribute EventHandler ongotpointercapture;
++           attribute EventHandler onlostpointercapture;
++           attribute EventHandler onpointerrawupdate;
++};
++
++// (kweb) https://drafts.csswg.org/css-contain/#content-visibility-auto-state-change
++partial interface mixin GlobalEventHandlers {
++           attribute EventHandler oncontentvisibilityautostatechange;
++};
++
++// (kweb) Firefox's own: the old name of dragleave's companion, and full screen with its prefix.
++partial interface mixin GlobalEventHandlers {
++           [Func="Window::under_firefox_identity"] attribute EventHandler ondragexit;
++           [Func="Window::under_firefox_identity"] attribute EventHandler onmozfullscreenchange;
++           [Func="Window::under_firefox_identity"] attribute EventHandler onmozfullscreenerror;
+ };
+ 
+ // https://w3c.github.io/touch-events/#extensions-to-the-globaleventhandlers-mixin
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTClipControl.webidl b/servo-script-bindings/webidls/EXTClipControl.webidl
 --- a/servo-script-bindings/webidls/EXTClipControl.webidl
 +++ b/servo-script-bindings/webidls/EXTClipControl.webidl
@@ -2582,6 +2737,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +[LegacyNoInterfaceObject, Exposed=Window]
 +interface EXTDepthClamp {
 +  const GLenum DEPTH_CLAMP_EXT = 0x864F;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/External.webidl b/servo-script-bindings/webidls/External.webidl
+--- a/servo-script-bindings/webidls/External.webidl
++++ b/servo-script-bindings/webidls/External.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://html.spec.whatwg.org/multipage/#External
++// (kweb) No interface object, as in Firefox (Chromium has one).
++[LegacyNoInterfaceObject, Exposed=Window]
++interface External {
++  undefined AddSearchProvider();
++  undefined IsSearchProviderInstalled();
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTFloatBlend.webidl b/servo-script-bindings/webidls/EXTFloatBlend.webidl
 --- a/servo-script-bindings/webidls/EXTFloatBlend.webidl
@@ -3286,6 +3456,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    readonly attribute TextTrackList textTracks;
    TextTrack addTextTrack(TextTrackKind kind, optional DOMString label = "", optional DOMString language = "");
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLMetaElement.webidl b/servo-script-bindings/webidls/HTMLMetaElement.webidl
+--- a/servo-script-bindings/webidls/HTMLMetaElement.webidl
++++ b/servo-script-bindings/webidls/HTMLMetaElement.webidl
+@@ -13,6 +13,9 @@
+              attribute DOMString httpEquiv;
+   [CEReactions]
+              attribute DOMString content;
++  // (kweb)
++  [CEReactions]
++             attribute DOMString media;
+ 
+   // also has obsolete members
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLObjectElement.webidl b/servo-script-bindings/webidls/HTMLObjectElement.webidl
 --- a/servo-script-bindings/webidls/HTMLObjectElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLObjectElement.webidl
@@ -3617,6 +3800,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [CEReactions, SetterThrows]
             attribute unsigned long cols;
    [CEReactions]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/IdleDeadline.webidl b/servo-script-bindings/webidls/IdleDeadline.webidl
+--- a/servo-script-bindings/webidls/IdleDeadline.webidl
++++ b/servo-script-bindings/webidls/IdleDeadline.webidl
+@@ -0,0 +1,18 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/requestidlecallback/#the-idledeadline-interface
++// (kweb)
++[Exposed=Window]
++interface IdleDeadline {
++  DOMHighResTimeStamp timeRemaining();
++  readonly attribute boolean didTimeout;
++};
++
++// https://w3c.github.io/requestidlecallback/#the-requestidlecallback-method
++dictionary IdleRequestOptions {
++  unsigned long timeout;
++};
++
++callback IdleRequestCallback = undefined (IdleDeadline deadline);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/InstallTriggerImpl.webidl b/servo-script-bindings/webidls/InstallTriggerImpl.webidl
+--- a/servo-script-bindings/webidls/InstallTriggerImpl.webidl
++++ b/servo-script-bindings/webidls/InstallTriggerImpl.webidl
+@@ -0,0 +1,18 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) Firefox's window.InstallTrigger (add-ons from pages, which Firefox refuses
++// nowadays: every method says no).
++[LegacyNoInterfaceObject, Exposed=Window]
++interface InstallTriggerImpl {
++  const unsigned short SKIN = 1;
++  const unsigned short LOCALE = 2;
++  const unsigned short CONTENT = 4;
++  const unsigned short PACKAGE = 7;
++  boolean enabled();
++  boolean updateEnabled();
++  boolean install(any installs, optional any callback);
++  boolean installChrome(unsigned short type, DOMString url, DOMString skin);
++  boolean startSoftwareUpdate(DOMString url, optional unsigned short flags);
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/IntersectionObserver.webidl b/servo-script-bindings/webidls/IntersectionObserver.webidl
 --- a/servo-script-bindings/webidls/IntersectionObserver.webidl
 +++ b/servo-script-bindings/webidls/IntersectionObserver.webidl
@@ -3631,6 +3858,207 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    undefined observe(Element target);
    undefined unobserve(Element target);
    undefined disconnect();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/KeyEvent.webidl b/servo-script-bindings/webidls/KeyEvent.webidl
+--- a/servo-script-bindings/webidls/KeyEvent.webidl
++++ b/servo-script-bindings/webidls/KeyEvent.webidl
+@@ -0,0 +1,197 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) Firefox's own: the old key codes, by name. As in Firefox, a callback interface:
++// its object is a function with the constants and no prototype. (The operation only
++// makes it one; nothing calls it.)
++[Exposed=Window, Func="Window::under_firefox_identity"]
++callback interface KeyEvent {
++  const unsigned long DOM_VK_CANCEL = 0x03;
++  const unsigned long DOM_VK_HELP = 0x06;
++  const unsigned long DOM_VK_BACK_SPACE = 0x08;
++  const unsigned long DOM_VK_TAB = 0x09;
++  const unsigned long DOM_VK_CLEAR = 0x0C;
++  const unsigned long DOM_VK_RETURN = 0x0D;
++  const unsigned long DOM_VK_SHIFT = 0x10;
++  const unsigned long DOM_VK_CONTROL = 0x11;
++  const unsigned long DOM_VK_ALT = 0x12;
++  const unsigned long DOM_VK_PAUSE = 0x13;
++  const unsigned long DOM_VK_CAPS_LOCK = 0x14;
++  const unsigned long DOM_VK_KANA = 0x15;
++  const unsigned long DOM_VK_HANGUL = 0x15;
++  const unsigned long DOM_VK_EISU = 0x16;
++  const unsigned long DOM_VK_JUNJA = 0x17;
++  const unsigned long DOM_VK_FINAL = 0x18;
++  const unsigned long DOM_VK_HANJA = 0x19;
++  const unsigned long DOM_VK_KANJI = 0x19;
++  const unsigned long DOM_VK_ESCAPE = 0x1B;
++  const unsigned long DOM_VK_CONVERT = 0x1C;
++  const unsigned long DOM_VK_NONCONVERT = 0x1D;
++  const unsigned long DOM_VK_ACCEPT = 0x1E;
++  const unsigned long DOM_VK_MODECHANGE = 0x1F;
++  const unsigned long DOM_VK_SPACE = 0x20;
++  const unsigned long DOM_VK_PAGE_UP = 0x21;
++  const unsigned long DOM_VK_PAGE_DOWN = 0x22;
++  const unsigned long DOM_VK_END = 0x23;
++  const unsigned long DOM_VK_HOME = 0x24;
++  const unsigned long DOM_VK_LEFT = 0x25;
++  const unsigned long DOM_VK_UP = 0x26;
++  const unsigned long DOM_VK_RIGHT = 0x27;
++  const unsigned long DOM_VK_DOWN = 0x28;
++  const unsigned long DOM_VK_SELECT = 0x29;
++  const unsigned long DOM_VK_PRINT = 0x2A;
++  const unsigned long DOM_VK_EXECUTE = 0x2B;
++  const unsigned long DOM_VK_PRINTSCREEN = 0x2C;
++  const unsigned long DOM_VK_INSERT = 0x2D;
++  const unsigned long DOM_VK_DELETE = 0x2E;
++  const unsigned long DOM_VK_0 = 0x30;
++  const unsigned long DOM_VK_1 = 0x31;
++  const unsigned long DOM_VK_2 = 0x32;
++  const unsigned long DOM_VK_3 = 0x33;
++  const unsigned long DOM_VK_4 = 0x34;
++  const unsigned long DOM_VK_5 = 0x35;
++  const unsigned long DOM_VK_6 = 0x36;
++  const unsigned long DOM_VK_7 = 0x37;
++  const unsigned long DOM_VK_8 = 0x38;
++  const unsigned long DOM_VK_9 = 0x39;
++  const unsigned long DOM_VK_COLON = 0x3A;
++  const unsigned long DOM_VK_SEMICOLON = 0x3B;
++  const unsigned long DOM_VK_LESS_THAN = 0x3C;
++  const unsigned long DOM_VK_EQUALS = 0x3D;
++  const unsigned long DOM_VK_GREATER_THAN = 0x3E;
++  const unsigned long DOM_VK_QUESTION_MARK = 0x3F;
++  const unsigned long DOM_VK_AT = 0x40;
++  const unsigned long DOM_VK_A = 0x41;
++  const unsigned long DOM_VK_B = 0x42;
++  const unsigned long DOM_VK_C = 0x43;
++  const unsigned long DOM_VK_D = 0x44;
++  const unsigned long DOM_VK_E = 0x45;
++  const unsigned long DOM_VK_F = 0x46;
++  const unsigned long DOM_VK_G = 0x47;
++  const unsigned long DOM_VK_H = 0x48;
++  const unsigned long DOM_VK_I = 0x49;
++  const unsigned long DOM_VK_J = 0x4A;
++  const unsigned long DOM_VK_K = 0x4B;
++  const unsigned long DOM_VK_L = 0x4C;
++  const unsigned long DOM_VK_M = 0x4D;
++  const unsigned long DOM_VK_N = 0x4E;
++  const unsigned long DOM_VK_O = 0x4F;
++  const unsigned long DOM_VK_P = 0x50;
++  const unsigned long DOM_VK_Q = 0x51;
++  const unsigned long DOM_VK_R = 0x52;
++  const unsigned long DOM_VK_S = 0x53;
++  const unsigned long DOM_VK_T = 0x54;
++  const unsigned long DOM_VK_U = 0x55;
++  const unsigned long DOM_VK_V = 0x56;
++  const unsigned long DOM_VK_W = 0x57;
++  const unsigned long DOM_VK_X = 0x58;
++  const unsigned long DOM_VK_Y = 0x59;
++  const unsigned long DOM_VK_Z = 0x5A;
++  const unsigned long DOM_VK_WIN = 0x5B;
++  const unsigned long DOM_VK_CONTEXT_MENU = 0x5D;
++  const unsigned long DOM_VK_SLEEP = 0x5F;
++  const unsigned long DOM_VK_NUMPAD0 = 0x60;
++  const unsigned long DOM_VK_NUMPAD1 = 0x61;
++  const unsigned long DOM_VK_NUMPAD2 = 0x62;
++  const unsigned long DOM_VK_NUMPAD3 = 0x63;
++  const unsigned long DOM_VK_NUMPAD4 = 0x64;
++  const unsigned long DOM_VK_NUMPAD5 = 0x65;
++  const unsigned long DOM_VK_NUMPAD6 = 0x66;
++  const unsigned long DOM_VK_NUMPAD7 = 0x67;
++  const unsigned long DOM_VK_NUMPAD8 = 0x68;
++  const unsigned long DOM_VK_NUMPAD9 = 0x69;
++  const unsigned long DOM_VK_MULTIPLY = 0x6A;
++  const unsigned long DOM_VK_ADD = 0x6B;
++  const unsigned long DOM_VK_SEPARATOR = 0x6C;
++  const unsigned long DOM_VK_SUBTRACT = 0x6D;
++  const unsigned long DOM_VK_DECIMAL = 0x6E;
++  const unsigned long DOM_VK_DIVIDE = 0x6F;
++  const unsigned long DOM_VK_F1 = 0x70;
++  const unsigned long DOM_VK_F2 = 0x71;
++  const unsigned long DOM_VK_F3 = 0x72;
++  const unsigned long DOM_VK_F4 = 0x73;
++  const unsigned long DOM_VK_F5 = 0x74;
++  const unsigned long DOM_VK_F6 = 0x75;
++  const unsigned long DOM_VK_F7 = 0x76;
++  const unsigned long DOM_VK_F8 = 0x77;
++  const unsigned long DOM_VK_F9 = 0x78;
++  const unsigned long DOM_VK_F10 = 0x79;
++  const unsigned long DOM_VK_F11 = 0x7A;
++  const unsigned long DOM_VK_F12 = 0x7B;
++  const unsigned long DOM_VK_F13 = 0x7C;
++  const unsigned long DOM_VK_F14 = 0x7D;
++  const unsigned long DOM_VK_F15 = 0x7E;
++  const unsigned long DOM_VK_F16 = 0x7F;
++  const unsigned long DOM_VK_F17 = 0x80;
++  const unsigned long DOM_VK_F18 = 0x81;
++  const unsigned long DOM_VK_F19 = 0x82;
++  const unsigned long DOM_VK_F20 = 0x83;
++  const unsigned long DOM_VK_F21 = 0x84;
++  const unsigned long DOM_VK_F22 = 0x85;
++  const unsigned long DOM_VK_F23 = 0x86;
++  const unsigned long DOM_VK_F24 = 0x87;
++  const unsigned long DOM_VK_NUM_LOCK = 0x90;
++  const unsigned long DOM_VK_SCROLL_LOCK = 0x91;
++  const unsigned long DOM_VK_WIN_OEM_FJ_JISHO = 0x92;
++  const unsigned long DOM_VK_WIN_OEM_FJ_MASSHOU = 0x93;
++  const unsigned long DOM_VK_WIN_OEM_FJ_TOUROKU = 0x94;
++  const unsigned long DOM_VK_WIN_OEM_FJ_LOYA = 0x95;
++  const unsigned long DOM_VK_WIN_OEM_FJ_ROYA = 0x96;
++  const unsigned long DOM_VK_CIRCUMFLEX = 0xA0;
++  const unsigned long DOM_VK_EXCLAMATION = 0xA1;
++  const unsigned long DOM_VK_DOUBLE_QUOTE = 0xA2;
++  const unsigned long DOM_VK_HASH = 0xA3;
++  const unsigned long DOM_VK_DOLLAR = 0xA4;
++  const unsigned long DOM_VK_PERCENT = 0xA5;
++  const unsigned long DOM_VK_AMPERSAND = 0xA6;
++  const unsigned long DOM_VK_UNDERSCORE = 0xA7;
++  const unsigned long DOM_VK_OPEN_PAREN = 0xA8;
++  const unsigned long DOM_VK_CLOSE_PAREN = 0xA9;
++  const unsigned long DOM_VK_ASTERISK = 0xAA;
++  const unsigned long DOM_VK_PLUS = 0xAB;
++  const unsigned long DOM_VK_PIPE = 0xAC;
++  const unsigned long DOM_VK_HYPHEN_MINUS = 0xAD;
++  const unsigned long DOM_VK_OPEN_CURLY_BRACKET = 0xAE;
++  const unsigned long DOM_VK_CLOSE_CURLY_BRACKET = 0xAF;
++  const unsigned long DOM_VK_TILDE = 0xB0;
++  const unsigned long DOM_VK_VOLUME_MUTE = 0xB5;
++  const unsigned long DOM_VK_VOLUME_DOWN = 0xB6;
++  const unsigned long DOM_VK_VOLUME_UP = 0xB7;
++  const unsigned long DOM_VK_COMMA = 0xBC;
++  const unsigned long DOM_VK_PERIOD = 0xBE;
++  const unsigned long DOM_VK_SLASH = 0xBF;
++  const unsigned long DOM_VK_BACK_QUOTE = 0xC0;
++  const unsigned long DOM_VK_OPEN_BRACKET = 0xDB;
++  const unsigned long DOM_VK_BACK_SLASH = 0xDC;
++  const unsigned long DOM_VK_CLOSE_BRACKET = 0xDD;
++  const unsigned long DOM_VK_QUOTE = 0xDE;
++  const unsigned long DOM_VK_META = 0xE0;
++  const unsigned long DOM_VK_ALTGR = 0xE1;
++  const unsigned long DOM_VK_WIN_ICO_HELP = 0xE3;
++  const unsigned long DOM_VK_WIN_ICO_00 = 0xE4;
++  const unsigned long DOM_VK_PROCESSKEY = 0xE5;
++  const unsigned long DOM_VK_WIN_ICO_CLEAR = 0xE6;
++  const unsigned long DOM_VK_WIN_OEM_RESET = 0xE9;
++  const unsigned long DOM_VK_WIN_OEM_JUMP = 0xEA;
++  const unsigned long DOM_VK_WIN_OEM_PA1 = 0xEB;
++  const unsigned long DOM_VK_WIN_OEM_PA2 = 0xEC;
++  const unsigned long DOM_VK_WIN_OEM_PA3 = 0xED;
++  const unsigned long DOM_VK_WIN_OEM_WSCTRL = 0xEE;
++  const unsigned long DOM_VK_WIN_OEM_CUSEL = 0xEF;
++  const unsigned long DOM_VK_WIN_OEM_ATTN = 0xF0;
++  const unsigned long DOM_VK_WIN_OEM_FINISH = 0xF1;
++  const unsigned long DOM_VK_WIN_OEM_COPY = 0xF2;
++  const unsigned long DOM_VK_WIN_OEM_AUTO = 0xF3;
++  const unsigned long DOM_VK_WIN_OEM_ENLW = 0xF4;
++  const unsigned long DOM_VK_WIN_OEM_BACKTAB = 0xF5;
++  const unsigned long DOM_VK_ATTN = 0xF6;
++  const unsigned long DOM_VK_CRSEL = 0xF7;
++  const unsigned long DOM_VK_EXSEL = 0xF8;
++  const unsigned long DOM_VK_EREOF = 0xF9;
++  const unsigned long DOM_VK_PLAY = 0xFA;
++  const unsigned long DOM_VK_ZOOM = 0xFB;
++  const unsigned long DOM_VK_PA1 = 0xFD;
++  const unsigned long DOM_VK_WIN_OEM_CLEAR = 0xFE;
++  undefined handleKeyEvent();
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/KeyframeEffect.webidl b/servo-script-bindings/webidls/KeyframeEffect.webidl
 --- a/servo-script-bindings/webidls/KeyframeEffect.webidl
 +++ b/servo-script-bindings/webidls/KeyframeEffect.webidl
@@ -3816,6 +4244,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// (kweb) Firefox's own, there while kweb gives itself out as Firefox.
 +partial interface MouseEvent {
 +    [Func="Window::under_firefox_identity"] readonly attribute unsigned short mozInputSource;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MouseScrollEvent.webidl b/servo-script-bindings/webidls/MouseScrollEvent.webidl
+--- a/servo-script-bindings/webidls/MouseScrollEvent.webidl
++++ b/servo-script-bindings/webidls/MouseScrollEvent.webidl
+@@ -0,0 +1,29 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) Firefox's own: the old scroll wheel event. Never made by kweb; the name is there as in Firefox.
++[Exposed=Window, Func="Window::under_firefox_identity"]
++interface MouseScrollEvent : MouseEvent {
++  const long HORIZONTAL_AXIS = 1;
++  const long VERTICAL_AXIS = 2;
++
++  readonly attribute long axis;
++
++  undefined initMouseScrollEvent(DOMString type,
++                                 optional boolean canBubble = false,
++                                 optional boolean cancelable = false,
++                                 optional Window? view = null,
++                                 optional long detail = 0,
++                                 optional long screenX = 0,
++                                 optional long screenY = 0,
++                                 optional long clientX = 0,
++                                 optional long clientY = 0,
++                                 optional boolean ctrlKey = false,
++                                 optional boolean altKey = false,
++                                 optional boolean shiftKey = false,
++                                 optional boolean metaKey = false,
++                                 optional short button = 0,
++                                 optional EventTarget? relatedTarget = null,
++                                 optional long axis = 0);
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Navigation.webidl b/servo-script-bindings/webidls/Navigation.webidl
 --- a/servo-script-bindings/webidls/Navigation.webidl
@@ -4119,6 +4580,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +dictionary PageRevealEventInit : EventInit {
 +  /* ViewTransition? */ any viewTransition = null;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PaintRequestList.webidl b/servo-script-bindings/webidls/PaintRequestList.webidl
+--- a/servo-script-bindings/webidls/PaintRequestList.webidl
++++ b/servo-script-bindings/webidls/PaintRequestList.webidl
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) Firefox's own: the painted areas of MozAfterPaint. Never made by kweb; the name is there as in Firefox.
++[Exposed=Window, Func="Window::under_firefox_identity"]
++interface PaintRequestList {
++  readonly attribute unsigned long length;
++  getter PaintRequest? item(unsigned long index);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PaintRequest.webidl b/servo-script-bindings/webidls/PaintRequest.webidl
+--- a/servo-script-bindings/webidls/PaintRequest.webidl
++++ b/servo-script-bindings/webidls/PaintRequest.webidl
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) Firefox's own: a painted area, for MozAfterPaint. Never made by kweb; the name is there as in Firefox.
++[Exposed=Window, Func="Window::under_firefox_identity"]
++interface PaintRequest {
++  readonly attribute DOMRect clientRect;
++  readonly attribute DOMString reason;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PasswordCredential.webidl b/servo-script-bindings/webidls/PasswordCredential.webidl
 --- a/servo-script-bindings/webidls/PasswordCredential.webidl
 +++ b/servo-script-bindings/webidls/PasswordCredential.webidl
@@ -4288,6 +4777,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -  Promise<PermissionStatus> revoke(object permissionDesc);
 +  [Func="Window::not_under_firefox_identity"] Promise<PermissionStatus> revoke(object permissionDesc);
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PopupBlockedEvent.webidl b/servo-script-bindings/webidls/PopupBlockedEvent.webidl
+--- a/servo-script-bindings/webidls/PopupBlockedEvent.webidl
++++ b/servo-script-bindings/webidls/PopupBlockedEvent.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) Firefox's own: the event of a blocked pop-up window. Never made by kweb; the name is there as in Firefox.
++[Exposed=Window, Func="Window::under_firefox_identity"]
++interface PopupBlockedEvent : Event {
++  readonly attribute Window? requestingWindow;
++  readonly attribute any popupWindowURI;
++  readonly attribute DOMString? popupWindowName;
++  readonly attribute DOMString? popupWindowFeatures;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PublicKeyCredential.webidl b/servo-script-bindings/webidls/PublicKeyCredential.webidl
 --- a/servo-script-bindings/webidls/PublicKeyCredential.webidl
 +++ b/servo-script-bindings/webidls/PublicKeyCredential.webidl
@@ -4419,6 +4924,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Func="Window::under_firefox_identity"] attribute EventHandler onmozorientationchange;
 +  [SameObject] readonly attribute ScreenOrientation orientation;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ScrollAreaEvent.webidl b/servo-script-bindings/webidls/ScrollAreaEvent.webidl
+--- a/servo-script-bindings/webidls/ScrollAreaEvent.webidl
++++ b/servo-script-bindings/webidls/ScrollAreaEvent.webidl
+@@ -0,0 +1,22 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) Firefox's own: the event of a scrolled area changing size. Never made by kweb; the name is there as in Firefox.
++[Exposed=Window, Func="Window::under_firefox_identity"]
++interface ScrollAreaEvent : UIEvent {
++  readonly attribute float x;
++  readonly attribute float y;
++  readonly attribute float width;
++  readonly attribute float height;
++
++  undefined initScrollAreaEvent(DOMString type,
++                                optional boolean canBubble = false,
++                                optional boolean cancelable = false,
++                                optional Window? view = null,
++                                optional long detail = 0,
++                                optional float x = 0,
++                                optional float y = 0,
++                                optional float width = 0,
++                                optional float height = 0);
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ScrollTimeline.webidl b/servo-script-bindings/webidls/ScrollTimeline.webidl
 --- a/servo-script-bindings/webidls/ScrollTimeline.webidl
 +++ b/servo-script-bindings/webidls/ScrollTimeline.webidl
@@ -4885,6 +5416,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    readonly attribute DOMString containerId;
 +    readonly attribute DOMString containerName;
 +    [Default] object toJSON();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/TimeEvent.webidl b/servo-script-bindings/webidls/TimeEvent.webidl
+--- a/servo-script-bindings/webidls/TimeEvent.webidl
++++ b/servo-script-bindings/webidls/TimeEvent.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) Firefox's own: the events of SVG animations. Never made by kweb; the name is there as in Firefox.
++[Exposed=Window, Func="Window::under_firefox_identity"]
++interface TimeEvent : Event {
++  readonly attribute long detail;
++  readonly attribute WindowProxy? view;
++  undefined initTimeEvent(DOMString aType, optional Window? aView = null, optional long aDetail = 0);
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/TouchEvent.webidl b/servo-script-bindings/webidls/TouchEvent.webidl
 --- a/servo-script-bindings/webidls/TouchEvent.webidl
@@ -5457,7 +6003,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Window.webidl b/servo-script-bindings/webidls/Window.webidl
 --- a/servo-script-bindings/webidls/Window.webidl
 +++ b/servo-script-bindings/webidls/Window.webidl
-@@ -76,6 +76,11 @@
+@@ -16,12 +16,13 @@
+     readonly attribute Location location;
+   readonly attribute History history;
+   readonly attribute CustomElementRegistry customElements;
+-  //[Replaceable] readonly attribute BarProp locationbar;
+-  //[Replaceable] readonly attribute BarProp menubar;
+-  //[Replaceable] readonly attribute BarProp personalbar;
+-  //[Replaceable] readonly attribute BarProp scrollbars;
+-  //[Replaceable] readonly attribute BarProp statusbar;
+-  //[Replaceable] readonly attribute BarProp toolbar;
++  // (kweb)
++  [Replaceable] readonly attribute BarProp locationbar;
++  [Replaceable] readonly attribute BarProp menubar;
++  [Replaceable] readonly attribute BarProp personalbar;
++  [Replaceable] readonly attribute BarProp scrollbars;
++  [Replaceable] readonly attribute BarProp statusbar;
++  [Replaceable] readonly attribute BarProp toolbar;
+   attribute DOMString status;
+   [CrossOriginCallable] undefined close();
+   [CrossOriginReadable] readonly attribute boolean closed;
+@@ -49,7 +50,8 @@
+   // the user agent
+   readonly attribute Navigator navigator;
+   [Replaceable] readonly attribute Navigator clientInformation;
+-  //[Replaceable] readonly attribute External external;
++  // (kweb)
++  [Replaceable] readonly attribute External external;
+   //readonly attribute ApplicationCache applicationCache;
+ 
+   // user prompts
+@@ -57,7 +59,8 @@
+   undefined alert();
+   boolean confirm(optional DOMString message = "");
+   DOMString? prompt(optional DOMString message = "", optional DOMString default = "");
+-  //void print();
++  // (kweb)
++  undefined print();
+   //any showModalDialog(DOMString url, optional any argument);
+ 
+   [Throws, CrossOriginCallable]
+@@ -76,6 +79,11 @@
    undefined releaseEvents();
  };
  
@@ -5469,7 +6055,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  // https://drafts.csswg.org/cssom/#extensions-to-the-window-interface
  partial interface Window {
     [NewObject]
-@@ -101,6 +106,8 @@
+@@ -101,6 +109,8 @@
    [Exposed=(Window), NewObject] MediaQueryList matchMedia(DOMString query);
    [SameObject, Replaceable] readonly attribute Screen screen;
    [Pref="dom_visual_viewport_enabled", SameObject, Replaceable] readonly attribute VisualViewport? visualViewport;
@@ -5478,7 +6064,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    // browsing context
    undefined moveTo(long x, long y);
-@@ -126,6 +133,9 @@
+@@ -126,6 +136,9 @@
  
    // client
    [Replaceable] readonly attribute long screenX;
@@ -5488,7 +6074,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [Replaceable] readonly attribute long screenLeft;
    [Replaceable] readonly attribute long screenY;
    [Replaceable] readonly attribute long screenTop;
-@@ -137,10 +147,11 @@
+@@ -137,10 +150,11 @@
  // WebDriver extensions
  partial interface Window {
    // Shouldn't be public, but just to make things work for now
@@ -5504,12 +6090,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // https://html.spec.whatwg.org/multipage/#dom-sessionstorage
-@@ -180,5 +191,5 @@
+@@ -180,5 +194,34 @@
  };
  
  partial interface Window {
 -  [NewObject, SecureContext, Throws] FetchLaterResult fetchLater(RequestInfo input, optional DeferredRequestInit init = {});
 +  [NewObject, SecureContext, Throws, Func="Window::not_under_firefox_identity"] FetchLaterResult fetchLater(RequestInfo input, optional DeferredRequestInit init = {});
++};
++
++// (kweb) https://w3c.github.io/requestidlecallback/#the-requestidlecallback-method
++partial interface Window {
++  unsigned long requestIdleCallback(IdleRequestCallback callback, optional IdleRequestOptions options = {});
++  undefined cancelIdleCallback(unsigned long handle);
++};
++
++// (kweb) Firefox's and Chromium's window.find (never standardized): kweb finds nothing.
++partial interface Window {
++  boolean find(optional DOMString string = "", optional boolean caseSensitive = false,
++               optional boolean backwards = false, optional boolean wrapAround = false,
++               optional boolean wholeWord = false, optional boolean searchInFrames = false,
++               optional boolean showDialog = false);
++};
++
++// (kweb) Firefox's own (Gecko's Window.webidl), only when kweb says it is Firefox.
++partial interface Window {
++  [Replaceable, Func="Window::under_firefox_identity"] readonly attribute InstallTriggerImpl? InstallTrigger;
++  [Replaceable, Func="Window::under_firefox_identity"] readonly attribute any netscape;
++  [Func="Window::under_firefox_identity"] undefined dump(DOMString str);
++  [Func="Window::under_firefox_identity"] attribute boolean fullScreen;
++  [Replaceable, Func="Window::under_firefox_identity"] readonly attribute long scrollMaxX;
++  [Replaceable, Func="Window::under_firefox_identity"] readonly attribute long scrollMaxY;
++  [Func="Window::under_firefox_identity"] undefined scrollByLines(long numLines, optional ScrollOptions options = {});
++  [Func="Window::under_firefox_identity"] undefined scrollByPages(long numPages, optional ScrollOptions options = {});
++  [NewObject, Func="Window::under_firefox_identity"] CSSStyleDeclaration? getDefaultComputedStyle(Element elt, optional DOMString pseudoElt = "");
++  [Func="Window::under_firefox_identity"] undefined setResizable(boolean resizable);
++  [Func="Window::under_firefox_identity"] undefined updateCommands(DOMString action);
  };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/wrap.rs b/servo-script-bindings/wrap.rs
 --- a/servo-script-bindings/wrap.rs

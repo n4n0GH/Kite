@@ -361,17 +361,11 @@ fn engine() -> &'static kweb::Engine {
         } else {
             kweb::Painting::Software
         };
-        // The user agent: one the user chose (Settings → Browsing) as with QtWebEngine;
-        // else kweb's Firefox identity, or Servo's own without it. Kite's default there
-        // ("reads like Chrome") and "Kite, naming QtWebEngine" are QtWebEngine's own,
-        // not kweb's.
-        let chosen = a.shared.settings().get_str("web.userAgent");
-        let chosen = chosen.trim();
-        let user_agent = if !chosen.is_empty() && chosen != kite_core::util::QTWEBENGINE_USER_AGENT {
-            Some(chosen.to_owned())
-        } else {
-            a.shared.settings().get_bool("engine.kwebFirefoxIdentity").then(kite_core::util::firefox_user_agent_now)
-        };
+        // The user agent (Settings → Browsing): Kite's own is kweb's Firefox identity,
+        // "kweb, naming Servo" Servo's own, another browser's that one. Each request's
+        // TLS and HTTP/2 follow the user agent it is sent with (servo-net), a site's own
+        // as well.
+        let user_agent = Some(kweb_user_agent(None));
         // The proxy (Settings → Privacy), as QtWebEngine's pages and Kite's own requests
         // take it: that one, none, or the environment's ("system"). One that can't be used
         // goes nowhere (kite_core::net), as for them.
@@ -386,7 +380,9 @@ fn engine() -> &'static kweb::Engine {
             user_agent,
             proxy,
             // A site's own (Site Settings), as QtWebEngine's pages get it.
-            site_user_agent: Some(Arc::new(|host: &str| app().privacy.site_user_agent(host))),
+            site_user_agent: Some(Arc::new(|host: &str| {
+                app().privacy.site_user_agent_kweb(host, &kweb::servo_user_agent())
+            })),
             // Cookies as QtWebEngine's pages have them (glue.cpp's cookie filter): the site's
             // own rule (allow, block, allow until Kite closes), else the policy (Settings →
             // Privacy: all, none from third parties, none).
@@ -1107,8 +1103,36 @@ pub(crate) fn set_user_scripts(list: &str, site: bool) {
                 _ => kweb::When::Idle,
             },
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let scripts = test_script_filter(scripts);
     kweb::set_user_scripts(scripts);
+}
+
+/// For tests: `KITE_TEST_KWEB_SCRIPTS_DUMP=<file>` writes the scripts' names, worlds and
+/// lengths to the file each time they are set; `KITE_TEST_KWEB_SCRIPTS_SKIP` leaves out
+/// those whose name contains one of its comma-separated parts (`world:<n>`: all of a
+/// world's).
+fn test_script_filter(scripts: Vec<kweb::UserScript>) -> Vec<kweb::UserScript> {
+    let skip: Vec<String> = std::env::var("KITE_TEST_KWEB_SCRIPTS_SKIP")
+        .map(|s| s.split(',').filter(|p| !p.is_empty()).map(str::to_owned).collect())
+        .unwrap_or_default();
+    let skipped = |s: &kweb::UserScript| {
+        skip.iter().any(|p| match p.strip_prefix("world:") {
+            Some(world) => world.parse() == Ok(s.world),
+            None => s.name.contains(p.as_str()),
+        })
+    };
+    if let Some(file) = std::env::var_os("KITE_TEST_KWEB_SCRIPTS_DUMP") {
+        let mut out = String::from("--\n");
+        for s in &scripts {
+            out.push_str(&format!("{}{} world {} {} bytes\n", if skipped(s) { "SKIP " } else { "" }, s.name, s.world, s.source.len()));
+        }
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+            let _ = f.write_all(out.as_bytes());
+        }
+    }
+    scripts.into_iter().filter(|s| !skipped(s)).collect()
 }
 
 #[no_mangle]
@@ -1328,4 +1352,19 @@ mod cookie_copy_tests {
         let bad = serde_json::json!({"name": "a", "value": "x; Domain=evil.com", "domain": "example.com"});
         assert!(set_cookie_line(&bad).is_none());
     }
+}
+
+/// The user agent kweb sends to `url`'s host: the site's own (Site Settings), else the
+/// one chosen for all sites (Kite's own: the Firefox identity). For what Kite fetches
+/// for a kweb page itself (Copy Image, saving the page, a picture's preview), so that it
+/// goes as the page's own requests do. `None`: the one for all sites.
+pub(crate) fn kweb_user_agent(url: Option<&str>) -> String {
+    let servo = kweb::servo_user_agent();
+    if let Some(ua) = url
+        .filter(|url| url.starts_with("http"))
+        .and_then(|url| app().privacy.site_user_agent_kweb(&kite_core::util::host_of(url), &servo))
+    {
+        return ua;
+    }
+    kite_core::util::resolve_kweb_user_agent(&app().shared.settings().get_str("web.userAgent"), &servo)
 }

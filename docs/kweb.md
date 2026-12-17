@@ -829,7 +829,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   without them (`shot`) has a screen of its own size. And `navigator.webdriver` is there,
   `false`; `navigator.permissions`, `navigator.storage` and `crypto.subtle` too (Servo has
   them and left them off; `crypto.subtle` needs Servo's `subtlecrypto` feature).
-- kweb names itself Firefox (2026-12-06, "engine.kwebFirefoxIdentity", on by default): a
+- kweb names itself Firefox (2026-12-06; since 2026-12-17 it is "Kite's own" user agent in
+  kweb, Settings → Browsing, with "kweb, naming Servo" for Servo's own, in place of the
+  "identify as Firefox" switch): a
   current Firefox's user agent (`kite_core::util::firefox_user_agent_now`: 161 in
   December 2026, one more every four weeks), `navigator` values that follow the user agent
   as each browser's do (`appVersion` "5.0 (X11)", `platform` "Linux x86_64", `productSub`,
@@ -847,10 +849,15 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   same SETTINGS, connection window, first stream (3), request priority, pseudo-header
   order and `te: trailers`. One thing differs on purpose: Firefox asks for delegated
   credentials with four schemes, kweb with only one no server makes them for, since
-  rustls can't check one (a server that sent one would fail the handshake). This
-  follows the user agent at start: with Servo's own, or another browser's for all
-  sites, rustls's and hyper's own handshake stay (a site's own user agent doesn't
-  change it). Not alike yet: on HTTP/1.1 `Host` comes last (hyper adds it). Also from this work:
+  rustls can't check one (a server that sent one would fail the handshake). Since
+  2026-12-17 this follows each request's own user agent: servo-net keeps two HTTP
+  clients, one written as Firefox's and one plain, each with its own connections, and
+  takes the one that agrees with the request's `User-Agent` (a site's own included);
+  h2 decides a connection's SETTINGS for the request that makes it
+  (`kweb_firefox_scope`) and a request's priority, pseudo-header order and `te` by its
+  own `User-Agent`; Firefox's header order is used only for Firefox. With Servo's own
+  or another browser's user agent, rustls's and hyper's own handshake are used
+  (`target/kite-test/tls/match.sh`; with a Chrome user agent nothing matches Firefox). Not alike yet: on HTTP/1.1 `Host` comes last (hyper adds it). Also from this work:
   `measureText` gives the font's box in whole pixels, client rectangles come in single
   precision as Firefox's do (`right - left` is `width` to the bit), and an element with a
   3D transform that puts part of it behind the viewer has client rectangles (it had none).
@@ -950,6 +957,37 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   Signing in (in the kweb tab, or with "Copy QtWebEngine's cookies to kweb" when
   QtWebEngine is signed in) is what makes YouTube trust the visitor; the README says so
   under the known limitations.
+- YouTube's subtitles stayed empty in kweb (2026-12-17): the player's `timedtext`
+  request carries a proof-of-origin token minted by BotGuard, and YouTube answered it
+  with nothing (status 200, 0 bytes), in Kite, in a fresh profile, without Kite's page
+  scripts and blocker, and in `shot`; Firefox, the same minute, got the text. Today's
+  BotGuard program, run locally (`target/kite-test/bg/bg1217.html`, `bgdiff.py`), read
+  the same from kweb and Firefox except the set of global names, which it tests one by
+  one. Added: names every browser has and kweb lacked (`requestIdleCallback`, which
+  works, `print`, `external`, the window's bars, `find`, `CompositionEvent`, four event
+  handlers), Firefox's own under its identity (`InstallTrigger` as null, `netscape`,
+  `scrollMaxX`, `KeyEvent` and seven more interfaces), `WebGLObject` left off the
+  global as in Firefox, and callback interface objects are functions (`typeof
+  NodeFilter` was "object" in kweb, "function" in every browser). kweb now has no
+  global name that Firefox lacks; Firefox has 235 that kweb lacks, all features kweb
+  doesn't have (WebRTC, WebCodecs, the SVG DOM's interfaces, speech, MIDI, gamepads,
+  service workers). Whether YouTube then accepts the token is for a live check to tell
+  (`site/idlecb1.html` checks the names).
+- opencode.ai (2026-12-17): its product cards' pictures were 21 px tall and its first
+  script stopped. A box of `aspect-ratio` with `overflow: hidden` and only absolutely
+  positioned children counted as 0 tall in a column flex container of `auto` height
+  (the container's size came from its items' content), and a ratio box with taller
+  content didn't grow to it; both now as in Firefox (`site/cardratio1.html`).
+  `<meta>` has its `media`, a CSS font face that fails is no unhandled rejection, and
+  its descriptors left out read as their initial values (`site/fontdefaults1.html`).
+  Not done: kweb loads every `@font-face` of a page at once, where Firefox loads only
+  those whose `unicode-range` the text needs (14 font files there, against 3).
+- anoma.ly ended the whole browser in the Flatpak (2026-12-17): an MP3 with an ID3 tag
+  made GStreamer 1.26's `decodebin3` fail an assertion and abort the process (the host's
+  GStreamer 1.28 plays it). kweb mends the stream collection that confused it
+  (`mend_stream_collections` in servo-media-gstreamer). A media element of a page runs
+  in Kite's process, so an `abort()` in GStreamer still ends Kite: GLib's assertions
+  can't be caught there.
 - WebGL 1 and 2 (2026-12-06): kweb builds Servo with its "webgl" feature (ANGLE's
   shader translator, `mozangle`, comes with it) and turns on `dom_webgl2_enabled`. Both
   draw, painted on the graphics card or in software (`site/webgl1.html`). Under the
@@ -1264,6 +1302,18 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   `<foreignObject>` would need the page's sheets (and is drawn anew with each change):
   still empty. `site/svgfo1.html` (7 checks, Firefox passes them all);
   `KWEB_FOREIGN_DUMP=<folder>` keeps each painted document and its picture's source.
+- Tables (2026-12-16, work.txt): a cell with `width: auto` and `max-width: 100%` claimed the
+  whole table (Servo took the larger of the two percentages where the spec takes the smaller,
+  and none without a percentage width): de.wikipedia's "Dieser Artikel" hatnote gave its
+  icon the line and its text a column one word wide (`site/tablecell1.html`). A
+  `position: relative` cell is the containing block of the absolutes in it (they were
+  placed against the row or the table): GitHub's contribution calendar had its month labels
+  spread too wide and its day labels out of sight (`site/cellabs1.html`). Both as Firefox.
+- The Navigation API's `intercept({ scroll: "manual" })` (2026-12-16, work.txt: Reddit,
+  notification → post, the top of the page flickering): the option was not read, so a page
+  that scrolled itself after an intercepted navigation was scrolled to the top again when
+  its handler settled. Now left to the page; `event.scroll()` scrolls at once
+  (`site/navscroll1.html`, as Chromium).
 - Editors (2026-12-16, Reddit's, from work.txt): a click in a text area inside a shadow
   root places the caret (it moved none: the markdown editor); typing or moving the caret
   in editable content keeps it in view through the boxes that scroll around it and the

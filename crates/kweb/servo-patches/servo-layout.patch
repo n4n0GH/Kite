@@ -6547,7 +6547,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          needs_content_size = true;
                          ContentSizes::default()
                      });
-@@ -2574,6 +2720,16 @@
+@@ -2424,12 +2570,32 @@
+             // > The content size suggestion is the min-content size in the main axis, clamped, if it has a
+             // > preferred aspect ratio, by any definite minimum and maximum cross sizes converted through the
+             // > aspect ratio.
++            // (kweb) For an item sized through its aspect ratio in the block axis (case B
++            // above), `main_content_sizes` is that size, not its content's: the min-content
++            // size is what its content needs, which may be more (a box of `aspect-ratio`
++            // with taller text grows, as in every browser; a scroll container returned 0
++            // above).
++            let min_content = if transferred_size_suggestion.is_some() &&
++                !cross_axis_is_item_block_axis &&
++                !is_replaced
++            {
++                self.layout_for_block_content_size(
++                    flex_context_getter(),
++                    &pbm_auto_is_zero,
++                    content_box_sizes,
++                    preferred_aspect_ratio,
++                    automatic_cross_size_for_intrinsic_sizing,
++                    IntrinsicSizingMode::Size,
++                )
++            } else {
++                main_content_sizes.min_content
++            };
+             let content_size_suggestion = match preferred_aspect_ratio {
+-                Some(ratio) => main_content_sizes.min_content.clamp_between_extremums(
++                Some(ratio) => min_content.clamp_between_extremums(
+                     ratio.compute_dependent_size(main_axis, min_cross_size),
+                     max_cross_size.map(|l| ratio.compute_dependent_size(main_axis, l)),
+                 ),
+-                None => main_content_sizes.min_content,
++                None => min_content,
+             };
+ 
+             // > The content-based minimum size of a flex item is the smaller of its specified size
+@@ -2574,6 +2740,16 @@
          min_content_main_size_for_multiline_container =
              min_content_main_size_for_multiline_container
                  .clamp_between_extremums(outer_min_main_size, outer_max_main_size);
@@ -6564,7 +6599,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          FlexItemBoxInlineContentSizesInfo {
              outer_flex_base_size,
-@@ -2582,6 +2738,7 @@
+@@ -2582,6 +2758,7 @@
              min_flex_factors,
              max_flex_factors,
              min_content_main_size_for_multiline_container,
@@ -6572,6 +6607,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              depends_on_block_constraints,
          }
      }
+@@ -2721,7 +2898,8 @@
+                 )
+             };
+ 
+-            self.independent_formatting_context
++            let content = self
++                .independent_formatting_context
+                 .content_block_size_under_default_constraint(
+                     flex_context.layout_context,
+                     &mut positioning_context,
+@@ -2729,7 +2907,26 @@
+                     flex_context.containing_block,
+                     preferred_aspect_ratio,
+                     &LazySize::intrinsic(),
+-                )
++                );
++            // (kweb) An item with an `aspect-ratio` that isn't replaced: its automatic block
++            // size comes from its inline size through the ratio
++            // (<https://drafts.csswg.org/css-sizing-4/#aspect-ratio-size-transfers>), its
++            // content only making it taller where it isn't a scroll container (whose
++            // automatic minimum is 0). Without this, a column flex container took such
++            // an item, with only absolutely positioned children (opencode.ai's product
++            // cards), as 0 tall, and the item was then shrunk to fit that.
++            match preferred_aspect_ratio {
++                Some(ratio) if !self.independent_formatting_context.is_replaced() => {
++                    let through_ratio = ratio.compute_dependent_size(LogicalAxis::Block, inline_size);
++                    let style = self.independent_formatting_context.style();
++                    if style.establishes_scroll_container(self.base_fragment_info().flags) {
++                        through_ratio
++                    } else {
++                        through_ratio.max(content)
++                    }
++                },
++                _ => content,
++            }
+         };
+         match intrinsic_sizing_mode {
+             IntrinsicSizingMode::Contribution => {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flexbox/mod.rs b/servo-layout/flexbox/mod.rs
 --- a/servo-layout/flexbox/mod.rs
 +++ b/servo-layout/flexbox/mod.rs
@@ -23916,6 +23989,139 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                                  propagated_data,
                              ),
                              colspan,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/table/layout.rs b/servo-layout/table/layout.rs
+--- a/servo-layout/table/layout.rs
++++ b/servo-layout/table/layout.rs
+@@ -1854,6 +1854,7 @@
+             row_fragment_layout.fragments.reserve(self.table.size.width);
+             for column_index in column_indices {
+                 self.do_final_cell_layout(
++                    layout_context,
+                     row_index,
+                     column_index,
+                     &table_and_track_dimensions,
+@@ -1984,6 +1985,7 @@
+     #[expect(clippy::too_many_arguments)]
+     fn do_final_cell_layout(
+         &mut self,
++        layout_context: &LayoutContext,
+         row_index: usize,
+         column_index: usize,
+         dimensions: &TableAndTrackDimensions,
+@@ -2035,6 +2037,7 @@
+         );
+         row_relative_cell_rect.start_corner -= row_fragment_layout.rect.start_corner;
+         let mut fragment = cell.create_fragment(
++            layout_context,
+             layout,
+             row_relative_cell_rect,
+             row_baseline,
+@@ -2876,8 +2879,10 @@
+     }
+ 
+     #[expect(clippy::too_many_arguments)]
++    #[allow(clippy::too_many_arguments)]
+     fn create_fragment(
+         &self,
++        layout_context: &LayoutContext,
+         mut layout: CellLayout,
+         cell_rect: LogicalRect<Au>,
+         cell_baseline: Au,
+@@ -2936,19 +2941,12 @@
+         // cell, but wrong for absolute fragments that are more deeply nested in the hierarchy of
+         // fragments.
+         let physical_cell_rect = cell_content_rect.as_physical(Some(containing_block));
+-        layout
+-            .positioning_context
+-            .adjust_static_position_of_hoisted_fragments_with_offset(
+-                &physical_cell_rect.origin.to_vector(),
+-                PositioningContextLength::zero(),
+-            );
+-        positioning_context.append(layout.positioning_context);
+ 
+         let specific_layout_info = (table_style.get_inherited_table().border_collapse ==
+             BorderCollapse::Collapse)
+             .then_some(SpecificLayoutInfo::TableCellWithCollapsedBorders);
+ 
+-        BoxFragment::new(
++        let mut fragment = BoxFragment::new(
+             base_fragment_info,
+             self.context.base.style.clone(),
+             vec![Fragment::Positioning(vertical_align_fragment)],
+@@ -2958,7 +2956,43 @@
+             PhysicalSides::zero(), /* margin */
+             specific_layout_info,
+         )
+-        .with_baselines(layout.layout.baselines)
++        .with_baselines(layout.layout.baselines);
++
++        // (kweb) A positioned cell (`position: relative`) is the containing block of the
++        // absolutes in it, as in Gecko and Blink: they were handed up to the row or the
++        // table and placed against that (GitHub's contribution calendar put its month and
++        // day labels a cell's offset off, and the day labels out of sight). They are laid
++        // out against the cell, from static positions in its content box, moved down with
++        // its content as `vertical-align` has it; only fixed boxes go on up.
++        if self
++            .context
++            .base
++            .style
++            .establishes_containing_block_for_absolute_descendants(fragment.base.flags)
++        {
++            layout
++                .positioning_context
++                .adjust_static_position_of_hoisted_fragments_with_offset(
++                    &LogicalVec2 {
++                        inline: Au::zero(),
++                        block: vertical_align_offset,
++                    }
++                    .to_physical_vector(table_style.writing_mode),
++                    PositioningContextLength::zero(),
++                );
++            layout
++                .positioning_context
++                .layout_collected_children(layout_context, &mut fragment);
++        }
++        layout
++            .positioning_context
++            .adjust_static_position_of_hoisted_fragments_with_offset(
++                &physical_cell_rect.origin.to_vector(),
++                PositioningContextLength::zero(),
++            );
++        positioning_context.append(layout.positioning_context);
++
++        fragment
+     }
+ }
+ 
+@@ -2973,15 +3007,20 @@
+     // >    min(percentage width, percentage max-width).
+     // > If the computed values are not percentages, then 0% is used for width, and an
+     // > infinite percentage is used for max-width.
++    // (kweb) The smaller, and none without a percentage width: the larger was taken, so
++    // a cell with `width: auto` and `max-width: 100%` claimed the whole table
++    // (de.wikipedia's hatnote: its icon's cell took the line and left the text a column
++    // one word wide). Gecko and Blink give such a cell no percentage.
++    let contribution = |size: Option<Percentage>, max: Option<Percentage>| {
++        let size = size?;
++        Some(match max {
++            Some(max) => Percentage(size.0.min(max.0)),
++            None => size,
++        })
++    };
+     LogicalVec2 {
+-        inline: max_two_optional_percentages(
+-            size.inline.to_percentage(),
+-            max_size.inline.to_percentage(),
+-        ),
+-        block: max_two_optional_percentages(
+-            size.block.to_percentage(),
+-            max_size.block.to_percentage(),
+-        ),
++        inline: contribution(size.inline.to_percentage(), max_size.inline.to_percentage()),
++        block: contribution(size.block.to_percentage(), max_size.block.to_percentage()),
+     }
+ }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/taffy/layout.rs b/servo-layout/taffy/layout.rs
 --- a/servo-layout/taffy/layout.rs
 +++ b/servo-layout/taffy/layout.rs

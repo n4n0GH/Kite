@@ -204,11 +204,6 @@ pub fn defaults() -> Map<String, Value> {
         // Breeze's blue, whatever the desktop's is; pages can read the colour).
         "engine.kwebDesktopControls": true,
         "engine.kwebDesktopAccent": true,
-        // kweb names itself as a current Firefox (kite_core::util::firefox_user_agent_now),
-        // whose JavaScript engine it runs, and its `navigator` says what Firefox's does; off:
-        // Servo's own user agent. Sites and their bot checks turn away browsers they do not
-        // know. Read when the engine starts.
-        "engine.kwebFirefoxIdentity": true,
         "downloads.saveAsFolder": "",
         "downloads.saveAsFormat": "complete",
         "downloads.notifications": true,       // "Download complete", "Download failed" (and Plasma's download jobs)
@@ -294,6 +289,15 @@ fn migrate(values: &mut Map<String, Value>) {
     // Settings nothing reads (web.pluginsEnabled: Pepper plugins, gone from Chromium).
     for old in ["tabs.showCloseButtons", "downloads.closeManagerOnFinish", "web.pluginsEnabled"] {
         values.remove(old);
+    }
+    // "In kweb, identify as Firefox" (engine.kwebFirefoxIdentity) became the user agent
+    // choice's: Kite's own is the Firefox identity in kweb, and off was kweb naming Servo,
+    // which is a choice there (2026-12-17).
+    if let Some(identity) = values.remove("engine.kwebFirefoxIdentity") {
+        let own = values.get("web.userAgent").and_then(Value::as_str).is_none_or(|ua| ua.trim().is_empty());
+        if identity == Value::Bool(false) && own {
+            values.insert("web.userAgent".into(), Value::String(crate::util::SERVO_USER_AGENT.into()));
+        }
     }
     // "Use a common user agent" (privacy.genericUserAgent) became the user agent
     // choice's default: off, it was Kite naming QtWebEngine, which is a choice there.

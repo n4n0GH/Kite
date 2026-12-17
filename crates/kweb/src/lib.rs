@@ -767,6 +767,12 @@ pub fn set_privacy_signals(do_not_track: bool, global_privacy_control: bool) {
 /// Sets the scripts run in pages, in place of those set before. Documents loaded from
 /// now on get them; open ones keep what they have. Can be called at any time, from any
 /// thread, also before the engine is started.
+/// Servo's own user agent ("… Servo/0.8.0 Firefox/…"), which kweb sends when the
+/// embedder names none.
+pub fn servo_user_agent() -> String {
+    servo::Preferences::default().user_agent
+}
+
 pub fn set_user_scripts(scripts: Vec<UserScript>) {
     let scripts = scripts
         .into_iter()
@@ -828,6 +834,7 @@ impl Engine {
         let tx = engine::spawn(config);
         // SVG pictures' `<foreignObject>`s are painted in views of the engine's own.
         pixels::foreign::set_painter(Some(foreign::painter(tx.clone())));
+        engine::start_net_log();
         Engine { tx }
     }
 

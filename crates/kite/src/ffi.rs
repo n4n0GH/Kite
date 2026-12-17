@@ -1036,11 +1036,13 @@ pub unsafe extern "C" fn kite_user_agent_for(url: *const c_char) -> KiteBuf {
     KiteBuf::empty()
 }
 
-/// Another browser's user agent chosen for all sites ("web.userAgent"), if one is.
+/// Another browser's user agent chosen for all sites ("web.userAgent"), if one is, for
+/// QtWebEngine (Kite naming QtWebEngine, and kweb naming Servo, are Kite's own there).
 pub fn global_user_agent() -> Option<String> {
     let ua = app().shared.settings().get_str("web.userAgent");
     let ua = ua.trim();
-    (!ua.is_empty() && ua != kite_core::util::QTWEBENGINE_USER_AGENT).then(|| ua.to_owned())
+    (!ua.is_empty() && ua != kite_core::util::QTWEBENGINE_USER_AGENT && ua != kite_core::util::SERVO_USER_AGENT)
+        .then(|| ua.to_owned())
 }
 
 fn query_param(url: &str, name: &str) -> String {

@@ -11085,7 +11085,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  /// Given the various font face descriptors, construct the equivalent `@font-face` css rule as a
-@@ -231,6 +242,18 @@
+@@ -202,17 +213,22 @@
+ /// Converts the descriptors of a `@font-face` rule (as defined by stylo) to
+ /// the the IDL `FontFaceDescriptors` dictionary used by the JS interface.
+ fn serialize_parsed_descriptors(descriptors: &Descriptors) -> FontFaceDescriptors {
++    // (kweb) A descriptor the rule leaves out reads as its initial value, as in Firefox
++    // and Chromium ("normal", "U+0-10FFFF", "auto"), not as nothing.
++    fn or(serialized: String, initial: &str) -> DOMString {
++        if serialized.is_empty() { initial.into() } else { serialized.into() }
++    }
+     FontFaceDescriptors {
+-        ascent_override: descriptors.ascent_override.to_css_string().into(),
+-        descent_override: descriptors.descent_override.to_css_string().into(),
+-        display: descriptors.font_display.to_css_string().into(),
+-        feature_settings: descriptors.font_feature_settings.to_css_string().into(),
+-        line_gap_override: descriptors.line_gap_override.to_css_string().into(),
+-        style: descriptors.font_style.to_css_string().into(),
+-        unicode_range: descriptors.unicode_range.to_css_string().into(),
+-        variation_settings: descriptors.font_variation_settings.to_css_string().into(),
+-        weight: descriptors.font_weight.to_css_string().into(),
+-        width: descriptors.font_width.to_css_string().into(),
++        ascent_override: or(descriptors.ascent_override.to_css_string(), "normal"),
++        descent_override: or(descriptors.descent_override.to_css_string(), "normal"),
++        display: or(descriptors.font_display.to_css_string(), "auto"),
++        feature_settings: or(descriptors.font_feature_settings.to_css_string(), "normal"),
++        line_gap_override: or(descriptors.line_gap_override.to_css_string(), "normal"),
++        style: or(descriptors.font_style.to_css_string(), "normal"),
++        unicode_range: or(descriptors.unicode_range.to_css_string(), "U+0-10FFFF"),
++        variation_settings: or(descriptors.font_variation_settings.to_css_string(), "normal"),
++        weight: or(descriptors.font_weight.to_css_string(), "normal"),
++        width: or(descriptors.font_width.to_css_string(), "normal"),
+     }
+ }
+ 
+@@ -231,6 +247,18 @@
      }
  }
  
@@ -11104,7 +11137,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl FontFace {
      /// Construct a [`FontFace`] to be used in the case of failure in parsing the
      /// font face descriptors.
-@@ -267,9 +290,11 @@
+@@ -240,6 +268,11 @@
+         proto: Option<HandleObject>,
+     ) -> DomRoot<Self> {
+         let font_status_promise = Promise::new(cx, global);
++        // (kweb) Marked handled, as Firefox and Chromium do: a face that can't be had
++        // (a `local()` font this computer lacks, a fetch that failed) is told by `status`
++        // and `loaded`, not as an unhandled rejection in the console (eight on
++        // opencode.ai, for faces the page never even used).
++        font_status_promise.set_promise_is_handled(cx);
+         // If any of them fail to parse correctly, reject font face’s [[FontStatusPromise]] with a
+         // DOMException named "SyntaxError"
+         font_status_promise
+@@ -267,9 +300,11 @@
                      weight: DOMString::new(),
                      width: DOMString::new(),
                  }),
@@ -11116,7 +11161,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }),
              global,
              proto,
-@@ -291,6 +316,7 @@
+@@ -291,6 +326,7 @@
  
              // Set font face’s corresponding attributes to the serialization of the parsed values.
              descriptors: DomRefCell::new(serialize_parsed_descriptors(descriptors)),
@@ -11124,7 +11169,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              font_face_set: MutNullableDom::default(),
              family_name: DomRefCell::new(family_name.traced()),
-@@ -298,6 +324,7 @@
+@@ -298,6 +334,7 @@
              template: RefCell::default(),
              font_status_promise: font_status_promise.to_traced(),
              css_font_face_rule: Default::default(),
@@ -11132,7 +11177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -334,14 +361,17 @@
+@@ -334,14 +371,17 @@
      ) -> Self {
          Self {
              reflector: Reflector::new(),
@@ -11151,7 +11196,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -398,6 +428,47 @@
+@@ -368,6 +408,11 @@
+         let descriptors = serialize_parsed_descriptors(&font_face_rule.descriptors);
+ 
+         let font_status_promise = Promise::new(cx, global);
++        // (kweb) Marked handled, as Firefox and Chromium do: a face that can't be had
++        // (a `local()` font this computer lacks, a fetch that failed) is told by `status`
++        // and `loaded`, not as an unhandled rejection in the console (eight on
++        // opencode.ai, for faces the page never even used).
++        font_status_promise.set_promise_is_handled(cx);
+         Some(reflect_dom_object_with_proto(
+             cx,
+             Box::new(Self::new_inherited_for_web_font(
+@@ -398,6 +443,47 @@
          self.css_font_face_rule.borrow()
      }
  
@@ -11199,7 +11256,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Return true if the `FontFace` is [css-connected] *and* was created by the provided
      /// `@font-face` rule.
      ///
-@@ -452,8 +523,7 @@
+@@ -452,8 +538,7 @@
          } else {
              // Step 2. Otherwise, reject font face’s [[FontStatusPromise]] with a DOMException named "SyntaxError"
              // and set font face’s status attribute to "error".
@@ -11209,7 +11266,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.status.set(FontFaceLoadStatus::Error);
  
              // For each FontFaceSet font face is in:
-@@ -471,6 +541,17 @@
+@@ -471,6 +556,17 @@
          self.font_face_set.set(Some(font_face_set));
      }
  
@@ -11227,7 +11284,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(super) fn template(&self) -> Option<(LowercaseFontFamilyName, FontTemplate)> {
          self.template.borrow().clone()
      }
-@@ -570,6 +651,44 @@
+@@ -570,6 +666,44 @@
          self.validate_and_set_descriptors(new_descriptors)
      }
  
@@ -11272,7 +11329,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-featuresettings>
      fn FeatureSettings(&self) -> DOMString {
          self.descriptors.borrow().feature_settings.clone()
-@@ -684,7 +803,8 @@
+@@ -684,7 +818,8 @@
                              // [[FontStatusPromise]] with a DOMException whose name is "NetworkError"
                              // and set font face’s status attribute to "error".
                              font_face.status.set(FontFaceLoadStatus::Error);
@@ -11282,7 +11339,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          }
                          Some(template) => {
                              // Step 5.2. Otherwise, font face now represents the loaded font;
-@@ -803,6 +923,9 @@
+@@ -784,6 +919,11 @@
+ 
+         // Set its internal [[FontStatusPromise]] slot to a fresh pending Promise object.
+         let font_status_promise = Promise::new(cx, global);
++        // (kweb) Marked handled, as Firefox and Chromium do: a face that can't be had
++        // (a `local()` font this computer lacks, a fetch that failed) is told by `status`
++        // and `loaded`, not as an unhandled rejection in the console (eight on
++        // opencode.ai, for faces the page never even used).
++        font_status_promise.set_promise_is_handled(cx);
+ 
+         let sources = parsed_font_face_rule.descriptors.src.clone();
+         // Let font face be a fresh FontFace object.
+@@ -803,6 +943,9 @@
              return font_face;
          }
  
@@ -11292,7 +11361,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 2. If the source argument was a BufferSource, set font face’s internal
          // [[Data]] slot to the passed argument.
          // Step 3. If font face’s [[Data]] slot is not null, queue a task to run the following steps
-@@ -819,19 +942,12 @@
+@@ -819,19 +962,12 @@
                  get_buffer_source_copy(buffer.into())
              },
          };
@@ -19971,6 +20040,392 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 16
          // > Resolve promise with undefined.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gecko/cssmozdocumentrule.rs b/servo-script/dom/gecko/cssmozdocumentrule.rs
+--- a/servo-script/dom/gecko/cssmozdocumentrule.rs
++++ b/servo-script/dom/gecko/cssmozdocumentrule.rs
+@@ -0,0 +1,20 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use crate::dom::cssconditionrule::CSSConditionRule;
++
++use crate::dom::bindings::codegen::Bindings::CSSMozDocumentRuleBinding::CSSMozDocumentRuleMethods;
++
++/// (kweb) Firefox's `@-moz-document` rule (of user style sheets). Only its name is there, as in Firefox (under kweb's Firefox
++/// identity, where bot checks hold the set of names against Firefox's); kweb never
++/// makes one.
++#[dom_struct]
++#[allow(dead_code)]
++pub(crate) struct CSSMozDocumentRule {
++    cssconditionrule: CSSConditionRule,
++}
++
++impl CSSMozDocumentRuleMethods<crate::DomTypeHolder> for CSSMozDocumentRule {
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gecko/installtriggerimpl.rs b/servo-script/dom/gecko/installtriggerimpl.rs
+--- a/servo-script/dom/gecko/installtriggerimpl.rs
++++ b/servo-script/dom/gecko/installtriggerimpl.rs
+@@ -0,0 +1,54 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleValue;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::InstallTriggerImplBinding::InstallTriggerImplMethods;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::window::Window;
++
++/// (kweb) Firefox's `window.InstallTrigger`, which once installed add-ons from pages;
++/// Firefox refuses that nowadays, and so does this: every method says no.
++#[dom_struct]
++pub(crate) struct InstallTriggerImpl {
++    reflector_: Reflector,
++}
++
++impl InstallTriggerImpl {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<InstallTriggerImpl> {
++        reflect_dom_object(
++            cx,
++            Box::new(InstallTriggerImpl {
++                reflector_: Reflector::new(),
++            }),
++            window,
++        )
++    }
++}
++
++impl InstallTriggerImplMethods<crate::DomTypeHolder> for InstallTriggerImpl {
++    fn Enabled(&self) -> bool {
++        false
++    }
++
++    fn UpdateEnabled(&self) -> bool {
++        false
++    }
++
++    fn Install(&self, _installs: HandleValue, _callback: HandleValue) -> bool {
++        false
++    }
++
++    fn InstallChrome(&self, _type: u16, _url: DOMString, _skin: DOMString) -> bool {
++        false
++    }
++
++    fn StartSoftwareUpdate(&self, _url: DOMString, _flags: Option<u16>) -> bool {
++        false
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gecko/mod.rs b/servo-script/dom/gecko/mod.rs
+--- a/servo-script/dom/gecko/mod.rs
++++ b/servo-script/dom/gecko/mod.rs
+@@ -0,0 +1,14 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Names only Firefox has, there when kweb says it is Firefox.
++
++pub(crate) mod cssmozdocumentrule;
++pub(crate) mod installtriggerimpl;
++pub(crate) mod mousescrollevent;
++pub(crate) mod paintrequest;
++pub(crate) mod paintrequestlist;
++pub(crate) mod popupblockedevent;
++pub(crate) mod scrollareaevent;
++pub(crate) mod timeevent;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gecko/mousescrollevent.rs b/servo-script/dom/gecko/mousescrollevent.rs
+--- a/servo-script/dom/gecko/mousescrollevent.rs
++++ b/servo-script/dom/gecko/mousescrollevent.rs
+@@ -0,0 +1,54 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::window::Window;
++
++use crate::dom::bindings::codegen::Bindings::MouseEventBinding::MouseEventMethods;
++use crate::dom::mouseevent::MouseEvent;
++
++use crate::dom::bindings::codegen::Bindings::MouseScrollEventBinding::MouseScrollEventMethods;
++
++/// (kweb) Firefox's old scroll wheel event. Only its name is there, as in Firefox (under kweb's Firefox
++/// identity, where bot checks hold the set of names against Firefox's); kweb never
++/// makes one.
++#[dom_struct]
++#[allow(dead_code)]
++pub(crate) struct MouseScrollEvent {
++    mouseevent: MouseEvent,
++}
++
++impl MouseScrollEventMethods<crate::DomTypeHolder> for MouseScrollEvent {
++    fn Axis(&self) -> i32 {
++        0
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn InitMouseScrollEvent(
++        &self,
++        _type: DOMString,
++        _can_bubble: bool,
++        _cancelable: bool,
++        _view: Option<&Window>,
++        _detail: i32,
++        _screen_x: i32,
++        _screen_y: i32,
++        _client_x: i32,
++        _client_y: i32,
++        _ctrl_key: bool,
++        _alt_key: bool,
++        _shift_key: bool,
++        _meta_key: bool,
++        _button: i16,
++        _related_target: Option<&EventTarget>,
++        _axis: i32,
++    ) {
++    }
++
++    fn IsTrusted(&self) -> bool {
++        self.mouseevent.IsTrusted()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gecko/paintrequestlist.rs b/servo-script/dom/gecko/paintrequestlist.rs
+--- a/servo-script/dom/gecko/paintrequestlist.rs
++++ b/servo-script/dom/gecko/paintrequestlist.rs
+@@ -0,0 +1,33 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::gecko::paintrequest::PaintRequest;
++use script_bindings::reflector::Reflector;
++
++use crate::dom::bindings::codegen::Bindings::PaintRequestListBinding::PaintRequestListMethods;
++
++/// (kweb) The painted areas of Firefox's `MozAfterPaint`. Only its name is there, as in Firefox (under kweb's Firefox
++/// identity, where bot checks hold the set of names against Firefox's); kweb never
++/// makes one.
++#[dom_struct]
++#[allow(dead_code)]
++pub(crate) struct PaintRequestList {
++    reflector_: Reflector,
++}
++
++impl PaintRequestListMethods<crate::DomTypeHolder> for PaintRequestList {
++    fn Item(&self, _index: u32) -> Option<DomRoot<PaintRequest>> {
++        None
++    }
++
++    fn IndexedGetter(&self, _index: u32) -> Option<DomRoot<PaintRequest>> {
++        None
++    }
++
++    fn Length(&self) -> u32 {
++        0
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gecko/paintrequest.rs b/servo-script/dom/gecko/paintrequest.rs
+--- a/servo-script/dom/gecko/paintrequest.rs
++++ b/servo-script/dom/gecko/paintrequest.rs
+@@ -0,0 +1,33 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use crate::dom::bindings::reflector::DomGlobal;
++
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::geometry::domrect::DOMRect;
++use script_bindings::reflector::Reflector;
++
++use crate::dom::bindings::codegen::Bindings::PaintRequestBinding::PaintRequestMethods;
++
++/// (kweb) One painted area of Firefox's `MozAfterPaint`. Only its name is there, as in Firefox (under kweb's Firefox
++/// identity, where bot checks hold the set of names against Firefox's); kweb never
++/// makes one.
++#[dom_struct]
++#[allow(dead_code)]
++pub(crate) struct PaintRequest {
++    reflector_: Reflector,
++}
++
++impl PaintRequestMethods<crate::DomTypeHolder> for PaintRequest {
++    fn ClientRect(&self, cx: &mut js::context::JSContext) -> DomRoot<DOMRect> {
++        // (Never reached: kweb makes no PaintRequest.)
++        DOMRect::new(cx, &self.global(), 0.0, 0.0, 0.0, 0.0)
++    }
++
++    fn Reason(&self) -> DOMString {
++        DOMString::new()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gecko/popupblockedevent.rs b/servo-script/dom/gecko/popupblockedevent.rs
+--- a/servo-script/dom/gecko/popupblockedevent.rs
++++ b/servo-script/dom/gecko/popupblockedevent.rs
+@@ -0,0 +1,44 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::window::Window;
++
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::event::Event;
++
++use crate::dom::bindings::codegen::Bindings::PopupBlockedEventBinding::PopupBlockedEventMethods;
++
++/// (kweb) Firefox's event of a blocked pop-up window. Only its name is there, as in Firefox (under kweb's Firefox
++/// identity, where bot checks hold the set of names against Firefox's); kweb never
++/// makes one.
++#[dom_struct]
++#[allow(dead_code)]
++pub(crate) struct PopupBlockedEvent {
++    event: Event,
++}
++
++impl PopupBlockedEventMethods<crate::DomTypeHolder> for PopupBlockedEvent {
++    fn GetRequestingWindow(&self) -> Option<DomRoot<Window>> {
++        None
++    }
++
++    fn PopupWindowURI(&self, _cx: &mut js::context::JSContext, mut retval: js::rust::MutableHandleValue) {
++        retval.set(js::jsval::NullValue());
++    }
++
++    fn GetPopupWindowName(&self) -> Option<DOMString> {
++        None
++    }
++
++    fn GetPopupWindowFeatures(&self) -> Option<DOMString> {
++        None
++    }
++
++    fn IsTrusted(&self) -> bool {
++        self.event.IsTrusted()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gecko/scrollareaevent.rs b/servo-script/dom/gecko/scrollareaevent.rs
+--- a/servo-script/dom/gecko/scrollareaevent.rs
++++ b/servo-script/dom/gecko/scrollareaevent.rs
+@@ -0,0 +1,59 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::window::Window;
++
++use crate::dom::bindings::codegen::Bindings::UIEventBinding::UIEventMethods;
++use crate::dom::uievent::UIEvent;
++
++use crate::dom::bindings::codegen::Bindings::ScrollAreaEventBinding::ScrollAreaEventMethods;
++
++/// (kweb) Firefox's event of a scrolled area changing size. Only its name is there, as in Firefox (under kweb's Firefox
++/// identity, where bot checks hold the set of names against Firefox's); kweb never
++/// makes one.
++#[dom_struct]
++#[allow(dead_code)]
++pub(crate) struct ScrollAreaEvent {
++    uievent: UIEvent,
++}
++
++impl ScrollAreaEventMethods<crate::DomTypeHolder> for ScrollAreaEvent {
++    fn X(&self) -> Finite<f32> {
++        Finite::wrap(0.0)
++    }
++
++    fn Y(&self) -> Finite<f32> {
++        Finite::wrap(0.0)
++    }
++
++    fn Width(&self) -> Finite<f32> {
++        Finite::wrap(0.0)
++    }
++
++    fn Height(&self) -> Finite<f32> {
++        Finite::wrap(0.0)
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    fn InitScrollAreaEvent(
++        &self,
++        _type: DOMString,
++        _can_bubble: bool,
++        _cancelable: bool,
++        _view: Option<&Window>,
++        _detail: i32,
++        _x: Finite<f32>,
++        _y: Finite<f32>,
++        _width: Finite<f32>,
++        _height: Finite<f32>,
++    ) {
++    }
++
++    fn IsTrusted(&self) -> bool {
++        self.uievent.IsTrusted()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gecko/timeevent.rs b/servo-script/dom/gecko/timeevent.rs
+--- a/servo-script/dom/gecko/timeevent.rs
++++ b/servo-script/dom/gecko/timeevent.rs
+@@ -0,0 +1,39 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::window::Window;
++use crate::dom::windowproxy::WindowProxy;
++
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::event::Event;
++
++use crate::dom::bindings::codegen::Bindings::TimeEventBinding::TimeEventMethods;
++
++/// (kweb) Firefox's event of SVG animations (begin, end, repeat). Only its name is there, as in Firefox (under kweb's Firefox
++/// identity, where bot checks hold the set of names against Firefox's); kweb never
++/// makes one.
++#[dom_struct]
++#[allow(dead_code)]
++pub(crate) struct TimeEvent {
++    event: Event,
++}
++
++impl TimeEventMethods<crate::DomTypeHolder> for TimeEvent {
++    fn Detail(&self) -> i32 {
++        0
++    }
++
++    fn GetView(&self) -> Option<DomRoot<WindowProxy>> {
++        None
++    }
++
++    fn InitTimeEvent(&self, _type: DOMString, _view: Option<&Window>, _detail: i32) {}
++
++    fn IsTrusted(&self) -> bool {
++        self.event.IsTrusted()
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/geometry/domrectreadonly.rs b/servo-script/dom/geometry/domrectreadonly.rs
 --- a/servo-script/dom/geometry/domrectreadonly.rs
 +++ b/servo-script/dom/geometry/domrectreadonly.rs
@@ -21158,6 +21613,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        (InitiatorType::LocalName("link".into()), self.icon_url.clone())
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/document_metadata/htmlmetaelement.rs b/servo-script/dom/html/document_metadata/htmlmetaelement.rs
+--- a/servo-script/dom/html/document_metadata/htmlmetaelement.rs
++++ b/servo-script/dom/html/document_metadata/htmlmetaelement.rs
+@@ -301,6 +301,12 @@
+     // https://html.spec.whatwg.org/multipage/#dom-meta-content
+     make_setter!(SetContent, "content");
+ 
++    // (kweb) https://html.spec.whatwg.org/multipage/#dom-meta-media (a theme colour's
++    // media query; pages read it, opencode.ai's first script among them)
++    make_getter!(Media, "media");
++    // https://html.spec.whatwg.org/multipage/#dom-meta-media
++    make_setter!(SetMedia, "media");
++
+     // https://html.spec.whatwg.org/multipage/#dom-meta-httpequiv
+     make_getter!(HttpEquiv, "http-equiv");
+     // https://html.spec.whatwg.org/multipage/#dom-meta-httpequiv
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/document_metadata/processingoptions.rs b/servo-script/dom/html/document_metadata/processingoptions.rs
 --- a/servo-script/dom/html/document_metadata/processingoptions.rs
 +++ b/servo-script/dom/html/document_metadata/processingoptions.rs
@@ -29435,7 +29906,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/macros.rs b/servo-script/dom/macros.rs
 --- a/servo-script/dom/macros.rs
 +++ b/servo-script/dom/macros.rs
-@@ -674,6 +674,8 @@
+@@ -670,10 +670,23 @@
+         event_handler!(pointerout, GetOnpointerout, SetOnpointerout);
+         event_handler!(pointerover, GetOnpointerover, SetOnpointerover);
+         event_handler!(pointerup, GetOnpointerup, SetOnpointerup);
++        event_handler!(gotpointercapture, GetOngotpointercapture, SetOngotpointercapture);
++        event_handler!(lostpointercapture, GetOnlostpointercapture, SetOnlostpointercapture);
++        event_handler!(pointerrawupdate, GetOnpointerrawupdate, SetOnpointerrawupdate);
++        event_handler!(
++            contentvisibilityautostatechange,
++            GetOncontentvisibilityautostatechange,
++            SetOncontentvisibilityautostatechange
++        );
++        event_handler!(dragexit, GetOndragexit, SetOndragexit);
++        event_handler!(mozfullscreenchange, GetOnmozfullscreenchange, SetOnmozfullscreenchange);
++        event_handler!(mozfullscreenerror, GetOnmozfullscreenerror, SetOnmozfullscreenerror);
+         event_handler!(progress, GetOnprogress, SetOnprogress);
          event_handler!(ratechange, GetOnratechange, SetOnratechange);
          event_handler!(reset, GetOnreset, SetOnreset);
          event_handler!(scrollend, GetOnscrollend, SetOnscrollend);
@@ -31057,7 +31543,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/mod.rs b/servo-script/dom/mod.rs
 --- a/servo-script/dom/mod.rs
 +++ b/servo-script/dom/mod.rs
-@@ -289,6 +289,8 @@
+@@ -220,6 +220,8 @@
+ pub(crate) mod audio;
+ pub(crate) use self::audio::*;
+ pub(crate) mod bindings;
++pub(crate) mod gecko; // (kweb)
++pub(crate) use self::gecko::*;
+ #[cfg(feature = "bluetooth")]
+ pub(crate) mod bluetooth;
+ #[cfg(feature = "bluetooth")]
+@@ -289,6 +291,8 @@
  pub(crate) use self::mimetype::*;
  pub(crate) mod mutationobserver;
  pub(crate) use self::mutationobserver::*;
@@ -31066,7 +31561,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod navigator;
  pub(crate) use self::navigator::*;
  pub(crate) mod node;
-@@ -309,6 +311,10 @@
+@@ -309,6 +313,10 @@
  pub(crate) use self::resizeobserver::*;
  pub(crate) mod security;
  pub(crate) use self::security::*;
@@ -31077,7 +31572,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod selection;
  pub(crate) mod selection_range;
  pub(crate) mod serviceworker;
-@@ -335,6 +341,7 @@
+@@ -335,6 +343,7 @@
  pub(crate) mod url;
  pub(crate) use self::url::*;
  pub(crate) mod userscripts;
@@ -31085,7 +31580,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod values;
  pub(crate) mod visualviewport;
  pub(crate) mod wakelock;
-@@ -361,6 +368,8 @@
+@@ -361,6 +370,8 @@
  pub(crate) use self::webrtc::*;
  pub(crate) mod webvtt;
  pub(crate) use self::webvtt::*;
@@ -31140,7 +31635,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/navigateevent.rs b/servo-script/dom/navigationapi/navigateevent.rs
 --- a/servo-script/dom/navigationapi/navigateevent.rs
 +++ b/servo-script/dom/navigationapi/navigateevent.rs
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,339 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -31160,7 +31655,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
 +use crate::dom::bindings::codegen::Bindings::NavigationBinding::{
 +    NavigateEventInit, NavigateEventMethods, NavigationInterceptHandler,
-+    NavigationInterceptOptions, NavigationType,
++    NavigationInterceptOptions, NavigationScrollBehavior, NavigationType,
 +};
 +use crate::dom::bindings::codegen::Bindings::WindowBinding::{ScrollBehavior, WindowMethods};
 +use crate::dom::bindings::error::{Error, Fallible};
@@ -31207,6 +31702,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    pending_handlers: Cell<usize>,
 +    /// (kweb) Whether the outcome (success or error) has been reported.
 +    settled: Cell<bool>,
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#concept-navigateevent-scroll>: what
++    /// `intercept()` said, `Some(true)` for "manual"; `None` until it says.
++    manual_scroll: Cell<Option<bool>>,
 +}
 +
 +impl NavigateEvent {
@@ -31249,6 +31747,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                handlers: DomRefCell::new(vec![]),
 +                pending_handlers: Cell::new(0),
 +                settled: Cell::new(false),
++                manual_scroll: Cell::new(None),
 +            }),
 +            window,
 +            proto,
@@ -31264,6 +31763,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    pub(crate) fn signal(&self) -> DomRoot<AbortSignal> {
 +        self.signal.as_rooted()
++    }
++
++    /// Whether `intercept()` asked to scroll by itself (`scroll: "manual"`).
++    pub(crate) fn scrolls_manually(&self) -> bool {
++        self.manual_scroll.get() == Some(true)
 +    }
 +
 +    pub(crate) fn interception(&self) -> Interception {
@@ -31407,7 +31911,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if let Some(handler) = &options.handler {
 +            self.handlers.borrow_mut().push(handler.clone());
 +        }
-+        // Steps 6-7 (focus reset, scroll behavior): the defaults are kept.
++        // Step 6 (focus reset): the default is kept.
++        // Step 7. If options["scroll"] exists: (if the scroll behavior was set otherwise
++        // before, a warning) set this's scroll behavior to it.
++        // (kweb) It was not read: a page that scrolls itself after an intercepted navigation
++        // (`scroll: "manual"`, to a comment it points at, say) was scrolled to the top
++        // again when its handler settled.
++        if let Some(scroll) = options.scroll {
++            let manual = scroll == NavigationScrollBehavior::Manual;
++            if self.manual_scroll.get().is_some_and(|before| before != manual) {
++                log::warn!("intercept(): a scroll behavior other than the one given before");
++            }
++            self.manual_scroll.set(Some(manual));
++        }
 +        // Step 8. Set this's interception state to "intercepted".
 +        self.interception.set(Interception::Intercepted);
 +        Ok(())
@@ -31815,7 +32331,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/navigation.rs b/servo-script/dom/navigationapi/navigation.rs
 --- a/servo-script/dom/navigationapi/navigation.rs
 +++ b/servo-script/dom/navigationapi/navigation.rs
-@@ -0,0 +1,1031 @@
+@@ -0,0 +1,1032 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -32486,8 +33002,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            return;
 +        }
 +        if event.handler_settled() && event.settle() {
-+            // The default scroll behavior "after-transition".
++            // The scroll behavior "after-transition" (the default; not "manual").
 +            if event.interception() == Interception::Committed &&
++                !event.scrolls_manually() &&
 +                matches!(
 +                    event.navigation_type(),
 +                    NavigationType::Push | NavigationType::Replace
@@ -52377,6 +52894,93 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  id,
                  marked_for_deletion: Cell::new(false),
              },
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/barprop.rs b/servo-script/dom/window/barprop.rs
+--- a/servo-script/dom/window/barprop.rs
++++ b/servo-script/dom/window/barprop.rs
+@@ -0,0 +1,40 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::BarPropBinding::BarPropMethods;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::window::Window;
++
++/// <https://html.spec.whatwg.org/multipage/#barprop>
++///
++/// (kweb) `window.locationbar`, `menubar` and the others. Kite's windows have their
++/// bars (as far as a page is told), so each says it is visible, as in a browser's
++/// ordinary window.
++#[dom_struct]
++pub(crate) struct BarProp {
++    reflector_: Reflector,
++}
++
++impl BarProp {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<BarProp> {
++        reflect_dom_object(
++            cx,
++            Box::new(BarProp {
++                reflector_: Reflector::new(),
++            }),
++            window,
++        )
++    }
++}
++
++impl BarPropMethods<crate::DomTypeHolder> for BarProp {
++    /// <https://html.spec.whatwg.org/multipage/#dom-barprop-visible>
++    fn Visible(&self) -> bool {
++        true
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/external.rs b/servo-script/dom/window/external.rs
+--- a/servo-script/dom/window/external.rs
++++ b/servo-script/dom/window/external.rs
+@@ -0,0 +1,39 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::ExternalBinding::ExternalMethods;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::window::Window;
++
++/// <https://html.spec.whatwg.org/multipage/#External>
++///
++/// (kweb) `window.external`: both of its methods do nothing, as the standard says.
++#[dom_struct]
++pub(crate) struct External {
++    reflector_: Reflector,
++}
++
++impl External {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<External> {
++        reflect_dom_object(
++            cx,
++            Box::new(External {
++                reflector_: Reflector::new(),
++            }),
++            window,
++        )
++    }
++}
++
++impl ExternalMethods<crate::DomTypeHolder> for External {
++    /// <https://html.spec.whatwg.org/multipage/#dom-external-addsearchprovider>
++    fn AddSearchProvider(&self) {}
++
++    /// <https://html.spec.whatwg.org/multipage/#dom-external-issearchproviderinstalled>
++    fn IsSearchProviderInstalled(&self) {}
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/history.rs b/servo-script/dom/window/history.rs
 --- a/servo-script/dom/window/history.rs
 +++ b/servo-script/dom/window/history.rs
@@ -52710,6 +53314,63 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-history-state>
      fn GetState(&self, _cx: &mut JSContext, mut retval: MutableHandleValue) -> Fallible<()> {
          if !self.window.Document().is_fully_active() {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/idledeadline.rs b/servo-script/dom/window/idledeadline.rs
+--- a/servo-script/dom/window/idledeadline.rs
++++ b/servo-script/dom/window/idledeadline.rs
+@@ -0,0 +1,53 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::IdleDeadlineBinding::IdleDeadlineMethods;
++use crate::dom::bindings::codegen::Bindings::PerformanceBinding::Performance_Binding::PerformanceMethods;
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::window::Window;
++
++/// <https://w3c.github.io/requestidlecallback/#the-idledeadline-interface>
++///
++/// (kweb) What an idle callback is given: how long it may take.
++#[dom_struct]
++pub(crate) struct IdleDeadline {
++    reflector_: Reflector,
++    window: Dom<Window>,
++    /// The deadline, on the window's performance clock.
++    deadline: f64,
++    did_timeout: bool,
++}
++
++impl IdleDeadline {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window, deadline: f64, did_timeout: bool) -> DomRoot<IdleDeadline> {
++        reflect_dom_object(
++            cx,
++            Box::new(IdleDeadline {
++                reflector_: Reflector::new(),
++                window: Dom::from_ref(window),
++                deadline,
++                did_timeout,
++            }),
++            window,
++        )
++    }
++}
++
++impl IdleDeadlineMethods<crate::DomTypeHolder> for IdleDeadline {
++    /// <https://w3c.github.io/requestidlecallback/#dom-idledeadline-timeremaining>
++    fn TimeRemaining(&self, cx: &mut JSContext) -> Finite<f64> {
++        let now = *self.window.as_global_scope().performance(cx).Now();
++        Finite::wrap((self.deadline - now).max(0.0))
++    }
++
++    /// <https://w3c.github.io/requestidlecallback/#dom-idledeadline-didtimeout>
++    fn DidTimeout(&self) -> bool {
++        self.did_timeout
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/layout_image.rs b/servo-script/dom/window/layout_image.rs
 --- a/servo-script/dom/window/layout_image.rs
 +++ b/servo-script/dom/window/layout_image.rs
@@ -52850,11 +53511,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/mod.rs b/servo-script/dom/window/mod.rs
 --- a/servo-script/dom/window/mod.rs
 +++ b/servo-script/dom/window/mod.rs
-@@ -5,11 +5,16 @@
+@@ -3,13 +3,21 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
  pub(crate) use self::window::*;
++pub(crate) mod barprop; // (kweb)
  pub(crate) mod dissimilaroriginwindow;
++pub(crate) mod external; // (kweb)
  pub(crate) mod history;
 -mod layout_image;
++pub(crate) mod idledeadline; // (kweb)
 +pub(crate) mod layout_image; // (kweb: for the pictures in an <svg>)
  pub(crate) mod location;
  pub(crate) mod screen;
@@ -55138,17 +55804,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A shared marker for the validity of any cached layout values. A value of true
      /// indicates that any such values remain valid; any new layout that invalidates
      /// those values will cause the marker to be set to false.
-@@ -492,6 +663,9 @@
+@@ -492,6 +663,29 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
 +    /// (kweb) <https://drafts.csswg.org/css-viewport-1/#dom-window-viewport>
 +    viewport: MutNullableDom<crate::dom::window::viewport::Viewport>,
 +
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#barprop>: locationbar, menubar,
++    /// personalbar, scrollbars, statusbar and toolbar, in that order.
++    bar_props: [MutNullableDom<crate::dom::window::barprop::BarProp>; 6],
++
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-external>
++    external: MutNullableDom<crate::dom::window::external::External>,
++
++    /// (kweb) Firefox's `window.InstallTrigger`.
++    install_trigger: MutNullableDom<crate::dom::gecko::installtriggerimpl::InstallTriggerImpl>,
++
++    /// (kweb) <https://w3c.github.io/requestidlecallback/#dfn-list-of-idle-request-callbacks>:
++    /// the callbacks asked for and not yet run (handle, callback, when it times out).
++    idle_callbacks: DomRefCell<Vec<IdleCallback>>,
++
++    /// (kweb) The last idle callback handle given out.
++    idle_callback_handle: Cell<u32>,
++
++    /// (kweb) Whether a timer to run the idle callbacks is set.
++    idle_callbacks_timer: Cell<bool>,
++
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +698,11 @@
+@@ -524,6 +718,11 @@
  }
  
  impl Window {
@@ -55160,7 +55846,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -533,6 +712,11 @@
+@@ -533,6 +732,11 @@
          self.webview_state.id
      }
  
@@ -55172,7 +55858,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -571,6 +755,10 @@
+@@ -571,6 +775,10 @@
          self.stop_geolocation_watches();
          self.as_global_scope()
              .remove_web_messaging_and_dedicated_workers_infra();
@@ -55183,7 +55869,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.current_state.set(WindowState::Zombie);
          self.as_global_scope()
              .task_manager()
-@@ -818,6 +1006,14 @@
+@@ -818,6 +1026,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -55198,7 +55884,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +1026,30 @@
+@@ -830,6 +1046,30 @@
          nodes.remove();
      }
  
@@ -55229,7 +55915,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1083,23 @@
+@@ -863,6 +1103,23 @@
          &self.paint_api
      }
  
@@ -55253,7 +55939,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -904,6 +1141,11 @@
+@@ -904,6 +1161,11 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#nav-stop>
@@ -55265,7 +55951,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn stop_loading(&self, cx: &mut JSContext) {
          // 1. Let document be navigable's active document.
          let document = self.Document();
-@@ -1018,6 +1260,33 @@
+@@ -1018,6 +1280,33 @@
          &self.close_watcher_manager
      }
  
@@ -55299,7 +55985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn perform_a_microtask_checkpoint(&self, cx: &mut JSContext) {
          self.script_thread().perform_a_microtask_checkpoint(cx);
      }
-@@ -1579,6 +1848,11 @@
+@@ -1579,6 +1868,11 @@
          self.Document().history(cx)
      }
  
@@ -55311,7 +55997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1692,7 +1966,15 @@
+@@ -1692,7 +1986,15 @@
              return None;
          }
          // Step 7.
@@ -55328,7 +56014,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1897,6 +2179,12 @@
+@@ -1897,6 +2199,188 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -55338,10 +56024,186 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .or_init(|| crate::dom::window::viewport::Viewport::new(cx, self))
 +    }
 +
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-window-locationbar>
++    fn Locationbar(&self, cx: &mut JSContext) -> DomRoot<crate::dom::window::barprop::BarProp> {
++        self.bar_prop(cx, 0)
++    }
++
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-window-menubar>
++    fn Menubar(&self, cx: &mut JSContext) -> DomRoot<crate::dom::window::barprop::BarProp> {
++        self.bar_prop(cx, 1)
++    }
++
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-window-personalbar>
++    fn Personalbar(&self, cx: &mut JSContext) -> DomRoot<crate::dom::window::barprop::BarProp> {
++        self.bar_prop(cx, 2)
++    }
++
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-window-scrollbars>
++    fn Scrollbars(&self, cx: &mut JSContext) -> DomRoot<crate::dom::window::barprop::BarProp> {
++        self.bar_prop(cx, 3)
++    }
++
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-window-statusbar>
++    fn Statusbar(&self, cx: &mut JSContext) -> DomRoot<crate::dom::window::barprop::BarProp> {
++        self.bar_prop(cx, 4)
++    }
++
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-window-toolbar>
++    fn Toolbar(&self, cx: &mut JSContext) -> DomRoot<crate::dom::window::barprop::BarProp> {
++        self.bar_prop(cx, 5)
++    }
++
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-external>
++    fn External(&self, cx: &mut JSContext) -> DomRoot<crate::dom::window::external::External> {
++        self.external
++            .or_init(|| crate::dom::window::external::External::new(cx, self))
++    }
++
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-print>: kweb has no print
++    /// dialog of a page's own (Kite prints from its menu), so this does nothing, as
++    /// the standard allows when printing isn't offered.
++    fn Print(&self) {}
++
++    /// (kweb) <https://w3c.github.io/requestidlecallback/#the-requestidlecallback-method>
++    fn RequestIdleCallback(
++        &self,
++        callback: RootedCallback<crate::dom::bindings::codegen::Bindings::IdleDeadlineBinding::IdleRequestCallback>,
++        options: &crate::dom::bindings::codegen::Bindings::IdleDeadlineBinding::IdleRequestOptions,
++    ) -> u32 {
++        let handle = self.idle_callback_handle.get().wrapping_add(1).max(1);
++        self.idle_callback_handle.set(handle);
++        let timeout = options.timeout.filter(|timeout| *timeout > 0);
++        self.idle_callbacks.borrow_mut().push(IdleCallback {
++            handle,
++            callback: callback.to_traced(),
++            timeout: timeout.map(|timeout| Instant::now() + Duration::from_millis(timeout as u64)),
++        });
++        self.schedule_idle_callbacks();
++        handle
++    }
++
++    /// (kweb) <https://w3c.github.io/requestidlecallback/#the-cancelidlecallback-method>
++    fn CancelIdleCallback(&self, handle: u32) {
++        self.idle_callbacks.borrow_mut().retain(|callback| callback.handle != handle);
++    }
++
++    /// (kweb) Firefox's and Chromium's `window.find()`: kweb's search in pages is the
++    /// browser's (Ctrl+F), not a page's, so this finds nothing.
++    #[allow(clippy::too_many_arguments)]
++    fn Find(
++        &self,
++        _string: DOMString,
++        _case_sensitive: bool,
++        _backwards: bool,
++        _wrap_around: bool,
++        _whole_word: bool,
++        _search_in_frames: bool,
++        _show_dialog: bool,
++    ) -> bool {
++        false
++    }
++
++    /// (kweb) Firefox's `window.InstallTrigger`.
++    fn GetInstallTrigger(
++        &self,
++        cx: &mut JSContext,
++    ) -> Option<DomRoot<crate::dom::gecko::installtriggerimpl::InstallTriggerImpl>> {
++        // Firefox has the name, but no longer installs add-ons from pages: null.
++        let _ = (cx, &self.install_trigger);
++        None
++    }
++
++    /// (kweb) Firefox's `window.netscape`: `{ security: {} }`, the remains of Netscape's
++    /// privileges.
++    #[expect(unsafe_code)]
++    fn Netscape(&self, cx: &mut JSContext, mut retval: MutableHandleValue) {
++        use js::rust::wrappers2::{JS_DefineProperty, JS_NewPlainObject};
++        unsafe {
++            rooted!(&in(cx) let security = JS_NewPlainObject(cx));
++            rooted!(&in(cx) let netscape = JS_NewPlainObject(cx));
++            rooted!(&in(cx) let security_value = js::jsval::ObjectValue(security.get()));
++            JS_DefineProperty(cx, netscape.handle(), c"security".as_ptr(), security_value.handle(), js::jsapi::JSPROP_ENUMERATE as u32);
++            retval.set(js::jsval::ObjectValue(netscape.get()));
++        }
++    }
++
++    /// (kweb) Firefox's `window.dump()`: writes to the terminal only when a preference
++    /// says so; kweb's pages have no terminal.
++    fn Dump(&self, _str: DOMString) {}
++
++    /// (kweb) Firefox's `window.fullScreen`: whether the browser's window is in full
++    /// screen (not a page's element). A page can't change it.
++    fn FullScreen(&self) -> bool {
++        false
++    }
++
++    fn SetFullScreen(&self, _value: bool) {}
++
++    /// (kweb) Firefox's `window.scrollMaxX`: how far the page scrolls across.
++    fn ScrollMaxX(&self) -> i32 {
++        use crate::dom::bindings::codegen::Bindings::ElementBinding::ElementMethods;
++        let Some(element) = self.Document().GetScrollingElement() else {
++            return 0;
++        };
++        (element.ScrollWidth() - self.InnerWidth()).max(0)
++    }
++
++    /// (kweb) Firefox's `window.scrollMaxY`: how far the page scrolls down.
++    fn ScrollMaxY(&self) -> i32 {
++        use crate::dom::bindings::codegen::Bindings::ElementBinding::ElementMethods;
++        let Some(element) = self.Document().GetScrollingElement() else {
++            return 0;
++        };
++        (element.ScrollHeight() - self.InnerHeight()).max(0)
++    }
++
++    /// (kweb) Firefox's `window.scrollByLines()`: lines of the page's default font
++    /// (19 pixels, as Firefox's 16-pixel text).
++    fn ScrollByLines(&self, cx: &mut JSContext, lines: i32, options: &crate::dom::bindings::codegen::Bindings::WindowBinding::ScrollOptions) {
++        let options = ScrollToOptions {
++            parent: options.clone(),
++            left: None,
++            top: Some(lines as f64 * 19.0),
++        };
++        self.ScrollBy(cx, &options);
++    }
++
++    /// (kweb) Firefox's `window.scrollByPages()`: a page is the window's height less a
++    /// little, so that a line of the last page stays in sight.
++    fn ScrollByPages(&self, cx: &mut JSContext, pages: i32, options: &crate::dom::bindings::codegen::Bindings::WindowBinding::ScrollOptions) {
++        let page = (self.InnerHeight() as f64 * 0.9).max(1.0);
++        let options = ScrollToOptions {
++            parent: options.clone(),
++            left: None,
++            top: Some(pages as f64 * page),
++        };
++        self.ScrollBy(cx, &options);
++    }
++
++    /// (kweb) Firefox's `window.getDefaultComputedStyle()`: the style without the
++    /// page's style sheets. kweb gives the computed style (closer than nothing).
++    fn GetDefaultComputedStyle(
++        &self,
++        cx: &mut JSContext,
++        element: &Element,
++        pseudo: DOMString,
++    ) -> Option<DomRoot<CSSStyleDeclaration>> {
++        let pseudo = (!pseudo.is_empty()).then_some(pseudo);
++        Some(self.GetComputedStyle(cx, element, pseudo))
++    }
++
++    /// (kweb) Firefox's `window.setResizable()`: does nothing for pages.
++    fn SetResizable(&self, _resizable: bool) {}
++
++    /// (kweb) Firefox's `window.updateCommands()`: for Firefox's own window; does
++    /// nothing for pages.
++    fn UpdateCommands(&self, _action: DOMString) {}
++
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2321,61 @@
+@@ -2033,10 +2517,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -55403,7 +56265,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2383,14 @@
+@@ -2044,6 +2579,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -55418,7 +56280,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2528,10 @@
+@@ -2181,7 +2724,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -55430,7 +56292,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2250,6 +2600,15 @@
+@@ -2250,6 +2796,15 @@
          self.client_window().min.x
      }
  
@@ -55446,7 +56308,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +2726,19 @@
+@@ -2367,6 +2922,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -55466,7 +56328,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2534,6 +2906,25 @@
+@@ -2534,6 +3102,25 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -55492,7 +56354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +3022,488 @@
+@@ -2631,11 +3218,488 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -55983,7 +56845,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3529,8 @@
+@@ -2661,6 +3725,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -55992,7 +56854,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2800,7 +3670,7 @@
+@@ -2800,7 +3866,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -56001,7 +56863,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +3697,7 @@
+@@ -2827,6 +3893,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -56009,7 +56871,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2840,6 +3711,9 @@
+@@ -2840,6 +3907,9 @@
              highlighted_dom_node: document.highlighted_dom_node().map(|node| node.to_opaque()),
              frame_focused: self.webview_state().has_system_focus.get() &&
                  document.focus_handler().has_focus(),
@@ -56019,7 +56881,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2848,7 +3722,27 @@
+@@ -2848,7 +3918,27 @@
              accessibility,
          };
  
@@ -56048,7 +56910,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3757,35 @@
+@@ -2863,11 +3953,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -56086,7 +56948,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +3806,51 @@
+@@ -2888,6 +4002,51 @@
  
          document.update_animations_post_reflow();
  
@@ -56138,7 +57000,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +4030,28 @@
+@@ -3067,6 +4226,28 @@
          );
      }
  
@@ -56167,7 +57029,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4109,26 @@
+@@ -3124,14 +4305,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -56195,7 +57057,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4159,41 @@
+@@ -3162,6 +4355,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -56237,7 +57099,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4284,9 @@
+@@ -3252,6 +4480,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -56247,7 +57109,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3389,6 +4424,12 @@
+@@ -3389,6 +4620,12 @@
          self.layout().hit_test(flags, point)
      }
  
@@ -56260,7 +57122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn query_effective_overflow(&self, node: &Node) -> Option<AxesOverflow> {
          self.layout_reflow_deprecated(QueryMsg::EffectiveOverflow);
          self.query_effective_overflow_without_reflow(node)
-@@ -3663,6 +4704,35 @@
+@@ -3663,6 +4900,35 @@
          self.parent_info.is_none()
      }
  
@@ -56296,7 +57158,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +4848,28 @@
+@@ -3778,6 +5044,28 @@
          self.throttled.get()
      }
  
@@ -56325,7 +57187,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3794,6 +4886,11 @@
+@@ -3794,6 +5082,11 @@
          self.navigation_start.get()
      }
  
@@ -56337,7 +57199,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3859,14 +4956,26 @@
+@@ -3859,14 +5152,26 @@
  
          if !changed_web_fonts.added_font_faces.is_empty() {
              fonts.switch_to_loading(cx);
@@ -56369,7 +57231,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
-@@ -3924,10 +5033,8 @@
+@@ -3924,10 +5229,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -56380,7 +57242,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +5096,114 @@
+@@ -3989,14 +5292,114 @@
              }
          }
  
@@ -56458,9 +57320,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            self.Document().add_rendering_update_reason(
 +                crate::dom::document::RenderingUpdateReason::SvgSerializationPending,
 +            );
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// (kweb) See `svgs_missing_references`.
 +    /// (kweb) An `<svg>` element is drawn from the picture at this address from now on.
 +    pub(crate) fn svg_picture_taken(&self, url: &ServoUrl) {
@@ -56482,9 +57344,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                users.remove(url);
 +                true
 +            },
-         }
-     }
- 
++        }
++    }
++
 +    pub(crate) fn watch_svg_missing_references(&self, svg: &SVGSVGElement) {
 +        let mut watched = self.svgs_missing_references.borrow_mut();
 +        if watched.iter().any(|other| **other == *svg) {
@@ -56500,7 +57362,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(unsafe_code)]
      fn handle_accessibility_actions(
          &self,
-@@ -4150,8 +5357,10 @@
+@@ -4150,8 +5553,10 @@
              script_chan: control_chan,
          };
  
@@ -56511,7 +57373,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5395,7 @@
+@@ -4186,6 +5591,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -56519,7 +57381,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4196,6 +5406,7 @@
+@@ -4196,6 +5602,7 @@
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
              layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
@@ -56527,7 +57389,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4211,8 +5422,33 @@
+@@ -4211,8 +5618,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -56561,7 +57423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5457,19 @@
+@@ -4221,11 +5653,19 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -56581,15 +57443,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5479,7 @@
+@@ -4235,6 +5675,13 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
 +            viewport: Default::default(),
++            bar_props: Default::default(),
++            external: Default::default(),
++            install_trigger: Default::default(),
++            idle_callbacks: Default::default(),
++            idle_callback_handle: Cell::new(0),
++            idle_callbacks_timer: Cell::new(false),
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5752,43 @@
+@@ -4507,6 +5954,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -56633,6 +57501,77 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HasOrigin for Window {
+@@ -4514,3 +5998,70 @@
+         Window::origin(self)
+     }
+ }
++
++/// (kweb) An idle callback waiting to be run.
++#[derive(JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++pub(crate) struct IdleCallback {
++    handle: u32,
++    callback: crate::dom::bindings::callback::TracedCallback<
++        crate::dom::bindings::codegen::Bindings::IdleDeadlineBinding::IdleRequestCallback,
++    >,
++    #[ignore_malloc_size_of = "Instant"]
++    timeout: Option<Instant>,
++}
++
++impl js::gc::Rootable for IdleCallback {}
++
++impl Window {
++    /// (kweb) The bar of `window.locationbar` and the others, made when first asked for.
++    fn bar_prop(&self, cx: &mut JSContext, index: usize) -> DomRoot<crate::dom::window::barprop::BarProp> {
++        self.bar_props[index].or_init(|| crate::dom::window::barprop::BarProp::new(cx, self))
++    }
++
++    /// (kweb) Sets a timer to run the idle callbacks, if none is set. kweb has no idle
++    /// periods of its own to give them: they run soon after, between the page's other
++    /// tasks, with up to 50 ms each turn (the standard's longest idle period).
++    fn schedule_idle_callbacks(&self) {
++        if self.idle_callbacks_timer.get() || self.idle_callbacks.borrow().is_empty() {
++            return;
++        }
++        self.idle_callbacks_timer.set(true);
++        self.as_global_scope()
++            .schedule_callback(OneshotTimerCallback::IdleCallbacks, Duration::from_millis(4));
++    }
++
++    /// (kweb) <https://w3c.github.io/requestidlecallback/#invoke-idle-callbacks-algorithm>:
++    /// runs the idle callbacks asked for before this turn, until 50 ms have gone; those
++    /// left wait for the next turn.
++    pub(crate) fn run_idle_callbacks(&self, cx: &mut JSContext) {
++        use crate::dom::bindings::callback::ExceptionHandling;
++        use crate::dom::bindings::codegen::Bindings::PerformanceBinding::Performance_Binding::PerformanceMethods;
++        self.idle_callbacks_timer.set(false);
++        if self.Closed() {
++            self.idle_callbacks.borrow_mut().clear();
++            return;
++        }
++        let performance = self.as_global_scope().performance(cx);
++        let deadline = *performance.Now() + 50.0;
++        let handles: Vec<u32> = self.idle_callbacks.borrow().iter().map(|callback| callback.handle).collect();
++        for handle in handles {
++            if *performance.Now() >= deadline {
++                break;
++            }
++            rooted!(&in(cx) let callback = {
++                let mut callbacks = self.idle_callbacks.borrow_mut();
++                callbacks
++                    .iter()
++                    .position(|callback| callback.handle == handle)
++                    .map(|index| callbacks.remove(index))
++            });
++            if let Some(ref callback) = *callback {
++                let did_timeout = callback.timeout.is_some_and(|timeout| Instant::now() >= timeout);
++                let idle_deadline = crate::dom::window::idledeadline::IdleDeadline::new(cx, self, deadline, did_timeout);
++                let _ = callback.callback.Call__(cx, &idle_deadline, ExceptionHandling::Report);
++            }
++        }
++        self.schedule_idle_callbacks();
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/workers/dedicatedworkerglobalscope.rs b/servo-script/dom/workers/dedicatedworkerglobalscope.rs
 --- a/servo-script/dom/workers/dedicatedworkerglobalscope.rs
 +++ b/servo-script/dom/workers/dedicatedworkerglobalscope.rs
@@ -58349,6 +59288,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              thread::sleep(Duration::from_millis(50));
          }
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/engine/init.rs b/servo-script/engine/init.rs
+--- a/servo-script/engine/init.rs
++++ b/servo-script/engine/init.rs
+@@ -170,6 +170,12 @@
+     }
+     proxyhandler::init();
+ 
++    // (kweb) Firefox has no `WebGLObject` on its globals (its WebGL objects come
++    // straight from Object); kweb's WebGL interfaces need it, so under the Firefox
++    // identity only its name is left off.
++    let _ = script_bindings::interface::HIDDEN_ON_GLOBAL
++        .set(|name| name.to_bytes() == b"WebGLObject" && crate::firefox_identity());
++
+     // Create the global vtables used by the (generated) DOM
+     // bindings to implement JS proxies.
+     RegisterBindings::RegisterProxyHandlers::<crate::DomTypeHolder>();
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/busy_script.rs b/servo-script/event_loop/busy_script.rs
 --- a/servo-script/event_loop/busy_script.rs
 +++ b/servo-script/event_loop/busy_script.rs
@@ -59923,7 +60878,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use servo_url::ServoUrl;
  use timers::{BoxedTimerCallback, TimerEventRequest};
  
-@@ -213,6 +212,23 @@
+@@ -213,6 +212,25 @@
      #[cfg(feature = "testbinding")]
      TestBindingCallback(TestBindingCallback),
      RefreshRedirectDue(RefreshRedirectDue),
@@ -59935,6 +60890,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    ),
 +    /// (kweb) The next piece of one of the window's smooth scrolls.
 +    SmoothScrollStep(u32),
++    /// (kweb) Time to run the window's idle callbacks.
++    IdleCallbacks,
 +    /// (kweb) The callback of a view transition has taken too long.
 +    ViewTransitionTimeout(
 +        crate::dom::bindings::refcounted::Trusted<crate::dom::viewtransition::ViewTransition>,
@@ -59947,7 +60904,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#run-steps-after-a-timeout>
      RunStepsAfterTimeout {
          /// Step 1. timerKey
-@@ -237,6 +253,31 @@
+@@ -237,6 +255,36 @@
              #[cfg(feature = "testbinding")]
              OneshotTimerCallback::TestBindingCallback(callback) => callback.invoke(cx),
              OneshotTimerCallback::RefreshRedirectDue(callback) => callback.invoke(cx, global),
@@ -59968,6 +60925,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            OneshotTimerCallback::ViewTransitionTimeout(transition) => {
 +                transition.root().timed_out(cx)
 +            },
++            OneshotTimerCallback::IdleCallbacks => {
++                if let Some(window) = global.downcast::<crate::dom::window::Window>() {
++                    window.run_idle_callbacks(cx);
++                }
++            },
 +            OneshotTimerCallback::SmoothScrollStep(generation) => {
 +                if let Some(window) = global.downcast::<crate::dom::window::Window>() {
 +                    window.smooth_scroll_step(cx, generation);
@@ -59979,7 +60941,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              OneshotTimerCallback::RunStepsAfterTimeout { completion, .. } => {
                  // <https://html.spec.whatwg.org/multipage/#run-steps-after-a-timeout>
                  // Step 4.4 Perform completionSteps.
-@@ -579,14 +620,35 @@
+@@ -579,14 +627,35 @@
          }
      }
  
@@ -60019,7 +60981,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn suspend(&self) {
-@@ -710,10 +772,14 @@
+@@ -710,10 +779,14 @@
      active_timers: DomRefCell<FxHashMap<JsTimerHandle, JsTimerEntry>>,
      /// The nesting level of the currently executing timer task or 0.
      nesting_level: Cell<u32>,
@@ -60036,7 +60998,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl JsTimers {
      fn clear(&self) {
          self.active_timers.borrow_mut().clear();
-@@ -734,6 +800,9 @@
+@@ -734,6 +807,9 @@
      nesting_level: u32,
      duration: Duration,
      is_user_interacting: bool,
@@ -60046,7 +61008,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  // Holder for the various JS values associated with setTimeout
-@@ -795,7 +864,7 @@
+@@ -795,7 +871,7 @@
              next_timer_handle: Cell::new(JsTimerHandle(1)),
              active_timers: DomRefCell::new(FxHashMap::default()),
              nesting_level: Cell::new(0),
@@ -60055,7 +61017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -891,6 +960,7 @@
+@@ -891,6 +967,7 @@
              is_user_interacting: ScriptThread::is_user_interacting(),
              nesting_level: 0,
              duration: Duration::ZERO,
@@ -60063,7 +61025,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
  
          // Step 4. If timeout is less than 0, then set timeout to 0.
-@@ -910,20 +980,40 @@
+@@ -910,20 +987,40 @@
          }
      }
  
@@ -60115,7 +61077,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>
-@@ -941,10 +1031,17 @@
+@@ -941,10 +1038,17 @@
          // the task's timer nesting level. Otherwise, let nesting level be 0.
          let nesting_level = self.nesting_level.get();
  

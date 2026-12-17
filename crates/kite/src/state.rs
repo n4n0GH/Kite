@@ -285,8 +285,15 @@ impl Privacy {
         *self.cookie_rules.write().unwrap() = rules;
     }
 
+    /// The user agent chosen for `host` in kweb, if any (see
+    /// `kite_core::util::resolve_kweb_user_agent`; `servo`: Servo's own).
+    pub fn site_user_agent_kweb(&self, host: &str, servo: &str) -> Option<String> {
+        let chosen = self.site_user_agents.read().unwrap().get(host)?.clone();
+        (!chosen.trim().is_empty()).then(|| kite_core::util::resolve_kweb_user_agent(&chosen, servo))
+    }
+
     /// The user agent chosen for `host` (exactly that host, as the rest of
-    /// its site settings), if any.
+    /// its site settings), if any, in QtWebEngine.
     pub fn site_user_agent(&self, host: &str) -> Option<String> {
         let chosen = self.site_user_agents.read().unwrap().get(host)?.clone();
         let ua = kite_core::util::resolve_user_agent(&chosen, &self.qtwebengine_user_agent.read().unwrap());

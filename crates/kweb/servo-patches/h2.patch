@@ -1,7 +1,7 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/client.rs b/h2/src/client.rs
 --- a/h2/src/client.rs
 +++ b/h2/src/client.rs
-@@ -1340,10 +1340,20 @@
+@@ -1340,10 +1340,21 @@
  {
      async fn handshake2(
          mut io: T,
@@ -11,7 +11,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/cl
          bind_connection(&mut io).await?;
  
 +        // kweb: Firefox's header table and first stream (see `crate::kweb_firefox`)
-+        if crate::kweb_firefox() {
++        builder.settings.kweb_firefox = crate::kweb_firefox();
++        if builder.settings.kweb_firefox {
 +            if builder.settings.header_table_size().is_none() {
 +                builder.settings.set_header_table_size(Some(65536));
 +            }
@@ -23,7 +24,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/cl
          // Create the codec
          let mut codec = Codec::new(io);
  
-@@ -1696,6 +1706,16 @@
+@@ -1696,6 +1707,16 @@
              }
          }
  
@@ -33,14 +34,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/cl
 +        // connection (GOAWAY "hpack_value_too_long") and the page's requests failed.
 +        let mut headers = split_cookie_crumbs(headers);
 +        // kweb: Firefox sends `te: trailers` with every HTTP/2 request
-+        if crate::kweb_firefox() && !headers.contains_key(http::header::TE) {
++        if crate::kweb_names_firefox(&headers) && !headers.contains_key(http::header::TE) {
 +            headers.append(http::header::TE, http::HeaderValue::from_static("trailers"));
 +        }
 +
          // Create the HEADERS frame
          let mut frame = Headers::new(id, pseudo, headers);
  
-@@ -1707,6 +1727,62 @@
+@@ -1707,6 +1728,62 @@
      }
  }
  
@@ -106,7 +107,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/cl
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/frame/headers.rs b/h2/src/frame/headers.rs
 --- a/h2/src/frame/headers.rs
 +++ b/h2/src/frame/headers.rs
-@@ -275,19 +275,31 @@
+@@ -82,6 +82,9 @@
+     /// Pseudo headers
+     pseudo: Option<Pseudo>,
+ 
++    /// kweb: in Firefox's order (a request whose `User-Agent` names Firefox)
++    kweb_firefox: bool,
++
+     /// Header fields
+     fields: header::IntoIter<HeaderValue>,
+ }
+@@ -275,19 +278,32 @@
      }
  
      pub fn encode(
@@ -120,7 +131,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/fr
  
 +        // kweb: a request's HEADERS carry a priority, as Firefox's do: no dependency,
 +        // weight 42 (see `crate::kweb_firefox`)
-+        let priority = crate::kweb_firefox() && self.header_block.pseudo.method.is_some();
++        let priority = self.header_block.pseudo.method.is_some() &&
++            crate::kweb_names_firefox(&self.header_block.fields);
 +        if priority {
 +            self.flags.0 |= PRIORITY;
 +        }
@@ -140,12 +152,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/fr
      }
  
      fn head(&self) -> Head {
-@@ -721,6 +733,16 @@
+@@ -721,6 +737,16 @@
                  return Some(Method(method));
              }
  
 +            // kweb: Firefox's order: method, path, authority, scheme
-+            if crate::kweb_firefox() {
++            if self.kweb_firefox {
 +                if let Some(path) = pseudo.path.take() {
 +                    return Some(Path(path));
 +                }
@@ -157,33 +169,64 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/fr
              if let Some(scheme) = pseudo.scheme.take() {
                  return Some(Scheme(scheme));
              }
+@@ -992,8 +1018,10 @@
+     fn into_encoding(self, encoder: &mut hpack::Encoder) -> EncodingHeaderBlock {
+         let mut hpack = encoder.take_scratch();
+         hpack.clear();
++        let kweb_firefox = self.pseudo.method.is_some() && crate::kweb_names_firefox(&self.fields);
+         let headers = Iter {
+             pseudo: Some(self.pseudo),
++            kweb_firefox,
+             fields: self.fields.into_iter(),
+         };
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/frame/settings.rs b/h2/src/frame/settings.rs
 --- a/h2/src/frame/settings.rs
 +++ b/h2/src/frame/settings.rs
-@@ -249,7 +249,8 @@
+@@ -14,6 +14,9 @@
+     max_frame_size: Option<u32>,
+     max_header_list_size: Option<u32>,
+     enable_connect_protocol: Option<u32>,
++    /// kweb: written as Firefox's (see `crate::kweb_firefox`), as decided when the
++    /// connection was made.
++    pub(crate) kweb_firefox: bool,
+ }
+ 
+ /// An enum that lists all valid settings that can be sent in a SETTINGS
+@@ -249,7 +252,8 @@
              f(MaxFrameSize(v));
          }
  
 -        if let Some(v) = self.max_header_list_size {
 +        // kweb: Firefox doesn't announce one (it is still enforced, see `crate::kweb_firefox`)
-+        if let Some(v) = self.max_header_list_size.filter(|_| !crate::kweb_firefox()) {
++        if let Some(v) = self.max_header_list_size.filter(|_| !self.kweb_firefox) {
              f(MaxHeaderListSize(v));
          }
  
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/lib.rs b/h2/src/lib.rs
 --- a/h2/src/lib.rs
 +++ b/h2/src/lib.rs
-@@ -136,6 +136,22 @@
+@@ -136,6 +136,73 @@
  pub mod fuzz_bridge;
  
  pub use crate::error::{Error, Reason};
 +
-+/// kweb: whether the client writes HTTP/2 as Firefox 161 does (set by an embedder whose
-+/// user agent names Firefox, so the two agree): Firefox's SETTINGS (a 64 KiB header
-+/// table, no header list size, which is still enforced), its first stream 3, a priority
-+/// in each request's HEADERS (weight 42), its pseudo-header order (method, path,
-+/// authority, scheme) and `te: trailers`. Recorded locally from Firefox 161, 2026-12-08.
++/// kweb: whether the client writes HTTP/2 as Firefox 161 does, so that it agrees with a
++/// user agent naming Firefox: Firefox's SETTINGS (a 64 KiB header table, no header list
++/// size, which is still enforced) and its first stream 3, for a connection; a priority in
++/// each request's HEADERS (weight 42), its pseudo-header order (method, path, authority,
++/// scheme) and `te: trailers`, for a request. Recorded locally from Firefox 161,
++/// 2026-12-08.
++///
++/// A request's own parts follow its `User-Agent` (see `kweb_names_firefox`). A
++/// connection's follow the request that makes it: the embedder polls that request in
++/// `kweb_firefox_scope`; outside one (a connection finished in the background), this
++/// default, which the embedder sets.
 +static KWEB_FIREFOX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++thread_local! {
++    static KWEB_FIREFOX_SCOPE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
++}
 +
 +/// kweb: see `KWEB_FIREFOX`.
 +pub fn kweb_set_firefox(firefox: bool) {
@@ -191,7 +234,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/li
 +}
 +
 +pub(crate) fn kweb_firefox() -> bool {
-+    KWEB_FIREFOX.load(std::sync::atomic::Ordering::Relaxed)
++    KWEB_FIREFOX_SCOPE
++        .with(|scope| scope.get())
++        .unwrap_or_else(|| KWEB_FIREFOX.load(std::sync::atomic::Ordering::Relaxed))
++}
++
++/// kweb: whether a request's `User-Agent` names Firefox (and isn't Servo's own, which
++/// names it too).
++pub(crate) fn kweb_names_firefox(headers: &http::HeaderMap) -> bool {
++    headers
++        .get(http::header::USER_AGENT)
++        .and_then(|value| value.to_str().ok())
++        .is_some_and(|ua| ua.contains("Firefox/") && !ua.contains("Servo/"))
++}
++
++/// kweb: polls `future` with connections it makes written as Firefox's or not (see
++/// `KWEB_FIREFOX`).
++pub fn kweb_firefox_scope<F: std::future::Future>(firefox: bool, future: F) -> KwebFirefoxScope<F> {
++    KwebFirefoxScope { firefox, future: Box::pin(future) }
++}
++
++/// kweb: see `kweb_firefox_scope`.
++pub struct KwebFirefoxScope<F> {
++    firefox: bool,
++    future: std::pin::Pin<Box<F>>,
++}
++
++impl<F> std::fmt::Debug for KwebFirefoxScope<F> {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("KwebFirefoxScope").field("firefox", &self.firefox).finish()
++    }
++}
++
++impl<F: std::future::Future> std::future::Future for KwebFirefoxScope<F> {
++    type Output = F::Output;
++
++    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
++        let firefox = self.firefox;
++        let before = KWEB_FIREFOX_SCOPE.with(|scope| scope.replace(Some(firefox)));
++        let poll = self.future.as_mut().poll(cx);
++        KWEB_FIREFOX_SCOPE.with(|scope| scope.set(before));
++        poll
++    }
 +}
  pub use crate::share::{FlowControl, Ping, PingPong, Pong, RecvStream, SendStream, StreamId};
  

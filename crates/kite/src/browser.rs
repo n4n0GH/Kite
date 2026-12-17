@@ -1918,13 +1918,12 @@ impl qobject::Browser {
     }
     fn save_page_resources(&self, json: &QString, path: &QString, format: i32) -> QString {
         let a = app();
-        // (kweb's own user agent: the one its page was fetched with.)
-        let chosen = a.shared.settings().get_str("web.userAgent");
-        let user_agent = if !chosen.trim().is_empty() && chosen.trim() != kite_core::util::QTWEBENGINE_USER_AGENT {
-            chosen.trim().to_owned()
-        } else {
-            kite_core::util::firefox_user_agent_now()
-        };
+        // (kweb's user agent for the page's site: the one its page was fetched with.)
+        let _ = &a;
+        let page = serde_json::from_str::<Value>(&json.to_string())
+            .ok()
+            .and_then(|page| page["url"].as_str().map(str::to_owned));
+        let user_agent = kweb_user_agent_for(page.as_deref());
         match crate::pagesave::start(&json.to_string(), &path.to_string(), format, user_agent) {
             0 => QString::default(),
             id => q(&id.to_string()),
@@ -2017,6 +2016,9 @@ impl qobject::Browser {
     }
     fn user_agent_presets(&self) -> QString {
         let mut list = vec![json!({"name": "Kite, naming QtWebEngine", "userAgent": kite_core::util::QTWEBENGINE_USER_AGENT})];
+        // (kweb by its engine's own name; Kite's own in QtWebEngine.)
+        #[cfg(feature = "kweb")]
+        list.push(json!({"name": "kweb, naming Servo", "userAgent": kite_core::util::SERVO_USER_AGENT}));
         list.extend(kite_core::util::USER_AGENT_PRESETS.iter().map(|(name, ua)| json!({"name": name, "userAgent": ua})));
         js(&Value::Array(list))
     }
@@ -3042,9 +3044,9 @@ impl qobject::Browser {
 
     fn copy_image(&self, url: &QString, referrer: &QString, user_agent: &QString) {
         let (url, referrer, mut user_agent) = (url.to_string(), referrer.to_string(), user_agent.to_string());
-        // (By default kweb's own: the Firefox it says it is.)
+        // (By default the one kweb sends to the page's site, which is the referrer.)
         if user_agent.is_empty() {
-            user_agent = kite_core::util::firefox_user_agent_now();
+            user_agent = kweb_user_agent_for(Some(&referrer));
         }
         let thread = self.qt_thread();
         std::thread::spawn(move || {
@@ -3074,7 +3076,7 @@ impl qobject::Browser {
         use base64::Engine as _;
         let (url, referrer, mut user_agent) = (url.to_string(), referrer.to_string(), user_agent.to_string());
         if user_agent.is_empty() {
-            user_agent = kite_core::util::firefox_user_agent_now();
+            user_agent = kweb_user_agent_for(Some(&referrer));
         }
         // (A preview: a picture of more than this is not shown.)
         const LIMIT: usize = 20 * 1024 * 1024;
@@ -3469,9 +3471,10 @@ mod tests {
             println!("{}", serde_json::to_string(&index).unwrap());
         }
         let on = |page: &str, text: &str| index.iter().any(|e| e.page == page && e.text == text);
-        assert!(on("browsing", "In kweb, decode video with the graphics card"), "a check box");
+        assert!(on("engine", "Decode video with the graphics card"), "a check box");
+        assert!(!index.iter().any(|e| e.text == "In kweb, identify as Firefox"), "the user agent list took its place");
         assert!(on("general", "General") || index.iter().any(|e| e.page == "general"), "the general page");
-        for page in ["general", "appearance", "tabs", "browsing", "search", "privacy", "passwords", "adblock", "downloads", "sites", "extensions", "shortcuts", "parental"] {
+        for page in ["general", "appearance", "tabs", "browsing", "engine", "search", "privacy", "passwords", "adblock", "downloads", "sites", "extensions", "shortcuts", "parental"] {
             assert!(index.iter().any(|e| e.page == page), "nothing found on {page}");
         }
         // Every built-in plugin with a settings page is in the search.
@@ -3599,5 +3602,19 @@ pub unsafe extern "C" fn kite_print_done(ok: i32, message: *const std::os::raw::
     let message = std::ffi::CStr::from_ptr(message).to_string_lossy().into_owned();
     if let Some(t) = PRINT_THREAD.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         let _ = t.queue(move |o| o.print_done(ok != 0, q(message)));
+    }
+}
+
+/// The user agent kweb sends to `url`'s site (see `kwebview::kweb_user_agent`); without
+/// kweb, the Firefox identity.
+fn kweb_user_agent_for(url: Option<&str>) -> String {
+    #[cfg(feature = "kweb")]
+    {
+        crate::kwebview::kweb_user_agent(url)
+    }
+    #[cfg(not(feature = "kweb"))]
+    {
+        let _ = url;
+        kite_core::util::firefox_user_agent_now()
     }
 }

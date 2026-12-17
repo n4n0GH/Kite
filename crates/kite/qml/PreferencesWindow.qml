@@ -147,6 +147,7 @@ ManagerWindow {
         {key: "appearance", title: "Appearance", icon: "preferences-desktop-theme"},
         {key: "tabs", title: "Tabs", icon: "tab-new"},
         {key: "browsing", title: "Browsing", icon: "internet-web-browser"},
+        {key: "engine", title: "Web Engine", icon: "run-build-configure"},
         {key: "search", title: "Search Engines", icon: "search"},
         {key: "privacy", title: "Privacy", icon: "preferences-system-privacy"},
         {key: "passwords", title: "Passwords", icon: "dialog-password"},
@@ -156,7 +157,7 @@ ManagerWindow {
         {key: "extensions", title: "Plugins & Extensions", icon: "kite-extension"},
         {key: "shortcuts", title: "Shortcuts", icon: "preferences-desktop-keyboard-shortcut"},
         {key: "parental", title: "Parental Controls", icon: "system-users"},
-    ]
+    ].filter(p => p.key !== "engine" || Browser.kwebAvailable())
     // Parental controls: a child's profile that may not change settings sees the
     // pages, but can use only the ones that make the browser one's own (appearance,
     // tabs, site settings, shortcuts) and Parental Controls, where the parent unlocks
@@ -407,6 +408,7 @@ ManagerWindow {
                 case "appearance": return appearance
                 case "tabs": return tabsPage
                 case "browsing": return browsing
+                case "engine": return enginePage
                 case "search": return search
                 case "privacy": return privacy
                 case "passwords": return passwords
@@ -1157,6 +1159,58 @@ ManagerWindow {
         }
     }
 
+    // kweb's own settings (the user agent stays on Browsing: it is both engines').
+    Component {
+        id: enginePage
+        PageColumn {
+          SectionHeader { text: "kweb" }
+          Form {
+            Check { Kirigami.FormData.label: "Engine:"; text: "Show web pages with kweb (experimental)"; key: "engine.kweb" }
+            Hint { text: "kweb is Kite's own engine, built on Servo. Many sites don't work in it yet. Its pages follow the proxy, the content blocker, cookie rules, clearing data, Do Not Track, Global Privacy Control, https-only, Safe Browsing, removing tracking parameters, the Referer, languages, user agents, JavaScript and images settings, as QtWebEngine's do. Not yet: extensions (but for their content scripts, below), printing, saved logins and addresses, spell checking, fingerprint protection, forced dark mode, local storage turned off, DNS over HTTPS, WebRTC and pointer lock. Applies to tabs opened from now on; a single tab is switched with “Switch this tab's engine” in the command palette or the “kweb” mark in the address bar. Private windows use it too, with their cookies, storage and cache kept apart and gone when the last private window closes, and so do container tabs, each container with its own." }
+          }
+          SectionHeader { text: "Memory" }
+          Form {
+            RowLayout {
+                Kirigami.FormData.label: "Back:"
+                QQC2.Label { text: "Keep" }
+                QQC2.SpinBox { from: 0; to: 20; editable: true; value: w.get("engine.kwebBackForwardPages"); onValueModified: w.set("engine.kwebBackForwardPages", value) }
+                QQC2.Label { text: "pages per tab ready for Back" }
+            }
+            Hint { text: "Going back to one of these is instant; going further back loads the page again. Each kept page holds all of its memory, often a hundred MB or more. Applies when Kite is next started." }
+            // ("engine.kwebReleaseLeftSites", kweb::set_left_site_release)
+            Check { text: "Let go of a site's pages when the tab has gone to another site"; key: "engine.kwebReleaseLeftSites" }
+            Hint { text: "Half a minute after a tab has left a site, the pages it kept of that site give up their memory; going back to one of them loads it again. Off: they are kept like the others." }
+          }
+          SectionHeader { text: "Drawing and Video" }
+          Form {
+            Check { Kirigami.FormData.label: "Graphics card:"; text: "Paint pages with the graphics card"; key: "engine.kwebGpu" }
+            Hint { text: "Off: kweb paints on the processor, which is slower on pages that move, and the same on every computer. Applies when Kite is next started." }
+            // ("engine.kwebHardwareVideo", kweb::set_hardware_video_decoding)
+            Check { text: "Decode video with the graphics card"; key: "engine.kwebHardwareVideo" }
+            Hint { text: "Videos are decoded by the graphics card where it can (VA-API), which takes far less of the processor. Turn this off if videos show wrong colours, stutter or stay black with your graphics driver. Applies to videos started from now on." }
+            // ("engine.kwebFrameRate60", kweb::set_frame_rate_cap)
+            Check { Kirigami.FormData.label: "Motion:"; text: "Move pages at most 60 frames a second"; key: "engine.kwebFrameRate60" }
+            Hint { text: "Animations, smooth scrolling and moving pictures go at your screen's refresh rate. On a screen faster than 60 Hz, this saves the processor work on pages that move, and they move less smoothly." }
+            Check { Kirigami.FormData.label: "Controls:"; text: "Draw buttons, fields and check boxes as the desktop does"; key: "engine.kwebDesktopControls" }
+            Check { text: "Use the desktop's accent colour for them"; key: "engine.kwebDesktopAccent" }
+          }
+          SectionHeader { text: "Pages and Scripts" }
+          Form {
+            // ("engine.kwebCrossOriginIsolation", kweb::set_cross_origin_isolation)
+            Check { Kirigami.FormData.label: "Isolation:"; text: "Give pages that ask for it precise clocks and shared memory"; key: "engine.kwebCrossOriginIsolation" }
+            Hint { text: "A page can ask to be \"cross-origin isolated\", and every browser then gives it clocks that count in microseconds and memory that its workers share. Checks that tell people from robots ask for it to see whether a real browser answers. kweb runs all pages in one process, so precise clocks make it easier for a page to spy on another by timing; off, such checks may not let you through. Holds for pages loaded from then on." }
+            Check { Kirigami.FormData.label: "Extensions:"; text: "Let extensions run their scripts in pages"; key: "engine.kwebExtensions" }
+            Hint { text: "kweb keeps an extension's script apart from the page's own, but not as firmly as QtWebEngine does: a page built to do so could reach into it. Turn this off for extensions that handle secrets, such as password managers." }
+            Check { Kirigami.FormData.label: "Standards:"; text: "Follow the older rules that the Acid3 test checks"; key: "engine.kwebAcid3Rules" }
+            Hint { text: "Four things Acid3 tests have since been changed in the standards: which names a script may give an element or a doctype, which error a malformed name gives, and whether a page's root element counts as a first child. On: kweb scores 100 on Acid3. Off: kweb follows today's standards, as Chrome and Firefox do, and scores 96. Applies when Kite is next started." }
+          }
+          SectionHeader { text: "Identity" }
+          Form {
+            Hint { text: "What kweb tells sites it is is the user agent, on the Browsing page: Kite's own is a current Firefox's, and each request's connection is made as the browser its user agent names makes it, a site's own user agent included." }
+          }
+        }
+    }
+
     Component {
         id: browsing
         PageColumn {
@@ -1204,46 +1258,15 @@ ManagerWindow {
             Check { Kirigami.FormData.label: "Printing:"; text: "Print backgrounds"; key: "web.printBackgrounds" }
             Check { Kirigami.FormData.label: "PDF documents:"; text: "Show in the tab"; key: "web.pdfViewer" }
             Hint { text: "Off: PDF documents are downloaded instead." }
-            Check { Kirigami.FormData.label: "Engine:"; text: "Show web pages with kweb (experimental)"; key: "engine.kweb"; visible: Browser.kwebAvailable() }
-            Check { text: "In kweb, follow the older rules that the Acid3 test checks"; key: "engine.kwebAcid3Rules"; visible: Browser.kwebAvailable() }
-            Check { text: "In kweb, let extensions run their scripts in pages"; key: "engine.kwebExtensions"; visible: Browser.kwebAvailable() }
-            Hint { text: "kweb keeps an extension's script apart from the page's own, but not as firmly as QtWebEngine does: a page built to do so could reach into it. Turn this off for extensions that handle secrets, such as password managers."; visible: Browser.kwebAvailable() }
-            RowLayout {
-                visible: Browser.kwebAvailable()
-                QQC2.Label { text: "In kweb, keep" }
-                QQC2.SpinBox { from: 0; to: 20; editable: true; value: w.get("engine.kwebBackForwardPages"); onValueModified: w.set("engine.kwebBackForwardPages", value) }
-                QQC2.Label { text: "pages per tab ready for Back" }
-            }
-            Hint { visible: Browser.kwebAvailable(); text: "Going back to one of these is instant; going further back loads the page again. Each kept page holds all of its memory, often a hundred MB or more. Applies when Kite is next started." }
-            // ("engine.kwebReleaseLeftSites", kweb::set_left_site_release)
-            Check { visible: Browser.kwebAvailable(); text: "In kweb, let go of a site's pages when the tab has gone to another site"; key: "engine.kwebReleaseLeftSites" }
-            Hint { visible: Browser.kwebAvailable(); text: "Half a minute after a tab has left a site, the pages it kept of that site give up their memory; going back to one of them loads it again. Off: they are kept like the others." }
-            // ("engine.kwebCrossOriginIsolation", kweb::set_cross_origin_isolation)
-            Check { visible: Browser.kwebAvailable(); text: "In kweb, give pages that ask for it precise clocks and shared memory"; key: "engine.kwebCrossOriginIsolation" }
-            Hint { visible: Browser.kwebAvailable(); text: "A page can ask to be \"cross-origin isolated\", and every browser then gives it clocks that count in microseconds and memory that its workers share. Checks that tell people from robots ask for it to see whether a real browser answers. kweb runs all pages in one process, so precise clocks make it easier for a page to spy on another by timing; off, such checks may not let you through. Holds for pages loaded from then on." }
-            Check { text: "In kweb, paint pages with the graphics card"; key: "engine.kwebGpu"; visible: Browser.kwebAvailable() }
-            // ("engine.kwebFrameRate60", kweb::set_frame_rate_cap)
-            Check { visible: Browser.kwebAvailable(); text: "In kweb, move pages at most 60 frames a second"; key: "engine.kwebFrameRate60" }
-            Hint { visible: Browser.kwebAvailable(); text: "Animations, smooth scrolling and moving pictures go at your screen's refresh rate. On a screen faster than 60 Hz, this saves the processor work on pages that move, and they move less smoothly." }
-            // ("engine.kwebHardwareVideo", kweb::set_hardware_video_decoding)
-            Check { visible: Browser.kwebAvailable(); text: "In kweb, decode video with the graphics card"; key: "engine.kwebHardwareVideo" }
-            Hint { visible: Browser.kwebAvailable(); text: "Videos are decoded by the graphics card where it can (VA-API), which takes far less of the processor. Turn this off if videos show wrong colours, stutter or stay black with your graphics driver. Applies to videos started from now on." }
-            Check { text: "In kweb, identify as Firefox"; key: "engine.kwebFirefoxIdentity"; visible: Browser.kwebAvailable() }
-            Check { text: "In kweb, draw buttons, fields and check boxes as the desktop does"; key: "engine.kwebDesktopControls"; visible: Browser.kwebAvailable() }
-            Check { text: "In kweb, use the desktop's accent colour for them"; key: "engine.kwebDesktopAccent"; visible: Browser.kwebAvailable() }
-            Hint { visible: Browser.kwebAvailable(); text: "kweb runs Firefox's JavaScript engine and tells sites it is a current Firefox; shops and their bot checks turn away browsers they don't know. Off: it names itself Servo. Applies when Kite is next started." }
-            Hint { visible: Browser.kwebAvailable(); text: "Off: kweb paints on the processor, which is slower on pages that move, and the same on every computer. Applies when Kite is next started." }
-            Hint { visible: Browser.kwebAvailable(); text: "Four things Acid3 tests have since been changed in the standards: which names a script may give an element or a doctype, which error a malformed name gives, and whether a page's root element counts as a first child. On: kweb scores 100 on Acid3. Off: kweb follows today's standards, as Chrome and Firefox do, and scores 96. Applies when Kite is next started." }
-            Hint { visible: Browser.kwebAvailable(); text: "kweb is Kite's own engine, built on Servo. Many sites don't work in it yet. Its pages follow the proxy, the content blocker, cookie rules, clearing data, Do Not Track, Global Privacy Control, https-only, Safe Browsing, removing tracking parameters, the Referer, languages, user agents, JavaScript and images settings, as QtWebEngine's do. Not yet: extensions (but for their content scripts, below), printing, saved logins and addresses, spell checking, fingerprint protection, forced dark mode, local storage turned off, DNS over HTTPS, WebRTC and pointer lock. Applies to tabs opened from now on; a single tab is switched with “Switch this tab's engine” in the command palette or the “kweb” mark in the address bar. Private windows use it too, with their cookies, storage and cache kept apart and gone when the last private window closes, and so do container tabs, each container with its own." }
             // (Its lists and rules are on the Content Blocking page, listed while this is on.)
             Check { Kirigami.FormData.label: "Content blocking:"; text: "Block ads and trackers"; key: "adblock.enabled" }
             UserAgentField {
                 Kirigami.FormData.label: "User agent:"
-                firstOption: "Kite's default (reads like Chrome)"
+                firstOption: "Kite's own"
                 Component.onCompleted: load(w.get("web.userAgent"))
                 onEdited: w.set("web.userAgent", value)
             }
-            Hint { text: "What Kite tells sites it is. Kite's default leaves out “QtWebEngine”, which few browsers send and so would make you easier to recognise; some sites need it to work, though. In kweb, the default is its Firefox identity (above), and one chosen here applies there too, from when Kite is next started. Sites can also have one of their own, in Site Settings, in both engines." }
+            Hint { text: "What Kite tells sites it is. Kite's own: in QtWebEngine, Chrome's, without “QtWebEngine”, which few browsers send and so would make you easier to recognise (some sites need it, though: “Kite, naming QtWebEngine”); in kweb, a current Firefox's, whose JavaScript engine kweb runs, with its connections made as Firefox makes them, so that sites and their bot checks take it for the Firefox it says it is. “kweb, naming Servo”: kweb by its engine's own name (QtWebEngine keeps Kite's own). Another browser's applies to both engines; in kweb, its connections are then kweb's plain ones. In kweb, a change applies when Kite is next started. Sites can also have one of their own, in Site Settings." }
             QQC2.TextField {
                 Kirigami.FormData.label: "Languages for pages:"
                 Layout.fillWidth: true

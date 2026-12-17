@@ -298,6 +298,10 @@ pub fn firefox_user_agent_now() -> String {
 /// refuse anything that claims to be Chrome but isn't, like invent.kde.org.
 pub const QTWEBENGINE_USER_AGENT: &str = "kite:qtwebengine";
 
+/// The user agent choice meaning kweb's engine by its own name, Servo's ("… Servo/0.8.0
+/// Firefox/…"), in place of the Firefox identity. QtWebEngine takes it for Kite's own.
+pub const SERVO_USER_AGENT: &str = "kite:servo";
+
 /// Common browsers' user agents, offered for a site (name, user agent).
 pub const USER_AGENT_PRESETS: &[(&str, &str)] = &[
     ("Firefox on Linux", FIREFOX_USER_AGENT),
@@ -311,9 +315,25 @@ pub const USER_AGENT_PRESETS: &[(&str, &str)] = &[
     ("Safari on iPhone", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1"),
 ];
 
-/// What a site's chosen user agent stands for, given QtWebEngine's own.
+/// What a site's chosen user agent stands for in QtWebEngine, given its own: nothing
+/// (Kite's own) for kweb's Servo choice.
 pub fn resolve_user_agent(chosen: &str, qtwebengine: &str) -> String {
-    if chosen == QTWEBENGINE_USER_AGENT { qtwebengine.to_owned() } else { chosen.trim().to_owned() }
+    match chosen {
+        QTWEBENGINE_USER_AGENT => qtwebengine.to_owned(),
+        SERVO_USER_AGENT => String::new(),
+        _ => chosen.trim().to_owned(),
+    }
+}
+
+/// What a user agent choice stands for in kweb: Kite's own (the first choice, "", and
+/// "Kite, naming QtWebEngine", which is QtWebEngine's) is kweb's Firefox identity; the
+/// Servo choice, Servo's own (`servo`); any other, itself.
+pub fn resolve_kweb_user_agent(chosen: &str, servo: &str) -> String {
+    match chosen.trim() {
+        "" | QTWEBENGINE_USER_AGENT => firefox_user_agent_now(),
+        SERVO_USER_AGENT => servo.to_owned(),
+        other => other.to_owned(),
+    }
 }
 
 /// Is this where Google signs people in? It refuses browsers it doesn't know.
