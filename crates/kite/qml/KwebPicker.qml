@@ -105,7 +105,7 @@ QQC2.Popup {
         RowLayout {
             visible: pop.kind !== "time"
             Layout.fillWidth: true
-            QQC2.ToolButton {
+            KiteToolButton {
                 visible: pop.kind !== "month"
                 icon.name: "go-previous"
                 onClicked: { if (pop.month === 0) { pop.month = 11; pop.year-- } else pop.month-- }
@@ -127,7 +127,7 @@ QQC2.Popup {
                 textFromValue: v => String(v)
                 onValueModified: pop.year = value
             }
-            QQC2.ToolButton {
+            KiteToolButton {
                 visible: pop.kind !== "month"
                 icon.name: "go-next"
                 onClicked: { if (pop.month === 11) { pop.month = 0; pop.year++ } else pop.month++ }

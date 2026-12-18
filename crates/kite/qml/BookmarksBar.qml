@@ -42,7 +42,7 @@ QQC2.ToolBar {
             Layout.leftMargin: Kirigami.Units.largeSpacing
         }
         Item { Layout.fillWidth: true }
-        QQC2.ToolButton {
+        KiteToolButton {
             icon.name: "bookmarks-organize"
             display: QQC2.AbstractButton.IconOnly
             text: "Show All Bookmarks"
@@ -54,7 +54,7 @@ QQC2.ToolBar {
     Component { id: sepComp; Kirigami.Separator { height: Kirigami.Units.gridUnit; width: 1 } }
     Component {
         id: urlComp
-        QQC2.ToolButton {
+        KiteToolButton {
             text: parent.node.title || parent.node.url
             icon.name: "text-html"
             display: QQC2.AbstractButton.TextBesideIcon
@@ -68,7 +68,7 @@ QQC2.ToolBar {
     }
     Component {
         id: folderComp
-        QQC2.ToolButton {
+        KiteToolButton {
             id: fb
             text: parent.node.title
             icon.name: "folder-bookmark"

@@ -574,7 +574,7 @@ FocusScope {
                 Repeater {
                     id: namedParts
                     model: bar.parts
-                    delegate: QQC2.ToolButton {
+                    delegate: KiteToolButton {
                         required property var modelData
                         icon.name: modelData.icon
                         text: modelData.text
@@ -584,7 +584,7 @@ FocusScope {
             }
             contentItem: RowLayout {
                 spacing: Kirigami.Units.smallSpacing
-                QQC2.ToolButton {
+                KiteToolButton {
                     id: picker
                     icon.name: "edit-select"
                     text: "Choose an element in the page"
@@ -595,7 +595,7 @@ FocusScope {
                     QQC2.ToolTip.visible: hovered
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 }
-                QQC2.ToolButton {
+                KiteToolButton {
                     id: guidesButton
                     icon.name: "tool-measure"
                     text: "Rulers and Layout Grids"
@@ -606,7 +606,7 @@ FocusScope {
                     QQC2.ToolTip.visible: hovered && !guidesMenu.visible
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 }
-                QQC2.ToolButton {
+                KiteToolButton {
                     id: measureButton
                     icon.name: "snap-guideline"
                     text: "Measure: from the pointer to the edges around it; drag a box around something; click an element, then point at another for the space between them"
@@ -617,7 +617,7 @@ FocusScope {
                     QQC2.ToolTip.visible: hovered
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 }
-                QQC2.ToolButton {
+                KiteToolButton {
                     id: deviceButton
                     icon.name: "smartphone"
                     text: "Device Sizes: show the page at a phone's, a tablet's or any size"
@@ -631,7 +631,7 @@ FocusScope {
                 Kirigami.Separator { Layout.fillHeight: true; Layout.topMargin: Kirigami.Units.smallSpacing; Layout.bottomMargin: Kirigami.Units.smallSpacing }
                 Repeater {
                     model: bar.parts
-                    delegate: QQC2.ToolButton {
+                    delegate: KiteToolButton {
                         required property var modelData
                         required property int index
                         icon.name: modelData.icon
@@ -661,7 +661,7 @@ FocusScope {
                             {place: "bottom", text: "Dock to Bottom", icon: "view-split-top-bottom"},
                             {place: "window", text: "Open in a Window", icon: "window-new"},
                         ]
-                        delegate: QQC2.ToolButton {
+                        delegate: KiteToolButton {
                             required property var modelData
                             icon.name: modelData.icon
                             text: modelData.text
@@ -673,7 +673,7 @@ FocusScope {
                             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                         }
                     }
-                    QQC2.ToolButton {
+                    KiteToolButton {
                         icon.name: "window-close"
                         text: "Close Developer Tools"
                         display: QQC2.AbstractButton.IconOnly

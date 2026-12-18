@@ -40,15 +40,15 @@ Kirigami.FormLayout {
 
     RowLayout {
         Kirigami.FormData.label: "Text size:"
-        QQC2.ToolButton { text: "−"; Accessible.name: "Smaller text"; onClicked: look.step("fontSize", -2, 12, 40) }
+        KiteToolButton { text: "−"; Accessible.name: "Smaller text"; onClicked: look.step("fontSize", -2, 12, 40) }
         QQC2.Label { text: look.values.fontSize; horizontalAlignment: Text.AlignHCenter; Layout.preferredWidth: Kirigami.Units.gridUnit * 2 }
-        QQC2.ToolButton { text: "+"; Accessible.name: "Larger text"; onClicked: look.step("fontSize", 2, 12, 40) }
+        KiteToolButton { text: "+"; Accessible.name: "Larger text"; onClicked: look.step("fontSize", 2, 12, 40) }
     }
     RowLayout {
         Kirigami.FormData.label: "Line length:"
-        QQC2.ToolButton { text: "−"; Accessible.name: "Shorter lines"; onClicked: look.step("width", -4, 24, 70) }
+        KiteToolButton { text: "−"; Accessible.name: "Shorter lines"; onClicked: look.step("width", -4, 24, 70) }
         QQC2.Label { text: look.values.width; horizontalAlignment: Text.AlignHCenter; Layout.preferredWidth: Kirigami.Units.gridUnit * 2 }
-        QQC2.ToolButton { text: "+"; Accessible.name: "Longer lines"; onClicked: look.step("width", 4, 24, 70) }
+        KiteToolButton { text: "+"; Accessible.name: "Longer lines"; onClicked: look.step("width", 4, 24, 70) }
     }
     RowLayout {
         Kirigami.FormData.label: "Font:"

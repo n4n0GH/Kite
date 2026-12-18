@@ -137,7 +137,7 @@ Rectangle {
         columnSpacing: 0
 
         // Scroll arrows, shown when there are more tabs than fit.
-        QQC2.ToolButton {
+        KiteToolButton {
             visible: strip.overflowing
             icon.name: "go-previous"
             display: QQC2.AbstractButton.IconOnly
@@ -239,7 +239,7 @@ Rectangle {
                 tabList: strip
                 placement: stripRoot.placement
             }
-            footer: QQC2.ToolButton {
+            footer: KiteToolButton {
                 icon.name: "list-add"
                 text: "New Tab"
                 display: stripRoot.vertical ? QQC2.AbstractButton.TextBesideIcon : QQC2.AbstractButton.IconOnly
@@ -252,7 +252,7 @@ Rectangle {
             }
         }
 
-        QQC2.ToolButton {
+        KiteToolButton {
             visible: strip.overflowing
             icon.name: "go-next"
             display: QQC2.AbstractButton.IconOnly
@@ -263,7 +263,7 @@ Rectangle {
             onClicked: strip.scrollBy(strip.normalWidth)
         }
 
-        QQC2.ToolButton {
+        KiteToolButton {
             id: tabListButton
             icon.name: "tab-duplicate"
             display: QQC2.AbstractButton.IconOnly

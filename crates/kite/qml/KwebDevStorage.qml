@@ -130,7 +130,7 @@ FocusScope {
                     placeholderText: "Filter…"
                     onTextChanged: st.filter = text.trim()
                 }
-                QQC2.ToolButton {
+                KiteToolButton {
                     icon.name: "view-refresh"
                     text: "Read again"
                     display: QQC2.AbstractButton.IconOnly
@@ -191,7 +191,7 @@ FocusScope {
                             opacity: 0.6
                             font: Kirigami.Theme.smallFont
                         }
-                        QQC2.ToolButton {
+                        KiteToolButton {
                             icon.name: "edit-clear-all"
                             text: "Remove all of " + (row.group ? row.modelData.title : "")
                             display: QQC2.AbstractButton.IconOnly
@@ -203,7 +203,7 @@ FocusScope {
                             QQC2.ToolTip.visible: hovered
                             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                         }
-                        QQC2.ToolButton {
+                        KiteToolButton {
                             icon.name: "list-add"
                             text: "Add to " + (row.group ? row.modelData.title : "")
                             display: QQC2.AbstractButton.IconOnly

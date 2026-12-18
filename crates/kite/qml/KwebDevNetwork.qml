@@ -856,7 +856,7 @@ FocusScope {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.smallSpacing
             spacing: Kirigami.Units.smallSpacing
-            QQC2.ToolButton {
+            KiteToolButton {
                 icon.name: "edit-clear-history"
                 text: "Clear the list"
                 display: QQC2.AbstractButton.IconOnly
@@ -1072,7 +1072,7 @@ FocusScope {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 0
-                    QQC2.ToolButton {
+                    KiteToolButton {
                         icon.name: "window-close"
                         text: "Close"
                         display: QQC2.AbstractButton.IconOnly
@@ -1090,7 +1090,7 @@ FocusScope {
                         spacing: 0
                         Repeater {
                             model: ["Headers", "Preview", "Response", "Initiator", "Timing"]
-                            delegate: QQC2.ToolButton {
+                            delegate: KiteToolButton {
                                 required property string modelData
                                 required property int index
                                 Layout.fillWidth: true
@@ -1163,7 +1163,7 @@ FocusScope {
                                     opacity: 0.75
                                     text: preview.tree ? "JSON · " + net.bytes(preview.c.length) : ""
                                 }
-                                QQC2.ToolButton {
+                                KiteToolButton {
                                     icon.name: "expand"
                                     text: "Open All"
                                     display: QQC2.AbstractButton.IconOnly
@@ -1172,7 +1172,7 @@ FocusScope {
                                     QQC2.ToolTip.visible: hovered
                                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                                 }
-                                QQC2.ToolButton {
+                                KiteToolButton {
                                     icon.name: "collapse"
                                     text: "Close All"
                                     display: QQC2.AbstractButton.IconOnly
@@ -1181,7 +1181,7 @@ FocusScope {
                                     QQC2.ToolTip.visible: hovered
                                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                                 }
-                                QQC2.ToolButton {
+                                KiteToolButton {
                                     icon.name: "edit-copy"
                                     text: "Copy the JSON, laid out"
                                     display: QQC2.AbstractButton.IconOnly
@@ -1336,7 +1336,7 @@ FocusScope {
                                     QQC2.ToolTip.visible: hovered
                                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                                 }
-                                QQC2.ToolButton {
+                                KiteToolButton {
                                     icon.name: "edit-copy"
                                     text: "Copy the text as shown"
                                     display: QQC2.AbstractButton.IconOnly

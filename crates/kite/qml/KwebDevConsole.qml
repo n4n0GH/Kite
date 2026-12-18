@@ -616,7 +616,7 @@ FocusScope {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.smallSpacing
             spacing: Kirigami.Units.smallSpacing
-            QQC2.ToolButton {
+            KiteToolButton {
                 icon.name: "edit-clear-history"
                 text: "Clear the console"
                 display: QQC2.AbstractButton.IconOnly
@@ -632,7 +632,7 @@ FocusScope {
                 placeholderText: "Filter…"
                 onTextChanged: con.filter = text
             }
-            QQC2.ToolButton {
+            KiteToolButton {
                 id: levelsButton
                 text: "Levels"
                 icon.name: "view-filter"
@@ -879,7 +879,7 @@ FocusScope {
                         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }
                     // A node can be shown in the element tree.
-                    QQC2.ToolButton {
+                    KiteToolButton {
                         visible: line.nid > 0
                         icon.name: "go-jump"
                         text: "Show in Elements"

@@ -1406,8 +1406,8 @@ ManagerWindow {
                         Layout.fillWidth: true
                         Kirigami.Icon { source: "user-identity"; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
                         QQC2.Label { text: modelData.label; Layout.fillWidth: true; Layout.maximumWidth: Kirigami.Units.gridUnit * 18; elide: Text.ElideRight }
-                        QQC2.ToolButton { icon.name: "document-edit"; onClicked: { ffEdit.entry = modelData; ffEdit.open() } QQC2.ToolTip.text: "Edit"; QQC2.ToolTip.visible: hovered }
-                        QQC2.ToolButton { icon.name: "edit-delete"; onClicked: FormFill.remove(modelData.id); QQC2.ToolTip.text: "Remove"; QQC2.ToolTip.visible: hovered }
+                        KiteToolButton { icon.name: "document-edit"; onClicked: { ffEdit.entry = modelData; ffEdit.open() } QQC2.ToolTip.text: "Edit"; QQC2.ToolTip.visible: hovered }
+                        KiteToolButton { icon.name: "edit-delete"; onClicked: FormFill.remove(modelData.id); QQC2.ToolTip.text: "Remove"; QQC2.ToolTip.visible: hovered }
                     }
                 }
                 RowLayout {
@@ -1733,7 +1733,7 @@ ManagerWindow {
                         delegate: RowLayout {
                             required property var modelData
                             required property int index
-                            QQC2.ToolButton {
+                            KiteToolButton {
                                 text: "Colour"
                                 display: QQC2.AbstractButton.IconOnly
                                 contentItem: Rectangle { implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth; radius: width / 2; color: modelData.color }
@@ -1755,14 +1755,14 @@ ManagerWindow {
                                     containerEditor.save(l)
                                 }
                             }
-                            QQC2.ToolButton {
+                            KiteToolButton {
                                 icon.name: "edit-clear-history"
                                 text: "Clear this container's cookies, site data and cache"
                                 display: QQC2.AbstractButton.IconOnly
                                 onClicked: { Browser.clearContainerData(modelData.id); w.app.toast("Cleared what " + modelData.name + " kept", "edit-clear-history") }
                                 QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                             }
-                            QQC2.ToolButton {
+                            KiteToolButton {
                                 icon.name: "edit-delete"
                                 text: "Remove container"
                                 display: QQC2.AbstractButton.IconOnly
@@ -1987,7 +1987,7 @@ ManagerWindow {
                     RowLayout {
                         Kirigami.FormData.label: "Password:"
                         Kirigami.PasswordField { id: ePass; Layout.fillWidth: true }
-                        QQC2.ToolButton {
+                        KiteToolButton {
                             icon.name: "password-generate"
                             onClicked: { ePass.text = FormFill.generatePassword(); ePass.showPassword = true }
                             QQC2.ToolTip.text: "Generate a strong password"; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
@@ -2356,7 +2356,7 @@ ManagerWindow {
                                 QQC2.Label { text: modelData.host; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
                                 QQC2.Label { text: ss.summary(modelData.settings); opacity: 0.7; font: Kirigami.Theme.smallFont; Layout.fillWidth: true; elide: Text.ElideRight }
                             }
-                            QQC2.ToolButton {
+                            KiteToolButton {
                                 icon.name: "edit-delete"
                                 text: "Remove all settings of this site"
                                 display: QQC2.AbstractButton.IconOnly

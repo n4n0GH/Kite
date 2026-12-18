@@ -5,6 +5,7 @@ import QtWebEngine
 import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "plaintext.js" as PlainText
+import "rowink.js" as RowInk
 
 // Falkon's LocationBar: URL entry with history/bookmark completion and search
 // suggestions, security indicator, bookmark star, content-blocker shield and
@@ -140,7 +141,7 @@ QQC2.TextField {
     }
 
     // Security / site info indicator
-    QQC2.ToolButton {
+    KiteToolButton {
         id: securityButton
         anchors { left: parent.left; verticalCenter: parent.verticalCenter; leftMargin: 2 }
         height: parent.height - 4; width: height
@@ -176,12 +177,13 @@ QQC2.TextField {
         height: parent.height - 4
         Repeater {
             model: field.pageActions
-            delegate: QQC2.ToolButton {
+            delegate: KiteToolButton {
                 required property var modelData
                 Layout.preferredHeight: trailing.height; Layout.preferredWidth: trailing.height
                 padding: 2
                 icon.source: modelData.icon || ""
                 icon.name: modelData.icon ? "" : "kite-extension"
+                picture: !!modelData.icon
                 onClicked: modelData.popup ? field.win.openPageActionPopup(modelData, this) : Extensions.actionClicked(modelData.ext, "pageAction", field.tab.tabId)
                 QQC2.ToolTip.text: modelData.title; QQC2.ToolTip.visible: hovered
             }
@@ -189,7 +191,7 @@ QQC2.TextField {
         // Plugins' buttons (BrowserWindow.pluginLocationButtons).
         Repeater {
             model: field.editing ? [] : field.win.pluginLocationButtons
-            delegate: QQC2.ToolButton {
+            delegate: KiteToolButton {
                 id: pluginButton
                 required property var modelData
                 Layout.preferredHeight: trailing.height; Layout.preferredWidth: trailing.height
@@ -198,37 +200,37 @@ QQC2.TextField {
                 // (`text` and `highlighted` can be functions, for what changes while it's shown.)
                 readonly property string label: typeof modelData.text === "function" ? modelData.text() : modelData.text || ""
                 readonly property bool lit: typeof modelData.highlighted === "function" ? modelData.highlighted() : !!modelData.highlighted
-                icon.color: lit ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                iconTint: lit ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
                 onClicked: modelData.run(pluginButton)
                 Accessible.name: label
                 QQC2.ToolTip.text: label; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             }
         }
         // Reader view, for pages that look like articles (and to leave it).
-        QQC2.ToolButton {
+        KiteToolButton {
             Layout.preferredHeight: trailing.height; Layout.preferredWidth: trailing.height
             padding: 2
             visible: field.win.app.readerViewAvailable && field.tab && (field.tab.readerAvailable || field.tab.isReader) && !field.editing
             icon.name: "view-readermode"
-            icon.color: field.tab && field.tab.isReader ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+            iconTint: field.tab && field.tab.isReader ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
             onClicked: field.win.runAction("reader-view.toggle")
             QQC2.ToolTip.text: (field.tab && field.tab.isReader ? "Close reader view" : "Reader view")
                 + " (" + field.win.app.shortcutKeys("reader-view.toggle").map(k => Browser.keySequenceDisplay(k)).join(", ") + ")"
             QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
         }
         // Picture-in-picture, for pages with a video (Main.qml startPip).
-        QQC2.ToolButton {
+        KiteToolButton {
             Layout.preferredHeight: trailing.height; Layout.preferredWidth: trailing.height
             padding: 2
             visible: field.win.app.pipAvailable && field.tab && (field.tab.hasVideo || field.tab.inPip) && !field.editing
             icon.name: field.tab && field.tab.inPip ? "kite-pip-exit" : "kite-pip"
-            icon.color: field.tab && field.tab.inPip ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+            iconTint: field.tab && field.tab.inPip ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
             onClicked: field.win.app.startPip(field.tab)
             QQC2.ToolTip.text: (field.tab && field.tab.inPip ? "Back from picture-in-picture" : "Picture-in-picture")
                 + " (" + field.win.app.shortcutKeys("pip.toggle").map(k => Browser.keySequenceDisplay(k)).join(", ") + ")"
             QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
         }
-        QQC2.ToolButton {
+        KiteToolButton {
             id: keyButton
             Layout.preferredHeight: trailing.height; Layout.preferredWidth: trailing.height
             padding: 2
@@ -260,7 +262,7 @@ QQC2.TextField {
                 QQC2.MenuItem { text: "Manage Passwords…"; icon.name: "configure"; onTriggered: field.win.app.showPreferences("passwords") }
             }
         }
-        QQC2.ToolButton {
+        KiteToolButton {
             id: shieldButton
             Layout.preferredHeight: trailing.height; Layout.preferredWidth: trailing.height
             padding: 2
@@ -270,7 +272,7 @@ QQC2.TextField {
             // Breeze's quit icon (its ColorScheme-NegativeText) once something was blocked
             // on the site, as the text otherwise, and dimmed with blocking off there.
             icon.name: "cards-block-symbolic"
-            icon.color: field.shieldAllowed ? Kirigami.Theme.disabledTextColor : blockedHere > 0 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
+            iconTint: field.shieldAllowed ? Kirigami.Theme.disabledTextColor : blockedHere > 0 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
             property int blockedHere: 0
             function countBlocked() { blockedHere = field.tab ? Browser.adblockBlockedOn(Browser.hostOf(field.tab.url)) : 0 }
             // (Requests are blocked as the page goes on loading, and long after.)
@@ -312,7 +314,8 @@ QQC2.TextField {
             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
         }
         // Site Settings of this site (adds them if it has none yet).
-        QQC2.ToolButton {
+        KiteToolButton {
+            id: siteSettingsButton
             Layout.preferredHeight: trailing.height; Layout.preferredWidth: trailing.height
             padding: 2
             visible: field.siteHost !== "" && !field.editing
@@ -328,18 +331,18 @@ QQC2.TextField {
                     height: width
                     source: Qt.resolvedUrl("../icons/site-settings.svg")
                     isMask: true
-                    color: field.siteHasSettings ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+                    color: siteSettingsButton.inkFor(field.siteHasSettings ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor)
                 }
             }
             onClicked: field.win.app.showSiteSettings(field.siteHost)
             QQC2.ToolTip.text: (field.siteHasSettings ? "Edit settings for " : "Add settings for ") + field.siteHost; QQC2.ToolTip.visible: hovered
         }
-        QQC2.ToolButton {
+        KiteToolButton {
             Layout.preferredHeight: trailing.height; Layout.preferredWidth: trailing.height
             padding: 2
             visible: field.tab && field.tab.url !== "" && !field.editing
             icon.name: field.bookmark ? "bookmarks-bookmarked" : "bookmark-new"
-            icon.color: field.bookmark ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+            iconTint: field.bookmark ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
             onClicked: field.toggleBookmark()
             QQC2.ToolTip.text: field.bookmark ? "Edit this bookmark (Ctrl+D)" : "Bookmark this page (Ctrl+D)"; QQC2.ToolTip.visible: hovered
         }
@@ -367,22 +370,29 @@ QQC2.TextField {
             clip: true
             currentIndex: field.selected
             delegate: QQC2.ItemDelegate {
+                id: row
                 required property var modelData
                 required property int index
                 width: ListView.view.width
                 highlighted: index === field.selected
+                // Text and icons that read on the selection colour or the hover
+                // tint the style paints under the row (see rowink.js).
+                readonly property color ink: RowInk.rowInk(Kirigami.Theme, Kirigami.Theme.textColor, highlighted || down, hovered)
+                readonly property color linkInk: RowInk.rowInk(Kirigami.Theme, Kirigami.Theme.linkColor, highlighted || down, hovered)
                 contentItem: RowLayout {
                     spacing: Kirigami.Units.largeSpacing
                     Kirigami.Icon {
                         Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth
                         source: modelData.type === "bookmark" ? "bookmarks" : modelData.type === "history" ? "document-open-recent" : "search"
+                        color: row.ink
+                        selected: row.highlighted || row.down
                     }
                     // The address first: it's what's being typed.
                     QQC2.Label {
                         text: modelData.url ? Browser.displayUrl(modelData.url) : modelData.type === "go" ? Browser.isExternalUrl(modelData.title) && modelData.title.includes("://") ? "Open " + modelData.title + " in another app" : (Browser.resolveInput(modelData.title).startsWith("http") && !modelData.title.includes(" ") && modelData.title.includes(".") ? "Go to " + modelData.title : "Search for “" + modelData.title + "”")
                             : modelData.title
                         textFormat: Text.PlainText
-                        color: modelData.url ? Kirigami.Theme.linkColor : Kirigami.Theme.textColor
+                        color: modelData.url ? row.linkInk : row.ink
                         elide: modelData.url ? Text.ElideMiddle : Text.ElideRight
                         // Takes the rest of the row unless a title follows it (which
                         // then does). With nothing able to grow, the layout would
@@ -396,6 +406,7 @@ QQC2.TextField {
                         visible: modelData.url !== "" && !!modelData.title
                         text: "— " + modelData.title
                         textFormat: Text.PlainText
+                        color: row.ink
                         opacity: 0.7
                         elide: Text.ElideRight
                         Layout.fillWidth: true

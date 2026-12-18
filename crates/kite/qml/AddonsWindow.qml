@@ -141,15 +141,15 @@ ManagerWindow {
                                     onToggled: Extensions.setEnabled(card.modelData.id, checked)
                                     QQC2.ToolTip.text: checked ? "Disable" : "Enable"; QQC2.ToolTip.visible: hovered
                                 }
-                                QQC2.ToolButton {
+                                KiteToolButton {
                                     icon.name: "settings-configure"
                                     visible: !!card.modelData.optionsUrl
                                     enabled: card.modelData.enabled
                                     onClicked: card.modelData.optionsInTab ? w.app.openUrl(card.modelData.optionsUrl, "tab") : w.app.optionsDialog.open(card.modelData.optionsUrl, card.modelData.name)
                                     QQC2.ToolTip.text: "Options"; QQC2.ToolTip.visible: hovered
                                 }
-                                QQC2.ToolButton { icon.name: card.expanded ? "arrow-up" : "arrow-down"; onClicked: card.toggleExpanded(); QQC2.ToolTip.text: "Details"; QQC2.ToolTip.visible: hovered }
-                                QQC2.ToolButton { icon.name: "edit-delete"; onClicked: removeDialog.open(); QQC2.ToolTip.text: "Remove"; QQC2.ToolTip.visible: hovered }
+                                KiteToolButton { icon.name: card.expanded ? "arrow-up" : "arrow-down"; onClicked: card.toggleExpanded(); QQC2.ToolTip.text: "Details"; QQC2.ToolTip.visible: hovered }
+                                KiteToolButton { icon.name: "edit-delete"; onClicked: removeDialog.open(); QQC2.ToolTip.text: "Remove"; QQC2.ToolTip.visible: hovered }
                             }
                             Kirigami.FormLayout {
                                 visible: card.expanded

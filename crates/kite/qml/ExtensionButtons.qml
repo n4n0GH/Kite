@@ -51,7 +51,7 @@ RowLayout {
     Repeater {
         id: rep
         model: root.pinnedIds
-        delegate: QQC2.ToolButton {
+        delegate: KiteToolButton {
             id: btn
             required property string modelData
             // (Empty for the moment between an extension going and the list following.)
@@ -68,7 +68,7 @@ RowLayout {
             enabled: ext.enabled !== false
             icon.source: ext.icon || ""
             icon.name: ext.icon ? "" : "kite-extension"
-            icon.color: "transparent"
+            picture: !!ext.icon
             display: QQC2.AbstractButton.IconOnly
             text: ext.title || ""
             QQC2.ToolTip.text: PlainText.plain(ext.title || "")
@@ -80,7 +80,7 @@ RowLayout {
         }
     }
 
-    QQC2.ToolButton {
+    KiteToolButton {
         id: puzzle
         icon.name: "kite-extension"
         display: QQC2.AbstractButton.IconOnly
@@ -161,7 +161,7 @@ RowLayout {
                         Layout.preferredHeight: Layout.preferredWidth
                     }
                     QQC2.Label { text: pluginRow.modelData.name; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight }
-                    QQC2.ToolButton {
+                    KiteToolButton {
                         visible: !!pluginRow.modelData.settingsPage
                         icon.name: "configure"
                         display: QQC2.AbstractButton.IconOnly
@@ -230,7 +230,7 @@ RowLayout {
                                 elide: Text.ElideRight
                             }
                         }
-                        QQC2.ToolButton {
+                        KiteToolButton {
                             visible: !!row.act
                             icon.name: row.pinned ? "window-unpin" : "window-pin"
                             display: QQC2.AbstractButton.IconOnly
@@ -238,7 +238,7 @@ RowLayout {
                             onClicked: root.setPinned(row.modelData.id, !row.pinned)
                             QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                         }
-                        QQC2.ToolButton {
+                        KiteToolButton {
                             icon.name: "overflow-menu"
                             display: QQC2.AbstractButton.IconOnly
                             text: "More"

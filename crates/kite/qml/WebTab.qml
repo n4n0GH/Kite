@@ -2019,7 +2019,7 @@ Item {
                                 {place: "bottom", text: "Dock to Bottom", icon: "view-split-top-bottom"},
                                 {place: "window", text: "Open in a Window", icon: "window-new"},
                             ]
-                            delegate: QQC2.ToolButton {
+                            delegate: KiteToolButton {
                                 required property var modelData
                                 icon.name: modelData.icon
                                 text: modelData.text
@@ -2031,7 +2031,7 @@ Item {
                                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                             }
                         }
-                        QQC2.ToolButton {
+                        KiteToolButton {
                             icon.name: "window-close"
                             text: "Close Developer Tools"
                             display: QQC2.AbstractButton.IconOnly

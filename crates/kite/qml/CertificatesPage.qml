@@ -68,7 +68,7 @@ Kirigami.ScrollablePage {
                         text: row.modelData.description
                     }
                 }
-                QQC2.ToolButton {
+                KiteToolButton {
                     icon.name: "edit-delete-remove"
                     display: QQC2.AbstractButton.IconOnly
                     text: "Remove Exception"

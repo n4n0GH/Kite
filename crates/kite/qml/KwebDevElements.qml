@@ -721,7 +721,7 @@ FocusScope {
                 text: el.hits.length === 0 ? "Nothing found" : (el.hitAt + 1) + " of " + el.hits.length
                 opacity: 0.75
             }
-            QQC2.ToolButton {
+            KiteToolButton {
                 icon.name: "view-refresh"
                 text: "Read the tree again"
                 display: QQC2.AbstractButton.IconOnly

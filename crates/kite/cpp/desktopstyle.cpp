@@ -2,10 +2,14 @@
 #include "desktopstyle.h"
 
 #include <QApplication>
+#include <QEvent>
 #include <QFile>
+#include <QImage>
+#include <QPainter>
 #include <QStandardPaths>
 #include <QStyle>
 #include <QStyleFactory>
+#include <QStyleOption>
 
 namespace {
 
@@ -38,6 +42,52 @@ QString widgetStyleIn(const QString &path)
 }
 
 } // namespace
+
+DesktopStyle::DesktopStyle(QObject *parent)
+    : QObject(parent)
+{
+    if (qApp)
+        qApp->installEventFilter(this);
+}
+
+bool DesktopStyle::eventFilter(QObject *watched, QEvent *event)
+{
+    // A new colour scheme or style: paint the button again when asked.
+    if (watched == qApp && (event->type() == QEvent::ApplicationPaletteChange || event->type() == QEvent::StyleChange)) {
+        m_pressedToolButton = QColor();
+        Q_EMIT lookChanged();
+    }
+    return QObject::eventFilter(watched, event);
+}
+
+QColor DesktopStyle::pressedToolButton() const
+{
+    if (m_pressedToolButton.isValid())
+        return m_pressedToolButton;
+    const QPalette palette = QApplication::palette();
+    QStyle *style = QApplication::style();
+    if (!style)
+        return palette.color(QPalette::Window);
+    // A pressed flat tool button with nothing on it, as Qt Quick's desktop style
+    // asks for one: no widget, the mouse over it while pressed.
+    QImage image(48, 48, QImage::Format_ARGB32_Premultiplied);
+    image.fill(palette.color(QPalette::Window));
+    {
+        QPainter painter(&image);
+        QStyleOptionToolButton option;
+        option.rect = image.rect();
+        option.palette = palette;
+        option.state = QStyle::State_Enabled | QStyle::State_Active | QStyle::State_AutoRaise | QStyle::State_Sunken | QStyle::State_MouseOver;
+        option.subControls = QStyle::SC_ToolButton;
+        option.activeSubControls = QStyle::SC_ToolButton;
+        option.toolButtonStyle = Qt::ToolButtonIconOnly;
+        option.iconSize = QSize(16, 16);
+        style->drawComplexControl(QStyle::CC_ToolButton, &option, &painter, nullptr);
+    }
+    m_pressedToolButton = image.pixelColor(image.width() / 2, image.height() / 2);
+    m_pressedToolButton.setAlpha(255);
+    return m_pressedToolButton;
+}
 
 QVariantMap DesktopStyle::missing() const
 {

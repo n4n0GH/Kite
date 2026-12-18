@@ -32,7 +32,7 @@ QQC2.Pane {
                 currentIndex: Math.max(0, model.findIndex(m => m.key === root.mode))
                 onActivated: i => root.win.sidebar = model[i].key
             }
-            QQC2.ToolButton { icon.name: "window-close"; onClicked: root.win.sidebar = "" }
+            KiteToolButton { icon.name: "window-close"; onClicked: root.win.sidebar = "" }
         }
         Kirigami.SearchField {
             id: search

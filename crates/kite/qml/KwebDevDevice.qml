@@ -66,7 +66,7 @@ Item {
                 QQC2.ToolTip.visible: hovered
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             }
-            QQC2.ToolButton {
+            KiteToolButton {
                 icon.name: "object-rotate-right"
                 text: "Turn (portrait and landscape)"
                 display: QQC2.AbstractButton.IconOnly
@@ -105,7 +105,7 @@ Item {
                 QQC2.ToolTip.visible: hovered
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             }
-            QQC2.ToolButton {
+            KiteToolButton {
                 icon.name: "input-touchpad"
                 text: "Touch screen: the left mouse button is a finger (the page is loaded again)"
                 display: QQC2.AbstractButton.IconOnly
@@ -123,7 +123,7 @@ Item {
                 opacity: 0.75
                 text: device.placed && device.placed.scale < 0.999 ? "Shown at " + Math.round(device.placed.scale * 100) + " %" : ""
             }
-            QQC2.ToolButton {
+            KiteToolButton {
                 icon.name: "window-close"
                 text: "Leave Device Sizes"
                 display: QQC2.AbstractButton.IconOnly

@@ -101,7 +101,7 @@ Item {
                     id: row
                     required property var modelData
                     width: ListView.view.width
-                    component RowButton: QQC2.ToolButton {
+                    component RowButton: KiteToolButton {
                         display: QQC2.AbstractButton.IconOnly
                         QQC2.ToolTip.text: text
                         QQC2.ToolTip.visible: hovered

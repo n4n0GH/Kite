@@ -295,7 +295,7 @@ Item {
             }
             // How many tabs a collapsed tree holds.
             QQC2.Label { visible: root.treeCollapsed && root.treeCount > 0; text: root.treeCount; opacity: 0.6; font: Kirigami.Theme.smallFont }
-            QQC2.ToolButton {
+            KiteToolButton {
                 visible: root.audible || root.muted
                 icon.name: root.muted ? "audio-volume-muted" : "audio-volume-high"
                 Layout.preferredWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 2

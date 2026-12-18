@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import org.kde.kite
 
 // Over a page in reader view (ReaderViewTab.qml): its look, and leaving it.
 Rectangle {
@@ -18,14 +19,14 @@ Rectangle {
     RowLayout {
         id: buttons
         spacing: 0
-        QQC2.ToolButton {
+        KiteToolButton {
             icon.name: "format-font-size-more"
             text: "Text and Colours"
             display: QQC2.AbstractButton.IconOnly
             onClicked: look.opened ? look.close() : look.open()
             QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
         }
-        QQC2.ToolButton {
+        KiteToolButton {
             icon.name: "window-close"
             text: "Close Reader View"
             display: QQC2.AbstractButton.IconOnly

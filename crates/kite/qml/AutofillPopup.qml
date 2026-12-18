@@ -3,6 +3,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kite
+import "rowink.js" as RowInk
 
 // Suggestions under a focused form field: saved addresses, or a generated
 // password for sign-up forms. The page keeps keyboard focus; its bridge
@@ -102,6 +103,8 @@ QQC2.Popup {
                 Layout.fillWidth: true
                 focusPolicy: Qt.NoFocus
                 highlighted: index === pop.current
+                // Readable on the selection colour (rowink.js).
+                readonly property color ink: RowInk.rowInk(Kirigami.Theme, Kirigami.Theme.textColor, highlighted || down, hovered)
                 hoverEnabled: true
                 onHoveredChanged: if (hovered) pop.current = index
                 onClicked: pop.pick(index)
@@ -110,6 +113,8 @@ QQC2.Popup {
                     Kirigami.Icon {
                         source: row.modelData.generate ? "password-generate" : row.modelData.detail !== undefined && pop.field && pop.field.kind === "email" ? "mail-message" : "user-identity"
                         fallback: "dialog-password"
+                        color: row.ink
+                        selected: row.highlighted || row.down
                         Layout.preferredWidth: Kirigami.Units.iconSizes.smallMedium
                         Layout.preferredHeight: Kirigami.Units.iconSizes.smallMedium
                     }
@@ -120,6 +125,7 @@ QQC2.Popup {
                             Layout.fillWidth: true
                             elide: Text.ElideRight
                             text: row.modelData.generate ? "Use a strong password" : row.modelData.label
+                            color: row.ink
                             font.weight: Font.DemiBold
                         }
                         QQC2.Label {
@@ -128,6 +134,7 @@ QQC2.Popup {
                             visible: text !== ""
                             text: row.modelData.generate ? pop.password : row.modelData.detail
                             font.family: row.modelData.generate ? "monospace" : Kirigami.Theme.defaultFont.family
+                            color: row.ink
                             opacity: 0.7
                         }
                     }

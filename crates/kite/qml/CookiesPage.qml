@@ -90,7 +90,7 @@ Kirigami.ScrollablePage {
                 spacing: 0
                 RowLayout {
                     Layout.fillWidth: true
-                    QQC2.ToolButton {
+                    KiteToolButton {
                         icon.name: site.expanded ? "go-down" : "go-next"
                         display: QQC2.AbstractButton.IconOnly
                         text: site.expanded ? "Hide Cookies" : "Show Cookies"
@@ -102,14 +102,14 @@ Kirigami.ScrollablePage {
                     }
                     QQC2.Label { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; text: site.modelData.site }
                     QQC2.Label { opacity: 0.7; text: site.modelData.cookies.length + (site.modelData.cookies.length === 1 ? " cookie" : " cookies") }
-                    QQC2.ToolButton {
+                    KiteToolButton {
                         icon.name: "configure"
                         display: QQC2.AbstractButton.IconOnly
                         text: "Site Settings"
                         onClicked: page.prefs.openSite(site.modelData.site)
                         QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }
-                    QQC2.ToolButton {
+                    KiteToolButton {
                         icon.name: "edit-delete-remove"
                         display: QQC2.AbstractButton.IconOnly
                         text: "Remove This Site's Cookies"
@@ -145,7 +145,7 @@ Kirigami.ScrollablePage {
                                 text: [row.modelData.domain + row.modelData.path, page.expires(row.modelData), page.flags(row.modelData)].filter(t => t).join(" · ")
                             }
                         }
-                        QQC2.ToolButton {
+                        KiteToolButton {
                             icon.name: "edit-delete-remove"
                             display: QQC2.AbstractButton.IconOnly
                             text: "Remove Cookie"

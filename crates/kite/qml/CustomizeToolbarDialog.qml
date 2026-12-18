@@ -93,7 +93,7 @@ QQC2.ApplicationWindow {
                                 }
                                 Kirigami.Icon { source: slot.info ? slot.info.image || slot.info.icon : ""; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
                                 QQC2.Label { text: slot.info ? slot.info.name : slot.itemId; Layout.fillWidth: true; elide: Text.ElideRight }
-                                QQC2.ToolButton {
+                                KiteToolButton {
                                     visible: !(slot.info && slot.info.required)
                                     icon.name: "list-remove"
                                     display: QQC2.AbstractButton.IconOnly

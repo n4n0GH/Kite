@@ -52,7 +52,7 @@ QQC2.ToolBar {
 
     // A plain toolbar button. (Each fills the toolbar's height, as the address bar
     // does: the Loader above sizes it, and those in a row of their own ask for it.)
-    component Button: QQC2.ToolButton {
+    component Button: KiteToolButton {
         property string tip
         display: QQC2.AbstractButton.IconOnly
         text: tip
@@ -171,7 +171,7 @@ QQC2.ToolBar {
         RowLayout {
             spacing: 0
             Button { icon.name: "zoom-out"; tip: "Zoom Out"; Layout.fillHeight: true; onClicked: toolbar.tab.zoomStep(-1) }
-            QQC2.ToolButton {
+            KiteToolButton {
                 Layout.fillHeight: true
                 text: toolbar.tab ? Math.round(toolbar.tab.view.zoomFactor * 100) + "%" : "100%"
                 onClicked: toolbar.tab.resetZoom()

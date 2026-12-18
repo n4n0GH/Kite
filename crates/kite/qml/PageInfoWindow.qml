@@ -6,6 +6,7 @@ import QtWebEngine
 import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "mediafile.js" as MediaFile
+import "rowink.js" as RowInk
 
 // Page Info: what a tab's page is made of (General, Media), what its site may
 // do (Permissions: every one there is, where the address bar's popup has only
@@ -176,7 +177,7 @@ ManagerWindow {
             // (Its beginning, not its end, when it's longer than the window is wide.)
             onTextChanged: cursorPosition = 0
         }
-        QQC2.ToolButton {
+        KiteToolButton {
             visible: line.copyable
             icon.name: "edit-copy"
             onClicked: Browser.copyText(line.value)
@@ -319,11 +320,13 @@ ManagerWindow {
                             required property int index
                             width: ListView.view.width
                             highlighted: ListView.isCurrentItem
+                            // Readable on the selection colour (rowink.js).
+                            readonly property color ink: RowInk.rowInk(Kirigami.Theme, Kirigami.Theme.textColor, highlighted || down, hovered)
                             contentItem: RowLayout {
                                 spacing: Kirigami.Units.smallSpacing
-                                Kirigami.Icon { source: w.kindIcon(mediaRow.modelData.kind); Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
-                                QQC2.Label { text: w.shortAddress(mediaRow.modelData.url); textFormat: Text.PlainText; elide: Text.ElideMiddle; Layout.fillWidth: true }
-                                QQC2.Label { text: w.kindName(mediaRow.modelData.kind); font: Kirigami.Theme.smallFont; opacity: 0.75 }
+                                Kirigami.Icon { source: w.kindIcon(mediaRow.modelData.kind); color: mediaRow.ink; selected: mediaRow.highlighted || mediaRow.down; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
+                                QQC2.Label { text: w.shortAddress(mediaRow.modelData.url); textFormat: Text.PlainText; color: mediaRow.ink; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                                QQC2.Label { text: w.kindName(mediaRow.modelData.kind); font: Kirigami.Theme.smallFont; color: mediaRow.ink; opacity: 0.75 }
                             }
                             onClicked: w.mediaIndex = index
                             onDoubleClicked: if (MediaFile.savable(mediaRow.modelData.url)) w.saveOne(mediaRow.modelData)

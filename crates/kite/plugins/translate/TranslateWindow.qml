@@ -185,7 +185,7 @@ Item {
                     QQC2.ToolTip.visible: hovered
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 }
-                QQC2.ToolButton {
+                KiteToolButton {
                     icon.name: "exchange-positions"
                     enabled: !!root.src && !!root.trg
                     onClicked: root.setLanguages(root.trg, root.src)
@@ -205,7 +205,7 @@ Item {
                     QQC2.ToolTip.visible: hovered
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 }
-                QQC2.ToolButton {
+                KiteToolButton {
                     icon.name: "window-close"
                     onClicked: panel.close()
                     QQC2.ToolTip.text: "Close"

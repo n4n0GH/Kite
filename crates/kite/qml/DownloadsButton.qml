@@ -7,7 +7,7 @@ import org.kde.kite
 // The toolbar's downloads button: a panel with the downloads under way and the
 // ones of this window that ended since it was last looked at (what the dot on
 // the button is about), and the way to all of them (the Library's Downloads page).
-QQC2.ToolButton {
+KiteToolButton {
     id: button
     property var win
     icon.name: "download"
@@ -144,7 +144,7 @@ QQC2.ToolButton {
                         }
                     }
                     // Under way.
-                    QQC2.ToolButton {
+                    KiteToolButton {
                         // (Not for one that can't be paused: a kweb page's, KwebDownload.qml.)
                         visible: !!row.request && row.request.canPause !== false && !row.waiting
                         icon.name: row.request && row.request.isPaused ? "media-playback-start" : "media-playback-pause"
@@ -153,7 +153,7 @@ QQC2.ToolButton {
                         onClicked: row.request.isPaused ? row.request.resume() : row.request.pause()
                         QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }
-                    QQC2.ToolButton {
+                    KiteToolButton {
                         visible: !!row.request
                         icon.name: "dialog-cancel"
                         display: QQC2.AbstractButton.IconOnly
@@ -162,7 +162,7 @@ QQC2.ToolButton {
                         QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }
                     // Ended: what the Library's Downloads page has for it.
-                    QQC2.ToolButton {
+                    KiteToolButton {
                         visible: row.complete
                         icon.name: "document-open-symbolic"
                         display: QQC2.AbstractButton.IconOnly
@@ -170,7 +170,7 @@ QQC2.ToolButton {
                         onClicked: { Qt.openUrlExternally(button.win.app.fileUrl(row.record.path)); panel.close() }
                         QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }
-                    QQC2.ToolButton {
+                    KiteToolButton {
                         visible: row.complete
                         icon.name: "folder-open"
                         display: QQC2.AbstractButton.IconOnly
@@ -179,7 +179,7 @@ QQC2.ToolButton {
                         QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }
                     // Failed: fetched again (Main.retryDownload).
-                    QQC2.ToolButton {
+                    KiteToolButton {
                         visible: !!row.record && !row.complete
                         icon.name: "view-refresh"
                         display: QQC2.AbstractButton.IconOnly
@@ -187,7 +187,7 @@ QQC2.ToolButton {
                         onClicked: button.win.app.retryDownload(row.record.id)
                         QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                     }
-                    QQC2.ToolButton {
+                    KiteToolButton {
                         visible: !!row.record
                         icon.name: "edit-delete-remove"
                         display: QQC2.AbstractButton.IconOnly

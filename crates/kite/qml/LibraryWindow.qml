@@ -5,6 +5,7 @@ import QtQuick.Dialogs
 import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "plaintext.js" as PlainText
+import "rowink.js" as RowInk
 
 // Falkon's BrowsingLibrary: History, Bookmarks and Downloads.
 ManagerWindow {
@@ -90,19 +91,23 @@ ManagerWindow {
                 section.delegate: Kirigami.ListSectionHeader { required property string section; width: ListView.view.width; text: section }
                 Kirigami.PlaceholderMessage { anchors.centerIn: parent; visible: hp.rows.length === 0; text: "No history"; icon.name: "document-open-recent" }
                 delegate: QQC2.ItemDelegate {
+                    id: histRow
                     required property var modelData
                     readonly property string day: new Date(modelData.date).toLocaleDateString(Qt.locale(), Locale.LongFormat)
                     width: ListView.view.width
                     highlighted: !!hp.selected[modelData.id]
+                    // Readable on the selection colour and the hover tint (rowink.js).
+                    readonly property color ink: RowInk.rowInk(Kirigami.Theme, Kirigami.Theme.textColor, highlighted || down, hovered)
+                    readonly property color linkInk: RowInk.rowInk(Kirigami.Theme, Kirigami.Theme.linkColor, highlighted || down, hovered)
                     contentItem: RowLayout {
                         QQC2.CheckBox { checked: !!hp.selected[modelData.id]; onToggled: { const s = Object.assign({}, hp.selected); if (checked) s[modelData.id] = true; else delete s[modelData.id]; hp.selected = s } }
                         ColumnLayout {
                             spacing: 0
                             Layout.fillWidth: true
-                            QQC2.Label { textFormat: Text.PlainText; text: Browser.displayUrl(modelData.url); color: Kirigami.Theme.linkColor; elide: Text.ElideMiddle; Layout.fillWidth: true }
-                            QQC2.Label { visible: !!modelData.title; text: modelData.title; textFormat: Text.PlainText; opacity: 0.7; elide: Text.ElideRight; font: Kirigami.Theme.smallFont; Layout.fillWidth: true }
+                            QQC2.Label { textFormat: Text.PlainText; text: Browser.displayUrl(modelData.url); color: histRow.linkInk; elide: Text.ElideMiddle; Layout.fillWidth: true }
+                            QQC2.Label { visible: !!modelData.title; text: modelData.title; textFormat: Text.PlainText; color: histRow.ink; opacity: 0.7; elide: Text.ElideRight; font: Kirigami.Theme.smallFont; Layout.fillWidth: true }
                         }
-                        QQC2.Label { text: new Date(modelData.date).toLocaleString(Qt.locale(), Locale.ShortFormat) + "  ·  " + modelData.count + "×"; opacity: 0.7 }
+                        QQC2.Label { text: new Date(modelData.date).toLocaleString(Qt.locale(), Locale.ShortFormat) + "  ·  " + modelData.count + "×"; color: histRow.ink; opacity: 0.7 }
                     }
                     onDoubleClicked: w.openUrl(modelData.url, false)
                     onClicked: w.openUrl(modelData.url, false)
@@ -187,7 +192,7 @@ ManagerWindow {
                     function showEnd() { if (contentWidth > width) positionViewAtEnd() }
                     onContentWidthChanged: showEnd()
                     onWidthChanged: showEnd()
-                    delegate: QQC2.ToolButton {
+                    delegate: KiteToolButton {
                         required property var modelData; required property int index
                         text: modelData.title
                         icon.name: index === 0 ? "bookmarks" : "go-next"
@@ -280,23 +285,26 @@ ManagerWindow {
                     required property int index
                     width: ListView.view.width
                     icon.name: modelData.type === "folder" ? "folder-bookmark" : modelData.type === "separator" ? "" : "text-html"
+                    // Readable on the hover tint and while pressed (rowink.js).
+                    readonly property color ink: RowInk.rowInk(Kirigami.Theme, Kirigami.Theme.textColor, highlighted || down, hovered)
+                    readonly property color linkInk: RowInk.rowInk(Kirigami.Theme, Kirigami.Theme.linkColor, highlighted || down, hovered)
                     contentItem: RowLayout {
-                        Kirigami.Icon { source: row.icon.name; visible: row.icon.name !== ""; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
+                        Kirigami.Icon { source: row.icon.name; visible: row.icon.name !== ""; color: row.ink; selected: row.highlighted || row.down; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
                         Kirigami.Separator { visible: row.modelData.type === "separator"; Layout.fillWidth: true }
                         ColumnLayout {
                             visible: row.modelData.type !== "separator"
                             spacing: 0
                             Layout.fillWidth: true
-                            QQC2.Label { textFormat: Text.PlainText; text: row.modelData.title + (row.modelData.type === "folder" ? "  (" + row.modelData.children + ")" : ""); elide: Text.ElideRight; Layout.fillWidth: true }
-                            QQC2.Label { textFormat: Text.PlainText; visible: !!row.modelData.url; text: row.modelData.url + (row.modelData.keyword ? "   ⌨ " + row.modelData.keyword : ""); color: Kirigami.Theme.linkColor; elide: Text.ElideMiddle; font: Kirigami.Theme.smallFont; Layout.fillWidth: true }
+                            QQC2.Label { textFormat: Text.PlainText; text: row.modelData.title + (row.modelData.type === "folder" ? "  (" + row.modelData.children + ")" : ""); color: row.ink; elide: Text.ElideRight; Layout.fillWidth: true }
+                            QQC2.Label { textFormat: Text.PlainText; visible: !!row.modelData.url; text: row.modelData.url + (row.modelData.keyword ? "   ⌨ " + row.modelData.keyword : ""); color: row.linkInk; elide: Text.ElideMiddle; font: Kirigami.Theme.smallFont; Layout.fillWidth: true }
                         }
-                        QQC2.ToolButton { icon.name: "go-up"; visible: row.index > 0 && search.text === ""; onClicked: Browser.moveBookmark(row.modelData.id, bp.folder, row.index - 1) }
-                        QQC2.ToolButton { icon.name: "go-down"; visible: row.index < bp.rows.length - 1 && search.text === ""; onClicked: Browser.moveBookmark(row.modelData.id, bp.folder, row.index + 2) }
-                        QQC2.ToolButton {
+                        KiteToolButton { icon.name: "go-up"; visible: row.index > 0 && search.text === ""; onClicked: Browser.moveBookmark(row.modelData.id, bp.folder, row.index - 1) }
+                        KiteToolButton { icon.name: "go-down"; visible: row.index < bp.rows.length - 1 && search.text === ""; onClicked: Browser.moveBookmark(row.modelData.id, bp.folder, row.index + 2) }
+                        KiteToolButton {
                             icon.name: "document-edit"; visible: row.modelData.type !== "separator"
                             onClicked: { bp.editing = row.modelData; eTitle.text = row.modelData.title; eUrl.text = row.modelData.url || ""; eKeyword.text = row.modelData.keyword || ""; eDesc.text = row.modelData.description || ""; editDialog.open() }
                         }
-                        QQC2.ToolButton {
+                        KiteToolButton {
                             icon.name: "folder-move"; visible: row.modelData.type !== "separator"
                             onClicked: { moveMenu.folders = JSON.parse(Browser.bookmarkFolders()).filter(f => f.id !== row.modelData.id); moveMenu.popup() }
                             QQC2.Menu {
@@ -311,7 +319,7 @@ ManagerWindow {
                                 }
                             }
                         }
-                        QQC2.ToolButton { icon.name: "edit-delete"; onClicked: Browser.removeBookmark(row.modelData.id) }
+                        KiteToolButton { icon.name: "edit-delete"; onClicked: Browser.removeBookmark(row.modelData.id) }
                     }
                     onClicked: {
                         if (modelData.type === "folder") bp.enter(modelData.id, modelData.title, false)
@@ -357,10 +365,10 @@ ManagerWindow {
                                     : modelData.state === "cancelled" ? "Cancelled" : "Failed"
                             }
                         }
-                        QQC2.ToolButton { icon.name: "document-open-symbolic"; visible: modelData.state === "complete"; onClicked: Qt.openUrlExternally(w.app.fileUrl(modelData.path)); QQC2.ToolTip.text: "Open"; QQC2.ToolTip.visible: hovered }
-                        QQC2.ToolButton { icon.name: "folder-open"; visible: modelData.state === "complete"; onClicked: w.app.showInFolder(modelData.path); QQC2.ToolTip.text: "Show in folder"; QQC2.ToolTip.visible: hovered }
-                        QQC2.ToolButton { icon.name: "view-refresh"; visible: modelData.state === "interrupted"; onClicked: w.app.retryDownload(modelData.id); QQC2.ToolTip.text: "Try again"; QQC2.ToolTip.visible: hovered }
-                        QQC2.ToolButton { icon.name: "edit-delete-remove"; visible: modelData.state !== "in_progress"; onClicked: Browser.removeDownload(modelData.id); QQC2.ToolTip.text: "Remove from list"; QQC2.ToolTip.visible: hovered }
+                        KiteToolButton { icon.name: "document-open-symbolic"; visible: modelData.state === "complete"; onClicked: Qt.openUrlExternally(w.app.fileUrl(modelData.path)); QQC2.ToolTip.text: "Open"; QQC2.ToolTip.visible: hovered }
+                        KiteToolButton { icon.name: "folder-open"; visible: modelData.state === "complete"; onClicked: w.app.showInFolder(modelData.path); QQC2.ToolTip.text: "Show in folder"; QQC2.ToolTip.visible: hovered }
+                        KiteToolButton { icon.name: "view-refresh"; visible: modelData.state === "interrupted"; onClicked: w.app.retryDownload(modelData.id); QQC2.ToolTip.text: "Try again"; QQC2.ToolTip.visible: hovered }
+                        KiteToolButton { icon.name: "edit-delete-remove"; visible: modelData.state !== "in_progress"; onClicked: Browser.removeDownload(modelData.id); QQC2.ToolTip.text: "Remove from list"; QQC2.ToolTip.visible: hovered }
                     }
                     onDoubleClicked: if (modelData.state === "complete") Qt.openUrlExternally(w.app.fileUrl(modelData.path))
                 }

@@ -60,6 +60,7 @@ fn main() {
         "qml/postlogo.js",
         "qml/devperf.js",
         "qml/sourcemap.js",
+        "qml/rowink.js",
     ] {
         icons.push(js.to_owned());
     }

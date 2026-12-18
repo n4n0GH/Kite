@@ -3,6 +3,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import QtQuick.Window
 import org.kde.kirigami as Kirigami
+import org.kde.kite
 
 // The picture-in-picture window: a small window above others holding a
 // tab's page (Main.qml moves the WebEngineView in), in which the page shows
@@ -48,15 +49,15 @@ Window {
                 color: "white"
                 leftPadding: Kirigami.Units.smallSpacing
             }
-            QQC2.ToolButton {
+            KiteToolButton {
                 icon.name: "kite-pip-exit"
-                icon.color: "white"
+                iconTint: "white"
                 onClicked: pip.backToTab()
                 QQC2.ToolTip.text: "Back to Tab"; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             }
-            QQC2.ToolButton {
+            KiteToolButton {
                 icon.name: "window-close"
-                icon.color: "white"
+                iconTint: "white"
                 onClicked: pip.closeRequested()
                 QQC2.ToolTip.text: "Close (pauses the video)"; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             }

@@ -262,7 +262,7 @@ FocusScope {
                     placeholderText: "Filter…"
                     onTextChanged: src.filter = text.trim()
                 }
-                QQC2.ToolButton {
+                KiteToolButton {
                     icon.name: "view-refresh"
                     text: "Read again"
                     display: QQC2.AbstractButton.IconOnly
@@ -368,7 +368,7 @@ FocusScope {
                     QQC2.ToolTip.visible: hovered
                     QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 }
-                QQC2.ToolButton {
+                KiteToolButton {
                     icon.name: "edit-copy"
                     text: "Copy the text"
                     display: QQC2.AbstractButton.IconOnly

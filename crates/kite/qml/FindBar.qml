@@ -51,7 +51,7 @@ QQC2.ToolBar {
 
     RowLayout {
         anchors.fill: parent
-        QQC2.ToolButton { icon.name: "window-close"; onClicked: bar.close() }
+        KiteToolButton { icon.name: "window-close"; onClicked: bar.close() }
         QQC2.TextField {
             id: field
             Layout.preferredWidth: Kirigami.Units.gridUnit * 16
@@ -64,8 +64,8 @@ QQC2.ToolBar {
             Keys.onEscapePressed: bar.close()
             color: text !== "" && bar.matches === 0 ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
         }
-        QQC2.ToolButton { icon.name: "go-up"; onClicked: bar.find(true); QQC2.ToolTip.text: "Previous"; QQC2.ToolTip.visible: hovered }
-        QQC2.ToolButton { icon.name: "go-down"; onClicked: bar.find(false); QQC2.ToolTip.text: "Next"; QQC2.ToolTip.visible: hovered }
+        KiteToolButton { icon.name: "go-up"; onClicked: bar.find(true); QQC2.ToolTip.text: "Previous"; QQC2.ToolTip.visible: hovered }
+        KiteToolButton { icon.name: "go-down"; onClicked: bar.find(false); QQC2.ToolTip.text: "Next"; QQC2.ToolTip.visible: hovered }
         QQC2.CheckBox { id: caseBox; text: "Match case"; onToggled: bar.find(false) }
         QQC2.Label { text: field.text === "" ? "" : bar.matches === 0 ? "Phrase not found" : bar.activeMatch + " of " + bar.matches + " matches" }
         Item { Layout.fillWidth: true }
