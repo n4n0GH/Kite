@@ -74,6 +74,17 @@ KwebView {
         }
     }
 
+    // Addresses dropped on a page that takes no drops, from another program or another
+    // tab (a link, a file from the file manager): opened in its place, as browsers do,
+    // the first here and the rest in tabs behind. Not scripts (a dragged "javascript:"
+    // bookmarklet), nor Kite's own pages or data: documents (as TabStrip's drops).
+    onDropOpenRequested: urls => {
+        const usable = urls.filter(u => /^(https?|file|ftp):/i.test(u))
+        if (usable.length === 0) return
+        page.url = usable[0]
+        for (let i = 1; i < usable.length; ++i) wt.window.openTab(usable[i], {background: true})
+    }
+
     // Sound playing in the page or a frame of it, and text typed into a form and not
     // sent, as the page's documents say (js/kweb_keep.js): what unloading the tab would
     // lose (WebTab.keepLoadedReason), and the tab's sound mark. By document: the page

@@ -238,6 +238,28 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             height: request.height,
         }));
     }));
+    // Drags of pages: the embedder's to carry as the desktop's, or played here within
+    // the view (`set_desktop_drags`).
+    script::drags::set_drag_sink(Box::new(|start| {
+        let Some(shared) = crate::downloads::view(start.webview_id) else {
+            script::drags::drag_source_ended(start.id, "none");
+            return;
+        };
+        if crate::DESKTOP_DRAGS.load(std::sync::atomic::Ordering::Relaxed) {
+            shared.drags.lock().unwrap_or_else(|e| e.into_inner()).dropped_here = false;
+            shared.push(Event::DragStart(crate::DragStart { id: start.id, items: start.items, effect_allowed: start.effect_allowed, picture: start.picture }));
+        } else {
+            shared.drags.lock().unwrap_or_else(|e| e.into_inner()).in_view = Some(start.id);
+            script::drags::drag_over(start.webview_id, script::drags::Incoming { source: Some(start.id), items: Vec::new(), effect_allowed: String::new() });
+        }
+    }));
+    script::drags::set_unhandled_drop_sink(Box::new(|id, drop| {
+        if let Some(shared) = crate::downloads::view(id) {
+            match drop {
+                script::drags::UnhandledDrop::Open(addresses) => shared.push(Event::DropOpen(addresses)),
+            }
+        }
+    }));
     script::tooltips::set_tooltip_sink(Box::new(|id, text| {
         static LAST: std::sync::Mutex<Vec<(servo::WebViewId, Option<String>)>> = std::sync::Mutex::new(Vec::new());
         let Some(shared) = crate::downloads::view(id) else { return };
@@ -572,6 +594,7 @@ impl Core {
             Err(error) => log::warn!("kweb: not an address: {url} ({error})"),
         }
         let webview = builder.build();
+        let _ = shared.webview_id.set(webview.id());
         if let Some(dark) = dark {
             webview.notify_theme_change(if dark { Theme::Dark } else { Theme::Light });
         }
@@ -687,9 +710,15 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
         }
         ViewCmd::Place(x, y) => servo::view_places::set(webview.id(), x, y),
         ViewCmd::MouseMove(x, y) => {
+            shared.drags.lock().unwrap_or_else(|e| e.into_inner()).pointer = (x, y);
             webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(at(x, y))));
         }
         ViewCmd::MouseButton(x, y, button, down) => {
+            // A drag played within the view: letting go of the left button drops it.
+            let in_view = if matches!(button, Button::Left) && !down { shared.drags.lock().unwrap_or_else(|e| e.into_inner()).in_view.take() } else { None };
+            if in_view.is_some() {
+                script::drags::drag_dropped(webview.id());
+            }
             let button = match button {
                 Button::Left => MouseButton::Primary,
                 Button::Middle => MouseButton::Auxiliary,
@@ -699,9 +728,61 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
             };
             let action = if down { MouseButtonAction::Down } else { MouseButtonAction::Up };
             webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(action, button, at(x, y))));
+            if let Some(id) = in_view {
+                // (What the page under the drop made of it is what was done.)
+                script::drags::drag_source_ended(id, "none");
+            }
         }
         ViewCmd::MouseLeft => {
             webview.notify_input_event(InputEvent::MouseLeftViewport(MouseLeftViewportEvent::default()));
+        }
+        ViewCmd::DragEnter { x, y, source, items, effect_allowed, proposed } => {
+            shared.drags.lock().unwrap_or_else(|e| e.into_inner()).pointer = (x, y);
+            let items = items
+                .into_iter()
+                .map(|item| match item {
+                    crate::DragData::Text { mime, data } => script::drags::DragItem::Text { type_: mime, data },
+                    crate::DragData::File(path) => script::drags::DragItem::File {
+                        name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+                        type_: mime_guess::from_path(&path).first().map(|mime| mime.to_string()).unwrap_or_default(),
+                        path,
+                    },
+                })
+                .collect();
+            script::drags::drag_over(webview.id(), script::drags::Incoming { source, items, effect_allowed });
+            script::drags::drag_proposed(webview.id(), &proposed);
+            webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(at(x, y))));
+        }
+        ViewCmd::DragMove(x, y, proposed) => {
+            shared.drags.lock().unwrap_or_else(|e| e.into_inner()).pointer = (x, y);
+            script::drags::drag_proposed(webview.id(), &proposed);
+            webview.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(at(x, y))));
+        }
+        ViewCmd::DragLeave => {
+            script::drags::drag_left(webview.id());
+            webview.notify_input_event(InputEvent::MouseLeftViewport(MouseLeftViewportEvent::default()));
+        }
+        ViewCmd::DragDrop(x, y) => {
+            {
+                let mut drags = shared.drags.lock().unwrap_or_else(|e| e.into_inner());
+                drags.pointer = (x, y);
+                drags.dropped_here = true;
+            }
+            // The drop is the release of the button, to the page under it.
+            script::drags::drag_dropped(webview.id());
+            webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(MouseButtonAction::Up, MouseButton::Primary, at(x, y))));
+        }
+        ViewCmd::DragEnd(id, operation) => {
+            let (dropped_here, (x, y)) = {
+                let mut drags = shared.drags.lock().unwrap_or_else(|e| e.into_inner());
+                (std::mem::take(&mut drags.dropped_here), drags.pointer)
+            };
+            script::drags::drag_source_ended(id, &operation);
+            // The button that began the drag was let go where the view did not hear of
+            // it (the desktop had the pointer): it is told now, and the page is not.
+            if !dropped_here {
+                webview.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(MouseButtonAction::Up, MouseButton::Primary, at(x, y))));
+            }
         }
         ViewCmd::Wheel { x, y, dx, dy, lines } => {
             let mode = if lines { WheelMode::DeltaLine } else { WheelMode::DeltaPixel };
@@ -718,6 +799,16 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
             webview.notify_input_event(InputEvent::Touch(TouchEvent::new(kind, TouchId(id), at(x, y), TouchPointerType::Touch)));
         }
         ViewCmd::Key(key) => {
+            // A drag played within the view: Escape gives it up, and is not the page's key.
+            if key.key == servo::Key::Named(servo::NamedKey::Escape) {
+                let mut drags = shared.drags.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(id) = if key.down { drags.in_view.take() } else { None } {
+                    drop(drags);
+                    script::drags::drag_left(webview.id());
+                    script::drags::drag_source_ended(id, "none");
+                    return;
+                }
+            }
             let state = if key.down { servo::KeyState::Down } else { servo::KeyState::Up };
             let event = KeyboardEvent::new_without_event(state, key.key, key.code, key.location, key.modifiers, key.repeat, false);
             webview.notify_input_event(InputEvent::Keyboard(event));

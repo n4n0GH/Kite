@@ -1369,6 +1369,70 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   QtWebEngine) and `site/toplayerabs1.html`. Not there: `popover="hint"`, a popover's
   button as its anchor for anchor positioning when no anchor is named, `::backdrop`.
 
+- **Drag and drop.** Servo had the data of a drag (`DataTransfer`) and no drags:
+  `dragstart`, `drag`, `dragenter`, `dragover`, `dragleave`, `drop` and `dragend` never
+  fired, so nothing sorted by dragging could be sorted (GitHub's pinned repositories,
+  which its Sortable drags with these events wherever elements have `draggable`), and
+  nothing could be dragged out of a page or dropped on one. Now, as in Chromium and
+  Firefox, a drag is the desktop's:
+  - *From a page.* A press of the left button on an element with `draggable="true"`,
+    a picture, a link or selected text becomes a drag when the pointer has moved 5
+    pixels: `dragstart` (a link's or picture's address as `text/uri-list`, `text/plain`
+    and a piece of `text/html`; selected text as `text/plain`, and its `dragstart` is
+    at the text node), then `pointercancel`, and Kite carries the drag (`KwebView`
+    starts Qt's, with a picture of what is dragged cut from the page as it is shown).
+    It can be dropped on the tab bar (a link or picture is opened in a new tab,
+    selected text is searched for: `TabStrip.qml`'s drop area, which is what takes
+    drops from other programs too), on a page, or in another program. The page gets
+    `dragend` with what was done, and no `mouseup` or `click`. A press on selected text
+    no longer begins a new selection: it is a drag of the text, or a click that
+    unselects when the button is let go.
+  - *Onto a page.* Whatever is dragged over the view, from the page itself, another
+    tab or another program, is the page's `dragenter`, `dragover` (with each move),
+    `dragleave` and `drop`. `effectAllowed` and `dropEffect` work as the standard has
+    them; Control, Shift and both ask for a copy, a move and a link. What a drop would
+    do is told back to the desktop with each move (the pointer's shape); the page is
+    waited for, 25 ms at most, since a pointer that comes to rest gets no later answer.
+    A file from another program is a `File` to the page at the drop (through Servo's
+    file manager, as a picked file: read from disk when the page reads it), and only
+    its kind and type before; its path never. Another program's drag is never
+    answered with a move, which would have that program delete what it gave.
+  - *What the browser does itself.* Text dropped on a text field or text area that
+    can be written goes in where it was dropped (`drop` first, which a page can
+    cancel; then `beforeinput` and `input` of type `insertFromDrop`). Addresses and
+    files from another program or tab, dropped on a page that takes no drops, are
+    opened in the page's place (`KwebPage.qml`, `onDropOpenRequested`); what a page
+    drags of itself is not, and of another page's drag only web addresses are.
+  - A page's own types of data stay in the engine and reach the page dropped on as
+    they were set; other programs get the text, addresses and HTML. Kite marks its
+    pages' drags as Chromium does (`chromium/x-renderer-taint`) and reads Chromium's
+    and Firefox's marks: a file's address that a page wrote into a drag is never a
+    file to read.
+  - As the browsers and not the standard: `dragover` and `drop` go to the element
+    under the pointer whether or not it cancelled `dragenter`; a drag begins whether
+    or not `dragstart` put data into it. No drag begins in a text field, a list or
+    text being edited.
+  `drag/dnd.rs` and `drags.rs` in `servo-script`; `kweb::View::drag_enter` and the
+  calls after it, `kweb::Event::DragStart`; `cpp/kwebview.cpp` ("drags"). Without
+  `kweb::set_desktop_drags` (the `shot` example), kweb plays a page's drag within its
+  view. Tests: `kwebt/dnd1.sh` (18 checks with `shot`: the plain API, SortableJS
+  1.15.6, GitHub's own build of Sortable 1.7.3 with its options), `kwebt/dnd2.sh` (18:
+  selected text, text fields, and another program's text, address and file, played
+  with `shot`'s `dragtext`, `dragurl`, `dragfile` steps), `kwebt/dndtab.py` (11, in
+  Kite on X11 with a second program, `kwebt/dndhelper.py`), `kwebt/dndwl.sh` (8, in
+  Kite on a headless KWin; no file there, the test bus has no file-transfer portal),
+  `kwebt/dndkite.py`. Not there: the page's own drag image (`setDragImage`), drags of
+  text selected in a text field, HTML among what selected text is dragged as, `drag`
+  events while the pointer is outside of the source's document, and text dropped
+  into text that is edited in the page (`contenteditable`) without the page's doing.
+- **A frame found by name through a parent of another site.** `parent.frames["name"]`
+  threw "SecurityError: The operation is insecure." when the parent was another site's
+  page, since that page is on another thread and Servo asked only it for its frames'
+  names. reCAPTCHA's challenge frame finds its checkbox frame so, and never answered
+  (KDE Identity's sign-up). The frames this thread has pages in are known here by name
+  and are found now; others stay refused, as in Firefox. `site/namedframe`,
+  `kwebt/namedframe.sh`.
+
 Written but not checked yet: the hovered link's address and the pointer's shape are
 passed on to Kite.
 

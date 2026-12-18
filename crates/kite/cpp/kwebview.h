@@ -188,6 +188,9 @@ Q_SIGNALS:
     void linkHovered(const QUrl &hoveredUrl);
     // The page's tooltip (the title of what is under the pointer), empty for none.
     void tooltipChanged(const QString &text);
+    // Addresses (links, files) were dropped on a page that takes no drops, from another
+    // program or another tab: browsers open them in the page's place.
+    void dropOpenRequested(const QStringList &urls);
     // The page opened another page: make a KwebView with `adopt: token`, or refuse(token).
     // `userLink`: the user opened a link in a new view (a middle click or a Ctrl+click on
     // it), which goes in a tab behind this one unless `inFront` (Shift was held) or the
@@ -252,6 +255,10 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent *event) override;
     void hoverMoveEvent(QHoverEvent *event) override;
     void hoverLeaveEvent(QHoverEvent *event) override;
+    void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragMoveEvent(QDragMoveEvent *event) override;
+    void dragLeaveEvent(QDragLeaveEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
     void wheelEvent(QWheelEvent *event) override;
     void touchEvent(QTouchEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
@@ -326,6 +333,17 @@ private:
     bool m_touchScreen = false;
     // (The mouse's left button held as a finger.)
     bool m_finger = false;
+    // Drags (kweb's drag and drop). What a page lets be dragged is carried as a drag of
+    // the desktop (startDrag): `m_dragId` names the page's drag while that lasts, for a
+    // view it comes over (dragEnterEvent) to know it as a page's. `m_pressedAt`: where
+    // the left button went down, which is where the picture of what is dragged is held.
+    quint64 m_dragId = 0;
+    QPointF m_pressedAt;
+    void startDrag(const QVariantMap &request);
+    // What a drop of the drag over the view would do, as the page last said.
+    Qt::DropAction m_dropAnswer = Qt::IgnoreAction;
+    bool m_dragFromOutside = false;
+    Qt::DropAction answerFor(int action, Qt::DropActions possible) const;
     void tellDevice();
     bool finger(QMouseEvent *event, int phase);
     bool m_watchNetwork = false;

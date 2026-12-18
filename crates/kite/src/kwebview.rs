@@ -683,6 +683,8 @@ pub unsafe extern "C" fn kweb_view_new(
         unsafe {
             let container = text(&container);
             let view = engine().new_view(width, height, scale, text(&url), Some(dark != 0), private != 0, (!container.is_empty()).then_some(container));
+            // (What pages let be dragged is dragged as the desktop's, by KwebView.)
+            kweb::set_desktop_drags(true);
             let _ = STARTED.set(());
             watch(&view, notify, ctx);
             Box::into_raw(Box::new(KwebHandle { view, net: Default::default() }))
@@ -745,6 +747,12 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                     }}),
                     kweb::Event::HoveredLink(url) => json!({"t": "hover", "url": url.unwrap_or_default()}),
                     kweb::Event::Tooltip(text) => json!({"t": "tooltip", "text": text.unwrap_or_default()}),
+                    kweb::Event::DragStart(start) => {
+                        let (x, y, width, height) = start.picture.unwrap_or_default();
+                        json!({"t": "dragStart", "id": start.id.to_string(), "items": start.items, "effectAllowed": start.effect_allowed,
+                            "x": x, "y": y, "width": width, "height": height})
+                    }
+                    kweb::Event::DropOpen(urls) => json!({"t": "dropOpen", "urls": urls}),
                     kweb::Event::Cursor(name) => json!({"t": "cursor", "name": name}),
                     kweb::Event::History { can_go_back, can_go_forward } => json!({"t": "history", "back": can_go_back, "forward": can_go_forward}),
                     kweb::Event::Favicon => json!({"t": "favicon"}),
@@ -1314,6 +1322,97 @@ pub unsafe extern "C" fn kweb_view_mouse_move(h: *mut KwebHandle, x: f32, y: f32
     crate::ffi::guard("kweb_view_mouse_move", || {
         // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
         unsafe { (*h).view.mouse_move(x, y) }
+    })
+}
+
+/// A desktop drop action as kweb names what a drop does (Qt's: 1 copy, 2 move, 4 link).
+fn drop_action_name(action: c_int) -> &'static str {
+    match action {
+        1 => "copy",
+        2 => "move",
+        4 => "link",
+        _ => "",
+    }
+}
+
+fn drop_action_of(name: &str) -> c_int {
+    match name {
+        "copy" => 1,
+        "move" => 2,
+        "link" => 4,
+        _ => 0,
+    }
+}
+
+/// Something is dragged over the view (kwebview.cpp, `dragEnterEvent`). `source`: the
+/// drag of a page of Kite's (the id of its `dragStart` event), or 0; `items`: for a drag
+/// from elsewhere, a JSON list of `{"mime": …, "data": …}` and `{"path": …}` (a file of
+/// the user's); `effect_allowed`: what the source allows, as a page's `effectAllowed`;
+/// `proposed`: Qt's drop action the keys held ask for, or 0.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_drag_enter(
+    h: *mut KwebHandle,
+    x: f32,
+    y: f32,
+    source: u64,
+    items: *const c_char,
+    effect_allowed: *const c_char,
+    proposed: c_int,
+) {
+    crate::ffi::guard("kweb_view_drag_enter", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); the strings are null
+        // or NUL-terminated ones C++ keeps for the call.
+        unsafe {
+            let items: Vec<serde_json::Value> = serde_json::from_str(text(&items)).unwrap_or_default();
+            let items = items
+                .iter()
+                .filter_map(|item| match (item["path"].as_str(), item["mime"].as_str(), item["data"].as_str()) {
+                    (Some(path), ..) => Some(kweb::DragData::File(path.into())),
+                    (None, Some(mime), Some(data)) => Some(kweb::DragData::Text { mime: mime.to_owned(), data: data.to_owned() }),
+                    _ => None,
+                })
+                .collect();
+            (*h).view.drag_enter(x, y, (source != 0).then_some(source), items, text(&effect_allowed), drop_action_name(proposed));
+        }
+    })
+}
+
+/// The drag over the view moved. What a drop there would do, as Qt's drop action (0:
+/// nothing): the page is waited for a moment (`kweb::View::drag_move`).
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_drag_move(h: *mut KwebHandle, x: f32, y: f32, proposed: c_int) -> c_int {
+    crate::ffi::guard("kweb_view_drag_move", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { drop_action_of((*h).view.drag_move(x, y, drop_action_name(proposed), std::time::Duration::from_millis(25))) }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_drag_leave(h: *mut KwebHandle) {
+    crate::ffi::guard("kweb_view_drag_leave", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.drag_leave() }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_drag_drop(h: *mut KwebHandle, x: f32, y: f32) {
+    crate::ffi::guard("kweb_view_drag_drop", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.drag_drop(x, y) }
+    })
+}
+
+/// The drag of a page of this view that Kite carried is over, with Qt's drop action
+/// done (0: none).
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_drag_end(h: *mut KwebHandle, id: u64, action: c_int) {
+    crate::ffi::guard("kweb_view_drag_end", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe {
+            let done = drop_action_name(action);
+            (*h).view.drag_end(id, if done.is_empty() { "none" } else { done })
+        }
     })
 }
 

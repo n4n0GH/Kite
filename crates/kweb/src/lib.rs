@@ -206,6 +206,13 @@ pub enum Event {
     /// The advisory information (`title`) of what is under the pointer changed: the text
     /// to show as a tooltip, or none (Servo's `script::tooltips`).
     Tooltip(Option<String>),
+    /// A page's drag begins (a link, a picture, selected text, an element the page lets
+    /// be dragged), for the embedder to carry as a drag of the desktop: only with
+    /// [`set_desktop_drags`], see there.
+    DragStart(DragStart),
+    /// Addresses (links, files) were dropped on a page that takes no drops, from another
+    /// program or another view: browsers open them in its place.
+    DropOpen(Vec<String>),
     /// The pointer's shape, by its CSS name ("default", "pointer", "text", …).
     Cursor(&'static str),
     History {
@@ -467,7 +474,52 @@ pub enum Edit {
     Paste,
 }
 
+/// A page's drag, for the embedder to carry ([`Event::DragStart`]).
+#[derive(Clone, Debug)]
+pub struct DragStart {
+    /// For [`View::drag_enter`], when the drag comes over a view of this process, and
+    /// for [`View::drag_end`].
+    pub id: u64,
+    /// What is dragged, as strings by type ("text/plain", "text/uri-list", "text/html",
+    /// types of the page's own).
+    pub items: Vec<(String, String)>,
+    /// What may be done with it, as a page's `effectAllowed`: "uninitialized" and "all"
+    /// for anything, "copy", "move", "link", "copyMove", "copyLink", "linkMove", "none".
+    pub effect_allowed: String,
+    /// Where what is dragged is shown in the view (x, y, width, height in the view's
+    /// pixels), for a picture of it to drag.
+    pub picture: Option<(i32, i32, i32, i32)>,
+}
+
+/// One thing that is dragged over a view from elsewhere ([`View::drag_enter`]).
+#[derive(Clone, Debug)]
+pub enum DragData {
+    /// A string of a type ("text/plain", "text/uri-list", "text/html").
+    Text { mime: String, data: String },
+    /// A file of the user's, from another program: a page under the drop is given the
+    /// file, never its path.
+    File(std::path::PathBuf),
+}
+
+/// A view's part in drags.
+#[derive(Default)]
+pub(crate) struct Drags {
+    /// A drag of a page of the view that kweb plays within the view itself (no
+    /// [`set_desktop_drags`]): the pointer's moves are the drag's until the left button
+    /// is let go, which drops, or Escape, which gives it up.
+    pub in_view: Option<u64>,
+    /// The drop of the drag the embedder carries was told to this view, with the
+    /// button's release: [`View::drag_end`] has none to tell then.
+    pub dropped_here: bool,
+    /// Where the pointer was last, in the view's pixels.
+    pub pointer: (f32, f32),
+}
+
 pub(crate) struct Shared {
+    /// (kweb) Servo's name for the view, once it is made (for `script::drags`).
+    pub webview_id: std::sync::OnceLock<servo::WebViewId>,
+    /// (kweb) Drags from and over the view.
+    pub drags: Mutex<Drags>,
     pub events: Mutex<VecDeque<Event>>,
     pub frame: Mutex<Option<Frame>>,
     pub favicon: Mutex<Option<Frame>>,
@@ -512,6 +564,8 @@ pub struct Screen {
 impl Shared {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
+            webview_id: std::sync::OnceLock::new(),
+            drags: Mutex::new(Drags::default()),
             events: Mutex::new(VecDeque::new()),
             frame: Mutex::new(None),
             favicon: Mutex::new(None),
@@ -598,6 +652,18 @@ pub(crate) enum ViewCmd {
     MouseMove(f32, f32),
     MouseButton(f32, f32, Button, bool),
     MouseLeft,
+    DragEnter {
+        x: f32,
+        y: f32,
+        source: Option<u64>,
+        items: Vec<DragData>,
+        effect_allowed: String,
+        proposed: String,
+    },
+    DragMove(f32, f32, String),
+    DragLeave,
+    DragDrop(f32, f32),
+    DragEnd(u64, String),
     Wheel {
         x: f32,
         y: f32,
@@ -643,6 +709,19 @@ pub(crate) static PANIC_LOGGER: std::sync::OnceLock<Box<dyn log::Log + Send + Sy
 /// engine logs from then on may name its pages, and the embedder's log scrambles
 /// addresses (Kite's `crash::scrambling`).
 static PRIVATE_VIEW_OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) static DESKTOP_DRAGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the embedder carries the drags of pages as drags of the desktop: it starts one
+/// at each [`Event::DragStart`], tells the views what is dragged over them
+/// ([`View::drag_enter`] and the calls after it, for its own drags and for those of other
+/// programs) and says when its drag is over ([`View::drag_end`]). That is how a link is
+/// dragged to a tab bar or into another program. Off (as it starts), kweb plays a page's
+/// drag within its view: the pointer's moves are the drag's until the left button is let
+/// go, and nothing can be dragged out of the view or into it.
+pub fn set_desktop_drags(on: bool) {
+    DESKTOP_DRAGS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 
 pub fn private_view_opened() -> bool {
     PRIVATE_VIEW_OPENED.load(std::sync::atomic::Ordering::Relaxed)
@@ -1160,6 +1239,48 @@ impl View {
     /// The pointer left the view.
     pub fn mouse_left(&self) {
         self.send(ViewCmd::MouseLeft)
+    }
+    /// Something is dragged over the view now, at this place (as browsers have it: a drag
+    /// is the desktop's, and the embedder tells the view of it). `source`: the drag of a
+    /// page of this process ([`DragStart::id`]), whose data is then what that page set,
+    /// and `items` is not looked at. `effect_allowed`: what the source lets be done, as a
+    /// page's `effectAllowed` ("copy", "copyMove", "all", …). `proposed`: what the keys
+    /// held ask for ("copy", "move", "link"), or "". The page under the pointer gets
+    /// `dragenter` and `dragover`.
+    pub fn drag_enter(&self, x: f32, y: f32, source: Option<u64>, items: Vec<DragData>, effect_allowed: &str, proposed: &str) {
+        self.send(ViewCmd::DragEnter { x, y, source, items, effect_allowed: effect_allowed.to_owned(), proposed: proposed.to_owned() })
+    }
+    /// The drag over the view moved (or the keys held changed). What a drop there would
+    /// do, as [`View::drag_answer`]: the page under the pointer is waited for, `wait` at
+    /// most (it answers within a frame; the desktop wants its answer with the move, and
+    /// when the pointer comes to rest no later move brings a better one).
+    pub fn drag_move(&self, x: f32, y: f32, proposed: &str, wait: std::time::Duration) -> &'static str {
+        let Some(id) = self.shared.webview_id.get() else { return "none" };
+        let answers = script::drags::drag_answers(*id);
+        self.send(ViewCmd::DragMove(x, y, proposed.to_owned()));
+        script::drags::drag_answer_after(*id, answers, wait)
+    }
+    /// What a drop would do where the pointer was when the page last answered: "none"
+    /// (the page takes no drop there), "copy", "link" or "move".
+    pub fn drag_answer(&self) -> &'static str {
+        self.shared.webview_id.get().map_or("none", |id| script::drags::drag_answer(*id))
+    }
+    /// The drag left the view, or ended elsewhere.
+    pub fn drag_leave(&self) {
+        self.send(ViewCmd::DragLeave)
+    }
+    /// What was dragged over the view was let go at this place. The page under it gets
+    /// `drop` if it asked for one; text goes into a text field; addresses no page took
+    /// come back as [`Event::DropOpen`].
+    pub fn drag_drop(&self, x: f32, y: f32) {
+        self.send(ViewCmd::DragDrop(x, y))
+    }
+    /// The drag of a page of this view that the embedder carried ([`Event::DragStart`])
+    /// is over, and `operation` was done with it as far as the desktop says ("none" when
+    /// it was dropped on nothing or given up, else "copy", "move" or "link"). The page
+    /// gets its `dragend`, and the mouse back.
+    pub fn drag_end(&self, id: u64, operation: &str) {
+        self.send(ViewCmd::DragEnd(id, operation.to_owned()))
     }
     /// A turn of the wheel at a place: in pixels, or in lines if `lines`. Positive `dy`
     /// moves the page down (shows what is above).

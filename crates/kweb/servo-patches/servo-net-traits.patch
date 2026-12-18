@@ -1,3 +1,22 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/filemanager_thread.rs b/servo-net-traits/filemanager_thread.rs
+--- a/servo-net-traits/filemanager_thread.rs
++++ b/servo-net-traits/filemanager_thread.rs
+@@ -169,6 +169,15 @@
+ 
+     GetTokenForFile(Uuid, GenericSender<GetTokenForFileReply>),
+     RevokeTokenForFile(Uuid, Uuid),
++
++    /// (kweb) Files the user dropped on a page of the origin: an entry for each that can
++    /// be read, as for files picked in a dialog. The paths come from the embedder; no
++    /// page names them.
++    DroppedFiles(
++        Vec<std::path::PathBuf>,
++        ImmutableOrigin,
++        GenericSender<Vec<embedder_traits::SelectedFile>>,
++    ),
+ }
+ 
+ #[derive(Debug, Deserialize, Serialize)]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/image_cache.rs b/servo-net-traits/image_cache.rs
 --- a/servo-net-traits/image_cache.rs
 +++ b/servo-net-traits/image_cache.rs

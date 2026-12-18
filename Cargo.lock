@@ -4564,6 +4564,7 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "mime_guess",
  "rustls",
  "serde_json",
  "servo",

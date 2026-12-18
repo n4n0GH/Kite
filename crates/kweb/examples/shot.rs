@@ -129,9 +129,10 @@ fn main() {
 
     // (KWEB_INPUT: the pointer, at times after the start, in milliseconds, in the
     // view's pixels: "9000 move 300,540; 9500 click 300,540; 9800 wheel 640,400,0,300";
+    // "press x,y" and "release x,y" are the left button going down and up;
     // "back x,y" and "forward x,y" press the mouse's side buttons; "goback" and "goforward"
     // are the browser's Back and Forward; "reload" reloads, "stop" stops.)
-    let mut input: Vec<(u128, String, Vec<f32>)> = std::env::var("KWEB_INPUT")
+    let mut input: Vec<(u128, String, Vec<f32>, String)> = std::env::var("KWEB_INPUT")
         .unwrap_or_default()
         .split(';')
         .filter_map(|step| {
@@ -139,10 +140,10 @@ fn main() {
             let at = parts.next()?.parse().ok()?;
             let what = parts.next()?.to_owned();
             let numbers = parts.next().unwrap_or("").split(',').filter_map(|n| n.parse().ok()).collect();
-            Some((at, what, numbers))
+            Some((at, what, numbers, parts.collect::<Vec<_>>().join(" ")))
         })
         .collect();
-    input.sort_by_key(|(at, _, _)| *at);
+    input.sort_by_key(|(at, _, _, _)| *at);
     input.reverse();
 
     let started = Instant::now();
@@ -152,8 +153,8 @@ fn main() {
     let mut frames = 0;
     loop {
         let _ = rx.recv_timeout(Duration::from_millis(50));
-        while input.last().is_some_and(|(at, _, _)| *at <= started.elapsed().as_millis()) {
-            let (at, what, n) = input.pop().unwrap();
+        while input.last().is_some_and(|(at, _, _, _)| *at <= started.elapsed().as_millis()) {
+            let (at, what, n, words) = input.pop().unwrap();
             let point = (n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0));
             match what.as_str() {
                 "move" => view.mouse_move(point.0, point.1),
@@ -166,6 +167,47 @@ fn main() {
                     view.mouse_move(point.0, point.1);
                     view.mouse_button(point.0, point.1, button, true);
                     view.mouse_button(point.0, point.1, button, false);
+                }
+                // ("press x,y" and "release x,y": the left button alone, for drags.)
+                "press" | "release" => {
+                    view.mouse_move(point.0, point.1);
+                    view.mouse_button(point.0, point.1, kweb::Button::Left, what == "press");
+                }
+                // (A drag from another program, over the view: "dragtext x,y some text",
+                // "dragurl x,y address" and "dragfile x,y path" enter with that at a place;
+                // then "dragmove x,y", "dragleave", "dragdrop x,y".)
+                "dragtext" | "dragurl" | "dragfile" => {
+                    let item = match what.as_str() {
+                        "dragtext" => vec![kweb::DragData::Text { mime: "text/plain".into(), data: words.clone() }],
+                        "dragurl" => vec![
+                            kweb::DragData::Text { mime: "text/uri-list".into(), data: words.clone() },
+                            kweb::DragData::Text { mime: "text/plain".into(), data: words.clone() },
+                        ],
+                        _ => vec![kweb::DragData::File(words.clone().into())],
+                    };
+                    view.drag_enter(point.0, point.1, None, item, "copyMove", "");
+                }
+                "dragmove" => {
+                    let answer = view.drag_move(point.0, point.1, "", Duration::from_millis(300));
+                    println!("{at:>6} ms  answer   {answer}");
+                }
+                "dragleave" => view.drag_leave(),
+                "dragdrop" => {
+                    println!("{at:>6} ms  answer   {}", view.drag_answer());
+                    view.drag_drop(point.0, point.1);
+                }
+                // ("escape": the Escape key, down and up.)
+                "escape" => {
+                    for down in [true, false] {
+                        view.key(kweb::KeyInput {
+                            down,
+                            key: kweb::keys::Key::Named(kweb::keys::NamedKey::Escape),
+                            code: kweb::keys::Code::Escape,
+                            location: kweb::keys::Location::Standard,
+                            modifiers: kweb::keys::Modifiers::empty(),
+                            repeat: false,
+                        });
+                    }
                 }
                 "wheel" => view.wheel(point.0, point.1, n.get(2).copied().unwrap_or(0.0) as f64, n.get(3).copied().unwrap_or(0.0) as f64, false),
                 "reload" => view.reload(),
@@ -238,6 +280,8 @@ fn main() {
                 }
                 kweb::Event::Crashed(reason) => println!("{at:>6} ms  crashed  {reason}"),
                 kweb::Event::Tooltip(text) => println!("{at:>6} ms  tooltip  {text:?}"),
+                kweb::Event::DragStart(start) => println!("{at:>6} ms  dragstart {start:?}"),
+                kweb::Event::DropOpen(addresses) => println!("{at:>6} ms  dropopen {addresses:?}"),
                 // (KWEB_DOWNLOADS: a folder downloads are saved in, by the names they come with.)
                 kweb::Event::Download { id, url, file_name, mime, total } => {
                     println!("{at:>6} ms  download {id} {file_name} ({mime}, {total:?}) from {url}");

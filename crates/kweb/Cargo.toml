@@ -16,6 +16,8 @@ default = ["media"]
 media = ["servo/media-gstreamer", "dep:servo-media-gstreamer"]
 
 [dependencies]
+# (A dropped file's type by its name, as Servo's file manager tells it: the same crate.)
+mime_guess = "2.0.5"
 # Without default features: no multiprocess, developer tools server or clipboard yet.
 # "bundled" carries Servo's resource files inside the binary.
 # ("subtlecrypto": `crypto.subtle`, hashing, signing and encryption in the page, which

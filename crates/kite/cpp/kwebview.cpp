@@ -9,6 +9,12 @@
 #include <QCoreApplication>
 #include <QCursor>
 #include <QDir>
+#include <QDrag>
+#include <QImage>
+#include <QMimeData>
+#include <QPainter>
+#include <QPointer>
+#include <QRegularExpression>
 #include <QFile>
 #include <QFileInfo>
 #include <QPixmap>
@@ -77,6 +83,11 @@ void kweb_set_date_formats(const char *date, const char *time, const char *month
 void kweb_view_answer_clipboard_read(KwebHandle *view, quint64 id, int allowed);
 void kweb_view_mouse_move(KwebHandle *view, float x, float y);
 void kweb_view_mouse_left(KwebHandle *view);
+void kweb_view_drag_enter(KwebHandle *view, float x, float y, quint64 source, const char *items, const char *effectAllowed, int proposed);
+int kweb_view_drag_move(KwebHandle *view, float x, float y, int proposed);
+void kweb_view_drag_leave(KwebHandle *view);
+void kweb_view_drag_drop(KwebHandle *view, float x, float y);
+void kweb_view_drag_end(KwebHandle *view, quint64 id, int action);
 void kweb_view_mouse_button(KwebHandle *view, float x, float y, int button, int down);
 void kweb_view_wheel(KwebHandle *view, float x, float y, double dx, double dy);
 void kweb_view_touch(KwebHandle *view, int id, int phase, float x, float y);
@@ -334,6 +345,8 @@ KwebView::KwebView(QQuickItem *parent) : QQuickItem(parent)
     setFlag(ItemIsFocusScope, false);
     setAcceptedMouseButtons(Qt::AllButtons);
     setAcceptHoverEvents(true);
+    // (What is dragged over the page, from it or from elsewhere: dragEnterEvent.)
+    setFlag(ItemAcceptsDrops);
     // Fingers on a touch screen go to the engine as they are: it pans and zooms the
     // page with them as the page's `touch-action` lets it, tells the page of them
     // (touch events), and makes a tap a click. (Not taken, Qt would hand them over as
@@ -783,6 +796,12 @@ void KwebView::pump()
             Q_EMIT linkHovered(QUrl(e.value(QLatin1String("url")).toString()));
         } else if (t == QLatin1String("tooltip")) {
             Q_EMIT tooltipChanged(e.value(QLatin1String("text")).toString());
+        } else if (t == QLatin1String("dragStart")) {
+            // (Not from within this: carrying a drag runs the event loop until it ends.)
+            const QVariantMap request = e.toVariantMap();
+            QMetaObject::invokeMethod(this, [this, request] { startDrag(request); }, Qt::QueuedConnection);
+        } else if (t == QLatin1String("dropOpen")) {
+            Q_EMIT dropOpenRequested(e.value(QLatin1String("urls")).toVariant().toStringList());
         } else if (t == QLatin1String("cursor")) {
             setCursor(cursorFor(e.value(QLatin1String("name")).toString(), window() ? window()->effectiveDevicePixelRatio() : qApp->devicePixelRatio()));
         } else if (t == QLatin1String("history")) {
@@ -990,6 +1009,215 @@ QSGNode *KwebView::updateGpuNode(QSGSimpleTextureNode *node)
     return node;
 }
 
+// ---- drags --------------------------------------------------------------------------
+//
+// As browsers have it, a drag is the desktop's. A page's drag (a link, a picture,
+// selected text, an element the page lets be dragged: the engine's "dragStart") is
+// carried by Qt, so that it can be dropped on Kite's tab bar, on another tab's page and
+// in other programs; and whatever is dragged over the view, from wherever, is told to
+// the engine, whose page under the pointer says what a drop would do.
+
+// What a page marks its drag with besides its data. Chromium's name for "this was put
+// together by a web page", which Chromium reads too: a page can write a file's address
+// into a drag, and a drop of that must not be taken for a file the user dragged.
+static const QString PAGE_DRAG = QStringLiteral("chromium/x-renderer-taint");
+
+void KwebView::startDrag(const QVariantMap &request)
+{
+    const quint64 id = request.value(QStringLiteral("id")).toString().toULongLong();
+    if (!m_view) return;
+    if (!window() || m_dragId) {
+        kweb_view_drag_end(m_view, id, 0);
+        return;
+    }
+    auto *mime = new QMimeData;
+    const QVariantList items = request.value(QStringLiteral("items")).toList();
+    for (const QVariant &item : items) {
+        const QVariantList pair = item.toList();
+        if (pair.size() != 2) continue;
+        const QString type = pair.at(0).toString();
+        const QString data = pair.at(1).toString();
+        if (type == QLatin1String("text/plain")) {
+            mime->setText(data);
+        } else if (type == QLatin1String("text/html")) {
+            mime->setHtml(data);
+        } else if (type == QLatin1String("text/uri-list")) {
+            // (RFC 2483: an address a line, "#" lines are comments.)
+            QList<QUrl> urls;
+            const QStringList lines = data.split(QRegularExpression(QStringLiteral("[\\r\\n]+")), Qt::SkipEmptyParts);
+            for (const QString &line : lines) {
+                const QUrl url(line.trimmed());
+                if (!line.startsWith(QLatin1Char('#')) && url.isValid() && !url.scheme().isEmpty()) urls.append(url);
+            }
+            if (!urls.isEmpty()) mime->setUrls(urls);
+        }
+        // (A page's own types stay in the engine, which hands them to the page that is
+        // dropped on. Other programs have no use for them.)
+    }
+    mime->setData(PAGE_DRAG, QByteArray());
+
+    auto *drag = new QDrag(this);
+    drag->setMimeData(mime);
+    // A picture of what is dragged, as the page shows it, held where the button went
+    // down on it; a large one is made smaller, as browsers do.
+    const qreal s = scale();
+    const QRectF box = QRectF(request.value(QStringLiteral("x")).toDouble() / s, request.value(QStringLiteral("y")).toDouble() / s,
+                              request.value(QStringLiteral("width")).toDouble() / s, request.value(QStringLiteral("height")).toDouble() / s)
+                           .intersected(QRectF(0, 0, width(), height()));
+    if (box.width() >= 1 && box.height() >= 1) {
+        const QImage shot = window()->grabWindow();
+        const qreal ratio = shot.width() / qMax<qreal>(1, window()->width());
+        const QRectF inWindow = mapRectToScene(box);
+        QImage cut = shot.copy(QRectF(inWindow.x() * ratio, inWindow.y() * ratio, inWindow.width() * ratio, inWindow.height() * ratio).toRect());
+        if (!cut.isNull()) {
+            qreal shrink = qMin<qreal>(1, qMin(400 / box.width(), 300 / box.height()));
+            if (shrink < 1) cut = cut.scaled((QSizeF(cut.size()) * shrink).toSize(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            // (Seen through, so that what is under it shows.)
+            QImage faint(cut.size(), QImage::Format_ARGB32_Premultiplied);
+            faint.fill(Qt::transparent);
+            QPainter painter(&faint);
+            painter.setOpacity(0.7);
+            painter.drawImage(0, 0, cut);
+            painter.end();
+            faint.setDevicePixelRatio(ratio);
+            drag->setPixmap(QPixmap::fromImage(faint));
+            const QPointF held = (m_pressedAt - box.topLeft()) * shrink;
+            drag->setHotSpot(QPoint(qBound(0, int(held.x()), int(box.width() * shrink)), qBound(0, int(held.y()), int(box.height() * shrink))));
+        }
+    }
+
+    // What the page lets be done with it (its effectAllowed).
+    const QString allowed = request.value(QStringLiteral("effectAllowed")).toString();
+    Qt::DropActions actions;
+    if (allowed == QLatin1String("uninitialized") || allowed == QLatin1String("all")) actions = Qt::CopyAction | Qt::MoveAction | Qt::LinkAction;
+    if (allowed.contains(QLatin1String("copy"), Qt::CaseInsensitive)) actions |= Qt::CopyAction;
+    if (allowed.contains(QLatin1String("move"), Qt::CaseInsensitive)) actions |= Qt::MoveAction;
+    if (allowed.contains(QLatin1String("link"), Qt::CaseInsensitive)) actions |= Qt::LinkAction;
+    const Qt::DropAction first = actions.testFlag(Qt::CopyAction) ? Qt::CopyAction : actions.testFlag(Qt::LinkAction) ? Qt::LinkAction : Qt::MoveAction;
+
+    m_dragId = id;
+    QPointer<KwebView> self(this);
+    // (Runs until the drag is dropped or given up.)
+    const Qt::DropAction done = actions ? drag->exec(actions, first) : Qt::IgnoreAction;
+    if (!actions) drag->deleteLater();
+    if (!self) return;
+    m_dragId = 0;
+    if (m_view) kweb_view_drag_end(m_view, id, done == Qt::CopyAction || done == Qt::MoveAction || done == Qt::LinkAction ? int(done) : 0);
+}
+
+// What the keys held ask of a drag (as the desktop's file managers read them): Control
+// copies, Shift moves, both link. Nothing held: nothing in particular.
+static int askedAction(Qt::KeyboardModifiers modifiers)
+{
+    const bool control = modifiers.testFlag(Qt::ControlModifier);
+    const bool shift = modifiers.testFlag(Qt::ShiftModifier);
+    return control && shift ? int(Qt::LinkAction) : control ? int(Qt::CopyAction) : shift ? int(Qt::MoveAction) : 0;
+}
+
+// The page's answer as the one for the desktop. A drag from another program is never
+// moved into a page: the program would take a move for done and delete what it gave,
+// whatever the page did with it.
+Qt::DropAction KwebView::answerFor(int action, Qt::DropActions possible) const
+{
+    Qt::DropAction answer = action == Qt::CopyAction || action == Qt::MoveAction || action == Qt::LinkAction ? Qt::DropAction(action) : Qt::IgnoreAction;
+    if (m_dragFromOutside && answer == Qt::MoveAction) answer = possible.testFlag(Qt::CopyAction) ? Qt::CopyAction : Qt::IgnoreAction;
+    if (answer != Qt::IgnoreAction && !possible.testFlag(answer)) answer = possible.testFlag(Qt::CopyAction) ? Qt::CopyAction : Qt::IgnoreAction;
+    return answer;
+}
+
+void KwebView::dragEnterEvent(QDragEnterEvent *event)
+{
+    if (!m_view || m_touchScreen) {
+        event->ignore();
+        return;
+    }
+    const QMimeData *mime = event->mimeData();
+    // A page's drag of Kite's own: the engine has its data as the page set it.
+    const auto *from = qobject_cast<KwebView *>(event->source());
+    const quint64 source = from ? from->m_dragId : 0;
+    m_dragFromOutside = source == 0;
+    QJsonArray items;
+    if (!source) {
+        // Files of the user's, from a file manager: files to the page, and nothing that
+        // names where they are. Not what another browser's page wrote into its drag
+        // (Chromium and Firefox mark theirs): those are addresses like any other.
+        const QStringList formats = mime->formats();
+        bool fromPage = formats.contains(PAGE_DRAG);
+        for (const QString &format : formats)
+            fromPage = fromPage || format.startsWith(QLatin1String("text/x-moz-")) || format.startsWith(QLatin1String("application/x-moz-"));
+        QStringList addresses;
+        bool files = false;
+        // (Files are named, but which is not to be had: Qt hands files between programs
+        // on Wayland through the desktop's portal, and gives none when that fails. What
+        // else the drag holds is then likely their paths as text, which no page is given.)
+        bool named = formats.contains(QStringLiteral("application/vnd.portal.filetransfer"));
+        const QList<QUrl> urls = mime->urls();
+        for (const QUrl &url : urls) {
+            named = named || url.isLocalFile();
+            if (url.isLocalFile() && !fromPage && QFileInfo(url.toLocalFile()).isFile()) {
+                files = true;
+                items.append(QJsonObject{{QStringLiteral("path"), url.toLocalFile()}});
+            } else if (!url.isLocalFile()) {
+                // (A file's address that a page wrote is nothing to a page here: not a
+                // file to read, and not an address for Kite to open if no page takes it.)
+                addresses.append(url.toString(QUrl::FullyEncoded));
+            }
+        }
+        if (!files && !(named && !fromPage)) {
+            if (!addresses.isEmpty()) items.append(QJsonObject{{QStringLiteral("mime"), QStringLiteral("text/uri-list")}, {QStringLiteral("data"), addresses.join(QStringLiteral("\r\n"))}});
+            if (mime->hasText()) items.append(QJsonObject{{QStringLiteral("mime"), QStringLiteral("text/plain")}, {QStringLiteral("data"), mime->text()}});
+            else if (!addresses.isEmpty()) items.append(QJsonObject{{QStringLiteral("mime"), QStringLiteral("text/plain")}, {QStringLiteral("data"), addresses.join(QLatin1Char('\n'))}});
+            if (mime->hasHtml()) items.append(QJsonObject{{QStringLiteral("mime"), QStringLiteral("text/html")}, {QStringLiteral("data"), mime->html()}});
+        }
+    }
+    const Qt::DropActions possible = event->possibleActions();
+    const bool copy = possible.testFlag(Qt::CopyAction), move = possible.testFlag(Qt::MoveAction), link = possible.testFlag(Qt::LinkAction);
+    const char *allowed = copy && move && link ? "all" : copy && move ? "copyMove" : copy && link ? "copyLink" : move && link ? "linkMove" : copy ? "copy" : move ? "move" : link ? "link" : "none";
+    const QPointF p = event->position() * scale();
+    kweb_view_drag_enter(m_view, float(p.x()), float(p.y()), source, QJsonDocument(items).toJson(QJsonDocument::Compact).constData(), allowed, askedAction(event->modifiers()));
+    // (Taken whatever a drop here would do: the moves are wanted, and each has its answer.)
+    m_dropAnswer = answerFor(kweb_view_drag_move(m_view, float(p.x()), float(p.y()), askedAction(event->modifiers())), possible);
+    event->setDropAction(m_dropAnswer);
+    event->accept();
+}
+
+void KwebView::dragMoveEvent(QDragMoveEvent *event)
+{
+    if (!m_view) {
+        event->ignore();
+        return;
+    }
+    const QPointF p = event->position() * scale();
+    m_dropAnswer = answerFor(kweb_view_drag_move(m_view, float(p.x()), float(p.y()), askedAction(event->modifiers())), event->possibleActions());
+    if (m_dropAnswer == Qt::IgnoreAction) {
+        event->ignore();
+        return;
+    }
+    event->setDropAction(m_dropAnswer);
+    event->accept();
+}
+
+void KwebView::dragLeaveEvent(QDragLeaveEvent *)
+{
+    m_dropAnswer = Qt::IgnoreAction;
+    if (m_view) kweb_view_drag_leave(m_view);
+}
+
+void KwebView::dropEvent(QDropEvent *event)
+{
+    if (!m_view) {
+        event->ignore();
+        return;
+    }
+    const QPointF p = event->position() * scale();
+    kweb_view_drag_drop(m_view, float(p.x()), float(p.y()));
+    // (What the page makes of it, it makes in its own time: the desktop is told what
+    // the page said a drop here would do.)
+    event->setDropAction(m_dropAnswer == Qt::IgnoreAction ? Qt::CopyAction : m_dropAnswer);
+    event->accept();
+    m_dropAnswer = Qt::IgnoreAction;
+}
+
 void KwebView::button(QMouseEvent *event, bool down)
 {
     if (!m_view) return;
@@ -1019,6 +1247,7 @@ void KwebView::mousePressEvent(QMouseEvent *event)
     forceActiveFocus(Qt::MouseFocusReason);
     tellPlaceIfMoved();
     if (finger(event, 0)) return;
+    if (event->button() == Qt::LeftButton) m_pressedAt = event->position();
     button(event, true);
 }
 

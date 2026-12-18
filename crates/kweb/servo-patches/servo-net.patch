@@ -736,6 +736,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          return false;
      }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/filemanager_thread.rs b/servo-net/filemanager_thread.rs
+--- a/servo-net/filemanager_thread.rs
++++ b/servo-net/filemanager_thread.rs
+@@ -186,6 +186,13 @@
+             FileManagerThreadMsg::ActivateBlobURL(id, sender, origin) => {
+                 let _ = sender.send(self.store.set_blob_url_validity(true, &id, &origin));
+             },
++            FileManagerThreadMsg::DroppedFiles(paths, origin, sender) => {
++                let files = paths
++                    .iter()
++                    .filter_map(|path| self.store.create_entry(path, origin.clone()).ok())
++                    .collect();
++                let _ = sender.send(files);
++            },
+             FileManagerThreadMsg::GetTokenForFile(id, sender) => {
+                 let token = match self.get_token_for_file(&id, false) {
+                     FileTokenCheck::Required(token) => Some(token),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/http_cache.rs b/servo-net/http_cache.rs
 --- a/servo-net/http_cache.rs
 +++ b/servo-net/http_cache.rs
