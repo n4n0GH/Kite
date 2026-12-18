@@ -35,6 +35,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.6" date="2026-12-18">
+      <description>
+        <p>Drag and drop in kweb, Kite's own engine: lists that are sorted by dragging can be sorted (GitHub's pinned repositories), a link or a picture dragged to the tab bar opens in a new tab and selected text dragged there is searched for, and links, pictures and selected text can be dragged into other programs. Text dragged from another program goes into a text field where it is dropped, pages get the files dropped on them, and a link or file dropped on a page that takes no drops is opened in its place.</p>
+        <p>About Kite is KDE's About page now, in a window of its own, with the licence's text and links to the homepage and for reporting a bug.</p>
+        <p>In kweb, reCAPTCHA's check no longer fails with "The operation is insecure" on pages of another site than its own, as on KDE Identity's sign-up.</p>
+      </description>
+    </release>
     <release version="1.1.5" date="2026-12-18">
       <description>
         <p>With a dark selection colour in the colour scheme, text and icons stay readable on it: suggestions chosen in the address bar, selected rows in the saved logins, the Library and Page Info, and pressed toolbar buttons now use the colour scheme's colour for selected text. The colour of a pressed button is taken from the application style itself, so light styles keep their dark icons.</p>
