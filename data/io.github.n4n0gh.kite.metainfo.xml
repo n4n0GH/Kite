@@ -35,6 +35,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.5" date="2026-12-18">
+      <description>
+        <p>With a dark selection colour in the colour scheme, text and icons stay readable on it: suggestions chosen in the address bar, selected rows in the saved logins, the Library and Page Info, and pressed toolbar buttons now use the colour scheme's colour for selected text. The colour of a pressed button is taken from the application style itself, so light styles keep their dark icons.</p>
+      </description>
+    </release>
     <release version="1.1.4" date="2026-12-18">
       <description>
         <p>In kweb, Kite's own engine, a damaged AV1 video no longer ends Kite: GStreamer's AV1 parser could abort the program when it cut a damaged video into frames for the graphics card, and kweb now carries a mended copy of it. Players in frames of other sites (kaa.lt) show the playing time again, because kweb now tells such frames which part of them is on screen.</p>
