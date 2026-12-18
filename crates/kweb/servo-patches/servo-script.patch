@@ -229,7 +229,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/animationeffect.rs b/servo-script/dom/animations/animationeffect.rs
 --- a/servo-script/dom/animations/animationeffect.rs
 +++ b/servo-script/dom/animations/animationeffect.rs
-@@ -64,6 +64,25 @@
+@@ -34,6 +34,10 @@
+     window: Dom<Window>,
+ 
+     specified_timing_properties: DomRefCell<SpecifiedTimingProperties>,
++
++    /// (kweb) The animation this is the effect of, whose time is this effect's local
++    /// time (`getComputedTiming()`).
++    animation: crate::dom::bindings::root::MutNullableDom<crate::dom::animation::Animation>,
+ }
+ 
+ #[derive(Clone, JSTraceable, MallocSizeOf)]
+@@ -64,6 +68,25 @@
      easing_function: TimingFunction,
  }
  
@@ -255,7 +266,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl AnimationEffect {
      pub(crate) fn new_inherited(window: &Window) -> Self {
          Self {
-@@ -77,7 +96,9 @@
+@@ -77,19 +100,87 @@
                  start_delay: Default::default(),
                  end_delay: Default::default(),
                  fill_mode: FillMode::None,
@@ -266,7 +277,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  iteration_start: Default::default(),
                  iteration_duration: IterationDurationOrAuto::Auto,
                  playback_direction: PlaybackDirection::Normal,
-@@ -90,6 +111,59 @@
+                 easing_function: TimingFunction::Keyword(TimingKeyword::Linear),
+             }),
++            animation: Default::default(),
+         }
+     }
+ 
++    /// (kweb) This is the effect of `animation` now (none: of no animation).
++    pub(crate) fn set_animation(&self, animation: Option<&crate::dom::animation::Animation>) {
++        self.animation.set(animation);
++    }
++
++    /// (kweb) Whether this is the effect of `animation`.
++    pub(crate) fn is_effect_of(&self, animation: &crate::dom::animation::Animation) -> bool {
++        self.animation
++            .get()
++            .is_some_and(|its| std::ptr::eq(&*its, animation))
++    }
++
+     pub(crate) fn window(&self) -> &Window {
          &self.window
      }
  
@@ -326,6 +355,152 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#update-the-timing-properties-of-an-animation-effect>
      pub(crate) fn update_the_timing_properties(
          &self,
+@@ -260,6 +351,127 @@
+             specified_timing_properties.fill_mode
+         };
+ 
++        // (kweb) The members that are computed. Servo left them out ("placeholder
++        // values"), so a page read `undefined` for them: Reddit's loading shimmer starts
++        // each new one in step with the first by `getComputedTiming().progress`, got NaN
++        // for its delay, and `animate()` refused that with a TypeError, so none but the
++        // first shimmered.
++        let delay = *specified_timing_properties.start_delay;
++        let end_delay = *specified_timing_properties.end_delay;
++        let iterations = specified_timing_properties.iteration_count;
++        let iteration_start = *specified_timing_properties.iteration_start;
++        // <https://drafts.csswg.org/web-animations-1/#calculating-the-active-duration>
++        let active_duration = if computed_duration == 0.0 || iterations == 0.0 {
++            0.0
++        } else {
++            computed_duration * iterations
++        };
++        // <https://drafts.csswg.org/web-animations-1/#end-time>
++        let end_time = (delay + active_duration + end_delay).max(0.0);
++        // <https://drafts.csswg.org/web-animations-1/#local-time>
++        let animation = self.animation.get();
++        let local_time = animation.as_ref().and_then(|animation| animation.time_for_effect());
++        let backwards = animation
++            .as_ref()
++            .is_some_and(|animation| animation.plays_backwards());
++        // <https://drafts.csswg.org/web-animations-1/#animation-effect-phases-and-states>
++        #[derive(PartialEq)]
++        enum Phase {
++            Before,
++            Active,
++            After,
++        }
++        let before_active_boundary = delay.min(end_time).max(0.0);
++        let active_after_boundary = (delay + active_duration).min(end_time).max(0.0);
++        let phase = local_time.map(|local| {
++            if local < before_active_boundary || (backwards && local == before_active_boundary) {
++                Phase::Before
++            } else if local > active_after_boundary ||
++                (!backwards && local == active_after_boundary)
++            {
++                Phase::After
++            } else {
++                Phase::Active
++            }
++        });
++        // <https://drafts.csswg.org/web-animations-1/#calculating-the-active-time>
++        let fills_backwards = matches!(computed_fill_mode, FillMode::Backwards | FillMode::Both);
++        let fills_forwards = matches!(computed_fill_mode, FillMode::Forwards | FillMode::Both);
++        let active_time = match (&phase, local_time) {
++            (Some(Phase::Before), Some(local)) if fills_backwards => Some((local - delay).max(0.0)),
++            (Some(Phase::Active), Some(local)) => Some(local - delay),
++            (Some(Phase::After), Some(local)) if fills_forwards => {
++                Some((local - delay).min(active_duration).max(0.0))
++            },
++            _ => None,
++        };
++        // <https://drafts.csswg.org/web-animations-1/#calculating-the-overall-progress>
++        let overall_progress = active_time.map(|active_time| {
++            let progress = if computed_duration == 0.0 {
++                if phase == Some(Phase::Before) { 0.0 } else { iterations }
++            } else {
++                active_time / computed_duration
++            };
++            progress + iteration_start
++        });
++        // <https://drafts.csswg.org/web-animations-1/#calculating-the-simple-iteration-progress>
++        let simple_iteration_progress = overall_progress.map(|overall| {
++            let simple = if overall.is_infinite() {
++                iteration_start % 1.0
++            } else {
++                overall % 1.0
++            };
++            if simple == 0.0 &&
++                matches!(phase, Some(Phase::Active) | Some(Phase::After)) &&
++                active_time == Some(active_duration) &&
++                iterations != 0.0
++            {
++                1.0
++            } else {
++                simple
++            }
++        });
++        // <https://drafts.csswg.org/web-animations-1/#calculating-the-current-iteration>
++        let current_iteration = overall_progress.map(|overall| {
++            if phase == Some(Phase::After) && iterations.is_infinite() {
++                f64::INFINITY
++            } else if simple_iteration_progress == Some(1.0) {
++                overall.floor() - 1.0
++            } else {
++                overall.floor()
++            }
++        });
++        // <https://drafts.csswg.org/web-animations-1/#calculating-the-directed-progress>
++        let reversed = match specified_timing_properties.playback_direction {
++            PlaybackDirection::Normal => false,
++            PlaybackDirection::Reverse => true,
++            direction => {
++                let mut iteration = current_iteration.filter(|i| i.is_finite()).unwrap_or(0.0);
++                if direction == PlaybackDirection::Alternate_reverse {
++                    iteration += 1.0;
++                }
++                iteration % 2.0 != 0.0
++            },
++        };
++        let directed_progress =
++            simple_iteration_progress.map(|simple| if reversed { 1.0 - simple } else { simple });
++        // <https://drafts.csswg.org/web-animations-1/#calculating-the-transformed-progress>
++        let progress = directed_progress.map(|directed| {
++            use style::values::generics::easing::BeforeFlag;
++            let before = (phase == Some(Phase::Before) && !reversed) ||
++                (phase == Some(Phase::After) && reversed);
++            specified_timing_properties
++                .easing_function
++                .to_computed_value_without_context()
++                .calculate_output(
++                    directed,
++                    if before { BeforeFlag::Set } else { BeforeFlag::Unset },
++                    // (As the style engine's own animations: finer than a pixel of any
++                    // movement over the iteration.)
++                    1.0 / (200.0 * computed_duration.max(1.0)),
++                )
++        });
++
+         ComputedEffectTiming {
+             parent: EffectTiming {
+                 delay: specified_timing_properties.start_delay,
+@@ -274,12 +486,11 @@
+                 iterationStart: specified_timing_properties.iteration_start,
+                 iterations: specified_timing_properties.iteration_count,
+             },
+-            // FIXME: These are just placeholder values
+-            endTime: None,
+-            activeDuration: None,
+-            localTime: None,
+-            progress: None,
+-            currentIteration: None,
++            endTime: Some(end_time),
++            activeDuration: Some(active_duration),
++            localTime: Some(local_time.and_then(Finite::new)),
++            progress: Some(progress.and_then(Finite::new)),
++            currentIteration: Some(current_iteration),
+         }
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/animationplaybackevent.rs b/servo-script/dom/animations/animationplaybackevent.rs
 --- a/servo-script/dom/animations/animationplaybackevent.rs
 +++ b/servo-script/dom/animations/animationplaybackevent.rs
@@ -439,7 +614,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/animations/animation.rs b/servo-script/dom/animations/animation.rs
 --- a/servo-script/dom/animations/animation.rs
 +++ b/servo-script/dom/animations/animation.rs
-@@ -2,41 +2,315 @@
+@@ -2,41 +2,316 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
@@ -615,6 +790,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let window = self.global();
 +        let window = window.as_window();
 +        let effect = KeyframeEffect::new_for_css(cx, window, target, timing);
++        effect.upcast::<AnimationEffect>().set_animation(Some(self));
 +        self.associated_effect.set(Some(effect.upcast()));
 +        self.timeline
 +            .set(Some(window.Document().Timeline().upcast()));
@@ -760,7 +936,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn new_with_proto(
-@@ -44,13 +318,23 @@
+@@ -44,13 +319,23 @@
          global: &GlobalScope,
          proto: Option<HandleObject>,
      ) -> DomRoot<Self> {
@@ -785,10 +961,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#animation-set-the-timeline-of-an-animation>
      fn set_the_timeline(&self, timeline: Option<&AnimationTimeline>) {
          // FIXME: Implement this fully
-@@ -62,6 +346,358 @@
+@@ -60,8 +345,383 @@
+     /// <https://drafts.csswg.org/web-animations-1/#animation-set-the-associated-effect-of-an-animation>
+     fn set_the_associated_effect(&self, effect: Option<&AnimationEffect>) {
          // FIXME: Implement this fully
++        // (kweb) The effect knows its animation, for its local time.
++        if let Some(old) = self.associated_effect.get() &&
++            old.is_effect_of(self)
++        {
++            old.set_animation(None);
++        }
++        if let Some(effect) = effect {
++            effect.set_animation(Some(self));
++        }
          self.associated_effect.set(effect);
      }
++
++    /// (kweb) <https://drafts.csswg.org/web-animations-1/#local-time>: the time of this
++    /// animation as its effect has it, in milliseconds; none while it has none.
++    pub(crate) fn time_for_effect(&self) -> Option<f64> {
++        if self.css.borrow().is_some() {
++            return self.css_state().map(|state| state.time);
++        }
++        self.current_time()
++    }
++
++    /// (kweb) Whether the animation's time runs backwards (a negative playback rate).
++    pub(crate) fn plays_backwards(&self) -> bool {
++        self.playback_rate.get() < 0.0
++    }
 +
 +    /// The time of the document's timeline, in milliseconds, as it is this moment (the
 +    /// timeline is otherwise only moved on when the page is drawn).
@@ -1144,7 +1345,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl AnimationMethods<crate::DomTypeHolder> for Animation {
-@@ -69,12 +705,12 @@
+@@ -69,12 +729,12 @@
      fn Constructor(
          cx: &mut JSContext,
          window: &Window,
@@ -1159,7 +1360,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Run the procedure to set the timeline of an animation on animation passing timeline
          // as the new timeline; or, if the timeline argument is missing, passing the default document
-@@ -94,16 +730,33 @@
+@@ -94,16 +754,33 @@
          animation
      }
  
@@ -1194,7 +1395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/web-animations-1/#dom-animation-animation-effect-timeline-timeline>
-@@ -112,9 +765,388 @@
+@@ -112,9 +789,388 @@
      }
  
      /// <https://drafts.csswg.org/web-animations-1/#dom-animation-animation-effect-timeline-timeline>
@@ -1332,7 +1533,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            return;
 +        }
 +        self.UpdatePlaybackRate(cx, rate);
-+    }
+     }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-updateplaybackrate>
 +    fn UpdatePlaybackRate(&self, cx: &mut JSContext, rate: Finite<f64>) {
@@ -1527,7 +1728,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-persist>
 +    fn Persist(&self) {
 +        self.persisted.set(true);
-     }
++    }
 +
 +    /// <https://drafts.csswg.org/web-animations-1/#dom-animation-commitstyles>
 +    ///
@@ -1858,16 +2059,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl KeyframeEffectMethods<crate::DomTypeHolder> for KeyframeEffect {
-@@ -102,7 +137,7 @@
+@@ -102,16 +137,26 @@
          _: Option<HandleObject>,
          target: Option<&Element>,
          keyframes: *mut JSObject,
 -        _options: UnrestrictedDoubleOrKeyframeEffectOptions,
 +        options: UnrestrictedDoubleOrKeyframeEffectOptions,
      ) -> DomRoot<KeyframeEffect> {
++        // (kweb) Kept for the collector while the effect is made, which may collect
++        // the nursery and move the object: see `Element::Animate`.
++        rooted!(&in(cx) let keyframes = keyframes);
++
          // Step 1. Create a new KeyframeEffect object, effect.
          let effect = KeyframeEffect::new(cx, window);
-@@ -110,8 +145,14 @@
+ 
          // Step 2. Set the target element of effect to target.
          effect.target_element.set(target);
  
@@ -1883,7 +2088,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // TODO: Step 4. Let timing input be the result corresponding to the first matching
          // condition below:
-@@ -127,6 +168,17 @@
+@@ -127,9 +172,20 @@
          //  KeyframeEffect interface is applied. If the setter requires an exception to be thrown for the value
          //  specified by options, this procedure must throw the same exception and abort all further steps.
  
@@ -1900,8 +2105,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
          // Step 7. Initialize the set of keyframes by performing the procedure defined for setKeyframes()
          // passing keyframes as the input.
-         effect.SetKeyframes(cx, keyframes);
-@@ -236,6 +288,36 @@
+-        effect.SetKeyframes(cx, keyframes);
++        effect.SetKeyframes(cx, keyframes.get());
+ 
+         effect
+     }
+@@ -236,6 +292,36 @@
          Ok(())
      }
  
@@ -1938,7 +2147,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-keyframeeffect-setkeyframes>
      fn SetKeyframes(&self, cx: &mut JSContext, keyframes: *mut JSObject) {
          // > This effect’s set of keyframes is replaced with the result of performing the procedure to
-@@ -249,6 +331,122 @@
+@@ -249,6 +335,122 @@
      }
  }
  
@@ -2061,7 +2270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  /// <https://drafts.csswg.org/web-animations-1/#process-a-keyframes-argument>
  fn process_a_keyframes_argument(
      cx: &mut JSContext,
-@@ -293,14 +491,148 @@
+@@ -293,14 +495,148 @@
      match result {
          Ok(()) => Ok(keyframes),
          Err(ForOfIterationFailure::ValueIsNotIterable) => {
@@ -17830,7 +18039,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4780,11 +5295,19 @@
+@@ -4752,6 +5267,10 @@
+         keyframes: *mut JSObject,
+         options: UnrestrictedDoubleOrKeyframeAnimationOptions,
+     ) -> DomRoot<Animation> {
++        // (kweb) Kept for the collector: a timeline and an effect are made before the
++        // keyframes are read, and making them may collect the nursery, which moves the
++        // object (Kite 1.1.5 ended so on Reddit, whose loading shimmer animates).
++        rooted!(&in(cx) let keyframes = keyframes);
+         let window = self.owner_window();
+ 
+         // Step 1. Let target be the object on which this method was called.
+@@ -4780,16 +5299,30 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -17850,7 +18070,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  UnrestrictedDoubleOrKeyframeEffectOptions::KeyframeEffectOptions(options.parent)
              },
          };
-@@ -4802,14 +5325,53 @@
+-        let effect =
+-            KeyframeEffect::Constructor(cx, &window, None, Some(target), keyframes, parent_options);
++        let effect = KeyframeEffect::Constructor(
++            cx,
++            &window,
++            None,
++            Some(target),
++            keyframes.get(),
++            parent_options,
++        );
+ 
+         // Step 4. Construct a new Animation object, animation, in the relevant Realm of target by using
+         // the same procedure as the Animation() constructor, passing effect and timeline as arguments of
+@@ -4802,14 +5335,53 @@
              Some(Some(&timeline)),
          );
  
@@ -17906,7 +18139,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5400,22 @@
+@@ -4838,6 +5410,22 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -17929,7 +18162,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -4889,14 +5467,14 @@
+@@ -4889,14 +5477,14 @@
                              if let Some(old_value) = old_value {
                                  let old_value = old_value.as_atom();
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -17947,7 +18180,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  } else {
                                      document.register_element_id(cx, self, &value);
                                  }
-@@ -4905,9 +5483,9 @@
+@@ -4905,9 +5493,9 @@
                          AttributeMutation::Removed => {
                              if value != atom!("") {
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -17959,7 +18192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  }
                              }
                          },
-@@ -4933,15 +5511,15 @@
+@@ -4933,15 +5521,15 @@
                      match mutation {
                          AttributeMutation::Set(old_value) => {
                              if let Some(old_value) = old_value {
@@ -17978,7 +18211,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              }
                          },
                      }
-@@ -4970,6 +5548,13 @@
+@@ -4970,6 +5558,13 @@
              },
          };
  
@@ -17992,7 +18225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: This should really only take into account the actual attributes that are used
          // for the content attribute property.
          if self
-@@ -5075,17 +5660,116 @@
+@@ -5075,17 +5670,116 @@
              s.children_changed(cx, mutation);
          }
  
@@ -18110,7 +18343,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5777,9 @@
+@@ -5093,6 +5787,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -18120,7 +18353,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5895,11 @@
+@@ -5208,6 +5905,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -18132,7 +18365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +6012,14 @@
+@@ -5320,6 +6022,14 @@
              return;
          }
  
@@ -18147,7 +18380,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
-@@ -5648,3 +6348,25 @@
+@@ -5648,3 +6358,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }

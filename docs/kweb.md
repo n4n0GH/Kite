@@ -1425,6 +1425,27 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   text selected in a text field, HTML among what selected text is dragged as, `drag`
   events while the pointer is outside of the source's document, and text dropped
   into text that is edited in the page (`contenteditable`) without the page's doing.
+- **`element.animate()` no longer ends Kite when the collector runs in it.** The bindings
+  hand an `object` argument to its method as a bare pointer (Servo's own TODO,
+  servo/servo#6382), and before the keyframes were read the options were converted
+  (their getters run script) and the effect and its timeline were made. Each may have
+  SpiderMonkey collect its nursery, which moves a young object, and the keyframes of
+  `el.animate([…], {…})` are as young as can be: the pointer was left behind and the
+  next read of it was a segmentation fault (Kite 1.1.5 on Reddit, whose loading
+  shimmer animates all the time; found from the crash's core). The bindings now root
+  every `object` argument until the call (`rooted_object_argument` in `codegen.py`:
+  eleven methods, the streams' constructors and `Permissions` among them), and
+  `Element::Animate` and the `KeyframeEffect` constructor root the keyframes while
+  they make their objects. `site/animategc1.html` fills the nursery from the options'
+  getters and crashed every time before.
+- **`getComputedTiming()` computes.** `endTime`, `activeDuration`, `localTime`,
+  `progress` and `currentIteration` were left out ("placeholder values"), so a page
+  read `undefined`: Reddit's shimmer starts each new one in step with the first by
+  its `progress`, got NaN for the delay, and `animate()` threw "this argument is not a
+  finite floating-point value" for every shimmer but the first. They follow the Web
+  Animations timing model now (phases, fill, iteration start and count, direction,
+  the effect's easing); an effect knows its animation for its local time.
+  `site/comptiming1.html` (12 checks).
 - **A frame found by name through a parent of another site.** `parent.frames["name"]`
   threw "SecurityError: The operation is insecure." when the parent was another site's
   page, since that page is on another thread and Servo asked only it for its frames'

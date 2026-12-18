@@ -663,7 +663,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          template = info.template
          default = info.default
          declType = info.declType
-@@ -3353,6 +3402,13 @@
+@@ -1529,6 +1578,19 @@
+             self.converter = instantiateJSToNativeConversionTemplate(
+                 template, replacementVariables, declType, arg,
+                 needsAutoRoot=type_needs_auto_root(argument.type))
++            # (kweb) An `object` argument is a bare `*mut JSObject` (the TODO in
++            # getJSToNativeConversionInfo, servo/servo#6382), and the arguments after it
++            # are converted before the call: a dictionary's getters run script, and
++            # anything that allocates may have the nursery collected, which moves the
++            # object and leaves the pointer behind (`element.animate(keyframes, options)`
++            # ended Kite so on Reddit). It is rooted here, and the call is given what the
++            # root holds then (`rooted_object_argument`).
++            if is_plain_object_argument(argument):
++                unwrap = ".unwrap_or(ptr::null_mut())" if argument.optional and not argument.defaultValue else ""
++                self.converter = CGList([
++                    self.converter,
++                    CGGeneric(f"rooted!(&in(cx) let _rooted_{arg} = {arg}{unwrap});"),
++                ], "\n")
+ 
+         else:
+             assert argument.optional
+@@ -3353,6 +3415,13 @@
              assert isinstance(func, list) and len(func) == 1
              conditions.append(f"D::{func[0]}(cx, aObj)")
  
@@ -677,7 +697,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          secure = iface.getExtendedAttribute("SecureContext")
          if secure:
              conditions.append("""
-@@ -3828,17 +3884,34 @@
+@@ -3828,17 +3897,34 @@
                """
          interface = self.descriptor.interface
          for m in interface.members:
@@ -713,7 +733,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                             global.handle()));
                      if is_satisfied {
                        rooted!(&in(cx) let mut temp = UndefinedValue());
-@@ -3850,7 +3923,8 @@
+@@ -3850,7 +3936,8 @@
                        }
                      }
                      """,
@@ -723,7 +743,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ret += 'true\n'
          return CGGeneric(ret)
  
-@@ -3981,6 +4055,18 @@
+@@ -3981,6 +4068,18 @@
                      rooted!(&in(cx) let mut prototype = ptr::null_mut::<JSObject>());
                      prototype.set(create_interface::<D>(cx, init, global, cache));
                      """)]
@@ -742,7 +762,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.descriptor.hasNamedPropertiesObject():
                   assert not self.haveUnscopables
  
-@@ -4478,9 +4564,12 @@
+@@ -4478,9 +4577,12 @@
          self.arguments = arguments
          self.argCount = len(arguments)
          cgThings: list[CGThing] = []
@@ -756,7 +776,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                           i in range(argConversionStartsAt, self.argCount)])
  
          errorResult = None
-@@ -5784,7 +5873,7 @@
+@@ -4519,7 +4621,7 @@
+         return "argc"
+ 
+     def getArguments(self) -> list[tuple[IDLArgument | FakeArgument, str]]:
+-        return [(a, process_arg(f"arg{i}", a)) for (i, a) in enumerate(self.arguments)]
++        return [(a, process_arg(rooted_object_argument(f"arg{i}", a), a)) for (i, a) in enumerate(self.arguments)]
+ 
+     def isFallible(self) -> bool:
+         return 'infallible' not in self.extendedAttributes
+@@ -5784,7 +5886,7 @@
              Err(_) => Err(()),
              Ok((None, search)) => {{
                  Ok(ConversionResult::Failure(
@@ -765,7 +794,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ))
              }}
              Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
-@@ -9779,12 +9868,12 @@
+@@ -9525,6 +9627,22 @@
+     return "_".join(m.group(0).upper() for m in re.finditer("[A-Z][a-z]*", s))
+ 
+ 
++def is_plain_object_argument(arg: IDLArgument | FakeArgument) -> bool:
++    """(kweb) An argument of the IDL type `object`, which the native method takes as a
++    bare `*mut JSObject` (or an `Option` of one): see CGArgumentConverter."""
++    return arg.type.isObject() and not arg.variadic
++
++
++def rooted_object_argument(expr: str, arg: IDLArgument | FakeArgument) -> str:
++    """(kweb) What a call passes for an `object` argument: the pointer its root holds at
++    the time of the call, not the one read before the other arguments were converted."""
++    if not is_plain_object_argument(arg):
++        return expr
++    if arg.optional and not arg.defaultValue:
++        return f"{expr}.map(|_| _rooted_{expr}.get())"
++    return f"_rooted_{expr}.get()"
++
++
+ def process_arg(expr: str, arg: IDLArgument | FakeArgument) -> str:
+     if arg.type.isGeckoInterface() and not arg.type.unroll().inner.isCallback():
+         if arg.variadic or arg.type.isSequence():
+@@ -9779,12 +9897,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
