@@ -512,6 +512,12 @@ QtObject {
         target: Browser
         function onStartedAgain(request) { app.openFromOutside(JSON.parse(request)) }
     }
+    // A web link opened "with the system" by a part of Kite that knows of no tabs (the
+    // links of the About window): a tab here (cpp/weblinks.h).
+    property Connections _webLinksConn: Connections {
+        target: WebLinks
+        function onOpened(url) { app.openFromOutside({urls: [url], newWindow: false, token: ""}) }
+    }
 
     // ---- windows ------------------------------------------------------------
     property Component windowComponent: Component { BrowserWindow {} }
@@ -1832,6 +1838,7 @@ QtObject {
     property Component pageInfoComponent: Component { PageInfoWindow {} }
     property Component preferencesComponent: Component { PreferencesWindow {} }
     property Component addonsComponent: Component { AddonsWindow {} }
+    property Component aboutComponent: Component { AboutWindow {} }
     property var _singletons: ({})
     function showSingleton(name, comp, props) {
         let w = _singletons[name]
@@ -1864,5 +1871,6 @@ QtObject {
     }
     function showPluginSettings(plugin) { showPreferences("extensions").openPluginSettings(plugin) }
     function showAddons(page) { return showSingleton("addons", addonsComponent, {page: page || "installed"}) }
+    function showAbout() { WebLinks.take(); return showSingleton("about", aboutComponent) }
 
 }

@@ -118,6 +118,8 @@ fn main() {
         // (As above: the QML singleton DesktopStyle.)
         .cpp_file("cpp/desktopstyle.h")
         .cpp_file("cpp/desktopstyle.cpp")
+        // (As above: the QML singleton WebLinks, which is all in its header.)
+        .cpp_file("cpp/weblinks.h")
         .files(["src/browser.rs", "src/extensions.rs", "src/passwords.rs", "src/formfill.rs", "src/ytdlp.rs", "src/translator.rs"])
         .build();
 

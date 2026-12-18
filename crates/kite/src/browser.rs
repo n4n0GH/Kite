@@ -994,6 +994,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "engineInfo"]
         fn engine_info(self: &Browser) -> QString;
+        /// The text of Kite's licence, for the About window.
+        #[qinvokable]
+        #[cxx_name = "licenseText"]
+        fn license_text(self: &Browser) -> QString;
         #[qinvokable]
         #[cxx_name = "systemWheelPixels"]
         fn system_wheel_pixels(self: &Browser) -> i32;
@@ -3151,6 +3155,10 @@ impl qobject::Browser {
 
     fn engine_info(&self) -> QString {
         q(crate::ffi::engine_info())
+    }
+
+    fn license_text(&self) -> QString {
+        q(include_str!("../../../LICENSE"))
     }
 
     fn system_wheel_pixels(&self) -> i32 {

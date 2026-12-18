@@ -194,8 +194,9 @@ fi
 
 # Things Kite loads at runtime that no QML file imports, so the QML scanner
 # can't see them: the org.kde.desktop Qt Quick Controls style (set in
-# cpp/bootstrap.cpp) and Kirigami's matching platform plugin; and the
-# Wayland client plugins.
+# cpp/bootstrap.cpp) and Kirigami's matching platform plugin; the styles of
+# Kirigami's forms, which its About page (AboutWindow.qml) is made of and which
+# the forms pick one of as they start; and the Wayland client plugins.
 EXTRA_QML=$WORK/extra-qml
 mkdir -p "$EXTRA_QML"
 cat > "$EXTRA_QML/RuntimeImports.qml" <<'EOF'
@@ -203,6 +204,9 @@ import QtQuick
 import org.kde.desktop
 import org.kde.qqc2desktopstyle.private
 import org.kde.purpose
+import org.kde.kirigami.forms.private.templates
+import org.kde.kirigami.forms.private.flat
+import org.kde.kirigami.forms.private.cards
 Item {}
 EOF
 copy_plugins() { # dir under the Qt plugin path
