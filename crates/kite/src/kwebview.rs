@@ -442,14 +442,13 @@ pub extern "C" fn kweb_set_gpu_share(egl_display: *mut c_void, egl_context: *mut
     })
 }
 
-/// A picture of a view as a texture of the window's OpenGL share group.
+/// A picture of a view on the graphics card, for a texture of the window's.
 #[repr(C)]
 pub struct KwebGpuFrame {
-    pub texture: u32,
+    /// An `EGLImage` (`glEGLImageTargetTexture2DOES`), good until the next is taken.
+    pub image: *mut c_void,
     pub width: u32,
     pub height: u32,
-    /// A `GLsync` to wait for (`glWaitSync`) and delete before drawing the texture.
-    pub fence: *mut c_void,
 }
 
 /// Whether the view's pictures come as textures (`kweb_view_take_gpu_frame`) rather
@@ -463,19 +462,17 @@ pub unsafe extern "C" fn kweb_view_paints_shared(h: *mut KwebHandle) -> bool {
 }
 
 /// (On the window's render thread, its context current) The newest picture into
-/// `frame`, if there's one not taken. `release_fence`: a `GLsync` made now, null when no
-/// texture of this view is drawn yet; the one drawn until now is given back with it.
-/// When false is returned, the fence was not taken and is the caller's to delete.
+/// `frame`, if there's one not taken (see `kweb::View::take_gpu_frame`, which has the
+/// graphics card wait for it and gives the one drawn until now back).
 #[no_mangle]
-pub unsafe extern "C" fn kweb_view_take_gpu_frame(h: *mut KwebHandle, release_fence: *mut c_void, frame: *mut KwebGpuFrame) -> bool {
+pub unsafe extern "C" fn kweb_view_take_gpu_frame(h: *mut KwebHandle, frame: *mut KwebGpuFrame) -> bool {
     crate::ffi::guard("kweb_view_take_gpu_frame", || {
-        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `release_fence` is C++'s
-        // to pass on, not read here; `frame` points to C++'s KwebGpuFrame, written for the
-        // call.
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `frame` points to C++'s
+        // KwebGpuFrame, written for the call.
         unsafe {
-            match (*h).view.take_gpu_frame(release_fence as usize) {
+            match (*h).view.take_gpu_frame() {
                 Some(taken) => {
-                    *frame = KwebGpuFrame { texture: taken.texture, width: taken.width, height: taken.height, fence: taken.fence as *mut c_void };
+                    *frame = KwebGpuFrame { image: taken.image as *mut c_void, width: taken.width, height: taken.height };
                     true
                 }
                 None => false,

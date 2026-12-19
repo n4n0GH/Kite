@@ -1209,21 +1209,20 @@ impl View {
         self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
-    /// Whether this view's pictures are textures shared with the window
+    /// Whether this view's pictures are images on the graphics card for the window to draw
     /// ([`Painting::GpuShared`]), taken with [`View::take_gpu_frame`].
     pub fn paints_shared(&self) -> bool {
         self.shared.gpu.lock().unwrap_or_else(|e| e.into_inner()).is_some()
     }
 
     /// (On the window's render thread, its OpenGL context current) The newest picture,
-    /// after [`Event::Frame`], when painting shared. `release_fence` is a `GLsync` made
-    /// now on that context (0 if it draws no picture of this view yet): the picture
-    /// drawn until now is given back to be drawn into once that fence is signalled.
-    /// The returned picture's fence is to be waited for (`glWaitSync`) and deleted before
-    /// its texture is drawn; its rows go up, as GL's do.
-    pub fn take_gpu_frame(&self, release_fence: usize) -> Option<SharedFrame> {
+    /// after [`Event::Frame`], when painting shared: an `EGLImage` for a texture of that
+    /// context (`glEGLImageTargetTexture2DOES`), good until the next is taken. What the
+    /// context draws from now on waits for it to be done; the picture drawn until now is
+    /// drawn into again once what was drawn so far is done. Its rows go up, as GL's do.
+    pub fn take_gpu_frame(&self) -> Option<SharedFrame> {
         let handoff = self.shared.gpu.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
-        handoff.take(release_fence)
+        handoff.take()
     }
 
     /// The page's icon, after [`Event::Favicon`].

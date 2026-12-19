@@ -316,10 +316,10 @@ private:
     QImage m_frame;
     bool m_frameNew = false;
     int m_framesShown = 0;
-    // When kweb paints into textures of the window's own OpenGL share group: the size of
+    // When kweb paints on the graphics card for the window to draw from: the size of
     // the one drawn (none yet: empty).
     bool m_gpu = false;
-    quint32 m_gpuTexture = 0;
+    void *m_gpuImage = nullptr;   // (an EGLImage of kweb's)
     QSize m_gpuSize;
     QHash<quint64, QJSValue> m_callbacks;
     // What of the wheel's notches the page has not been moved by yet (in its own

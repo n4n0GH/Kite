@@ -10,10 +10,14 @@
 //! window depends on what Kite's window draws with:
 //!
 //! - **Shared** ([`QtShare`]): Kite's window draws with OpenGL on EGL (Wayland). The
-//!   context is made on Kite's EGL display and shares its objects with Qt's global share
-//!   context, so Qt draws the texture itself: no copy at all. The texture is handed over
-//!   with a fence ([`SharedFrame`]); Qt waits for it on the graphics card, and gives the
-//!   texture back when it draws a newer one.
+//!   context is made on Kite's EGL display, and Qt draws the texture itself: no copy at
+//!   all. The texture is handed over as an EGL image with a fence ([`SharedFrame`]); Qt
+//!   waits for it on the graphics card, and gives the texture back when it draws a newer
+//!   one. The context does **not** share its objects with Qt's (it did until 2026-12-19):
+//!   Mesa puts a new context on its share group's list before it is complete, and a
+//!   thread that replaces a buffer in the group meanwhile, as WebRender does with every
+//!   picture, reads a null pointer there (`_mesa_check_shared_resource_usage`, Mesa
+//!   26.2.8 and later). Opening a window of Kite's could end it so.
 //! - **Read back**: anything else (X11 with GLX, a failure to share). The context is on a
 //!   display of its own, and the picture is read back after each frame as before: the
 //!   drawing itself is still the graphics card's.
@@ -32,8 +36,8 @@ use servo::DeviceIntRect;
 use servo::{RenderingContext, RgbaImage};
 use surfman::{Connection, Context, ContextAttributeFlags, ContextAttributes, Device, GLApi, GLVersion, Surface, SurfaceTexture};
 
-/// Kite's EGL display and Qt's global share context, as Qt made them, for a context that
-/// shares textures with Qt's window (see the module's notes). Both are pointers that live
+/// Kite's EGL display and Qt's global share context, as Qt made them, for a context whose
+/// pictures Qt's window can draw (see the module's notes). Both are pointers that live
 /// as long as Kite's application does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QtShare {
@@ -41,19 +45,22 @@ pub struct QtShare {
     pub egl_context: usize,
 }
 
-/// A picture drawn on the graphics card, for Qt to draw from (shared mode): the texture,
-/// its size, and a fence (a `GLsync`) that is signalled when the drawing is done.
+/// A picture drawn on the graphics card, for Qt to draw from (shared mode): the texture
+/// (by the name it has here) as an `EGLImage`, its size, and a fence (an `EGLSync`) that is
+/// signalled when the drawing is done.
 #[derive(Clone, Copy, Debug)]
 pub struct SharedFrame {
-    pub texture: u32,
+    texture: u32,
+    pub image: usize,
     pub width: u32,
     pub height: u32,
-    pub fence: usize,
+    fence: usize,
 }
 
 /// What goes between the engine's thread and Qt's render thread (shared mode).
-#[derive(Default)]
 pub struct Handoff {
+    /// The EGL display both draw on, for the fences.
+    display: usize,
     inner: Mutex<HandoffInner>,
 }
 
@@ -63,7 +70,7 @@ struct HandoffInner {
     newest: Option<SharedFrame>,
     /// The picture Qt draws now: its texture is not drawn into.
     shown: Option<u32>,
-    /// Textures Qt is done with, each with a fence (a `GLsync`, 0 for none) after which
+    /// Textures Qt is done with, each with a fence (an `EGLSync`, 0 for none) after which
     /// the graphics card no longer reads it.
     released: Vec<(u32, usize)>,
     /// Pictures made and dropped unseen (a newer one came first): free again at once.
@@ -71,6 +78,10 @@ struct HandoffInner {
 }
 
 impl Handoff {
+    fn new(display: usize) -> Self {
+        Handoff { display, inner: Mutex::default() }
+    }
+
     /// (Engine) A new picture; one Qt had not taken yet is free again.
     fn publish(&self, frame: SharedFrame) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -79,17 +90,17 @@ impl Handoff {
         }
     }
 
-    /// (Qt's render thread) The newest picture, to be drawn now. The one drawn before
-    /// is given back with `release_fence`, a fence made after the last frame that drew it.
-    pub fn take(&self, release_fence: usize) -> Option<SharedFrame> {
+    /// (Qt's render thread, its context current) The newest picture, to be drawn now: the
+    /// card waits until it is done being drawn. The one drawn before is given back with a
+    /// fence made now, after the last frame that drew it.
+    pub fn take(&self) -> Option<SharedFrame> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let frame = inner.newest.take()?;
-        match inner.shown.replace(frame.texture) {
-            Some(previous) => inner.released.push((previous, release_fence)),
-            // (A fence with no texture to give back is still the engine's to delete.)
-            None if release_fence != 0 => inner.released.push((0, release_fence)),
-            None => {}
+        if let Some(previous) = inner.shown.replace(frame.texture) {
+            inner.released.push((previous, egl::create_fence(self.display)));
         }
+        drop(inner);
+        egl::wait_for_fence(self.display, frame.fence);
         Some(frame)
     }
 
@@ -110,6 +121,8 @@ impl Handoff {
 struct Target {
     framebuffer: u32,
     texture: u32,
+    /// Shared mode: the texture as an `EGLImage`; 0 otherwise.
+    image: usize,
     depth_stencil: u32,
     size: PhysicalSize<u32>,
 }
@@ -132,7 +145,7 @@ pub struct GpuContext {
 }
 
 impl GpuContext {
-    /// A context sharing with Qt's (`share`), or on a display of its own (`None`).
+    /// A context whose pictures Qt draws (`share`), or on a display of its own (`None`).
     pub fn new(size: PhysicalSize<u32>, share: Option<QtShare>) -> Result<GpuContext, surfman::Error> {
         let size = PhysicalSize::new(size.width.max(1), size.height.max(1));
         let flags = ContextAttributeFlags::ALPHA | ContextAttributeFlags::DEPTH | ContextAttributeFlags::STENCIL;
@@ -149,11 +162,10 @@ impl GpuContext {
         // makes a descriptor: they are put back as they were, for Qt and QtWebEngine.)
         let (device, mut context, gl_api) = match share {
             // On Kite's own display (Wayland's backend of surfman: its general one cannot
-            // take a context made elsewhere), sharing with Qt's context, then wrapped as
+            // take a context made elsewhere), with the config of Qt's context, then wrapped as
             // surfman's general types, which Servo's interface wants.
-            // (The context is made here with EGL itself: surfman can share only with a
-            // context of its own, and wrap only one that is current on this thread, which
-            // Qt's is not. surfman then wraps this one; it is destroyed in `drop`.)
+            // (The context is made here with EGL itself, for its config; surfman then wraps
+            // it, and it is destroyed in `drop`.)
             // SAFETY: Qt's EGL display and context (`QtShare`), alive while Kite runs; the
             // context made from them is destroyed once, on every way out below or in `drop`.
             Some(share) => unsafe {
@@ -161,7 +173,7 @@ impl GpuContext {
                 let wayland = connection::Connection::from_native_connection(connection::NativeConnection(share.egl_display as _))?;
                 let device = wayland.create_device(&wayland.create_adapter()?)?;
                 let api = wayland.gl_api();
-                let native = egl::create_shared_context(share).ok_or(surfman::Error::ContextCreationFailed(surfman::WindowingApiError::Failed))?;
+                let native = egl::create_context(share).ok_or(surfman::Error::ContextCreationFailed(surfman::WindowingApiError::Failed))?;
                 if !egl::make_current(share.egl_display, native) {
                     egl::destroy_context(share.egl_display, native);
                     return Err(surfman::Error::MakeCurrentFailed(surfman::WindowingApiError::Failed));
@@ -216,6 +228,17 @@ impl GpuContext {
             }
             return Err(surfman::Error::NoAdapterFound);
         }
+        // (The first framebuffer is made here: whether its texture can be handed to Qt.)
+        let first = make_target(&gleam, size, own_egl_context);
+        if shared && first.image == 0 {
+            log::warn!("kweb: the window cannot be given pictures on the graphics card; they are copied");
+            delete_target(&gleam, &first, own_egl_context);
+            let _ = device.destroy_context(&mut context);
+            if let Some((display, native)) = own_egl_context {
+                egl::destroy_context(display, native);
+            }
+            return Err(surfman::Error::SurfaceTextureCreationFailed(surfman::WindowingApiError::Failed));
+        }
         log::info!("kweb: painting on {renderer}{}", if shared { ", shared with the window" } else { "" });
         Ok(GpuContext {
             gleam,
@@ -223,9 +246,9 @@ impl GpuContext {
             device: RefCell::new(device),
             context: RefCell::new(context),
             size: Cell::new(size),
-            targets: RefCell::new(vec![]),
+            targets: RefCell::new(vec![first]),
             current: Cell::new(None),
-            handoff: shared.then(|| Arc::new(Handoff::default())),
+            handoff: own_egl_context.map(|(display, _)| Arc::new(Handoff::new(display))),
             own_egl_context,
         })
     }
@@ -246,10 +269,7 @@ impl GpuContext {
             let target = &targets[index];
             let with_qt = self.handoff.as_ref().is_some_and(|handoff| handoff.is_with_qt(target.texture));
             if target.size != size && !with_qt {
-                let target = targets.remove(index);
-                gl.delete_framebuffers(&[target.framebuffer]);
-                gl.delete_textures(&[target.texture]);
-                gl.delete_renderbuffers(&[target.depth_stencil]);
+                delete_target(gl, &targets.remove(index), self.own_egl_context);
                 if self.current.get() == Some(index) {
                     self.current.set(None);
                 }
@@ -270,9 +290,8 @@ impl GpuContext {
                 // (Each fence given back is waited for and deleted, also that of a
                 // texture gone since, with a framebuffer of another size.)
                 let handed_back = std::iter::from_fn(|| handoff.free_texture()).find_map(|(texture, fence)| {
-                    if fence != 0 {
-                        gl.wait_sync(fence as gl::GLsync, 0, gl::TIMEOUT_IGNORED);
-                        gl.delete_sync(fence as gl::GLsync);
+                    if let Some((display, _)) = self.own_egl_context {
+                        egl::wait_for_fence(display, fence);
                     }
                     targets.iter().position(|target| target.texture == texture && target.size == size)
                 });
@@ -288,12 +307,14 @@ impl GpuContext {
         if let Some(index) = pick {
             return index;
         }
-        targets.push(make_target(gl, size));
+        targets.push(make_target(gl, size, self.own_egl_context));
         targets.len() - 1
     }
 }
 
-fn make_target(gl: &Rc<dyn Gl>, size: PhysicalSize<u32>) -> Target {
+/// A framebuffer of `size`. `shared_by`: the EGL display and the (current) context of
+/// shared mode, for an image of the texture.
+fn make_target(gl: &Rc<dyn Gl>, size: PhysicalSize<u32>, shared_by: Option<(usize, usize)>) -> Target {
     let (width, height) = (size.width as i32, size.height as i32);
     let texture = gl.gen_textures(1)[0];
     gl.bind_texture(gl::TEXTURE_2D, texture);
@@ -311,7 +332,18 @@ fn make_target(gl: &Rc<dyn Gl>, size: PhysicalSize<u32>) -> Target {
     gl.bind_framebuffer(gl::FRAMEBUFFER, framebuffer);
     gl.framebuffer_texture_2d(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::TEXTURE_2D, texture, 0);
     gl.framebuffer_renderbuffer(gl::FRAMEBUFFER, gl::DEPTH_STENCIL_ATTACHMENT, gl::RENDERBUFFER, depth_stencil);
-    Target { framebuffer, texture, depth_stencil, size }
+    let image = shared_by.map_or(0, |(display, context)| egl::create_image(display, context, texture));
+    Target { framebuffer, texture, image, depth_stencil, size }
+}
+
+/// (Where Qt draws the texture still, it has the storage through a texture of its own.)
+fn delete_target(gl: &Rc<dyn Gl>, target: &Target, shared_by: Option<(usize, usize)>) {
+    if let Some((display, _)) = shared_by {
+        egl::destroy_image(display, target.image);
+    }
+    gl.delete_framebuffers(&[target.framebuffer]);
+    gl.delete_textures(&[target.texture]);
+    gl.delete_renderbuffers(&[target.depth_stencil]);
 }
 
 /// Runs `make` with LIBGL_ALWAYS_SOFTWARE and DRI_PRIME put back as they were afterwards.
@@ -338,10 +370,17 @@ pub(crate) fn with_environment_kept<T>(make: impl FnOnce() -> T) -> T {
 impl Drop for GpuContext {
     fn drop(&mut self) {
         let _ = self.make_current();
+        // (The fences of pictures still on their way.)
+        if let Some(handoff) = &self.handoff {
+            let mut inner = handoff.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let newest = inner.newest.take().map(|frame| frame.fence);
+            let mut fences: Vec<usize> = newest.into_iter().collect();
+            fences.extend(inner.released.drain(..).map(|(_, fence)| fence));
+            fences.extend(inner.unseen.drain(..).map(|(_, fence)| fence));
+            fences.into_iter().for_each(|fence| egl::wait_for_fence(handoff.display, fence));
+        }
         for target in self.targets.borrow_mut().drain(..) {
-            self.gleam.delete_framebuffers(&[target.framebuffer]);
-            self.gleam.delete_textures(&[target.texture]);
-            self.gleam.delete_renderbuffers(&[target.depth_stencil]);
+            delete_target(&self.gleam, &target, self.own_egl_context);
         }
         let device = self.device.borrow();
         let _ = device.destroy_context(&mut self.context.borrow_mut());
@@ -366,6 +405,8 @@ mod egl {
     const EGL_OPENGL_API: u32 = 0x30A2;
     const EGL_CONTEXT_MAJOR_VERSION: i32 = 0x3098;
     const EGL_CONTEXT_MINOR_VERSION: i32 = 0x30FB;
+    const EGL_GL_TEXTURE_2D: u32 = 0x30B1;
+    const EGL_SYNC_FENCE: u32 = 0x30F9;
 
     #[link(name = "EGL")]
     unsafe extern "C" {
@@ -376,10 +417,50 @@ mod egl {
         fn eglCreateContext(display: Display, config: Config, share: Context, attributes: *const i32) -> Context;
         fn eglDestroyContext(display: Display, context: Context) -> u32;
         fn eglMakeCurrent(display: Display, draw: *mut c_void, read: *mut c_void, context: Context) -> u32;
+        fn eglCreateImage(display: Display, context: Context, target: u32, buffer: *mut c_void, attributes: *const isize) -> *mut c_void;
+        fn eglDestroyImage(display: Display, image: *mut c_void) -> u32;
+        fn eglCreateSync(display: Display, kind: u32, attributes: *const isize) -> *mut c_void;
+        fn eglWaitSync(display: Display, sync: *mut c_void, flags: i32) -> u32;
+        fn eglDestroySync(display: Display, sync: *mut c_void) -> u32;
     }
 
-    /// A desktop OpenGL context with the config of Qt's, sharing its objects.
-    pub(super) fn create_shared_context(share: QtShare) -> Option<usize> {
+    /// A texture of `context` (current on this thread) as an image that other contexts of
+    /// the display can make a texture of; 0: that cannot be done here.
+    pub(super) fn create_image(display: usize, context: usize, texture: u32) -> usize {
+        // SAFETY: a display and context of `create_context`, the texture one of its own.
+        unsafe { eglCreateImage(display as Display, context as Context, EGL_GL_TEXTURE_2D, texture as usize as *mut c_void, std::ptr::null()) as usize }
+    }
+
+    pub(super) fn destroy_image(display: usize, image: usize) {
+        if image != 0 {
+            // SAFETY: an image of `create_image`, destroyed once, with its texture.
+            unsafe { eglDestroyImage(display as Display, image as *mut c_void) };
+        }
+    }
+
+    /// A fence after what the thread's current context was told to draw so far; 0: none
+    /// could be made. (Sent on with the context's next flush.)
+    pub(super) fn create_fence(display: usize) -> usize {
+        // SAFETY: the display is Qt's, alive while Kite runs; a context is current.
+        unsafe { eglCreateSync(display as Display, EGL_SYNC_FENCE, std::ptr::null()) as usize }
+    }
+
+    /// Has the graphics card wait for a fence before it goes on with what the thread's
+    /// current context draws from now on, and deletes the fence.
+    pub(super) fn wait_for_fence(display: usize, fence: usize) {
+        if fence != 0 {
+            // SAFETY: a fence of `create_fence` on this display, waited for and destroyed
+            // once; a context is current.
+            unsafe {
+                eglWaitSync(display as Display, fence as *mut c_void, 0);
+                eglDestroySync(display as Display, fence as *mut c_void);
+            }
+        }
+    }
+
+    /// A desktop OpenGL context with the config of Qt's, in a share group of its own (see
+    /// the module's notes).
+    pub(super) fn create_context(share: QtShare) -> Option<usize> {
         let display = share.egl_display as Display;
         let qt = share.egl_context as Context;
         // SAFETY: Qt's EGL display and context, alive while Kite runs; the attribute lists
@@ -400,9 +481,10 @@ mod egl {
             eglBindAPI(EGL_OPENGL_API);
             // (3.2 as Servo asks for; Mesa gives the highest it has, in Qt's profile.)
             let attributes = [EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2, EGL_NONE];
-            let mut context = eglCreateContext(display, config, qt, attributes.as_ptr());
+            let none = std::ptr::null_mut();
+            let mut context = eglCreateContext(display, config, none, attributes.as_ptr());
             if context.is_null() {
-                context = eglCreateContext(display, config, qt, [EGL_NONE].as_ptr());
+                context = eglCreateContext(display, config, none, [EGL_NONE].as_ptr());
             }
             eglBindAPI(api);
             (!context.is_null()).then_some(context as usize)
@@ -410,12 +492,12 @@ mod egl {
     }
 
     pub(super) fn make_current(display: usize, context: usize) -> bool {
-        // SAFETY: an EGL display and context of `create_shared_context`, not yet destroyed.
+        // SAFETY: an EGL display and context of `create_context`, not yet destroyed.
         unsafe { eglMakeCurrent(display as Display, std::ptr::null_mut(), std::ptr::null_mut(), context as Context) != 0 }
     }
 
     pub(super) fn destroy_context(display: usize, context: usize) {
-        // SAFETY: an EGL display and context of `create_shared_context`, destroyed once.
+        // SAFETY: an EGL display and context of `create_context`, destroyed once.
         unsafe {
             eglDestroyContext(display as Display, context as Context);
         }
@@ -462,13 +544,13 @@ impl RenderingContext for GpuContext {
         let Some(index) = self.current.get() else {
             return;
         };
-        let (texture, size) = {
+        let (texture, image, size) = {
             let targets = self.targets.borrow();
-            (targets[index].texture, targets[index].size)
+            (targets[index].texture, targets[index].image, targets[index].size)
         };
-        let fence = self.gleam.fence_sync(gl::SYNC_GPU_COMMANDS_COMPLETE, 0);
+        let fence = self.own_egl_context.map_or(0, |(display, _)| egl::create_fence(display));
         self.gleam.flush();
-        handoff.publish(SharedFrame { texture, width: size.width, height: size.height, fence: fence as usize });
+        handoff.publish(SharedFrame { texture, image, width: size.width, height: size.height, fence });
     }
 
     fn make_current(&self) -> Result<(), surfman::Error> {

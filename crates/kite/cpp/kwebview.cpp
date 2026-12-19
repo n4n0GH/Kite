@@ -56,8 +56,8 @@ KiteBuf kweb_view_events(KwebHandle *view);
 KiteBuf kweb_view_frame(KwebHandle *view, quint32 *width, quint32 *height);
 void kweb_set_gpu_share(void *eglDisplay, void *eglContext);
 bool kweb_view_paints_shared(KwebHandle *view);
-struct KwebGpuFrame { quint32 texture; quint32 width; quint32 height; void *fence; };
-bool kweb_view_take_gpu_frame(KwebHandle *view, void *releaseFence, KwebGpuFrame *frame);
+struct KwebGpuFrame { void *image; quint32 width; quint32 height; };
+bool kweb_view_take_gpu_frame(KwebHandle *view, KwebGpuFrame *frame);
 KiteBuf kweb_view_favicon(KwebHandle *view, quint32 *width, quint32 *height);
 void kweb_view_load(KwebHandle *view, const char *url);
 void kweb_view_do(KwebHandle *view, int what);
@@ -418,9 +418,17 @@ void KwebView::componentComplete()
     start();
 }
 
+// glEGLImageTargetTexture2DOES, as the context has it; null: it hasn't.
+using ImageToTexture = void (*)(GLenum target, void *image);
+static ImageToTexture imageToTexture(QOpenGLContext *context)
+{
+    return reinterpret_cast<ImageToTexture>(context->getProcAddress("glEGLImageTargetTexture2DOES"));
+}
+
 // kweb paints into textures that the window draws, when the window draws with OpenGL on
 // EGL (Wayland): it is told Kite's EGL display and Qt's global share context (made since
 // Kite sets Qt::AA_ShareOpenGLContexts) before its engine starts, at the first view.
+// (The context for its config only: kweb's own shares nothing with it.)
 static void shareGpuWithKweb()
 {
     if (QQuickWindow::graphicsApi() != QSGRendererInterface::OpenGL) return;
@@ -428,7 +436,7 @@ static void shareGpuWithKweb()
     QOpenGLContext *share = QOpenGLContext::globalShareContext();
     if (!share) return;
     auto *egl = share->nativeInterface<QNativeInterface::QEGLContext>();
-    if (!egl) return;
+    if (!egl || !imageToTexture(share)) return;
     kweb_set_gpu_share(egl->display(), egl->nativeContext());
 }
 
@@ -965,10 +973,37 @@ QSGNode *KwebView::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
     return node;
 }
 
-// The picture as a texture of the window's share group (kweb paints there itself): taken
-// when there's a new one, after the graphics card is done drawing it (its fence); the one
-// shown until now goes back to kweb with a fence of its own, made now, after the frames
-// that drew it. GL's rows go up, the scene graph's down: the texture is turned over.
+// A node that draws one of kweb's pictures, through a texture of the window's own made of
+// it, which goes with the node (on the render thread, as the scene graph deletes nodes).
+class KwebPictureNode : public QSGSimpleTextureNode
+{
+public:
+    explicit KwebPictureNode(void *picture) : image(picture)
+    {
+        QOpenGLContext *context = QOpenGLContext::currentContext();
+        QOpenGLFunctions *gl = context->functions();
+        gl->glGenTextures(1, &name);
+        gl->glBindTexture(GL_TEXTURE_2D, name);
+        if (const ImageToTexture import = imageToTexture(context)) import(GL_TEXTURE_2D, picture);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        gl->glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    ~KwebPictureNode() override
+    {
+        if (QOpenGLContext *context = QOpenGLContext::currentContext()) context->functions()->glDeleteTextures(1, &name);
+    }
+    GLuint name = 0;
+    void *image = nullptr;
+};
+
+// The picture kweb painted on the graphics card, drawn from there: taken when there's a new
+// one (the card waits until it is done); the one shown until now goes back to kweb with a
+// fence after the frames that drew it. kweb's OpenGL context is none of the window's share
+// group (crates/kweb/src/gpu.rs says why), so the picture comes as an EGL image. GL's rows
+// go up, the scene graph's down: the texture is turned over.
 QSGNode *KwebView::updateGpuNode(QSGSimpleTextureNode *node)
 {
     QOpenGLContext *context = QOpenGLContext::currentContext();
@@ -978,32 +1013,25 @@ QSGNode *KwebView::updateGpuNode(QSGSimpleTextureNode *node)
     }
     if (m_frameNew) {
         m_frameNew = false;
-        QOpenGLExtraFunctions *gl = context->extraFunctions();
-        GLsync release = m_gpuTexture ? gl->glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0) : nullptr;
         KwebGpuFrame frame{};
-        if (kweb_view_take_gpu_frame(m_view, release, &frame)) {
-            if (frame.fence) {
-                gl->glWaitSync(GLsync(frame.fence), 0, GL_TIMEOUT_IGNORED);
-                gl->glDeleteSync(GLsync(frame.fence));
-            }
-            m_gpuTexture = frame.texture;
+        if (kweb_view_take_gpu_frame(m_view, &frame)) {
+            m_gpuImage = frame.image;
             m_gpuSize = QSize(int(frame.width), int(frame.height));
-            delete node;   // (made anew below, with the new texture)
+            delete node;   // (made anew below, with the new picture)
             node = nullptr;
-        } else if (release) {
-            gl->glDeleteSync(release);
         }
     }
-    if (!m_gpuTexture) {
+    if (!m_gpuImage) {
         delete node;
         return nullptr;
     }
     if (!node) {
-        node = new QSGSimpleTextureNode;
-        node->setOwnsTexture(true);
+        auto *picture = new KwebPictureNode(m_gpuImage);
+        node = picture;
+        node->setOwnsTexture(true);   // (Qt's wrapper; the texture itself is the node's.)
         node->setFiltering(QSGTexture::Linear);
         node->setTextureCoordinatesTransform(QSGSimpleTextureNode::MirrorVertically);
-        node->setTexture(QNativeInterface::QSGOpenGLTexture::fromNative(m_gpuTexture, window(), m_gpuSize, QQuickWindow::TextureIsOpaque));
+        node->setTexture(QNativeInterface::QSGOpenGLTexture::fromNative(picture->name, window(), m_gpuSize, QQuickWindow::TextureIsOpaque));
     }
     const qreal s = scale();
     node->setRect(0, 0, m_gpuSize.width() / s, m_gpuSize.height() / s);

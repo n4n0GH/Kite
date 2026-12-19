@@ -1161,10 +1161,15 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   without a copy (2026-12-05). `crates/kweb/src/gpu.rs` is a rendering context of kweb's
   own: WebRender draws into framebuffers of its own, a texture each, taken in turn.
   Where Kite's window draws with OpenGL on EGL (Wayland), the context is made on Kite's
-  EGL display and shares its objects with Qt's global share context (Kite sets
-  `Qt::AA_ShareOpenGLContexts` for QtWebEngine already): the view draws the texture
-  itself (`KwebView::updateGpuNode`), after the engine's fence, and gives the one before
-  back with a fence of its own. Elsewhere (X11, a failure to share) the context is on a
+  EGL display, and the view draws the texture itself (`KwebView::updateGpuNode`), handed
+  over as an EGL image: after the engine's fence, and it gives the one before back with a
+  fence of its own. The two contexts share nothing else. They were in one share group
+  until a crash of 2026-12-19 (Kite 1.1.7, a second window opened while a page drew): Mesa
+  puts a new context on its group's list before it is complete, and a thread that
+  replaces a buffer in the group meanwhile, as WebRender does with every picture, reads a
+  null pointer (Mesa issue 16006, open then). Windows opened over a busy page ended Kite
+  after 7 to 24 of them; now 60 do not, at the same speed and memory
+  (`wl/steps-newwin.sh`, `site/gpubusy1.html`). Elsewhere (X11, a failure to share) the context is on a
   display of its own and each picture is read back as before; where no graphics card
   can be had (it would be llvmpipe), kweb paints in software. Preferences: "In kweb,
   paint pages with the graphics card" (`engine.kwebGpu`, on). A spinner at 2560×1440
