@@ -23623,7 +23623,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/document_metadata/processingoptions.rs b/servo-script/dom/html/document_metadata/processingoptions.rs
 --- a/servo-script/dom/html/document_metadata/processingoptions.rs
 +++ b/servo-script/dom/html/document_metadata/processingoptions.rs
-@@ -297,6 +297,8 @@
+@@ -297,13 +297,17 @@
                      .0,
              );
          }
@@ -23632,7 +23632,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 3. Let request be the result of creating a link request given options.
          let Some(request) = self.create_link_request(webview_id, &document.owner_global()) else {
              // Step 4. If request is null, then return.
-@@ -322,6 +324,9 @@
+             return;
+         };
+         let preload_id = PreloadId::default();
+-        let request = request.preload_id(preload_id.clone());
++        let request = request
++            .preload_id(preload_id.clone())
++            .asker(net_traits::request::Asker::Preload);
+         // Step 5. Let unsafeEndTime be 0.
+         // TODO
+         // Step 6. Let entry be a new preload entry whose integrity metadata is options's integrity.
+@@ -322,6 +326,9 @@
              link,
              type_: LinkFetchContextType::Preload,
              response_body: BytesMut::new(),
@@ -23642,7 +23652,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
          document.insert_preloaded_resource(key, preload_id);
          // Step 11. Set controller to the result of fetching request, with processResponseConsumeBody
-@@ -471,6 +476,12 @@
+@@ -471,6 +478,12 @@
      pub(crate) type_: LinkFetchContextType,
  
      pub(crate) response_body: BytesMut,
@@ -23655,7 +23665,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl FetchResponseListener for LinkFetchContext {
-@@ -483,7 +494,14 @@
+@@ -483,7 +496,14 @@
          _: RequestId,
          fetch_metadata: Result<FetchMetadata, NetworkError>,
      ) {
@@ -23671,7 +23681,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn process_response_chunk(
-@@ -501,7 +519,7 @@
+@@ -501,7 +521,7 @@
      /// Step 7 of <https://html.spec.whatwg.org/multipage/#link-type-prefetch:fetch-and-process-the-linked-resource-2>
      /// and step 3.1 of <https://html.spec.whatwg.org/multipage/#link-type-preload:fetch-and-process-the-linked-resource-2>
      fn process_response_eof(
@@ -23680,7 +23690,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          cx: &mut js::context::JSContext,
          global: &GlobalScope,
          _: RequestId,
-@@ -510,6 +528,23 @@
+@@ -510,6 +530,23 @@
      ) {
          submit_timing(cx, global, &self, &response_result, &timing);
  
@@ -31382,7 +31392,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/scripting/htmlscriptelement.rs b/servo-script/dom/html/scripting/htmlscriptelement.rs
 --- a/servo-script/dom/html/scripting/htmlscriptelement.rs
 +++ b/servo-script/dom/html/scripting/htmlscriptelement.rs
-@@ -1067,11 +1067,19 @@
+@@ -548,6 +548,11 @@
+     .integrity_metadata(options.integrity_metadata.clone())
+     .referrer_policy(options.referrer_policy)
+     .cryptographic_nonce_metadata(options.cryptographic_nonce)
++    .asker(if options.render_blocking {
++        net_traits::request::Asker::HeadScript
++    } else {
++        net_traits::request::Asker::Other
++    })
+ }
+ 
+ /// <https://html.spec.whatwg.org/multipage/#fetch-a-classic-script>
+@@ -1067,11 +1072,19 @@
                  }
  
                  // Step 6."classic".3. Run the classic script given by el's result.
@@ -40526,6 +40548,78 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#ancestor-origins-list-creation-steps>
      fn ancestor_origins_list_creation_steps(&self, cx: &mut JSContext) -> DomRoot<DOMStringList> {
          // Step 1. Let ancestorOrigins be document's internal ancestor origin objects list.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/prefetch.rs b/servo-script/dom/servoparser/prefetch.rs
+--- a/servo-script/dom/servoparser/prefetch.rs
++++ b/servo-script/dom/servoparser/prefetch.rs
+@@ -75,6 +75,7 @@
+             // true after the first script tag, since that is what will
+             // block the main parser.
+             prefetching: Cell::new(false),
++            in_head: Cell::new(true),
+             request_client: global.request_client(None),
+         };
+         let options = Default::default();
+@@ -104,6 +105,8 @@
+     #[no_trace]
+     resource_threads: ResourceThreads,
+     prefetching: Cell<bool>,
++    /// (kweb) Until the body starts: a script there is waited for before anything shows.
++    in_head: Cell<bool>,
+     #[no_trace]
+     request_client: RequestClient,
+ }
+@@ -120,10 +123,27 @@
+             _ => return TokenSinkResult::Continue,
+         };
+         match (tag.kind, &tag.name) {
++            (TagKind::StartTag, &local_name!("body")) |
++            (TagKind::EndTag, &local_name!("head")) => {
++                self.in_head.set(false);
++                TokenSinkResult::Continue
++            },
+             (TagKind::StartTag, &local_name!("script")) if self.prefetching.get() => {
+-                if let Some(url) = self.get_url(tag, local_name!("src")) {
++                // (kweb) A module is asked for as one (with CORS); what is for browsers
++                // without modules is not asked for at all.
++                let is_module = self
++                    .get_attr(tag, local_name!("type"))
++                    .is_some_and(|attr| attr.value.trim().eq_ignore_ascii_case("module"));
++                let is_left_out = !is_module && self.get_attr(tag, local_name!("nomodule")).is_some();
++                if let Some(url) = self.get_url(tag, local_name!("src")).filter(|_| !is_left_out) {
+                     debug!("Prefetch script {}", url);
+-                    let cors_setting = self.get_cors_settings(tag, local_name!("crossorigin"));
++                    let cors_setting = self
++                        .get_cors_settings(tag, local_name!("crossorigin"))
++                        .or(is_module.then_some(CorsSettings::Anonymous));
++                    let render_blocking = self.in_head.get() &&
++                        !is_module &&
++                        self.get_attr(tag, local_name!("async")).is_none() &&
++                        self.get_attr(tag, local_name!("defer")).is_none();
+                     let integrity_metadata = self
+                         .get_attr(tag, local_name!("integrity"))
+                         .map(|attr| String::from(&attr.value))
+@@ -142,7 +162,7 @@
+                             cryptographic_nonce,
+                             credentials_mode: CredentialsMode::CredentialsSameOrigin,
+                             parser_metadata: ParserMetadata::ParserInserted,
+-                            render_blocking: false,
++                            render_blocking,
+                         },
+                         self.referrer.clone(),
+                     )
+@@ -155,7 +175,11 @@
+                 TokenSinkResult::RawData(RawKind::ScriptData)
+             },
+             (TagKind::StartTag, &local_name!("img")) if self.prefetching.get() => {
+-                if let Some(url) = self.get_url(tag, local_name!("src")) {
++                // (kweb) Not one that is to wait until it is scrolled to.
++                let is_lazy = self
++                    .get_attr(tag, local_name!("loading"))
++                    .is_some_and(|attr| attr.value.eq_ignore_ascii_case("lazy"));
++                if let Some(url) = self.get_url(tag, local_name!("src")).filter(|_| !is_lazy) {
+                     debug!("Prefetch {} {}", tag.name, url);
+                     let request = create_a_potential_cors_request(
+                         Some(self.webview_id),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/xml.rs b/servo-script/dom/servoparser/xml.rs
 --- a/servo-script/dom/servoparser/xml.rs
 +++ b/servo-script/dom/servoparser/xml.rs

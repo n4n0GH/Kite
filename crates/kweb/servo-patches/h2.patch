@@ -24,7 +24,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/cl
          // Create the codec
          let mut codec = Codec::new(io);
  
-@@ -1696,6 +1707,16 @@
+@@ -1696,6 +1707,19 @@
              }
          }
  
@@ -32,32 +32,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/cl
 +        // over HTTP/2 (RFC 9113 8.2.3 allows it). Sent whole, a long one (a Google login's
 +        // cookies) was more than Google's servers take in one field: they closed the
 +        // connection (GOAWAY "hpack_value_too_long") and the page's requests failed.
-+        let mut headers = split_cookie_crumbs(headers);
-+        // kweb: Firefox sends `te: trailers` with every HTTP/2 request
-+        if crate::kweb_names_firefox(&headers) && !headers.contains_key(http::header::TE) {
++        // kweb: Firefox sends `te: trailers` with every HTTP/2 request, before the cookies,
++        // which are its last fields
++        let mut headers = headers;
++        let firefox = crate::kweb_names_firefox(&headers);
++        if firefox && !headers.contains_key(http::header::TE) {
 +            headers.append(http::header::TE, http::HeaderValue::from_static("trailers"));
 +        }
++        let headers = split_cookie_crumbs(headers, firefox);
 +
          // Create the HEADERS frame
          let mut frame = Headers::new(id, pseudo, headers);
  
-@@ -1707,6 +1728,62 @@
+@@ -1707,6 +1731,68 @@
      }
  }
  
 +/// kweb: each `cookie` field split at "; " into one field per cookie, in order; see
 +/// convert_send_message. Empty pieces are dropped; other fields are left alone.
-+fn split_cookie_crumbs(mut headers: HeaderMap) -> HeaderMap {
++fn split_cookie_crumbs(mut headers: HeaderMap, last: bool) -> HeaderMap {
 +    use http::header::{HeaderValue, COOKIE};
++    // (`last`: put them behind the other fields, also where there is but one.)
 +    if !headers
 +        .get_all(COOKIE)
 +        .iter()
-+        .any(|v| v.as_bytes().contains(&b';'))
++        .any(|v| last || v.as_bytes().contains(&b';'))
 +    {
 +        return headers;
 +    }
 +    let whole: Vec<HeaderValue> = headers.get_all(COOKIE).iter().cloned().collect();
-+    headers.remove(COOKIE);
++    // (Not `remove`: it puts the last field in the place of the one taken out.)
++    let mut rest = HeaderMap::with_capacity(headers.len() + whole.len());
++    for (name, value) in headers.iter().filter(|(name, _)| *name != COOKIE) {
++        rest.append(name.clone(), value.clone());
++    }
++    headers = rest;
 +    for value in whole {
 +        for crumb in value.as_bytes().split(|&b| b == b';') {
 +            let start = crumb.iter().position(|&b| b != b' ').unwrap_or(crumb.len());
@@ -88,7 +97,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/cl
 +        let mut h = HeaderMap::new();
 +        h.insert(ACCEPT, HeaderValue::from_static("*/*"));
 +        h.insert(COOKIE, HeaderValue::from_static("a=1; b=2;c=3;  ; d=x=y"));
-+        let h = split_cookie_crumbs(h);
++        let h = split_cookie_crumbs(h, false);
 +        assert_eq!(crumbs(&h), ["a=1", "b=2", "c=3", "d=x=y"]);
 +        assert_eq!(h.get(ACCEPT).unwrap(), "*/*");
 +    }
@@ -97,7 +106,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/cl
 +    fn one_cookie_untouched() {
 +        let mut h = HeaderMap::new();
 +        h.insert(COOKIE, HeaderValue::from_static("only=1"));
-+        assert_eq!(crumbs(&split_cookie_crumbs(h)), ["only=1"]);
++        assert_eq!(crumbs(&split_cookie_crumbs(h, false)), ["only=1"]);
 +    }
 +}
 +
@@ -117,7 +126,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/fr
      /// Header fields
      fields: header::IntoIter<HeaderValue>,
  }
-@@ -275,19 +278,32 @@
+@@ -275,19 +278,33 @@
      }
  
      pub fn encode(
@@ -130,10 +139,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/fr
          debug_assert!(self.flags.is_end_headers());
  
 +        // kweb: a request's HEADERS carry a priority, as Firefox's do: no dependency,
-+        // weight 42 (see `crate::kweb_firefox`)
-+        let priority = self.header_block.pseudo.method.is_some() &&
-+            crate::kweb_names_firefox(&self.header_block.fields);
-+        if priority {
++        // and a weight by what is asked for (see `kweb_weight`)
++        let priority = (self.header_block.pseudo.method.is_some() &&
++            crate::kweb_names_firefox(&self.header_block.fields))
++        .then(|| kweb_weight(&self.header_block.fields));
++        if priority.is_some() {
 +            self.flags.0 |= PRIORITY;
 +        }
 +
@@ -144,15 +154,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/fr
              .into_encoding(encoder)
 -            .encode(&head, dst, Some(encoder), |_| {})
 +            .encode(&head, dst, Some(encoder), |dst| {
-+                if priority {
++                if let Some(weight) = priority {
 +                    dst.put_u32(0);
-+                    dst.put_u8(42 - 1);
++                    dst.put_u8(weight - 1);
 +                }
 +            })
      }
  
      fn head(&self) -> Head {
-@@ -721,6 +737,16 @@
+@@ -295,6 +312,21 @@
+     }
+ }
+ 
++/// kweb: the weight Firefox 162 gives a request's stream, by the headers that say what it
++/// is for (read off a local server): 42 for a page and what is preloaded for it at once,
++/// 32 for fonts, 12 for pictures, 2 for beacons, 22 for the rest.
++fn kweb_weight(headers: &HeaderMap) -> u8 {
++    let get = |name: &str| headers.get(name).map_or(&b""[..], |value| value.as_bytes());
++    match (get("sec-fetch-dest"), get("priority")) {
++        (b"document", _) | (_, b"u=1") => 42,
++        (b"font", _) => 32,
++        (b"image", b"u=6") => 22,
++        (b"image", _) => 12,
++        (b"empty", b"u=6") => 2,
++        _ => 22,
++    }
++}
++
+ impl<T> From<Headers> for Frame<T> {
+     fn from(src: Headers) -> Self {
+         Frame::Headers(src)
+@@ -721,6 +753,16 @@
                  return Some(Method(method));
              }
  
@@ -169,7 +201,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/h2/src/fr
              if let Some(scheme) = pseudo.scheme.take() {
                  return Some(Scheme(scheme));
              }
-@@ -992,8 +1018,10 @@
+@@ -992,8 +1034,10 @@
      fn into_encoding(self, encoder: &mut hpack::Encoder) -> EncodingHeaderBlock {
          let mut hpack = encoder.take_scratch();
          hpack.clear();

@@ -342,12 +342,13 @@ pub const FIREFOX_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) 
 /// Firefox's JavaScript engine and so is most like Firefox to a site's checks (Servo's own,
 /// "Servo/0.8.0 Firefox/153.0", named a browser no check knows and a Firefox that did not
 /// exist yet). The version is that of the Firefox released last by `today` (days since
-/// 1970): 161 in December 2026, and one more every four weeks after, the cadence Firefox
+/// 1970): 162 since 19 December 2026, and one more every four weeks after, the cadence Firefox
 /// keeps; an old Kite names an older Firefox, never one that does not exist yet.
 pub fn firefox_user_agent_for(today_days: i64) -> String {
-    // 2026-12-01, by when Firefox 161 was out.
-    const ANCHOR_DAYS: i64 = 20_788;
-    let version = 161 + (today_days - ANCHOR_DAYS).max(0) / 28;
+    // 2026-12-19, by when Firefox 162 was out (and what kweb's requests are like, see
+    // `headers_as_firefox_sends_them` in servo-net).
+    const ANCHOR_DAYS: i64 = 20_806;
+    let version = 162 + (today_days - ANCHOR_DAYS).max(0) / 28;
     let system = if cfg!(target_os = "windows") {
         "Windows NT 10.0; Win64; x64".to_owned()
     } else if cfg!(target_os = "macos") {
@@ -454,13 +455,13 @@ mod display_url_tests {
 mod firefox_user_agent_tests {
     #[test]
     fn a_firefox_that_exists_on_the_day() {
-        let ua = super::firefox_user_agent_for(20_788);
-        assert!(ua.contains("; rv:161.0) Gecko/20100101 Firefox/161.0"), "{ua}");
+        let ua = super::firefox_user_agent_for(20_806);
+        assert!(ua.contains("; rv:162.0) Gecko/20100101 Firefox/162.0"), "{ua}");
         assert!(ua.starts_with("Mozilla/5.0 ("), "{ua}");
         // One more every four weeks, none before the anchor's.
-        assert!(super::firefox_user_agent_for(20_788 + 27).contains("Firefox/161.0"));
-        assert!(super::firefox_user_agent_for(20_788 + 28).contains("Firefox/162.0"));
-        assert!(super::firefox_user_agent_for(20_000).contains("Firefox/161.0"));
+        assert!(super::firefox_user_agent_for(20_806 + 27).contains("Firefox/162.0"));
+        assert!(super::firefox_user_agent_for(20_806 + 28).contains("Firefox/163.0"));
+        assert!(super::firefox_user_agent_for(20_000).contains("Firefox/162.0"));
         #[cfg(target_os = "linux")]
         assert!(ua.contains(&format!("(X11; Linux {}; rv:", std::env::consts::ARCH)), "{ua}");
     }

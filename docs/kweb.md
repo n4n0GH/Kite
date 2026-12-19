@@ -1472,6 +1472,16 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   commonest texts are Firefox's. Found while looking for what YouTube's check sees (it
   sends messages and stacks of the errors it meets); the refusal stayed. Not done: thirty
   or so rarer texts of the 53 compared, and the stack of a failed `fetch()`. `site/domerr1.html`.
+- **Every request is sent as Firefox sends it, not just the first.** kweb's TLS opening
+  and the first request of a connection were Firefox's; the ones after it had one HTTP/2
+  weight for everything, scrambled fields where there were cookies, and the `Priority` of
+  Firefox 161. Read off Firefox 162 for 55 kinds of request and made the same but for a
+  few rare ones; the user agent says 162 from now on. `tls/requests.py` (kweb and
+  Firefox) and `tls/reqdiff.py`. YouTube's refusal of kweb (above) is not down to the
+  names: a Firefox without 105 of the names kweb lacks, and without HTTP/3, gets captions
+  (`fftest.sh less`), and kweb none also when every name asked for was there.
+  It is down to the name kweb gives itself: as "kweb, naming Servo" on www.youtube.com
+  (Site Settings) the captions are there (2026-12-19).
 - **Names Firefox has and kweb had not.** Compared name by name (`bg/names.html` in
   `target/kite-test`), and added where there is something behind them: what every element
   has (`inputMode`, `enterKeyHint`, `ariaControlsElements` …), storage access for

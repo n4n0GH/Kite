@@ -408,6 +408,9 @@ And by Acid3's subtests:
 | Gecko's older names (`-moz-margin-start`, `-moz-border-end`, `-moz-tab-size` …) and `zoom` were not among a style's properties | Aliases for Servo as well; `zoom` is listed | `stylo`: `properties/data.py`, `longhands.toml`, `shorthands.toml` |
 | SVG's elements other than the shapes were plain `SVGElement`s, without classes of their own (`SVGTitleElement`, `SVGFilterElement` …) | 42 classes (and two above them), without attributes of their own | `servo-script`: `dom/svg/plainelements.rs`, `dom/element/create.rs`, `dom/node/virtualmethods.rs` |
 | No `DeviceOrientationEvent` and `DeviceMotionEvent` | There for scripts to make and listen for; none is fired, as without sensors | `servo-script`: `dom/event/device*.rs`; `stylo_atoms` |
+| Over HTTP/2 only the first request of a connection was as Firefox's: every other had the weight of a page (42), and taking the cookies out of the fields to split them moved the last field into their place | A weight by what is asked for (22, pictures 12, fonts 32, beacons 2), the fields in order with the cookies last | `h2`: `frame/headers.rs`, `client.rs` |
+| `Priority` was Firefox 161's: `u=4` with each `fetch()`; scripts the page waits for had none | Firefox 162's: none with `fetch()`, `u=2` for scripts in the head, `u=1` for preloaded ones; `Origin` before `Sec-Fetch-Storage-Access`; its `Accept` for fonts, sounds and videos | `servo-net`: `http_loader.rs`; `servo-net-traits`: `request.rs` (`Asker`); `servo-script`: `htmlscriptelement.rs`, `processingoptions.rs` |
+| The look-ahead scanner asked for pictures with `loading=lazy`, for `nomodule` scripts, and for modules as if they were plain scripts | It leaves out the first two and asks for modules with CORS | `servo-script`: `dom/servoparser/prefetch.rs` |
 
 ### How `<object>` shows a document or a picture
 
