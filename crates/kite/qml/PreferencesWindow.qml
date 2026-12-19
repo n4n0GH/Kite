@@ -1206,7 +1206,7 @@ ManagerWindow {
           }
           SectionHeader { text: "Identity" }
           Form {
-            Check { Kirigami.FormData.label: "YouTube:"; text: "Use kweb's own name there"; key: "engine.kwebOwnNameOnYouTube" }
+            Check { Kirigami.FormData.label: "YouTube:"; text: "Use kweb's own name on YouTube"; key: "engine.kwebOwnNameOnYouTube" }
             Hint { text: "YouTube tests whether a browser that says it is Firefox really is, and kweb is not quite: subtitles stay empty, and videos stop after a while when you are not signed in. On: YouTube, and its videos in other sites' pages, are told that this is Servo, the engine kweb is built on. Nothing changes where you chose a user agent yourself. Takes effect when a page is loaded again." }
             Hint { text: "What kweb tells sites it is is the user agent, on the Browsing page: Kite's own is a current Firefox's, and each request's connection is made as the browser its user agent names makes it, a site's own user agent included." }
           }

@@ -42,6 +42,7 @@ const TOGGLES = [
     {page: "browsing", prefix: "PDF documents", text: "Show in the tab", key: "web.pdfViewer"},
     {page: "engine", prefix: "Engine", text: "Show web pages with kweb (experimental)", key: "engine.kweb"},
     {page: "engine", prefix: "kweb", text: "Follow the older rules that the Acid3 test checks", key: "engine.kwebAcid3Rules"},
+    {page: "engine", prefix: "kweb", text: "Use kweb's own name on YouTube", key: "engine.kwebOwnNameOnYouTube"},
     {page: "engine", prefix: "kweb", text: "Let extensions run their scripts in pages", key: "engine.kwebExtensions"},
     {page: "engine", prefix: "kweb", text: "Paint pages with the graphics card", key: "engine.kwebGpu"},
     {page: "engine", prefix: "kweb", text: "Draw buttons, fields and check boxes as the desktop does", key: "engine.kwebDesktopControls"},

@@ -35,6 +35,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.8" date="2026-12-19">
+      <description>
+        <p>YouTube in kweb, Kite's own engine: subtitles show, videos play to the end also when you are not signed in and in players on other sites, and those players are free of ads.</p>
+        <p>Fixes two crashes: one in the graphics driver when a window was opened while a page was moving, and one that ended a tab, seen after YouTube videos. Lists sorted by dragging follow the pointer at once.</p>
+      </description>
+    </release>
     <release version="1.1.7" date="2026-12-18">
       <description>
         <p>Fixes a crash of kweb, Kite's own engine, on pages that start animations by script while the page is busy, Reddit among them. Reddit's loading placeholders shimmer again, too.</p>
