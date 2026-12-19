@@ -8,6 +8,7 @@
 #include <QLocale>
 #include <QCoreApplication>
 #include <QCursor>
+#include <QDateTime>
 #include <QDir>
 #include <QDrag>
 #include <QImage>
@@ -84,7 +85,7 @@ void kweb_view_answer_clipboard_read(KwebHandle *view, quint64 id, int allowed);
 void kweb_view_mouse_move(KwebHandle *view, float x, float y);
 void kweb_view_mouse_left(KwebHandle *view);
 void kweb_view_drag_enter(KwebHandle *view, float x, float y, quint64 source, const char *items, const char *effectAllowed, int proposed);
-int kweb_view_drag_move(KwebHandle *view, float x, float y, int proposed);
+int kweb_view_drag_move(KwebHandle *view, float x, float y, int proposed, int waitMs);
 void kweb_view_drag_leave(KwebHandle *view);
 void kweb_view_drag_drop(KwebHandle *view, float x, float y);
 void kweb_view_drag_end(KwebHandle *view, quint64 id, int action);
@@ -1125,6 +1126,40 @@ Qt::DropAction KwebView::answerFor(int action, Qt::DropActions possible) const
     return answer;
 }
 
+// Tells the page a move of what is dragged over it, and returns what a drop would do
+// there. The page says so once a picture, while a mouse tells up to a thousand moves a
+// second, each of which wants an answer: waited for at every move, Kite was seconds
+// behind the pointer and showed nothing new until the drag was over (GitHub's pinned
+// repositories, 2026-12-19). So most moves get the answer before. One is waited for where
+// it counts: when the moves come slower, for the last of them is what a drop goes by, and
+// there is no telling the desktop better once the pointer rests. An answer that is out of
+// date the other way (a drop would be taken) does no harm, since the page has the last
+// word on the drop, and is waited for at a slow pointer only. Never more than half the time.
+int KwebView::dragMoved(const QPointF &at, int asked)
+{
+    constexpr int WAIT = 25;
+    bool wait = !m_dragWait.isValid();
+    if (!wait && m_dragWait.elapsed() >= m_dragWaited) {
+        const qint64 pause = m_dragTold.elapsed();
+        wait = m_dropAnswer == Qt::IgnoreAction ? pause >= 4 || m_dragWait.elapsed() >= 60 : pause >= 30;
+    }
+    QElapsedTimer waited;
+    waited.start();
+    const int answer = kweb_view_drag_move(m_view, float(at.x()), float(at.y()), asked, wait ? WAIT : 0);
+    if (wait) {
+        m_dragWaited = waited.elapsed();
+        m_dragWait.start();
+    }
+    m_dragTold.start();
+    // (KWEB_TRACE_FRAMES: for telling how far the drag is behind the pointer.)
+    static const bool trace = qEnvironmentVariableIsSet("KWEB_TRACE_FRAMES");
+    if (trace) {
+        fprintf(stderr, "KWEBDRAGMOVE %lld %d %d -> %d in %lld us\n", static_cast<long long>(QDateTime::currentMSecsSinceEpoch()), int(at.x()), int(at.y()), answer, static_cast<long long>(waited.nsecsElapsed() / 1000));
+        fflush(stderr);
+    }
+    return answer;
+}
+
 void KwebView::dragEnterEvent(QDragEnterEvent *event)
 {
     if (!m_view || m_touchScreen) {
@@ -1176,7 +1211,8 @@ void KwebView::dragEnterEvent(QDragEnterEvent *event)
     const QPointF p = event->position() * scale();
     kweb_view_drag_enter(m_view, float(p.x()), float(p.y()), source, QJsonDocument(items).toJson(QJsonDocument::Compact).constData(), allowed, askedAction(event->modifiers()));
     // (Taken whatever a drop here would do: the moves are wanted, and each has its answer.)
-    m_dropAnswer = answerFor(kweb_view_drag_move(m_view, float(p.x()), float(p.y()), askedAction(event->modifiers())), possible);
+    m_dragWait.invalidate();
+    m_dropAnswer = answerFor(dragMoved(p, askedAction(event->modifiers())), possible);
     event->setDropAction(m_dropAnswer);
     event->accept();
 }
@@ -1188,7 +1224,7 @@ void KwebView::dragMoveEvent(QDragMoveEvent *event)
         return;
     }
     const QPointF p = event->position() * scale();
-    m_dropAnswer = answerFor(kweb_view_drag_move(m_view, float(p.x()), float(p.y()), askedAction(event->modifiers())), event->possibleActions());
+    m_dropAnswer = answerFor(dragMoved(p, askedAction(event->modifiers())), event->possibleActions());
     if (m_dropAnswer == Qt::IgnoreAction) {
         event->ignore();
         return;

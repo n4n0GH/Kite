@@ -344,6 +344,11 @@ private:
     Qt::DropAction m_dropAnswer = Qt::IgnoreAction;
     bool m_dragFromOutside = false;
     Qt::DropAction answerFor(int action, Qt::DropActions possible) const;
+    int dragMoved(const QPointF &at, int asked);
+    // When a page's answer was last waited for, and how long; when a move was last told.
+    QElapsedTimer m_dragWait;
+    qint64 m_dragWaited = 0;
+    QElapsedTimer m_dragTold;
     void tellDevice();
     bool finger(QMouseEvent *event, int phase);
     bool m_watchNetwork = false;
