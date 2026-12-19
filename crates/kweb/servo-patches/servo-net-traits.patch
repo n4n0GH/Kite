@@ -391,7 +391,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_rules.rs b/servo-net-traits/site_rules.rs
 --- a/servo-net-traits/site_rules.rs
 +++ b/servo-net-traits/site_rules.rs
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,150 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -427,6 +427,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +/// The host of the page a webview shows at the top (as it starts loading).
 +pub fn set_top_level_host(webview: WebViewId, host: &str) {
 +    TOP_HOSTS.write().unwrap().insert(webview, host.to_owned());
++}
++
++/// That host, if one is known.
++pub fn top_level_host(webview: WebViewId) -> Option<String> {
++    TOP_HOSTS.read().unwrap().get(&webview).cloned()
 +}
 +
 +/// Whether `url` is of another site than the page `webview` shows at the top.

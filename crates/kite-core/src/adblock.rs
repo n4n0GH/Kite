@@ -196,7 +196,8 @@ impl BlockedLog {
     }
 }
 
-/// What a page gets from the lists, before it exists (WebTab.prepareAdblock).
+/// What a page gets from the lists, before it exists (Main.prepareAdblock, and for kweb
+/// `site_scripts` in kite's kwebview.rs).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct PagePlan {
     /// Selectors to hide. Some aren't CSS but uBO's own: js/adblock_content.js sorts that out.
@@ -372,19 +373,27 @@ impl AdBlock {
     }
 
     pub fn check(&self, url: &str, first_party: &str, qt_type: &str) -> Verdict {
+        self.check_in_page(url, first_party, first_party, qt_type)
+    }
+
+    /// As `check`, for an engine that tells the frame a request comes from: the rules are
+    /// for what asks (`first_party`, the frame's document), while the page in the address
+    /// bar is the one blocking is turned off for, and the one the request is counted on.
+    pub fn check_in_page(&self, url: &str, first_party: &str, page: &str, qt_type: &str) -> Verdict {
         if !self.is_enabled() || !(url.starts_with("http:") || url.starts_with("https:") || url.starts_with("ws")) {
             return Verdict::Allow;
         }
-        if qt_type == "mainFrame" || self.allowlisted(first_party) {
+        if qt_type == "mainFrame" || self.allowlisted(first_party) || self.allowlisted(page) {
             return Verdict::Allow;
         }
         let Some(engine) = self.engine.read().unwrap_or_else(|e| e.into_inner()).clone() else { return Verdict::Allow };
-        let source = if first_party.is_empty() { url } else { first_party };
+        // (What asks may be left unsaid: a page that sends no referrer.)
+        let source = [first_party, page].into_iter().find(|s| !s.is_empty()).unwrap_or(url);
         let Ok(req) = Request::new(url, source, request_type(qt_type), "GET") else { return Verdict::Allow };
         let r = engine.check_network_request(&req);
         if r.should_block() {
             self.blocked_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let site = crate::util::host_of(source).trim_start_matches("www.").to_owned();
+            let site = crate::util::host_of(if page.is_empty() { source } else { page }).trim_start_matches("www.").to_owned();
             self.blocked_on
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -417,6 +426,15 @@ impl AdBlock {
 
     pub fn clear_blocked(&self, host: &str) {
         self.blocked_on.lock().unwrap_or_else(|e| e.into_inner()).sites.remove(host.trim_start_matches("www."));
+    }
+
+    /// As `page_plan`, for a document that may be a frame's: `page` is the host of the page
+    /// in the address bar, which may be one blocking is turned off for.
+    pub fn plan_in_page(&self, url: &str, page: &str) -> Option<PagePlan> {
+        if !page.is_empty() && self.allowlisted(&format!("https://{page}/")) {
+            return None;
+        }
+        self.page_plan(url)
     }
 
     /// What a page at this address gets, or None if blocking is off for it.
@@ -613,6 +631,20 @@ mod tests {
         let ab = engine_with("news.test##.x\n", true);
         ab.set_enabled(false);
         assert_eq!(ab.page_plan("https://news.test/"), None);
+    }
+    #[test]
+    fn in_a_frame_the_rules_are_the_frames_and_the_page_has_the_say() {
+        let ab = engine_with("||ads.example^$domain=player.test\nplayer.test##.ad\n||stats.example^$third-party\n", true);
+        let (frame, page) = ("https://player.test/embed/1", "https://news.test/a");
+        assert_eq!(ab.check_in_page("https://ads.example/x.js", frame, page, "script"), Verdict::Block);
+        assert_eq!(ab.check_in_page("https://ads.example/x.js", page, page, "script"), Verdict::Allow, "not the page's rule");
+        assert_eq!(ab.check_in_page("https://stats.example/x.js", "", page, "script"), Verdict::Block, "asked for without a referrer");
+        assert_eq!((ab.blocked_on("news.test"), ab.blocked_on("player.test")), (2, 0), "counted on the page");
+        assert!(ab.plan_in_page(frame, "news.test").is_some());
+        ab.set_allowlist(vec!["news.test".into()]);
+        assert_eq!(ab.check_in_page("https://ads.example/x.js", frame, page, "script"), Verdict::Allow);
+        assert_eq!(ab.plan_in_page(frame, "news.test"), None);
+        assert!(ab.plan_in_page(frame, "other.test").is_some());
     }
     #[test]
     fn blocks_and_hides() {

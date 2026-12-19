@@ -59005,7 +59005,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
 --- a/servo-script/dom/worlds.rs
 +++ b/servo-script/dom/worlds.rs
-@@ -0,0 +1,689 @@
+@@ -0,0 +1,713 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -59073,6 +59073,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +}
 +
 +static SCRIPTS: RwLock<Option<Arc<Vec<WorldScript>>>> = RwLock::new(None);
++
++/// What scripts a document of a site gets beside those, asked as it starts: its address,
++/// the host of the page at the top of its webview, and whether the webview is private.
++/// (A content blocker's: there are rules for thousands of sites, and which site a frame
++/// is of is known only here. Scripts set beforehand were there for the sites tabs went
++/// to, and an embedded player of another site had none.)
++pub type SiteScripts = Arc<dyn Fn(&str, &str, bool) -> Option<Arc<Vec<WorldScript>>> + Send + Sync>;
++
++static SITE_SCRIPTS: RwLock<Option<SiteScripts>> = RwLock::new(None);
++
++/// Who is asked for a document's own scripts (those with `when` 0 are run).
++pub fn set_site_scripts(scripts: Option<SiteScripts>) {
++    if let Ok(mut current) = SITE_SCRIPTS.write() {
++        *current = scripts;
++    }
++}
 +
 +/// Replaces the scripts run in documents made from now on.
 +pub fn set_world_scripts(scripts: Vec<WorldScript>) {
@@ -59587,10 +59603,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +/// Runs the embedder's scripts that are due in this document at this moment.
 +pub(crate) fn run_world_scripts(cx: &mut JSContext, document: &Document, when: u8) {
-+    let Some(scripts) = SCRIPTS.read().ok().and_then(|scripts| scripts.clone()) else {
-+        return;
-+    };
-+    if scripts.is_empty() || !document.has_browsing_context() || !document.is_fully_active() {
++    let scripts = SCRIPTS.read().ok().and_then(|scripts| scripts.clone());
++    let site_scripts = (when == 0)
++        .then(|| SITE_SCRIPTS.read().ok().and_then(|scripts| scripts.clone()))
++        .flatten();
++    if (scripts.is_none() && site_scripts.is_none()) ||
++        !document.has_browsing_context() ||
++        !document.is_fully_active()
++    {
 +        return;
 +    }
 +    let url = document.url();
@@ -59601,7 +59621,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    let window = document.window();
 +    let top = window.is_top_level();
 +    let private = net_traits::site_rules::is_private_webview(window.webview_id());
-+    for script in scripts.iter() {
++    let site_scripts = site_scripts.and_then(|of_site| {
++        let top_host = net_traits::site_rules::top_level_host(window.webview_id());
++        of_site(url.as_str(), top_host.as_deref().unwrap_or(""), private)
++    });
++    for script in [scripts, site_scripts].iter().flatten().flat_map(|list| list.iter()) {
 +        if script.when == when &&
 +            (top || script.all_frames) &&
 +            (script.in_private || !private) &&
@@ -64054,7 +64078,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  mod fetch;
  #[macro_use]
  mod dom;
-@@ -49,7 +55,20 @@
+@@ -49,7 +55,22 @@
  mod window_named_properties;
  mod xpath;
  
@@ -64065,7 +64089,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub use dom::navigator::navigator::set_privacy_signals;
 +pub use dom::html::links::visited::{add_visited_link, clear_visited_links};
 +pub use dom::html::links::user_opened::{UserLink, take_user_opened_link};
-+pub use dom::worlds::{WorldScript, set_world_scripts, world_message_prefix};
++pub use dom::worlds::{
++    SiteScripts, WorldScript, set_site_scripts, set_world_scripts, world_message_prefix,
++};
 +// (kweb) The place of a console message (developer tools).
 +pub use dom::console::console_place_prefix;
 +pub use dom::clipboard::clipboard::take_page_read as take_clipboard_page_read;
@@ -64075,7 +64101,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
  
-@@ -62,3 +81,15 @@
+@@ -62,3 +83,15 @@
  pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
  pub use crate::engine::handle::JSEngineSetup;
  pub use crate::engine::init::init;

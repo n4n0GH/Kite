@@ -87,8 +87,11 @@ pub enum Verdict {
 pub struct Request<'a> {
     pub url: &'a str,
     pub method: &'a str,
-    /// The page the request comes from, if known.
+    /// The page the request comes from, if known: for what a frame asks for, the frame's
+    /// document.
     pub referrer: Option<&'a str>,
+    /// The page the view shows, whatever frame the request comes from ("" if none yet).
+    pub page: &'a str,
     /// What is asked for: "document", "script", "image", "style", "font", … ("" if unknown).
     pub destination: &'a str,
     pub main_frame: bool,
@@ -931,7 +934,40 @@ pub fn servo_user_agent() -> String {
 }
 
 pub fn set_user_scripts(scripts: Vec<UserScript>) {
-    let scripts = scripts
+    script::set_world_scripts(world_scripts(scripts));
+}
+
+/// A document that starts, as [`set_site_scripts`] is asked about it.
+pub struct StartingDocument<'a> {
+    /// Its address (http, https, file or kite).
+    pub url: &'a str,
+    /// The host of the page its view shows: its own, unless it is a frame's.
+    pub top_host: &'a str,
+    /// Whether the view is a private one.
+    pub private: bool,
+}
+
+/// Scripts made ready to be run, to be kept and given again ([`set_site_scripts`]).
+#[derive(Clone)]
+pub struct ScriptSet(Arc<Vec<script::WorldScript>>);
+
+impl ScriptSet {
+    pub fn new(scripts: Vec<UserScript>) -> Self {
+        Self(Arc::new(world_scripts(scripts)))
+    }
+}
+
+/// Who is asked for more scripts as each document starts, frames' documents among them
+/// (those with `all_frames`), after the ones of [`set_user_scripts`]: for scripts that
+/// depend on the site, of which there are too many to set beforehand, and which must be
+/// there before the document's own. Only scripts that run at [`When::Start`] are. Called on
+/// a thread of the engine's that waits for the answer. Can be set at any time.
+pub fn set_site_scripts(scripts: impl Fn(&StartingDocument) -> Option<ScriptSet> + Send + Sync + 'static) {
+    script::set_site_scripts(Some(Arc::new(move |url, top_host, private| scripts(&StartingDocument { url, top_host, private }).map(|set| set.0))));
+}
+
+fn world_scripts(scripts: Vec<UserScript>) -> Vec<script::WorldScript> {
+    scripts
         .into_iter()
         .map(|s| {
             let applies = userscripts::Applies::of(&s.source);
@@ -950,8 +986,7 @@ pub fn set_user_scripts(scripts: Vec<UserScript>) {
                 in_private: s.in_private,
             }
         })
-        .collect();
-    script::set_world_scripts(scripts);
+        .collect()
 }
 
 /// A cookie of the jar, as [`Engine::cookies`] tells it: `domain` with a leading dot

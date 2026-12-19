@@ -1446,6 +1446,24 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   Animations timing model now (phases, fill, iteration start and count, direction,
   the effect's easing); an effect knows its animation for its local time.
   `site/comptiming1.html` (12 checks).
+- **The content blocker works in frames.** Its scriptlets and hiding rules were made for the
+  sites tabs went to, so an embedded YouTube player showed its ads (they come from where
+  the videos do: nothing to block by address) unless YouTube had been opened in a tab
+  before. kweb now asks Kite for a document's scripts as each one starts, a frame's too
+  (`kweb::set_site_scripts`, `site_scripts` in `kwebview.rs`; 0.05 to 0.14 ms with five
+  large lists). They are there before the page's first script, also on the first page of a
+  site a link led to, where scriptlets came too late before. Turning blocking off for a
+  site turns it off in what it embeds, and what is blocked in a frame is counted on the
+  page. `kwebt/frameblock.py`. Not done: generic hiding rules (those for no site in
+  particular) in frames from another site. And an embedded player still stops after some
+  45 s for a visitor YouTube does not know (a fresh Firefox plays on): its attestation
+  refuses kweb, as it does on YouTube's own pages.
+- **A drag keeps up with the pointer.** Kite waited for the page's answer at every move of
+  a drag, up to a frame each, while a mouse tells hundreds of moves a second: it was
+  seconds behind, and the page showed nothing of a list being sorted until after the
+  drop. It waits now only where the answer counts (`KwebView::dragMoved`).
+  `kwebt/dragrate.sh`: 1750 moves in 4.2 s, the last one handled 4.6 s late before, at
+  once now.
 - **No crashed tab from where a box was in an older tree.** A tab ended at the end of a
   YouTube video (Kite 1.1.7, "index out of bounds: the len is 303 but the index is 306").
   Each box keeps the number of its node of the scroll tree from the last stacking context

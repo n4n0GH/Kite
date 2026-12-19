@@ -387,9 +387,6 @@ Item {
     property bool wantsKweb: kwebAllowed && !!app.setting("engine.kweb")
     readonly property bool shownByKweb: kwebLoader.item !== null
     function showWithKweb(u, adopt) {
-        // The content blocker's scripts for the site, there before its page is (as
-        // onNavigationRequested does for QtWebEngine's pages).
-        if (u) app.prepareAdblock(app.adblockProfileFor(false, ""), u, false)
         if (web.url.toString() !== "" && web.url.toString() !== "about:blank") web.url = "about:blank"
         // QtWebEngine's view goes, emptied first and once quiet (qtRelease).
         if (qtLoader.item) qtRelease.restart()

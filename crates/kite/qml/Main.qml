@@ -93,11 +93,9 @@ QtObject {
         authFlow = _authComp.createObject(null, {profile: profile})
         if (_started) {
             // Made after start: hooked up now (at start, bootstrap.cpp does it), with the
-            // scripts and the content blocker's sites kweb's pages had meanwhile.
+            // scripts.
             Browser.hookMainProfiles()
             installUserScripts()
-            const sites = adblockSites[mainStorageName] || {}
-            for (const host in sites) for (const s of sites[host].scripts) addScript(profile.userScripts, s)
         }
     }
     property bool _started: false
@@ -113,12 +111,6 @@ QtObject {
         interval: 2000
         property var then: null
         onTriggered: if (then) then(Browser.copyCookiesToKweb())
-    }
-    // What prepareAdblock keeps its sites by, without making a profile: the profile if
-    // there is one, else what stands for the main one (kweb's pages use only that).
-    function adblockProfileFor(privateMode, container) {
-        if (profile || privateMode || container) return profileFor(privateMode, container)
-        return {storageName: mainStorageName, offTheRecord: false, userScripts: null}
     }
 
     property var windows: []
@@ -922,7 +914,8 @@ QtObject {
     // them: kweb only shows pages of the profile's own, not private or container ones.
     // What leans on QtWebEngine stays out: the bridge world and what talks through it
     // (forms, wake lock, MIDI), and what makes up for something QtWebEngine lacks.
-    // The content blocker's page scripts go separately (installKwebSiteScripts).
+    // The content blocker's are not here: kweb asks for them as each document starts, a
+    // frame's too (kwebview.rs, site_scripts).
     function installKwebScripts(sites, fromPlugins) {
         if (!Browser.kwebAvailable()) return
         const wanted = []
@@ -945,12 +938,7 @@ QtObject {
         for (const s of sites) if (!/^kite:site-(ua|fp):/.test(s.name)) wanted.push(s)
         // (Only those for kweb: see the plugins' "engines".)
         for (const s of fromPlugins) if (s.engines.includes("kweb")) wanted.push(s)
-        Browser.setKwebScripts(JSON.stringify(wanted), false)
-    }
-    // The content blocker's scripts for the sites kweb's pages are on, which are those
-    // of the profile's own (see prepareAdblock).
-    function installKwebSiteScripts() {
-        if (Browser.kwebAvailable()) Browser.setKwebScripts(JSON.stringify(adblockScriptsOf(adblockProfileFor(false, ""))), true)
+        Browser.setKwebScripts(JSON.stringify(wanted))
     }
     // ---- the content blocker, per site (kite_core::adblock, js/adblock_content.js) ----
     // Scripts of the profile, made as a site is about to be loaded, so they're there as its
@@ -961,34 +949,30 @@ QtObject {
     readonly property int adblockSitesKept: 24
     property var adblockSites: ({})    // profile → host → {plan, scripts, used}
     property int adblockUses: 0
-    // Returns the scripts it made, if the site had none before (or other ones).
+    // (For QtWebEngine's pages: kweb's are kwebview.rs, site_scripts.)
     function prepareAdblock(profile, url, inPrivate) {
-        if (!/^https?:/i.test(url)) return []
+        if (!/^https?:/i.test(url)) return
         const host = Browser.hostOf(url)
-        if (!host) return []
+        if (!host) return
         const key = profile.storageName + (profile.offTheRecord ? ":private" : "")
         const sites = adblockSites[key] || (adblockSites[key] = {})
         // Asked each time: the lists get updated, and blocking is turned off for sites.
         const plan = Browser.adblockPagePlan(url, inPrivate)
         const known = sites[host]
-        if (known && known.plan === plan) { known.used = ++adblockUses; return [] }
-        // (kweb's pages take the scripts of the profile's own sites as one list.)
-        const forKweb = !profile.offTheRecord && profile.storageName === mainStorageName
+        if (known && known.plan === plan) { known.used = ++adblockUses; return }
         if (known) forgetAdblockSite(profile, sites, host)
-        if (plan === "") { if (known && forKweb) installKwebSiteScripts(); return [] }
+        if (plan === "") return
         const scripts = adblockScriptsFor(host, JSON.parse(plan))
         sites[host] = {plan: plan, scripts: scripts, used: ++adblockUses}
-        if (profile.userScripts) for (const s of scripts) addScript(profile.userScripts, s)
+        for (const s of scripts) addScript(profile.userScripts, s)
         const hosts = Object.keys(sites)
         if (hosts.length > adblockSitesKept) {
             hosts.sort((a, b) => sites[a].used - sites[b].used)
             forgetAdblockSite(profile, sites, hosts[0])
         }
-        if (forKweb) installKwebSiteScripts()
-        return scripts
     }
     function forgetAdblockSite(profile, sites, host) {
-        if (profile.userScripts) for (const s of sites[host].scripts) {
+        for (const s of sites[host].scripts) {
             for (const old of profile.userScripts.find(s.name)) profile.userScripts.remove(old)
         }
         delete sites[host]

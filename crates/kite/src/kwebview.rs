@@ -327,7 +327,7 @@ fn engine() -> &'static kweb::Engine {
             if kind == "image" && !app().shared.settings().get_bool("web.autoloadImages") {
                 return kweb::Verdict::Block;
             }
-            match app().adblock.check(request.url, request.referrer.unwrap_or(""), kind) {
+            match app().adblock.check_in_page(request.url, request.referrer.unwrap_or(""), request.page, kind) {
                 kite_core::adblock::Verdict::Block => kweb::Verdict::Block,
                 kite_core::adblock::Verdict::Allow => kweb::Verdict::Allow,
                 // A harmless stand-in for what was asked (a script that does nothing, a
@@ -403,6 +403,7 @@ fn engine() -> &'static kweb::Engine {
             // Settings → "PDF documents: Show in the tab".)
             pdf_viewer_off: !a.shared.settings().get_bool("web.pdfViewer"),
         });
+        kweb::set_site_scripts(site_scripts);
         kweb::set_send_referer(a.send_referer.load(std::sync::atomic::Ordering::Relaxed));
         languages_changed();
         kweb::set_scripts_enabled(a.shared.settings().get_bool("web.javascript"));
@@ -1256,23 +1257,12 @@ pub unsafe extern "C" fn kweb_view_evaluate_formatted(h: *mut KwebHandle, script
 
 /// The scripts kweb runs in pages, as JSON lists of what Kite gives QtWebEngine's
 /// profiles (`name`, `sourceCode`, `worldId`, `runsOnSubFrames`, `injectionPoint`: 0 at
-/// the document's start, 1 when it is read, else after). Two lists, set apart and run
-/// one after the other: `site` false, the scripts for every page (extensions', plugins',
-/// Kite's own); true, those made for single sites as they are gone to (the content
-/// blocker's), which change far more often and are small.
-pub(crate) fn set_user_scripts(list: &str, site: bool) {
-    static LISTS: Mutex<(Vec<serde_json::Value>, Vec<serde_json::Value>)> = Mutex::new((Vec::new(), Vec::new()));
+/// the document's start, 1 when it is read, else after): extensions', plugins', Kite's
+/// own. The content blocker's are `site_scripts`.
+pub(crate) fn set_user_scripts(list: &str) {
     let Ok(serde_json::Value::Array(list)) = serde_json::from_str(list) else { return };
-    let mut lists = LISTS.lock().unwrap_or_else(|e| e.into_inner());
-    if site {
-        lists.1 = list;
-    } else {
-        lists.0 = list;
-    }
-    let scripts = lists
-        .0
+    let scripts = list
         .iter()
-        .chain(lists.1.iter())
         .map(|s| kweb::UserScript {
             name: s["name"].as_str().unwrap_or("").to_owned(),
             source: s["sourceCode"].as_str().unwrap_or("").to_owned(),
@@ -1289,6 +1279,45 @@ pub(crate) fn set_user_scripts(list: &str, site: bool) {
         .collect::<Vec<_>>();
     let scripts = test_script_filter(scripts);
     kweb::set_user_scripts(scripts);
+}
+
+/// The content blocker's scripts for a document that starts, a frame's as well as a page's:
+/// its scriptlets, in the page's own world before any script of the page's, and what hides
+/// things (js/adblock_content.js). An embedded YouTube player has YouTube's rules so,
+/// wherever it is; its ads come from where its videos do, and nothing else stops them.
+fn site_scripts(document: &kweb::StartingDocument) -> Option<kweb::ScriptSet> {
+    if !(document.url.starts_with("http:") || document.url.starts_with("https:")) {
+        return None;
+    }
+    let a = app();
+    // (Cosmetic filters and scriptlets are the extension's job too, where one blocks.)
+    if a.runtime().content_blocker_for(document.private).is_some() {
+        return None;
+    }
+    let plan = a.adblock.plan_in_page(document.url, document.top_host)?;
+    let host = kite_core::util::host_of(document.url);
+    let script = |name: &str, world: u32, source: String| kweb::UserScript {
+        name: format!("kite:ab:{name}:{host}"),
+        source,
+        world,
+        all_frames: true,
+        in_private: true,
+        when: kweb::When::Start,
+    };
+    let mut scripts = Vec::new();
+    if !plan.script.is_empty() {
+        scripts.push(script("page", 0, plan.script));
+    }
+    // Nothing to hide here, and no generic rules to ask about (the lists turn those off for
+    // some sites, such as github.com): no script, which would watch every change of the page
+    // for nothing.
+    if !(plan.generichide && plan.hide.is_empty() && plan.procedural.is_empty()) {
+        let given = json!({"host": host, "secret": *crate::browser::FRAME_SECRET, "plan": {"hide": plan.hide, "procedural": plan.procedural,
+            "generichide": plan.generichide, "exceptions": plan.exceptions}});
+        scripts.push(script("cosmetic", 1, format!("(() => {{\nconst KITE_AB = {given};\n{}\n}})();", include_str!("js/adblock_content.js"))));
+    }
+    let scripts = test_script_filter(scripts);
+    (!scripts.is_empty()).then(|| kweb::ScriptSet::new(scripts))
 }
 
 /// For tests: `KITE_TEST_KWEB_SCRIPTS_DUMP=<file>` writes the scripts' names, worlds and
@@ -1380,10 +1409,10 @@ pub unsafe extern "C" fn kweb_view_drag_enter(
 /// The drag over the view moved. What a drop there would do, as Qt's drop action (0:
 /// nothing): the page is waited for a moment (`kweb::View::drag_move`).
 #[no_mangle]
-pub unsafe extern "C" fn kweb_view_drag_move(h: *mut KwebHandle, x: f32, y: f32, proposed: c_int) -> c_int {
+pub unsafe extern "C" fn kweb_view_drag_move(h: *mut KwebHandle, x: f32, y: f32, proposed: c_int, wait_ms: c_int) -> c_int {
     crate::ffi::guard("kweb_view_drag_move", || {
         // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
-        unsafe { drop_action_of((*h).view.drag_move(x, y, drop_action_name(proposed), std::time::Duration::from_millis(25))) }
+        unsafe { drop_action_of((*h).view.drag_move(x, y, drop_action_name(proposed), std::time::Duration::from_millis(wait_ms.clamp(0, 100) as u64))) }
     })
 }
 

@@ -1,5 +1,5 @@
 // The cosmetic side of Kite's content blocker, for one site, in every frame of it (isolated
-// world, from document creation; QML puts `KITE_AB` before this: WebTab.prepareAdblock).
+// world, from document creation; `KITE_AB` is put before this: Main.prepareAdblock; for kweb, kwebview.rs).
 //
 //  * hides what the lists name for this site;
 //  * hides what generic rules name, by asking which apply to the classes and ids it finds;

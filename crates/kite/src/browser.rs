@@ -64,7 +64,7 @@ pub mod qobject {
         fn kweb_available(self: &Browser) -> bool;
         #[qinvokable]
         #[cxx_name = "setKwebScripts"]
-        fn set_kweb_scripts(self: &Browser, list: &QString, site: bool);
+        fn set_kweb_scripts(self: &Browser, list: &QString);
         #[qinvokable]
         #[cxx_name = "setKwebPrivacySignals"]
         fn set_kweb_privacy_signals(self: &Browser, do_not_track: bool, global_privacy_control: bool);
@@ -1329,12 +1329,12 @@ impl qobject::Browser {
     }
     /// The scripts kweb runs in the pages it loads from now on: a JSON list of what Kite
     /// gives QtWebEngine's profiles ({name, sourceCode, worldId, runsOnSubFrames,
-    /// injectionPoint}). `site`: the list of those made for single sites (the content
-    /// blocker's), kept apart from the rest. See Main.installKwebScripts.
+    /// injectionPoint}). See Main.installKwebScripts. (The content blocker's are asked for
+    /// as each document starts: kwebview.rs, `site_scripts`.)
     #[allow(unused_variables)]
-    fn set_kweb_scripts(&self, list: &QString, site: bool) {
+    fn set_kweb_scripts(&self, list: &QString) {
         #[cfg(feature = "kweb")]
-        crate::kwebview::set_user_scripts(&list.to_string(), site);
+        crate::kwebview::set_user_scripts(&list.to_string());
     }
     /// Do Not Track and Global Privacy Control for kweb's pages: built into kweb
     /// (`navigator` and the request headers), not a page script, which bot checks see.
@@ -3630,7 +3630,7 @@ fn plugin_of_secret(message: &str) -> Option<String> {
     PLUGIN_SECRETS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(_, secret)| secret == start).map(|(plugin, _)| plugin.clone())
 }
 
-static FRAME_SECRET: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+pub(crate) static FRAME_SECRET: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     // (Random letters and digits: the script holds it in a string.)
     let mut bytes = [0u8; 24];
     // (No secret, no Kite: with the zeros left there, any page could speak as Kite's own scripts.)

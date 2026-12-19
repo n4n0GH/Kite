@@ -1273,7 +1273,7 @@ impl WebViewDelegate for Delegate {
         });
     }
 
-    fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
+    fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
         // A view painting a picture's `<foreignObject>` loads only what the picture holds,
         // as browsers draw one: its own document and `data:` (not asked of the browser).
         if self.foreign {
@@ -1306,7 +1306,9 @@ impl WebViewDelegate for Delegate {
         let request = load.request();
         let referrer = request.referrer_url.as_ref().map(|u| u.as_str().to_owned());
         let verdict = self.core.config.request_filter.as_ref().map_or(crate::Verdict::Allow, |filter| {
+            let page = webview.url();
             filter(&Request {
+                page: page.as_ref().map_or("", |url| url.as_str()),
                 url: request.url.as_str(),
                 method: request.method.as_str(),
                 referrer: referrer.as_deref(),

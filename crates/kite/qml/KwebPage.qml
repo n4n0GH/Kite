@@ -688,17 +688,6 @@ KwebView {
         // (A load starts at the address before it; the icon known for this one, until
         // the page names its own.)
         if (loading) wt.window.setTabProperty(wt.tabId, "icon", Browser.cachedFavicon(u))
-        applyBlocker(u)
-    }
-    // The content blocker's scripts for the site. A page a link led to is on its way by
-    // now (kweb doesn't ask before it goes somewhere), so scripts made only now may
-    // have missed its start: what hides things is run in it late (it does nothing a
-    // second time), while what must come before the page's own scripts only works from
-    // the site's next page on. Asked again when the page has loaded: right after Kite
-    // starts the blocker's lists may not have been read yet.
-    function applyBlocker(u) {
-        for (const s of wt.app.prepareAdblock(wt.app.adblockProfileFor(wt.window.privateMode, wt.container), u, wt.window.privateMode))
-            if (s.worldId !== 0) page.runInFrames(s.sourceCode, s.worldId)
     }
     onTitleChanged: {
         wt.sendUpdate({title: title})
@@ -722,7 +711,6 @@ KwebView {
         wt.navEvent("onCommitted", {url: u.toString(), transitionType: "link", transitionQualifiers: []})
         wt.navEvent("onDOMContentLoaded", {url: u.toString()})
         wt.navEvent("onCompleted", {url: u.toString()})
-        applyBlocker(u.toString())
         Browser.recordVisit(u.toString(), title, wt.window.privateMode)
         wt.sendUpdate({status: "complete"})
         wt.focusPageAfterLoad()
