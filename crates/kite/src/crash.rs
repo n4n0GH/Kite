@@ -253,6 +253,7 @@ fn install_panic_hook() {
             // (Appended: a panic across the C++ boundary aborts, and the signal adds to it.)
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(crashlog::CRASH)) {
                 let _ = f.write_all(text.as_bytes());
+                write_addresses(&f);
             }
         }
         // A thread of kweb that runs pages: their tabs say that they crashed, and can be
@@ -262,6 +263,22 @@ fn install_panic_hook() {
         kweb::report_panic(&format!("{message} ({})", info.location().map(|l| l.to_string()).unwrap_or_default()));
         previous(info);
     }));
+}
+
+/// The calling thread's frames as places in the files they are from (`kite(+0x…)`), as in
+/// a native crash's report. A released Kite has no names for its own functions, and the
+/// backtrace above this is a column of `<unknown>` there; a build that has them can
+/// name these places (YouTube's crashed tab, 2026-12-19, could not be traced).
+fn write_addresses(file: &std::fs::File) {
+    use std::os::fd::AsRawFd;
+    let mut frames = [std::ptr::null_mut(); 128];
+    write_fd(file.as_raw_fd(), b"\nAddresses:\n");
+    // SAFETY: fills `frames`, at most its length, and writes the `n` frames filled to the
+    // open file.
+    unsafe {
+        let n = backtrace(frames.as_mut_ptr(), frames.len() as libc::c_int);
+        backtrace_symbols_fd(frames.as_ptr(), n, file.as_raw_fd());
+    }
 }
 
 // ---- native crashes --------------------------------------------------------------
