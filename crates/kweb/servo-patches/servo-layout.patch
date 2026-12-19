@@ -4626,6 +4626,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Given a [`Fragment`] and a point in the viewport of the page, return the point in
+@@ -384,7 +747,7 @@
+         point_in_viewport: PhysicalPoint<Au>,
+     ) -> Option<Point2D<Au, CSSPixel>> {
+         let fragment = fragment.retrieve_box_fragment()?;
+-        let spatial_tree_node = fragment.spatial_tree_node()?;
++        let spatial_tree_node = fragment.spatial_tree_node_in(self.generation)?;
+         let transform = self
+             .paint_info
+             .scroll_tree
 @@ -419,6 +782,8 @@
      pub color: AbsoluteColor,
      pub style: TextDecorationStyle,
@@ -4635,7 +4644,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(Clone, Copy, Debug, Eq, MallocSizeOf, PartialEq)]
-@@ -676,7 +1041,51 @@
+@@ -676,16 +1041,67 @@
          parent_stacking_context: &mut StackingContext,
          parent_info: &StackingContextParentInfo,
      ) {
@@ -4687,7 +4696,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let cumulative_containing_block = containing_block
              .rect
              .translate(containing_block.accumulated_reference_frame_offset);
-@@ -686,6 +1095,11 @@
+         self.set_cumulative_content_rect(&cumulative_containing_block);
+ 
+         if self.base.flags.contains(FragmentFlags::IS_COLLAPSED) {
++            // (kweb) (Passed, but in no node of this tree.)
++            self.spatial_tree_node.set(None);
              return;
          }
  
@@ -4699,7 +4712,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.clear_stacking_context_tree_traversal_data();
          self.build_stacking_context_tree_maybe_creating_reference_frames(
              stacking_context_tree,
-@@ -814,6 +1228,12 @@
+@@ -814,6 +1230,12 @@
              &new_scroll_frame_size,
              containing_block.established_scroll_frame,
          );
@@ -4712,7 +4725,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let clip_id = with_style.build_clip_frame_if_necessary(
              stacking_context_tree,
-@@ -822,16 +1242,55 @@
+@@ -822,16 +1244,55 @@
              &containing_block.rect,
          );
  
@@ -4776,7 +4789,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block = if clip_id.is_some() || spatial_id.is_some() {
              if let Some(clip_id) = clip_id {
-@@ -875,9 +1334,15 @@
+@@ -875,9 +1336,15 @@
              child_stacking_context.sort();
          }
  
@@ -4795,7 +4808,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          parent_stacking_context
              .children
              .append(&mut stolen_children);
-@@ -885,6 +1350,40 @@
+@@ -885,6 +1352,40 @@
  }
  
  impl BoxFragmentWithStyle<'_> {
@@ -4836,7 +4849,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_stacking_context_tree_for_children(
          &self,
          stacking_context_tree: &mut StackingContextTree,
-@@ -893,6 +1392,9 @@
+@@ -893,6 +1394,9 @@
          stacking_context: &mut StackingContext,
          parent_info: &StackingContextParentInfo,
      ) {
@@ -4846,7 +4859,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.style();
          let establishes_containing_block_for_all_descendants =
              style.establishes_containing_block_for_all_descendants(self.base.flags);
-@@ -933,6 +1435,28 @@
+@@ -933,6 +1437,28 @@
              }
          }
  
@@ -4875,7 +4888,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let new_perspective_node = self.build_perspective_frame_if_necessary(
              stacking_context_tree,
              containing_block,
-@@ -967,6 +1491,10 @@
+@@ -967,6 +1493,10 @@
          };
  
          let parent_info_for_children = parent_info.for_children(self, new_perspective_node);
@@ -4886,7 +4899,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for child in &self.children {
              child.build_stacking_context_tree(
                  stacking_context_tree,
-@@ -1077,35 +1605,59 @@
+@@ -1077,35 +1607,59 @@
  
          // Non-scrollable overflow path
          if overflow.x == ComputedOverflow::Clip || overflow.y == ComputedOverflow::Clip {
@@ -4969,7 +4982,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      offset_radii(builder.border_radius(), offsets_from_border)
                  } else if overflow.x != ComputedOverflow::Clip {
                      let max = LayoutRect::max_rect();
-@@ -1167,6 +1719,16 @@
+@@ -1167,6 +1721,16 @@
                  x_sensitivity.remove(ScrollType::Touch);
                  y_sensitivity.remove(ScrollType::Touch);
              },
@@ -4986,7 +4999,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              TouchAction::Auto => {},
          }
          let sensitivity = AxesScrollSensitivity {
-@@ -1181,6 +1743,18 @@
+@@ -1181,6 +1745,18 @@
              scroll_frame_rect,
              sensitivity,
              touch_action,
@@ -5005,7 +5018,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          Some(OverflowFrameData {
-@@ -1388,6 +1962,23 @@
+@@ -1388,6 +1964,23 @@
      ) -> Option<LayoutTransform> {
          let style = self.style();
          let list = &style.get_box().transform;
@@ -5029,7 +5042,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let length_rect = au_rect_to_length_rect(border_rect);
          // https://drafts.csswg.org/css-transforms-2/#individual-transforms
          let rotate = match style.get_rotate() {
-@@ -1416,10 +2007,6 @@
+@@ -1416,10 +2009,6 @@
          let transform_base = list
              .to_transform_3d_matrix(Some(&length_rect.to_untyped()))
              .ok()?;
@@ -5040,7 +5053,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let transform_origin = &style.get_box().transform_origin;
          let transform_origin_x = transform_origin
-@@ -1432,7 +2019,53 @@
+@@ -1432,7 +2021,53 @@
              .to_f32_px();
          let transform_origin_z = transform_origin.depth.px();
  
@@ -5095,7 +5108,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Returns the 4D matrix representing this fragment's perspective.
-@@ -1534,3 +2167,138 @@
+@@ -1534,3 +2169,138 @@
          Size2D::new(rect.size.width.into(), rect.size.height.into()),
      )
  }
@@ -12051,7 +12064,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub background_mode: BackgroundMode,
  
      /// Rare data that not all kinds of [`BoxFragment`] would have.
-@@ -167,17 +250,34 @@
+@@ -151,7 +234,8 @@
+     /// `StackingContextTree` construction, so isn't available before that time. This is
+     /// used to for determining final viewport size and position of this node and will
+     /// also be used in the future for hit testing.
+-    pub spatial_tree_node: AtomicOptionScrollTreeNodeId,
++    /// (kweb: to be read with [`BoxFragment::spatial_tree_node_in`].)
++    pub(crate) spatial_tree_node: AtomicOptionScrollTreeNodeId,
+ }
+ 
+ impl BoxFragment {
+@@ -167,17 +251,34 @@
          specific_layout_info: Option<SpecificLayoutInfo>,
      ) -> Self {
          let rare_data = BoxFragmentRareData::new(specific_layout_info);
@@ -12086,7 +12109,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              background_mode: BackgroundMode::Normal,
              rare_data,
              block_level_layout_info: None,
-@@ -194,6 +294,17 @@
+@@ -194,6 +295,17 @@
          self.style.borrow()
      }
  
@@ -12104,7 +12127,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn with_style(self: &Arc<Self>) -> BoxFragmentWithStyle<'_> {
          BoxFragmentWithStyle {
              box_fragment: self,
-@@ -227,9 +338,21 @@
+@@ -227,9 +339,21 @@
              let padding = self.padding.to_logical(writing_mode);
              let border = self.border.to_logical(writing_mode);
              let margin = self.margin.to_logical(writing_mode);
@@ -12129,7 +12152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          baselines
      }
-@@ -280,6 +403,154 @@
+@@ -280,6 +404,154 @@
          self.ensure_rare_data().resolved_sticky_insets = Some(sticky_insets.into());
      }
  
@@ -12284,7 +12307,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn generated_clip_id(&self) -> Option<ClipId> {
          self.rare_data.get()?.borrow().generated_clip_id
      }
-@@ -317,10 +588,18 @@
+@@ -317,10 +589,18 @@
      pub(crate) fn clear_scrollable_overflow(&self) {
          self.scrollable_overflow_is_up_to_date
              .store(false, Ordering::Release);
@@ -12303,7 +12326,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.cumulative_parent_content_rect.set(*content_rect);
      }
  
-@@ -371,6 +650,53 @@
+@@ -371,6 +651,53 @@
          self.content_rect().outer_rect(self.padding)
      }
  
@@ -12357,7 +12380,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn border_rect(&self) -> PhysicalRect<Au> {
          self.padding_rect().outer_rect(self.border)
      }
-@@ -631,6 +957,10 @@
+@@ -450,7 +777,21 @@
+         )
+     }
+ 
+-    pub(crate) fn spatial_tree_node(&self) -> Option<ScrollTreeNodeId> {
++    /// The node of the scroll tree this box is in, in the stacking context tree of the
++    /// given `generation` (`StackingContextTree::generation`).
++    ///
++    /// (kweb) `None` if the making of that tree did not pass this box: it left the box out
++    /// (`display_list/tree_cull.rs`), or hid it (`content-visibility`). What is on the box
++    /// then is a tree's before it, which had other nodes and may have had more of them
++    /// (a tab ended so, with a YouTube page, 2026-12-19).
++    pub(crate) fn spatial_tree_node_in(&self, generation: isize) -> Option<ScrollTreeNodeId> {
++        if self
++            .passed_by_tree
++            .load(std::sync::atomic::Ordering::Relaxed) !=
++            generation
++        {
++            return None;
++        }
+         self.spatial_tree_node.get()
+     }
+ 
+@@ -631,6 +972,10 @@
          let physical_padding_rect = self.padding_rect();
          let content_origin = self.base.rect().origin.to_vector();
  
@@ -13735,7 +13781,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 -            process_offset_parent_query(self, &stacking_context_tree.paint_info.scroll_tree, node)
 +            let result = process_offset_parent_query(
 +                self,
-+                Some(&stacking_context_tree.paint_info.scroll_tree),
++                Some(stacking_context_tree),
 +                node,
 +            );
 +            if let Some(direct) = direct &&
@@ -19800,14 +19846,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/query.rs b/servo-layout/query.rs
 --- a/servo-layout/query.rs
 +++ b/servo-layout/query.rs
-@@ -19,9 +19,9 @@
+@@ -18,10 +18,10 @@
+     LayoutElementType, LayoutNode, LayoutNodeType, OffsetParentResponse, ScrollContainerQueryFlags,
      ScrollContainerResponse,
  };
- use paint_api::display_list::ScrollTree;
+-use paint_api::display_list::ScrollTree;
 -use script::layout_dom::ServoLayoutNode;
 +use script::layout_dom::{ServoLayoutElement, ServoLayoutNode};
  use servo_arc::Arc as ServoArc;
 -use servo_base::text::Utf32CodeUnits;
++use servo_base::id::ScrollTreeNodeId;
 +use servo_base::text::{RangeAny, Utf32CodeUnits};
  use servo_geometry::{FastLayoutTransform, au_rect_to_f32_rect, f32_rect_to_au_rect};
  use servo_url::ServoUrl;
@@ -19821,7 +19869,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use style::values::computed::transform::Matrix3D;
  use style::values::computed::{Float, Size};
  use style::values::generics::font::LineHeight;
-@@ -55,7 +55,7 @@
+@@ -55,23 +55,59 @@
  use crate::dom::NodeExt;
  use crate::flow::inline::text_transform::TextTransformationIterator;
  use crate::fragment_tree::{
@@ -19830,7 +19878,72 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  };
  use crate::geom::{AuOrAuto, LengthPercentageOrAuto, PhysicalRect, PhysicalSides};
  use crate::layout_impl::LayoutThread;
-@@ -131,6 +131,63 @@
+ use crate::style_ext::ComputedValuesExt;
+ use crate::taffy::SpecificTaffyGridInfo;
+ 
+-/// Calculate the cumulative transform from the root scroll node for `fragments`.
++/// Calculate the cumulative transform from the root scroll node for `fragments`, which
++/// are those of `node`.
+ fn root_transform_for_fragments(
+-    scroll_tree: &ScrollTree,
++    stacking_context_tree: &StackingContextTree,
++    node: ServoLayoutNode<'_>,
+     fragments: &[Fragment],
+ ) -> Option<FastLayoutTransform> {
+     let box_fragment = fragments
+         .first()
+         .and_then(Fragment::retrieve_box_fragment)?;
+-    let scroll_tree_node_id = box_fragment.spatial_tree_node()?;
+-    Some(scroll_tree.cumulative_node_to_root_transform(scroll_tree_node_id))
++    let scroll_tree_node_id = box_fragment
++        .spatial_tree_node_in(stacking_context_tree.generation)
++        .or_else(|| spatial_tree_node_around_skipped_contents(stacking_context_tree, node))?;
++    Some(
++        stacking_context_tree
++            .paint_info
++            .scroll_tree
++            .cumulative_node_to_root_transform(scroll_tree_node_id),
++    )
++}
++
++/// (kweb) The tree's making does not go into a box with `content-visibility: hidden`, so
++/// what is in there has no node of the scroll tree. It has its place in the layout all the
++/// same, and is asked about: it is where the box that hides it is. `None` if `node` is not
++/// in such a box.
++#[expect(unsafe_code)]
++fn spatial_tree_node_around_skipped_contents(
++    stacking_context_tree: &StackingContextTree,
++    node: ServoLayoutNode<'_>,
++) -> Option<ScrollTreeNodeId> {
++    let mut current = unsafe { node.dangerous_flat_tree_parent_considering_pseudos() };
++    while let Some(ancestor) = current {
++        // (The nearest box above that the tree knows: it hides this one, or nothing does.)
++        let known = ancestor
++            .with_fragments(|fragments| {
++                let fragment = fragments.iter().find_map(Fragment::retrieve_box_fragment)?;
++                let node_id = fragment.spatial_tree_node_in(stacking_context_tree.generation)?;
++                Some(fragment.style().skips_its_contents().then_some(node_id))
++            })
++            .flatten();
++        if let Some(known) = known {
++            return known;
++        }
++        current = unsafe { ancestor.dangerous_flat_tree_parent_considering_pseudos() };
++    }
++    None
+ }
+ 
+ pub(crate) fn process_padding_request(node: ServoLayoutNode<'_>) -> Option<PhysicalSides<Au>> {
+@@ -122,7 +158,7 @@
+         }
+ 
+         let Some(transform) =
+-            root_transform_for_fragments(&stacking_context_tree.paint_info.scroll_tree, fragments)
++            root_transform_for_fragments(stacking_context_tree, node, fragments)
+         else {
+             return Some(Rect::new(rect_union.origin, Size2D::zero()));
+         };
+@@ -131,6 +167,63 @@
      })?
  }
  
@@ -19894,7 +20007,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(crate) fn process_box_areas_request(
      layout_thread: &LayoutThread,
      stacking_context_tree: &StackingContextTree,
-@@ -156,6 +213,164 @@
+@@ -138,8 +231,7 @@
+     area: BoxAreaType,
+ ) -> CSSPixelRectVec {
+     let fragments = node.fragments_for_pseudo(None);
+-    let transform =
+-        root_transform_for_fragments(&stacking_context_tree.paint_info.scroll_tree, &fragments);
++    let transform = root_transform_for_fragments(stacking_context_tree, node, &fragments);
+ 
+     let rects = fragments
+         .into_iter()
+@@ -156,6 +248,163 @@
          .collect()
  }
  
@@ -19917,7 +20040,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    let text_node = node.opaque();
 +    let mut ancestor = node;
 +    #[expect(unsafe_code)]
-+    let (ancestor, fragments) = loop {
++    let (ancestor, ancestor_node, fragments) = loop {
 +        let Some(parent) = (unsafe { ancestor.dangerous_flat_tree_parent_considering_pseudos() })
 +        else {
 +            return vec![];
@@ -19925,7 +20048,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        ancestor = parent;
 +        let fragments = ancestor.fragments_for_pseudo(None);
 +        if !fragments.is_empty() {
-+            break (ancestor.opaque(), fragments);
++            break (ancestor.opaque(), ancestor, fragments);
 +        }
 +    };
 +
@@ -20042,8 +20165,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        rects.drain(..rects.len() - 1);
 +    }
 +
-+    let transform =
-+        root_transform_for_fragments(&stacking_context_tree.paint_info.scroll_tree, &fragments);
++    let transform = root_transform_for_fragments(stacking_context_tree, ancestor_node, &fragments);
 +    let Some(transform) = transform else {
 +        return rects
 +            .into_iter()
@@ -20059,7 +20181,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub fn process_client_rect_request(node: ServoLayoutNode<'_>) -> Rect<i32, CSSPixel> {
      node.fragments_for_pseudo(None)
          .first()
-@@ -219,12 +434,19 @@
+@@ -219,12 +468,19 @@
      node: ServoLayoutNode<'_>,
      pseudo: &Option<PseudoElement>,
      property: &PropertyId,
@@ -20080,7 +20202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      // We call process_resolved_style_request after performing a whole-document
-@@ -411,12 +633,34 @@
+@@ -411,12 +667,34 @@
                  .map(|fragment| fragment.padding)
                  .unwrap_or_default()
          });
@@ -20117,7 +20239,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              LonghandId::MarginBottom => margins.bottom,
              LonghandId::MarginTop => margins.top,
-@@ -502,38 +746,102 @@
+@@ -502,38 +780,102 @@
          // > serialized as the subgrid keyword followed by a list representing each of its lines as a
          // > line name set of all the line’s names explicitly defined on the subgrid (not including those
          // > adopted from the parent grid), without using the repeat() notation.
@@ -20236,7 +20358,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      let longhand_id = match *property {
          PropertyId::NonCustom(id) => match id.longhand_or_shorthand() {
              Ok(longhand_id) => longhand_id,
-@@ -610,10 +918,15 @@
+@@ -610,10 +952,15 @@
          return None;
      }
  
@@ -20256,16 +20378,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          return None;
      }
  
-@@ -661,7 +974,7 @@
+@@ -661,7 +1008,7 @@
  #[inline]
  pub fn process_offset_parent_query(
      layout_thread: &LayoutThread,
 -    scroll_tree: &ScrollTree,
-+    scroll_tree: Option<&ScrollTree>,
++    stacking_context_tree: Option<&StackingContextTree>,
      node: ServoLayoutNode<'_>,
  ) -> Option<OffsetParentResponse> {
      // Only consider the first fragment of the node found as per a
-@@ -683,10 +996,15 @@
+@@ -683,15 +1030,21 @@
      let fragment = node.fragments_for_pseudo(None).first().cloned()?;
      let mut border_box =
          fragment.cumulative_box_area_rect(BoxAreaType::Border, layout_thread.into())?;
@@ -20273,30 +20395,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 -        .retrieve_box_fragment()
 -        .and_then(|box_fragment| box_fragment.spatial_tree_node())
 -        .map(|node_id| {
+-            scroll_tree
 +    // (kweb) Without the tree (no sticky box around), there are none.
-+    let cumulative_sticky_offsets = scroll_tree
-+        .and_then(|scroll_tree| {
-+            Some((
-+                scroll_tree,
-+                fragment.retrieve_box_fragment()?.spatial_tree_node()?,
-+            ))
-+        })
-+        .map(|(scroll_tree, node_id)| {
-             scroll_tree
++    let sticky_offsets_of = |fragment: &BoxFragment| {
++        let tree = stacking_context_tree?;
++        let node_id = fragment.spatial_tree_node_in(tree.generation)?;
++        Some(
++            tree.paint_info
++                .scroll_tree
                  .cumulative_sticky_offsets(node_id)
                  .map(Au::from_f32_px)
-@@ -748,8 +1066,8 @@
+-                .cast_unit()
+-        });
++                .cast_unit(),
++        )
++    };
++    let cumulative_sticky_offsets = fragment
++        .retrieve_box_fragment()
++        .and_then(|fragment| sticky_offsets_of(&fragment));
+     border_box = border_box.translate(cumulative_sticky_offsets.unwrap_or_default());
+ 
+     // 2.  If the offsetParent of the element is null return the x-coordinate of the left
+@@ -747,14 +1100,12 @@
+         )
      }
      .translate(
++        // (kweb) The tree may have left out the parent (`display_list/tree_cull.rs`) and
++        // not the box, which is placed by a box further up: a cell far away, say, with an
++        // absolutely positioned box in it that is near. A sticky box is never left out,
++        // so there is none between the two: what moves the one moves the other.
          cumulative_sticky_offsets
 -            .and_then(|_| parent_fragment.spatial_tree_node())
 -            .map(|node_id| {
-+            .and_then(|_| Some((scroll_tree?, parent_fragment.spatial_tree_node()?)))
-+            .map(|(scroll_tree, node_id)| {
-                 scroll_tree
-                     .cumulative_sticky_offsets(node_id)
-                     .map(Au::from_f32_px)
-@@ -1536,10 +1854,69 @@
+-                scroll_tree
+-                    .cumulative_sticky_offsets(node_id)
+-                    .map(Au::from_f32_px)
+-                    .cast_unit()
+-            })
++            .map(|offsets| sticky_offsets_of(parent_fragment).unwrap_or(offsets))
+             .unwrap_or_default(),
+     );
+ 
+@@ -1536,12 +1887,71 @@
  ) -> Option<Rect<f32, LayoutPixel>> {
      match transform {
          FastLayoutTransform::Offset(offset) => Some(rect_to_transform.translate(offset)),
@@ -20306,9 +20446,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        FastLayoutTransform::Transform { transform, .. } => transform
 +            .outer_transformed_rect(&rect_to_transform)
 +            .or_else(|| outer_rect_in_front_of_the_viewer(&transform, &rect_to_transform)),
-+    }
-+}
-+
+     }
+ }
+ 
 +/// (kweb) Where a rectangle goes under a 3D transform that puts part of it behind the
 +/// viewer (a `translateZ()` beyond the `perspective()`, a turn about an axis that brings a
 +/// corner round): what is in front is drawn and measured, clipped where it meets the
@@ -20345,7 +20485,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            let t = (NEAR - a[2]) / (b[2] - a[2]);
 +            kept.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, NEAR]);
 +        }
-     }
++    }
 +    if kept.is_empty() {
 +        // Wholly behind the viewer: nothing of it is seen.
 +        return Some(Rect::new(rect.origin, euclid::Size2D::zero()));
@@ -20366,10 +20506,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    let limit = 1.0e7;
 +    let clamp = |p: Point2D<f32, LayoutPixel>| Point2D::new(p.x.clamp(-limit, limit), p.y.clamp(-limit, limit));
 +    Some(Rect::from_points([clamp(min), clamp(max)]))
- }
- 
++}
++
  pub(crate) fn process_effective_overflow_query(node: ServoLayoutNode<'_>) -> Option<AxesOverflow> {
-@@ -1671,3 +2048,324 @@
+     let fragments = node.fragments_for_pseudo(None);
+     let box_fragment = fragments.first()?.retrieve_box_fragment()?;
+@@ -1671,3 +2081,324 @@
          AuOrAuto::LengthPercentage(sides.left),
      )
  }

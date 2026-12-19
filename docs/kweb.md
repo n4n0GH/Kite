@@ -1446,6 +1446,17 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   Animations timing model now (phases, fill, iteration start and count, direction,
   the effect's easing); an effect knows its animation for its local time.
   `site/comptiming1.html` (12 checks).
+- **No crashed tab from where a box was in an older tree.** A tab ended at the end of a
+  YouTube video (Kite 1.1.7, "index out of bounds: the len is 303 but the index is 306").
+  Each box keeps the number of its node of the scroll tree from the last stacking context
+  tree that had the box in it. A tree that leaves it out because it is far away, or does
+  not go into a box with `content-visibility: hidden`, has other nodes and maybe fewer.
+  Two ways to read such an old number were found: `offsetTop` and the like looked whether
+  the tree had the box asked about, not whether it had its `offsetParent`, and nothing
+  looked at boxes in hidden contents. The number is now only given for the tree that set
+  it (`BoxFragment::spatial_tree_node_in`). Which of the two YouTube's page met is not
+  known (the report's backtrace has no names). `site/staleid1.html` ended its tab both
+  ways before.
 - **A frame found by name through a parent of another site.** `parent.frames["name"]`
   threw "SecurityError: The operation is insecure." when the parent was another site's
   page, since that page is on another thread and Servo asked only it for its frames'
