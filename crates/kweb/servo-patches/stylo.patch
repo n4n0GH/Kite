@@ -1689,6 +1689,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
                  "ScrollSnapStrictness",
                  "ScrollSnapType",
                  "TextAlign",
+@@ -1077,7 +1090,8 @@
+     ):
+         if engine and self.engine != engine:
+             return
+-        if extra_gecko_aliases and self.engine == "gecko":
++        # (kweb: for Servo as well; they are older names of what it has.)
++        if extra_gecko_aliases:
+             kwargs.setdefault("aliases", []).extend(extra_gecko_aliases)
+         longhand = Longhand(style_struct, name, **kwargs)
+         self.add_prefixed_aliases(longhand)
+@@ -1106,8 +1120,8 @@
+         if self.engine == "gecko":
+             if extra_gecko_sub_properties:
+                 sub_properties.extend(extra_gecko_sub_properties)
+-            if extra_gecko_aliases:
+-                kwargs.setdefault("aliases", []).extend(extra_gecko_aliases)
++        if extra_gecko_aliases:
++            kwargs.setdefault("aliases", []).extend(extra_gecko_aliases)
+         sub_properties = [self.longhands_by_name[s] for s in sub_properties]
+         shorthand = Shorthand(name, sub_properties, *args, **kwargs)
+         self.add_prefixed_aliases(shorthand)
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/declaration_block.rs b/stylo/properties/declaration_block.rs
 --- a/stylo/properties/declaration_block.rs
 +++ b/stylo/properties/declaration_block.rs
@@ -1711,6 +1732,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/longhands.toml b/stylo/properties/longhands.toml
 --- a/stylo/properties/longhands.toml
 +++ b/stylo/properties/longhands.toml
+@@ -55,7 +55,7 @@
+ type = "NonNegativeNumber"
+ initial = "From::from(0.)"
+ struct = "xul"
+-engine = "gecko"
++servo_restyle_damage = "rebuild_box"
+ gecko_ffi_name = "mBoxFlex"
+ aliases = ["-webkit-box-flex"]
+ spec = "Nonstandard (https://developer.mozilla.org/en-US/docs/Web/CSS/box-flex)"
+@@ -66,7 +66,7 @@
+ type = "Integer"
+ initial = "1"
+ struct = "xul"
+-engine = "gecko"
++servo_restyle_damage = "rebuild_box"
+ parse_method = "parse_non_negative"
+ aliases = ["-webkit-box-ordinal-group"]
+ gecko_ffi_name = "mBoxOrdinal"
 @@ -130,7 +130,7 @@
  type = "ColorOrAuto"
  initial = "generics::color::ColorOrAuto::Auto"
@@ -1916,7 +1955,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 +initial = "computed::TextSizeAdjustment::Auto"
 +struct = "inherited_ui"
 +engine = "servo"
-+aliases = ["-webkit-text-size-adjust"]
++aliases = ["-webkit-text-size-adjust", "-moz-text-size-adjust"]
 +spec = "https://drafts.csswg.org/css-size-adjust-1/#adjustment-control"
 +animation_type = "discrete"
 +affects = ""
@@ -1990,8 +2029,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 +# (kweb) A list of widths, one for each gap in turn.
 +servo_restyle_damage = "rebuild_box"
 +spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-width"
-+affects = "layout"
-+
+ affects = "layout"
+ 
 +[column-rule-break]
 +type = "RuleBreak"
 +initial = "computed::RuleBreak::Normal"
@@ -2083,8 +2122,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 +# (kweb) A list of widths, one for each gap in turn.
 +servo_restyle_damage = "rebuild_box"
 +spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-width"
- affects = "layout"
- 
++affects = "layout"
++
 +[row-rule-break]
 +type = "RuleBreak"
 +initial = "computed::RuleBreak::Normal"
@@ -2408,10 +2447,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 +affects = "overflow"
 +
 +[overflow-clip-margin-bottom]
- type = "OverflowClipMargin"
- initial = "computed::OverflowClipMargin::zero()"
- struct = "margin"
--spec = "https://drafts.csswg.org/css-overflow/#propdef-overflow-clip-margin"
++type = "OverflowClipMargin"
++initial = "computed::OverflowClipMargin::zero()"
++struct = "margin"
 +# (kweb) A side of its own (css-overflow-4); `overflow-clip-margin` sets all four.
 +logical_group = "overflow-clip-margin"
 +spec = "https://drafts.csswg.org/css-overflow-4/#propdef-overflow-clip-margin-bottom"
@@ -2457,9 +2495,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 +affects = "overflow"
 +
 +[overflow-clip-margin-inline-end]
-+type = "OverflowClipMargin"
-+initial = "computed::OverflowClipMargin::zero()"
-+struct = "margin"
+ type = "OverflowClipMargin"
+ initial = "computed::OverflowClipMargin::zero()"
+ struct = "margin"
+-spec = "https://drafts.csswg.org/css-overflow/#propdef-overflow-clip-margin"
 +# (kweb) A side of its own (css-overflow-4); `overflow-clip-margin` sets all four.
 +logical_group = "overflow-clip-margin"
 +logical = true
@@ -2823,7 +2862,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
  affects = "overflow"
-@@ -3374,7 +3879,7 @@
+@@ -2692,7 +3197,6 @@
+ gecko_pref = "layout.css.zoom.enabled"
+ servo_pref = "layout.css.zoom.enabled"
+ affects = "layout"
+-enabled_in = "chrome"
+ 
+ [border-image-outset]
+ type = "NonNegativeLengthOrNumberRect"
+@@ -3374,7 +3878,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2832,7 +2879,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
-@@ -3384,7 +3889,7 @@
+@@ -3384,7 +3888,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2841,7 +2888,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
-@@ -3394,7 +3899,7 @@
+@@ -3394,7 +3898,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2850,7 +2897,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom"
-@@ -3404,7 +3909,7 @@
+@@ -3404,7 +3908,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2859,7 +2906,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
-@@ -3414,7 +3919,7 @@
+@@ -3414,7 +3918,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2868,7 +2915,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.4"
-@@ -3425,7 +3930,7 @@
+@@ -3425,7 +3929,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2877,7 +2924,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.5"
-@@ -3436,7 +3941,7 @@
+@@ -3436,7 +3940,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2886,7 +2933,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.6"
-@@ -3447,7 +3952,7 @@
+@@ -3447,7 +3951,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -2895,7 +2942,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.7"
-@@ -3548,7 +4053,7 @@
+@@ -3548,7 +4052,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2904,7 +2951,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
-@@ -3558,7 +4063,7 @@
+@@ -3558,7 +4062,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2913,7 +2960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right"
-@@ -3568,7 +4073,7 @@
+@@ -3568,7 +4072,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2922,7 +2969,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-bottom"
-@@ -3578,7 +4083,7 @@
+@@ -3578,7 +4082,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2931,7 +2978,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
-@@ -3588,7 +4093,7 @@
+@@ -3588,7 +4092,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2940,7 +2987,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.4"
-@@ -3599,7 +4104,7 @@
+@@ -3599,7 +4103,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2949,7 +2996,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.5"
-@@ -3610,7 +4115,7 @@
+@@ -3610,7 +4114,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2958,7 +3005,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.6"
-@@ -3621,7 +4126,7 @@
+@@ -3621,7 +4125,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -2967,7 +3014,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.7"
-@@ -3701,6 +4206,45 @@
+@@ -3701,6 +4205,45 @@
  type = "TopLayer"
  initial = "computed::TopLayer::None"
  
@@ -3013,7 +3060,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [-servo-top-layer]
  struct = "box"
  engine = "servo"
-@@ -3751,7 +4295,9 @@
+@@ -3751,7 +4294,9 @@
  
  [column-fill]
  struct = "column"
@@ -3024,7 +3071,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-fill"
  animation_type = "discrete"
  affects = "layout"
-@@ -3826,7 +4372,8 @@
+@@ -3826,7 +4371,8 @@
  
  [math-shift]
  struct = "font"
@@ -3034,7 +3081,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://w3c.github.io/mathml-core/#the-math-shift"
  animation_type = "discrete"
  affects = "layout"
-@@ -3884,7 +4431,7 @@
+@@ -3884,7 +4430,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -3043,7 +3090,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +4440,7 @@
+@@ -3893,7 +4439,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -3052,7 +3099,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +4449,7 @@
+@@ -3902,7 +4448,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -3061,7 +3108,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +4458,7 @@
+@@ -3911,7 +4457,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -3070,7 +3117,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +4467,7 @@
+@@ -3920,7 +4466,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -3079,7 +3126,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3988,6 +4535,7 @@
+@@ -3988,6 +4534,7 @@
  spec = "https://drafts.csswg.org/css-ruby/#ruby-align-property"
  animation_type = "discrete"
  affects = "layout"
@@ -3087,7 +3134,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "RubyAlign"
  initial = "computed::RubyAlign::SpaceAround"
  
-@@ -4074,6 +4622,17 @@
+@@ -4074,6 +4621,17 @@
  type = "BoxSizing"
  initial = "computed::BoxSizing::ContentBox"
  
@@ -3105,7 +3152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [object-fit]
  struct = "position"
  spec = "https://drafts.csswg.org/css-images/#propdef-object-fit"
-@@ -4228,13 +4787,15 @@
+@@ -4228,19 +4786,21 @@
  type = "WindowShadow"
  initial = "computed::WindowShadow::Auto"
  
@@ -3122,7 +3169,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "FieldSizing"
  initial = "computed::FieldSizing::Fixed"
  
-@@ -4325,7 +4886,8 @@
+ [-moz-box-align]
+ struct = "xul"
+-engine = "gecko"
++servo_restyle_damage = "rebuild_box"
+ spec = "Nonstandard (https://developer.mozilla.org/en-US/docs/Web/CSS/box-align)"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -4251,7 +4811,7 @@
+ 
+ [-moz-box-direction]
+ struct = "xul"
+-engine = "gecko"
++servo_restyle_damage = "rebuild_box"
+ spec = "Nonstandard (https://developer.mozilla.org/en-US/docs/Web/CSS/box-direction)"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -4262,7 +4822,7 @@
+ 
+ [-moz-box-orient]
+ struct = "xul"
+-engine = "gecko"
++servo_restyle_damage = "rebuild_box"
+ spec = "Nonstandard (https://developer.mozilla.org/en-US/docs/Web/CSS/box-orient)"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -4273,7 +4833,7 @@
+ 
+ [-moz-box-pack]
+ struct = "xul"
+-engine = "gecko"
++servo_restyle_damage = "rebuild_box"
+ spec = "Nonstandard (https://developer.mozilla.org/en-US/docs/Web/CSS/box-pack)"
+ animation_type = "discrete"
+ affects = "layout"
+@@ -4325,7 +4885,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"
@@ -3277,6 +3358,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
                          % for prop in [property] + property.aliases:
                              % if '-' in prop.name:
                                  [${prop.ident.capitalize()}, Set${prop.ident.capitalize()},
+@@ -2875,7 +2927,8 @@
+ #[cfg(feature = "gecko")]
+ size_of_test!(ComputedValues, 248);
+ #[cfg(feature = "servo")]
+-size_of_test!(ComputedValues, 232);
++// (kweb: one struct more, of the old box model.)
++size_of_test!(ComputedValues, 240);
+ 
+ // FFI relies on this.
+ size_of_test!(Option<Arc<ComputedValues>>, 8);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/shorthands.rs b/stylo/properties/shorthands.rs
 --- a/stylo/properties/shorthands.rs
 +++ b/stylo/properties/shorthands.rs
@@ -8632,7 +8723,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sha
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/style_adjuster.rs b/stylo/style_adjuster.rs
 --- a/stylo/style_adjuster.rs
 +++ b/stylo/style_adjuster.rs
-@@ -532,6 +532,196 @@
+@@ -159,13 +159,16 @@
+     /// This makes the element not be a flex container, with all that it
+     /// implies, but it should be safe. It matches blink, see
+     /// https://bugzilla.mozilla.org/show_bug.cgi?id=1786147#c10
+-    #[cfg(feature = "gecko")]
++    /// (kweb: also for Servo.)
+     fn adjust_for_webkit_line_clamp(&mut self) {
+         use crate::properties::longhands::_moz_box_orient::computed_value::T as BoxOrient;
+         use crate::values::specified::box_::{DisplayInside, DisplayOutside};
+         let box_style = self.style.get_box();
+-        let line_clamp = box_style.get_line_clamp();
+-        if line_clamp.is_none() {
++        #[cfg(feature = "gecko")]
++        let clamped = !box_style.get_line_clamp().is_none();
++        #[cfg(feature = "servo")]
++        let clamped = box_style.line_clamp.max_lines.lines.is_some();
++        if !clamped {
+             return;
+         }
+ 
+@@ -532,6 +535,196 @@
          }
      }
  
@@ -8829,7 +8940,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
      /// <textarea>'s editor root needs to inherit the overflow value from its
      /// parent, but we need to make sure it's still scrollable.
      #[cfg(feature = "gecko")]
-@@ -1045,6 +1235,10 @@
+@@ -1045,6 +1238,10 @@
  
          self.adjust_for_visited(element);
          self.adjust_for_prohibited_display_contents(element);
@@ -8840,7 +8951,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/sty
          #[cfg(feature = "gecko")]
          {
              self.adjust_for_fieldset_content();
-@@ -1072,6 +1266,15 @@
+@@ -1052,7 +1249,6 @@
+         }
+         self.adjust_for_top_layer();
+         self.blockify_if_necessary(layout_parent_style, element);
+-        #[cfg(feature = "gecko")]
+         self.adjust_for_webkit_line_clamp();
+         self.adjust_for_position();
+         self.adjust_for_overflow();
+@@ -1072,6 +1268,15 @@
          if !try_tactic.is_empty() {
              self.adjust_for_try_tactic(try_tactic);
          }
@@ -11696,7 +11815,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      InternalRuby,
  }
  
-@@ -161,15 +160,13 @@
+@@ -161,17 +160,15 @@
      TableFooterGroup,
      TableRow,
      TableCell,
@@ -11713,8 +11832,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      RubyText,
 -    #[cfg(feature = "gecko")]
      RubyTextContainer,
-     #[cfg(feature = "gecko")]
+-    #[cfg(feature = "gecko")]
++    /// (kweb: also for Servo.)
      WebkitBox,
+ }
+ 
 @@ -190,8 +187,9 @@
      ///     — except for ruby, which defaults to inline.
      fn default_display_outside(self) -> DisplayOutside {
@@ -11726,7 +11848,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              _ => DisplayOutside::Block,
          }
      }
-@@ -265,7 +263,12 @@
+@@ -239,7 +237,6 @@
+     );
+     pub const Block: Self =
+         Self(((DisplayOutside::Block as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::Flow as u16);
+-    #[cfg(feature = "gecko")]
+     pub const FlowRoot: Self = Self(
+         ((DisplayOutside::Block as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::FlowRoot as u16,
+     );
+@@ -265,14 +262,19 @@
      pub const TableCaption: Self = Self(
          ((DisplayOutside::TableCaption as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::Flow as u16,
      );
@@ -11739,8 +11869,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 +        Self(((DisplayOutside::Block as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::Math as u16);
      pub const Ruby: Self =
          Self(((DisplayOutside::Inline as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::Ruby as u16);
-     #[cfg(feature = "gecko")]
-@@ -309,22 +312,18 @@
+-    #[cfg(feature = "gecko")]
++    /// (kweb: also for Servo.)
+     pub const WebkitBox: Self = Self(
+         ((DisplayOutside::Block as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::WebkitBox as u16,
+     );
+-    #[cfg(feature = "gecko")]
++    /// (kweb: also for Servo.)
+     pub const WebkitInlineBox: Self = Self(
+         ((DisplayOutside::Inline as u16) << Self::OUTSIDE_SHIFT) | DisplayInside::WebkitBox as u16,
+     );
+@@ -309,22 +311,18 @@
      );
  
      /// Internal ruby boxes.
@@ -11763,7 +11902,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      pub const RubyTextContainer: Self = Self(
          ((DisplayOutside::InternalRuby as u16) << Self::OUTSIDE_SHIFT)
              | DisplayInside::RubyTextContainer as u16,
-@@ -379,7 +378,6 @@
+@@ -379,7 +377,6 @@
      /// Returns whether this `display` value is a ruby level container.
      pub fn is_ruby_level_container(&self) -> bool {
          match *self {
@@ -11771,7 +11910,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              Display::RubyBaseContainer | Display::RubyTextContainer => true,
              _ => false,
          }
-@@ -388,7 +386,6 @@
+@@ -388,7 +385,6 @@
      /// Returns whether this `display` value is one of the types for ruby.
      pub fn is_ruby_type(&self) -> bool {
          match self.inside() {
@@ -11779,7 +11918,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              DisplayInside::Ruby
              | DisplayInside::RubyBase
              | DisplayInside::RubyText
-@@ -517,14 +514,14 @@
+@@ -517,17 +513,17 @@
              "table-column-group" => Full(Display::TableColumnGroup),
              "table-row" => Full(Display::TableRow),
              "table-cell" => Full(Display::TableCell),
@@ -11791,6 +11930,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 -            "ruby-text" => Full(Display::RubyText),
 -            #[cfg(feature = "gecko")]
 -            "ruby-text-container" => Full(Display::RubyTextContainer),
+-            #[cfg(feature = "gecko")]
 +            // (kweb: also for Servo.)
 +            "ruby-base" if static_prefs::pref!("layout.css.ruby.enabled") => Full(Display::RubyBase),
 +            // (kweb: also for Servo.)
@@ -11799,10 +11939,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 +            "ruby-text" if static_prefs::pref!("layout.css.ruby.enabled") => Full(Display::RubyText),
 +            // (kweb: also for Servo.)
 +            "ruby-text-container" if static_prefs::pref!("layout.css.ruby.enabled") => Full(Display::RubyTextContainer),
-             #[cfg(feature = "gecko")]
++            // (kweb: also for Servo.)
              "-webkit-box" => Full(Display::WebkitBox),
-             #[cfg(feature = "gecko")]
-@@ -545,8 +542,9 @@
+-            #[cfg(feature = "gecko")]
++            // (kweb: also for Servo.)
+             "-webkit-inline-box" => Full(Display::WebkitInlineBox),
+ 
+             /// <display-outside> = block | inline | run-in
+@@ -545,8 +541,9 @@
              "table" => Inside(DisplayInside::Table),
              "grid" => Inside(DisplayInside::Grid),
              "grid-lanes" if is_display_grid_lanes_enabled() => Inside(DisplayInside::GridLanes),
@@ -11814,7 +11958,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          })
      }
  }
-@@ -571,7 +569,8 @@
+@@ -561,7 +558,7 @@
+         match *self {
+             Display::Block | Display::Inline => outside.to_css(dest),
+             Display::InlineBlock => dest.write_str("inline-block"),
+-            #[cfg(feature = "gecko")]
++            // (kweb: also for Servo.)
+             Display::WebkitInlineBox => dest.write_str("-webkit-inline-box"),
+             Display::TableCaption => dest.write_str("table-caption"),
+             _ => match (outside, inside) {
+@@ -571,7 +568,8 @@
                  },
                  (DisplayOutside::Inline, DisplayInside::Flex) => dest.write_str("inline-flex"),
                  (DisplayOutside::Inline, DisplayInside::Table) => dest.write_str("inline-table"),
@@ -11824,7 +11977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
                  (DisplayOutside::Block, DisplayInside::Ruby) => dest.write_str("block ruby"),
                  (_, inside) => {
                      if self.is_list_item() {
-@@ -604,7 +603,6 @@
+@@ -604,7 +602,6 @@
          let outside = self.outside();
          let inside = self.inside();
  
@@ -11832,7 +11985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          if outside == DisplayOutside::Block && inside == DisplayInside::Ruby {
              return Err(());
          }
-@@ -801,23 +799,23 @@
+@@ -801,23 +798,23 @@
      /// Use the text-under baseline.
      TextBottom,
      /// Use the alphabetic baseline.
@@ -11861,7 +12014,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      Hanging,
      /// Use the text-over baseline.
      TextTop,
-@@ -937,8 +935,10 @@
+@@ -937,8 +934,10 @@
  #[repr(C)]
  #[typed(todo_derive_fields)]
  pub struct ScrollSnapType {
@@ -11874,7 +12027,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl ScrollSnapType {
-@@ -1031,8 +1031,10 @@
+@@ -1031,8 +1030,10 @@
  #[repr(C)]
  #[typed(todo_derive_fields)]
  pub struct ScrollSnapAlign {
@@ -11887,7 +12040,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl ScrollSnapAlign {
-@@ -1095,6 +1097,32 @@
+@@ -1095,6 +1096,32 @@
      Always,
  }
  
@@ -11920,7 +12073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  #[allow(missing_docs)]
  #[derive(
      Clone,
-@@ -1336,11 +1364,17 @@
+@@ -1336,11 +1363,17 @@
      ToShmem,
      ToTyped,
  )]
@@ -11941,7 +12094,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          /// `none` variant
          const NONE = 1 << 0;
          /// `auto` variant
-@@ -1353,10 +1387,26 @@
+@@ -1353,10 +1386,26 @@
          const MANIPULATION = 1 << 4;
          /// `pinch-zoom` variant
          const PINCH_ZOOM = 1 << 5;
@@ -11968,7 +12121,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      #[inline]
      /// Get default `touch-action` as `auto`
      pub fn auto() -> TouchAction {
-@@ -2015,6 +2065,27 @@
+@@ -2015,6 +2064,27 @@
      Avoid,
      Left,
      Right,
@@ -11996,7 +12149,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl BreakBetween {
-@@ -2030,6 +2101,15 @@
+@@ -2030,6 +2100,15 @@
              BreakBetween::Auto | BreakBetween::Avoid | BreakBetween::Left | BreakBetween::Right => {
                  Ok(break_value)
              },
@@ -12012,7 +12165,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
              BreakBetween::Page => Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
          }
      }
-@@ -2048,6 +2128,15 @@
+@@ -2048,6 +2127,15 @@
              },
              BreakBetween::Page => dest.write_str("always"),
              BreakBetween::Always => Ok(()),
@@ -12028,7 +12181,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          }
      }
  }
-@@ -2078,6 +2167,9 @@
+@@ -2078,6 +2166,9 @@
      Avoid,
      AvoidPage,
      AvoidColumn,
@@ -12038,7 +12191,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  }
  
  impl BreakWithin {
-@@ -2093,6 +2185,8 @@
+@@ -2093,6 +2184,8 @@
              BreakWithin::AvoidPage | BreakWithin::AvoidColumn => {
                  Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError))
              },
@@ -12047,7 +12200,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          }
      }
  
-@@ -2107,6 +2201,8 @@
+@@ -2107,6 +2200,8 @@
          match *self {
              BreakWithin::Auto | BreakWithin::Avoid => self.to_css(dest),
              BreakWithin::AvoidPage | BreakWithin::AvoidColumn => Ok(()),
@@ -12056,7 +12209,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
          }
      }
  }
-@@ -2266,6 +2362,386 @@
+@@ -2266,6 +2361,386 @@
      Auto,
  }
  
@@ -12443,7 +12596,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
  /// https://drafts.csswg.org/cssom-view/#propdef-scroll-behavior
  #[allow(missing_docs)]
  #[derive(
-@@ -2485,6 +2961,9 @@
+@@ -2485,6 +2960,9 @@
  #[repr(u8)]
  pub enum ImageOrientation {
      FromImage,
@@ -12451,6 +12604,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
 +    // `from-image`. It cannot leave one unturned.)
 +    #[cfg(feature = "gecko")]
      None,
+ }
+ 
+@@ -2568,9 +3046,9 @@
+ )]
+ #[repr(u8)]
+ pub enum BoxOrient {
+-    #[cfg_attr(feature = "gecko", parse(aliases = "inline-axis"))]
++    #[parse(aliases = "inline-axis")]
+     Horizontal,
+-    #[cfg_attr(feature = "gecko", parse(aliases = "block-axis"))]
++    #[parse(aliases = "block-axis")]
+     Vertical,
  }
  
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/values/specified/color.rs b/stylo/values/specified/color.rs

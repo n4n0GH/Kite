@@ -699,6 +699,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      )
                      .expect("Did not expect document white space only text runs");
  
+@@ -127,6 +128,10 @@
+                 let is_abspos = info.style.get_box().position.is_absolutely_positioned();
+                 let order = if is_abspos {
+                     0
++                } else if super::flexbox::is_old_box(&builder.info.style) {
++                    // (kweb) 1 is where an item of the old box model is by default, and
++                    // text without an element of its own (0 above).
++                    info.style.get_xul()._moz_box_ordinal_group - 1
+                 } else {
+                     info.style.slow_clone_order()
+                 };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/context.rs b/servo-layout/context.rs
 --- a/servo-layout/context.rs
 +++ b/servo-layout/context.rs
@@ -6211,6 +6222,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      depends_on_block_constraints: bool,
  }
  
+@@ -492,8 +503,8 @@
+             let kid = &*kid.borrow();
+             match kid {
+                 FlexLevelBox::FlexItem(item) => {
+-                    sum_of_flex_grow_factors += item.style().get_position().flex_grow.0;
+-                    sum_of_flex_shrink_factors += item.style().get_position().flex_shrink.0;
++                    sum_of_flex_grow_factors += item.flex_factors().0;
++                    sum_of_flex_shrink_factors += item.flex_factors().1;
+ 
+                     let info = item.main_content_size_info(
+                         layout_context,
 @@ -535,6 +546,16 @@
  
          let chosen_min_flex_fraction = normalize_flex_fraction(chosen_min_flex_fraction);
@@ -6373,6 +6395,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          // https://drafts.csswg.org/css-flexbox/#algo-cross-item
+@@ -1302,9 +1373,9 @@
+                 // > - if using the flex shrink factor: any item that has a flex base size
+                 // >   smaller than its hypothetical main size
+                 let flex_factor = if grow {
+-                    item.box_.style().get_position().flex_grow.0
++                    item.box_.flex_factors().0
+                 } else {
+-                    item.box_.style().get_position().flex_shrink.0
++                    item.box_.flex_factors().1
+                 };
+ 
+                 let is_inflexible = flex_factor == 0. ||
 @@ -1561,10 +1632,12 @@
          let mut item_used_cross_sizes = Vec::with_capacity(item_count);
          let mut item_margins = Vec::with_capacity(item_count);
@@ -6406,7 +6440,73 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              item_used_cross_sizes.push(used_cross_size);
  
              // “If the flex item has `align-self: stretch`, redo layout for its contents,
-@@ -1799,6 +1875,34 @@
+@@ -1647,22 +1723,22 @@
+                 // https://drafts.csswg.org/css-align/#valdef-justify-content-left
+                 AlignFlags::LEFT if inline_axis_is_main_axis => {
+                     if line_left_is_inline_start {
+-                        AlignFlags::FLEX_START
++                        AlignFlags::START
+                     } else {
+-                        AlignFlags::FLEX_END
++                        AlignFlags::END
+                     }
+                 },
+                 // https://drafts.csswg.org/css-align/#valdef-justify-content-right
+                 AlignFlags::RIGHT if inline_axis_is_main_axis => {
+                     if line_left_is_inline_start {
+-                        AlignFlags::FLEX_END
++                        AlignFlags::END
+                     } else {
+-                        AlignFlags::FLEX_START
++                        AlignFlags::START
+                     }
+                 },
+                 // On the block axis these keywords are not parallel with the
+                 // left-right axis, so they behave as `start`.
+-                AlignFlags::LEFT | AlignFlags::RIGHT => AlignFlags::FLEX_START,
++                AlignFlags::LEFT | AlignFlags::RIGHT => AlignFlags::START,
+                 justify_content => justify_content,
+             };
+             let mut is_safe = justify_content_style.flags() == AlignFlags::SAFE;
+@@ -1673,8 +1749,10 @@
+             //    https://www.w3.org/TR/css-align-3/#distribution-values
+             if item_count <= 1 || free_space_in_main_axis <= Au::zero() {
+                 (resolved_justify_content, is_safe) = match resolved_justify_content {
+-                    AlignFlags::STRETCH => (AlignFlags::FLEX_START, true),
+-                    AlignFlags::SPACE_BETWEEN => (AlignFlags::FLEX_START, true),
++                    // (kweb: from the main-start edge where they do not fit, as in other
++                    // browsers, and not from the start edge.)
++                    AlignFlags::STRETCH => (AlignFlags::FLEX_START, false),
++                    AlignFlags::SPACE_BETWEEN => (AlignFlags::FLEX_START, false),
+                     AlignFlags::SPACE_AROUND => (AlignFlags::CENTER, true),
+                     AlignFlags::SPACE_EVENLY => (AlignFlags::CENTER, true),
+                     _ => (resolved_justify_content, is_safe),
+@@ -1690,17 +1768,20 @@
+         };
+ 
+         // Implement "unsafe" alignment. "safe" alignment is handled by the fallback process above.
++        // (kweb) This is from the main-start edge, which `flex-start` is at whatever the
++        // direction; `start` is at the other one in `row-reverse` and `column-reverse`.
++        // (Servo had the two the other way round.)
+         let main_start_position = match resolved_justify_content {
+-            AlignFlags::START => Au::zero(),
+-            AlignFlags::FLEX_START => {
++            AlignFlags::FLEX_START => Au::zero(),
++            AlignFlags::START => {
+                 if flex_context.config.flex_direction_is_reversed {
+                     free_space_in_main_axis
+                 } else {
+                     Au::zero()
+                 }
+             },
+-            AlignFlags::END => free_space_in_main_axis,
+-            AlignFlags::FLEX_END => {
++            AlignFlags::FLEX_END => free_space_in_main_axis,
++            AlignFlags::END => {
+                 if flex_context.config.flex_direction_is_reversed {
+                     Au::zero()
+                 } else {
+@@ -1799,6 +1880,34 @@
              flex_axis,
          );
  
@@ -6441,7 +6541,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (inline_size, block_size) = if cross_axis_is_item_block_axis {
              let cross_size = match used_cross_size_override {
                  Some(s) => SizeConstraint::Definite(s),
-@@ -1813,7 +1917,7 @@
+@@ -1813,7 +1922,7 @@
                              inline_stretch_size,
                          );
                      if let Some(block_content_size) = tentative_block_content_size {
@@ -6450,7 +6550,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              LogicalAxis::Block,
                              Size::FitContent,
                              Au::zero,
-@@ -1822,7 +1926,7 @@
+@@ -1822,7 +1931,7 @@
                              is_table,
                          ))
                      } else {
@@ -6459,7 +6559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              Size::FitContent,
                              Au::zero(),
                              block_stretch_size,
-@@ -1835,7 +1939,7 @@
+@@ -1835,7 +1944,7 @@
              let cross_size = used_cross_size_override.unwrap_or_else(|| {
                  let stretch_size =
                      containing_block.inline_stretch_size(self.pbm_auto_is_zero.cross);
@@ -6468,7 +6568,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      LogicalAxis::Inline,
                      Size::FitContent,
                      Au::zero,
-@@ -1883,7 +1987,7 @@
+@@ -1883,7 +1992,7 @@
          } else {
              let stretch_size = containing_block.block_stretch_size(self.pbm_auto_is_zero.cross);
              LazySize::new(
@@ -6477,7 +6577,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  LogicalAxis::Block,
                  Size::FitContent,
                  Au::zero,
-@@ -2171,15 +2275,55 @@
+@@ -2171,15 +2280,55 @@
          )
      }
  
@@ -6534,7 +6634,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              cross_axis,
              self.automatic_cross_size,
              Au::zero,
-@@ -2202,19 +2346,21 @@
+@@ -2202,19 +2351,21 @@
          used_main_size: Au,
          line_cross_size: Au,
      ) -> Option<Au> {
@@ -6560,7 +6660,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          needs_content_size = true;
                          ContentSizes::default()
                      });
-@@ -2424,12 +2570,32 @@
+@@ -2398,7 +2549,17 @@
+                 content_main_sizes.preferred,
+                 padding_border.main,
+             )
+-            .resolve_for_preferred(Size::MaxContent, stretch_size.main, &main_content_sizes);
++            .resolve_for_preferred(
++                // (kweb) In a row of the old box model an item is no wider than the row for
++                // what is in it: it does not shrink.
++                if config.flex_axis == FlexAxis::Row && self.is_in_old_box() {
++                    Size::FitContent
++                } else {
++                    Size::MaxContent
++                },
++                stretch_size.main,
++                &main_content_sizes,
++            );
+         let flex_base_size_is_definite = flex_base_size_is_definite.take();
+ 
+         let content_max_main_size = content_main_sizes
+@@ -2424,12 +2585,32 @@
              // > The content size suggestion is the min-content size in the main axis, clamped, if it has a
              // > preferred aspect ratio, by any definite minimum and maximum cross sizes converted through the
              // > aspect ratio.
@@ -6595,16 +6714,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              };
  
              // > The content-based minimum size of a flex item is the smaller of its specified size
-@@ -2574,6 +2740,16 @@
+@@ -2564,16 +2745,26 @@
+         // > min and max main sizes.
+         let mut min_content_main_size_for_multiline_container =
+             content_contribution_sizes.min_content;
+-        let style_position = &self.style().get_position();
+-        if style_position.flex_grow.is_zero() {
++        let (flex_grow, flex_shrink) = self.flex_factors();
++        if flex_grow == 0.0 {
+             min_content_main_size_for_multiline_container.min_assign(outer_flex_base_size);
+         }
+-        if style_position.flex_shrink.is_zero() {
++        if flex_shrink == 0.0 {
+             min_content_main_size_for_multiline_container.max_assign(outer_flex_base_size);
+         }
          min_content_main_size_for_multiline_container =
              min_content_main_size_for_multiline_container
                  .clamp_between_extremums(outer_min_main_size, outer_max_main_size);
 +        // (kweb) The same for the max-content contribution.
 +        let mut max_content_contribution = content_contribution_sizes.max_content;
-+        if style_position.flex_grow.is_zero() {
++        if flex_grow == 0.0 {
 +            max_content_contribution.min_assign(outer_flex_base_size);
 +        }
-+        if style_position.flex_shrink.is_zero() {
++        if flex_shrink == 0.0 {
 +            max_content_contribution.max_assign(outer_flex_base_size);
 +        }
 +        max_content_contribution = max_content_contribution
@@ -6612,7 +6744,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          FlexItemBoxInlineContentSizesInfo {
              outer_flex_base_size,
-@@ -2582,6 +2758,7 @@
+@@ -2582,6 +2773,7 @@
              min_flex_factors,
              max_flex_factors,
              min_content_main_size_for_multiline_container,
@@ -6620,7 +6752,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              depends_on_block_constraints,
          }
      }
-@@ -2721,7 +2898,8 @@
+@@ -2597,7 +2789,7 @@
+             // > If that result is positive, divide it by the item’s flex
+             // > grow factor if the flex grow > factor is ≥ 1, or multiply
+             // > it by the flex grow factor if the flex grow factor is < 1;
+-            let flex_grow_factor = self.style().get_position().flex_grow.0;
++            let flex_grow_factor = self.flex_factors().0;
+ 
+             (
+                 flex_grow_factor,
+@@ -2611,7 +2803,7 @@
+             // > if the result is negative, divide it by the item’s scaled
+             // > flex shrink factor (if dividing > by zero, treat the result
+             // > as negative infinity).
+-            let flex_shrink_factor = self.style().get_position().flex_shrink.0;
++            let flex_shrink_factor = self.flex_factors().1;
+             let scaled_flex_shrink_factor = flex_shrink_factor * flex_base_size.to_f32_px();
+ 
+             (
+@@ -2721,7 +2913,8 @@
                  )
              };
  
@@ -6630,7 +6780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  .content_block_size_under_default_constraint(
                      flex_context.layout_context,
                      &mut positioning_context,
-@@ -2729,7 +2907,26 @@
+@@ -2729,7 +2922,26 @@
                      flex_context.containing_block,
                      preferred_aspect_ratio,
                      &LazySize::intrinsic(),
@@ -6661,7 +6811,178 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flexbox/mod.rs b/servo-layout/flexbox/mod.rs
 --- a/servo-layout/flexbox/mod.rs
 +++ b/servo-layout/flexbox/mod.rs
-@@ -167,6 +167,12 @@
+@@ -3,10 +3,12 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use geom::{FlexAxis, MainStartCrossStart};
++use layout_api::LayoutNode;
+ use malloc_size_of_derive::MallocSizeOf;
+ use script::layout_dom::ServoLayoutNode;
+ use servo_arc::Arc as ServoArc;
+ use style::context::SharedStyleContext;
++use style::dom::NodeInfo;
+ use style::logical_geometry::WritingMode;
+ use style::properties::ComputedValues;
+ use style::properties::longhands::align_items::computed_value::T as AlignItems;
+@@ -23,6 +25,8 @@
+ use crate::dom_traversal::{NodeAndStyleInfo, NonReplacedContents};
+ use crate::formatting_contexts::IndependentFormattingContext;
+ use crate::fragment_tree::BaseFragmentInfo;
++use crate::flow::{BlockContainer, BlockFormattingContext};
++use crate::formatting_contexts::IndependentFormattingContextContents;
+ use crate::layout_box_base::LayoutBoxBase;
+ use crate::positioned::AbsolutelyPositionedBox;
+ 
+@@ -46,11 +50,31 @@
+     justify_content: ContentDistribution,
+ }
+ 
++/// (kweb) Whether an element is a container of the old box model, `display: -webkit-box`
++/// (<https://compat.spec.whatwg.org/>, as Firefox has it: a flex container on one line
++/// that goes by `-webkit-box-orient` and the like instead of the flex properties).
++pub(crate) fn is_old_box(style: &ComputedValues) -> bool {
++    style.get_box().display.inside() == style::values::specified::box_::DisplayInside::WebkitBox
++}
++
+ impl FlexContainerConfig {
+     fn new(container_style: &ComputedValues) -> FlexContainerConfig {
+-        let flex_direction = container_style.slow_clone_flex_direction();
++        use style::values::specified::box_::{BoxAlign, BoxDirection, BoxOrient, BoxPack};
++        let old_box = is_old_box(container_style).then(|| container_style.get_xul());
++        let flex_direction = match old_box {
++            None => container_style.slow_clone_flex_direction(),
++            Some(old) => match (old._moz_box_orient, old._moz_box_direction) {
++                (BoxOrient::Horizontal, BoxDirection::Normal) => FlexDirection::Row,
++                (BoxOrient::Horizontal, BoxDirection::Reverse) => FlexDirection::RowReverse,
++                (BoxOrient::Vertical, BoxDirection::Normal) => FlexDirection::Column,
++                (BoxOrient::Vertical, BoxDirection::Reverse) => FlexDirection::ColumnReverse,
++            },
++        };
+         let flex_axis = FlexAxis::from(flex_direction);
+-        let flex_wrap = container_style.get_position().flex_wrap;
++        let flex_wrap = match old_box {
++            None => container_style.get_position().flex_wrap,
++            Some(_) => FlexWrap::NOWRAP,
++        };
+         let container_is_single_line = match flex_wrap {
+             FlexWrap::NOWRAP => true,
+             FlexWrap::WRAP | FlexWrap::WRAP_REVERSE => false,
+@@ -72,6 +96,24 @@
+             align => align,
+         });
+         let justify_content = container_style.slow_clone_justify_content();
++        let (align_items, justify_content) = match old_box {
++            None => (align_items, justify_content),
++            Some(old) => (
++                AlignItems(match old._moz_box_align {
++                    BoxAlign::Stretch => AlignFlags::STRETCH,
++                    BoxAlign::Start => AlignFlags::FLEX_START,
++                    BoxAlign::Center => AlignFlags::CENTER,
++                    BoxAlign::Baseline => AlignFlags::BASELINE,
++                    BoxAlign::End => AlignFlags::FLEX_END,
++                }),
++                ContentDistribution::new(match old._moz_box_pack {
++                    BoxPack::Start => AlignFlags::FLEX_START,
++                    BoxPack::Center => AlignFlags::CENTER,
++                    BoxPack::End => AlignFlags::FLEX_END,
++                    BoxPack::Justify => AlignFlags::SPACE_BETWEEN,
++                }),
++            ),
++        };
+         let main_start_cross_start_sides_are =
+             MainStartCrossStart::from(flex_direction, flex_wrap_reverse);
+ 
+@@ -108,6 +150,16 @@
+         contents: NonReplacedContents,
+         propagated_data: PropagatedBoxTreeData,
+     ) -> Self {
++        if let Some(item) = Self::inline_content_of_old_box(context, info, &contents, propagated_data) {
++            let container = Self {
++                children: vec![ArcRefCell::new(FlexLevelBox::FlexItem(FlexItemBox::new(item)))],
++                style: info.style.clone(),
++                config: FlexContainerConfig::new(&info.style),
++            };
++            container.tell_items_of_old_box();
++            return container;
++        }
++
+         let mut builder = ModernContainerBuilder::new(context, info, propagated_data);
+         contents.traverse(context, info, &mut builder);
+         let items = builder.finish();
+@@ -139,16 +191,71 @@
+             })
+             .collect();
+ 
+-        Self {
++        let container = Self {
+             children,
+             style: info.style.clone(),
+             config: FlexContainerConfig::new(&info.style),
++        };
++        container.tell_items_of_old_box();
++        container
++    }
++
++    /// (kweb) In the old box model text and the inline elements in it are one item
++    /// together, where in a flex container each element is one of its own. Done for a
++    /// container with nothing else in it; None for any other (among blocks, each inline
++    /// element is still an item).
++    fn inline_content_of_old_box(
++        context: &LayoutContext,
++        info: &NodeAndStyleInfo<'_>,
++        contents: &NonReplacedContents,
++        propagated_data: PropagatedBoxTreeData,
++    ) -> Option<IndependentFormattingContext> {
++        if !is_old_box(&info.style) || !matches!(contents, NonReplacedContents::OfElement) {
++            return None;
++        }
++        let has_block = info.node.flat_tree_children().any(|child| {
++            child.is_element() &&
++                child.style(&context.style_context).get_box().display.outside() ==
++                    style::values::specified::box_::DisplayOutside::Block
++        });
++        if has_block {
++            return None;
++        }
++        let content = BlockFormattingContext::construct(
++            context,
++            info,
++            NonReplacedContents::OfElement,
++            propagated_data,
++            false, /* is_list_item */
++        );
++        if !matches!(content.contents, BlockContainer::InlineFormattingContext(_)) {
++            return None;
++        }
++        let item_info = info.with_pseudo_element(
++            context,
++            style::selector_parser::PseudoElement::ServoAnonymousBox,
++        )?;
++        Some(IndependentFormattingContext::new(
++            LayoutBoxBase::new((&item_info).into(), item_info.style.clone()),
++            IndependentFormattingContextContents::Flow(content),
++            propagated_data,
++        ))
++    }
++
++    /// (kweb) What its items flex by depends on it ([`FlexItemBox::flex_factors`]).
++    fn tell_items_of_old_box(&self) {
++        let is_old_box = is_old_box(&self.style);
++        for child in &self.children {
++            if let FlexLevelBox::FlexItem(item) = &*child.borrow() {
++                item.is_in_old_box.store(is_old_box, std::sync::atomic::Ordering::Relaxed);
++            }
+         }
+     }
+ 
+     pub(crate) fn repair_style(&mut self, new_style: &ServoArc<ComputedValues>) {
+         self.config = FlexContainerConfig::new(new_style);
+         self.style = new_style.clone();
++        self.tell_items_of_old_box();
+     }
+ 
+     pub(crate) fn subtree_size(&self) -> usize {
+@@ -167,6 +274,12 @@
  }
  
  impl FlexLevelBox {
@@ -6674,6 +6995,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn repair_style(
          &mut self,
          context: &SharedStyleContext,
+@@ -222,6 +335,8 @@
+ #[derive(MallocSizeOf)]
+ pub(crate) struct FlexItemBox {
+     pub(crate) independent_formatting_context: IndependentFormattingContext,
++    /// (kweb) Whether it is in a container of the old box model ([`is_old_box`]).
++    is_in_old_box: std::sync::atomic::AtomicBool,
+ }
+ 
+ impl std::fmt::Debug for FlexItemBox {
+@@ -231,9 +346,26 @@
+ }
+ 
+ impl FlexItemBox {
++    fn is_in_old_box(&self) -> bool {
++        self.is_in_old_box.load(std::sync::atomic::Ordering::Relaxed)
++    }
++
++    /// (kweb) How much it grows and shrinks; in the old box model both are its
++    /// `-webkit-box-flex`.
++    fn flex_factors(&self) -> (f32, f32) {
++        let style = self.independent_formatting_context.style();
++        if self.is_in_old_box() {
++            let flex = style.get_xul()._moz_box_flex.0;
++            return (flex, flex);
++        }
++        let position = style.get_position();
++        (position.flex_grow.0, position.flex_shrink.0)
++    }
++
+     fn new(independent_formatting_context: IndependentFormattingContext) -> Self {
+         Self {
+             independent_formatting_context,
++            is_in_old_box: Default::default(),
+         }
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/construct.rs b/servo-layout/flow/construct.rs
 --- a/servo-layout/flow/construct.rs
 +++ b/servo-layout/flow/construct.rs
@@ -22538,7 +22895,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let inside = match inside {
-@@ -1389,6 +1541,14 @@
+@@ -1385,10 +1537,19 @@
+             stylo::DisplayInside::FlowRoot => DisplayInside::FlowRoot {
+                 is_list_item: packed.is_list_item(),
+             },
+-            stylo::DisplayInside::Flex => DisplayInside::Flex,
++            // (kweb) The old box model is laid out as a flex container (flexbox/mod.rs).
++            stylo::DisplayInside::Flex | stylo::DisplayInside::WebkitBox => DisplayInside::Flex,
              stylo::DisplayInside::Grid => DisplayInside::Grid,
              stylo::DisplayInside::GridLanes => unreachable!("Should be disabled behind a pref"),
              stylo::DisplayInside::Table => DisplayInside::Table,

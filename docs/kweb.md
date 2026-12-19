@@ -1472,6 +1472,18 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   commonest texts are Firefox's. Found while looking for what YouTube's check sees (it
   sends messages and stacks of the errors it meets); the refusal stayed. Not done: thirty
   or so rarer texts of the 53 compared, and the stack of a failed `fetch()`. `site/domerr1.html`.
+- **Names Firefox has and kweb had not.** Compared name by name (`bg/names.html` in
+  `target/kite-test`), and added where there is something behind them: what every element
+  has (`inputMode`, `enterKeyHint`, `ariaControlsElements` …), storage access for
+  documents in frames, `display: -webkit-box` as older sites use it, Gecko's older
+  property names, classes for SVG's other elements, the device motion events. An `img`
+  lacks none now, a style 26 of 1192, a window 186 of 996. Left out on purpose are names
+  with nothing behind them, which would send a site down a path that fails: WebRTC,
+  service workers, media keys, WebCodecs, speech, WebTransport, notifications, locks;
+  and `-webkit-text-fill-color`, with which headings in a gradient would vanish as long
+  as `background-clip: text` is not done. Found on the way and fixed:
+  `justify-content: flex-start` and `start` were swapped in `row-reverse`.
+  `bg/members.html`, `bg/oldbox.html`, `bg/flexalign.html` against Firefox.
 - **`KWEB_DOM_TRACE=<part of a script's address>`** writes to the standard error stream
   what a script with such an address asks of the DOM (getters, setters, methods, with
   what they gave or threw, and names the window does not have). The page is not changed and

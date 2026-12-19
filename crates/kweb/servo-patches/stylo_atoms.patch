@@ -25,7 +25,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  pageshow
  password
  pause
-@@ -217,3 +220,19 @@
+@@ -217,3 +220,25 @@
  webkitTransitionRun
  week
  width
@@ -45,3 +45,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
 +grid
 +device-aspect-ratio
 +transform-3d
++autocorrect
++pointerlockchange
++pointerlockerror
++deviceorientation
++deviceorientationabsolute
++devicemotion

@@ -171,7 +171,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'Anchors',
          'Append',
          'Applets',
-@@ -380,7 +481,7 @@
+@@ -321,13 +422,16 @@
+         'SetBody',
+         'SetDir',
+         'SetFgColor',
++        'SetLinkColor',
++        'SetVlinkColor',
++        'SetAlinkColor',
+         'SetTitle',
+         'StyleSheets',
+         'Write',
+         'Writeln',
+     ],
+     'cx_no_gc': ['GetElementById'],
+-    'realm': ['ExitFullscreen'],
++    'realm': ['ExitFullscreen', 'MozCancelFullScreen', 'HasStorageAccess', 'RequestStorageAccess'],
+ },
+ 
+ 'DissimilarOriginWindow': {
+@@ -380,7 +484,7 @@
      'cx': ['FromRect', 'FromQuad', 'GetBounds'],
  },
  'DOMRect': {
@@ -180,7 +198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  'DOMRectReadOnly': {
      'cx': ['FromRect'],
-@@ -396,6 +497,9 @@
+@@ -396,6 +500,9 @@
  
  'Element': {
      'cx': [
@@ -190,7 +208,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'After',
          'Animate',
          'Append',
-@@ -462,6 +566,18 @@
+@@ -405,6 +512,13 @@
+         'Children',
+         'ClassList',
+         'CurrentCSSZoom',
++        'GetAriaControlsElements',
++        'GetAriaDescribedByElements',
++        'GetAriaDetailsElements',
++        'GetAriaErrorMessageElements',
++        'GetAriaFlowToElements',
++        'GetAriaLabelledByElements',
++        'GetAriaOwnsElements',
+         'GetAttribute',
+         'GetAttributeNS',
+         'GetAttributeNode',
+@@ -448,13 +562,14 @@
+         'SetHTMLUnsafe',
+         'ToggleAttribute',
+     ],
+-    'realm': ['RequestFullscreen'],
++    'realm': ['RequestFullscreen', 'MozRequestFullScreen'],
+     'cx_no_gc': [
+         'EnterFormalActivationState',
++        'GetAriaActiveDescendantElement',
+         'ExitFormalActivationState',
+         'GetAssignedSlot',
+     ],
+-    'no_gc': ['ClientTop', 'ClientLeft', 'ClientWidth', 'ClientHeight'],
++    'no_gc': ['ClientTop', 'ClientLeft', 'ClientWidth', 'ClientHeight', 'ScrollTopMax', 'ScrollLeftMax'],
+ },
+ 
+ 'ElementInternals': {
+@@ -462,6 +577,18 @@
      'no_gc': ['GetWillValidate'],
  },
  
@@ -209,7 +258,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Event': {
      'cx': ['TimeStamp'],
      'additionalTraits': ["crate::traits::DomEventTrait<Self>"],
-@@ -509,6 +625,10 @@
+@@ -509,6 +636,10 @@
      'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
  },
  
@@ -220,7 +269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'FormData': {
      'cx': ['Append', 'Append_', 'Set', 'Set_'],
  },
-@@ -666,8 +786,33 @@
+@@ -666,8 +797,33 @@
      'weakReferenceable': True,
  },
  
@@ -255,7 +304,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['WillValidate'],
  },
  
-@@ -694,6 +839,7 @@
+@@ -694,6 +850,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -263,7 +312,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -708,6 +854,9 @@
+@@ -708,6 +865,9 @@
          'GetOuterText',
          'InnerText',
          'Style',
@@ -273,7 +322,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
  },
  
-@@ -730,11 +879,12 @@
+@@ -730,11 +890,12 @@
  },
  
  'HTMLImageElement': {
@@ -287,7 +336,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'CheckValidity',
          'GetLabels',
          'GetValueAsDate',
-@@ -745,6 +895,7 @@
+@@ -745,6 +906,7 @@
          'SetCustomValidity',
          'SetRangeText',
          'SetRangeText_',
@@ -295,7 +344,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'StepDown',
          'StepUp',
          'ValidationMessage',
-@@ -897,7 +1048,29 @@
+@@ -897,7 +1059,29 @@
  },
  
  'KeyframeEffect': {
@@ -326,7 +375,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -915,7 +1088,7 @@
+@@ -915,7 +1099,7 @@
  },
  
  'MathMLElement': {
@@ -335,7 +384,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaDevices': {
-@@ -931,10 +1104,18 @@
+@@ -931,10 +1115,18 @@
      'weakReferenceable': True,
  },
  
@@ -354,7 +403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -977,7 +1158,7 @@
+@@ -977,7 +1169,7 @@
  
  'Navigator': {
      'cx': ['Bluetooth', 'Credentials', 'Clipboard', 'Geolocation', 'Gpu', 'MimeTypes', 'Languages', 'SendBeacon', 'ServiceWorker', 'Servo',
@@ -363,7 +412,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'WakeLock': {
-@@ -989,7 +1170,52 @@
+@@ -989,7 +1181,52 @@
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -416,7 +465,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,12 +1274,36 @@
+@@ -1048,12 +1285,36 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -454,7 +503,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Permissions': {
-@@ -1071,6 +1321,10 @@
+@@ -1071,6 +1332,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -465,7 +514,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1128,6 +1382,7 @@
+@@ -1128,6 +1393,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -473,7 +522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1204,8 +1459,12 @@
+@@ -1204,8 +1470,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -487,7 +536,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1370,7 +1629,18 @@
+@@ -1370,7 +1640,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -506,7 +555,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1458,6 +1728,7 @@
+@@ -1458,6 +1739,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -514,7 +563,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1743,7 @@
+@@ -1472,6 +1754,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -522,7 +571,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1498,6 +1770,18 @@
+@@ -1498,6 +1781,18 @@
          'TrustedTypes',
          'WebdriverException',
          'IndexedDB',
@@ -1602,6 +1651,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +enum AnimationPlayState { "idle", "running", "paused", "finished" };
 +enum AnimationReplaceState { "active", "removed", "persisted" };
 +
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ARIAMixin.webidl b/servo-script-bindings/webidls/ARIAMixin.webidl
+--- a/servo-script-bindings/webidls/ARIAMixin.webidl
++++ b/servo-script-bindings/webidls/ARIAMixin.webidl
+@@ -11,6 +11,16 @@
+ 
+ interface mixin ARIAMixin {
+   [CEReactions] attribute DOMString? role;
++  // (kweb) The attributes that name elements, as those elements: null, or a frozen array
++  // of them (FrozenArray<Element>?).
++  [CEReactions] attribute Element? ariaActiveDescendantElement;
++  [CEReactions, Throws] attribute any ariaControlsElements;
++  [CEReactions, Throws] attribute any ariaDescribedByElements;
++  [CEReactions, Throws] attribute any ariaDetailsElements;
++  [CEReactions, Throws] attribute any ariaErrorMessageElements;
++  [CEReactions, Throws] attribute any ariaFlowToElements;
++  [CEReactions, Throws] attribute any ariaLabelledByElements;
++  [CEReactions, Throws] attribute any ariaOwnsElements;
+   [CEReactions] attribute DOMString? ariaAtomic;
+   [CEReactions] attribute DOMString? ariaAutoComplete;
+   [CEReactions] attribute DOMString? ariaBrailleLabel;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioListener.webidl b/servo-script-bindings/webidls/AudioListener.webidl
 --- a/servo-script-bindings/webidls/AudioListener.webidl
 +++ b/servo-script-bindings/webidls/AudioListener.webidl
@@ -2836,10 +2905,117 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    CSSUnitValue dppx(double value);
 +    CSSUnitValue fr(double value);
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DeviceAcceleration.webidl b/servo-script-bindings/webidls/DeviceAcceleration.webidl
+--- a/servo-script-bindings/webidls/DeviceAcceleration.webidl
++++ b/servo-script-bindings/webidls/DeviceAcceleration.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/deviceorientation/ (see DeviceMotionEvent.webidl)
++
++[Exposed=Window, LegacyNoInterfaceObject]
++interface DeviceAcceleration {
++  readonly attribute double? x;
++  readonly attribute double? y;
++  readonly attribute double? z;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DeviceMotionEvent.webidl b/servo-script-bindings/webidls/DeviceMotionEvent.webidl
+--- a/servo-script-bindings/webidls/DeviceMotionEvent.webidl
++++ b/servo-script-bindings/webidls/DeviceMotionEvent.webidl
+@@ -0,0 +1,33 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/deviceorientation/ (see DeviceOrientationEvent.webidl)
++
++[Exposed=Window, SecureContext]
++interface DeviceMotionEvent : Event {
++  constructor(DOMString type, optional DeviceMotionEventInit eventInitDict = {});
++  readonly attribute DeviceAcceleration? acceleration;
++  readonly attribute DeviceAcceleration? accelerationIncludingGravity;
++  readonly attribute DeviceRotationRate? rotationRate;
++  readonly attribute double? interval;
++};
++
++dictionary DeviceAccelerationInit {
++  double? x = null;
++  double? y = null;
++  double? z = null;
++};
++
++dictionary DeviceRotationRateInit {
++  double? alpha = null;
++  double? beta = null;
++  double? gamma = null;
++};
++
++dictionary DeviceMotionEventInit : EventInit {
++  DeviceAccelerationInit acceleration = {};
++  DeviceAccelerationInit accelerationIncludingGravity = {};
++  DeviceRotationRateInit rotationRate = {};
++  double? interval = null;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DeviceOrientationEvent.webidl b/servo-script-bindings/webidls/DeviceOrientationEvent.webidl
+--- a/servo-script-bindings/webidls/DeviceOrientationEvent.webidl
++++ b/servo-script-bindings/webidls/DeviceOrientationEvent.webidl
+@@ -0,0 +1,23 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/deviceorientation/
++// For scripts to make and listen for: no sensor is read, so none is ever fired, as on
++// any computer without one.
++
++[Exposed=Window, SecureContext]
++interface DeviceOrientationEvent : Event {
++  constructor(DOMString type, optional DeviceOrientationEventInit eventInitDict = {});
++  readonly attribute double? alpha;
++  readonly attribute double? beta;
++  readonly attribute double? gamma;
++  readonly attribute boolean absolute;
++};
++
++dictionary DeviceOrientationEventInit : EventInit {
++  double? alpha = null;
++  double? beta = null;
++  double? gamma = null;
++  boolean absolute = false;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DeviceRotationRate.webidl b/servo-script-bindings/webidls/DeviceRotationRate.webidl
+--- a/servo-script-bindings/webidls/DeviceRotationRate.webidl
++++ b/servo-script-bindings/webidls/DeviceRotationRate.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/deviceorientation/ (see DeviceMotionEvent.webidl)
++
++[Exposed=Window, LegacyNoInterfaceObject]
++interface DeviceRotationRate {
++  readonly attribute double? alpha;
++  readonly attribute double? beta;
++  readonly attribute double? gamma;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Document.webidl b/servo-script-bindings/webidls/Document.webidl
 --- a/servo-script-bindings/webidls/Document.webidl
 +++ b/servo-script-bindings/webidls/Document.webidl
-@@ -194,7 +194,8 @@
+@@ -167,6 +167,10 @@
+ partial interface Document {
+   [CEReactions]
+   attribute [LegacyNullToEmptyString] DOMString fgColor;
++  // (kweb) https://html.spec.whatwg.org/multipage/#dom-document-linkcolor
++  [CEReactions] attribute [LegacyNullToEmptyString] DOMString linkColor;
++  [CEReactions] attribute [LegacyNullToEmptyString] DOMString vlinkColor;
++  [CEReactions] attribute [LegacyNullToEmptyString] DOMString alinkColor;
+ 
+   // https://github.com/servo/servo/issues/8715
+   // [CEReactions, LegacyNullToEmptyString]
+@@ -194,7 +198,8 @@
    undefined releaseEvents();
  
    // Tracking issue for document.all: https://github.com/servo/servo/issues/7396
@@ -2849,7 +3025,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // https://fullscreen.spec.whatwg.org/#api
-@@ -212,13 +213,14 @@
+@@ -206,19 +211,41 @@
+ 
+   attribute EventHandler onfullscreenchange;
+   attribute EventHandler onfullscreenerror;
++  // (kweb)
++  attribute EventHandler onvisibilitychange;
++  [LegacyLenientSetter, Func="Window::under_firefox_identity"] readonly attribute boolean mozFullScreenEnabled;
++  [LegacyLenientSetter, Func="Window::under_firefox_identity"] readonly attribute boolean mozFullScreen;
++  [LegacyLenientSetter, Func="Window::under_firefox_identity"] readonly attribute Element? mozFullScreenElement;
++  [Func="Window::under_firefox_identity"] Promise<undefined> mozCancelFullScreen();
++  [Func="Window::under_firefox_identity"] undefined releaseCapture();
++};
++
++// (kweb) https://w3c.github.io/pointerlock/#extensions-to-the-document-interface
++partial interface Document {
++  attribute EventHandler onpointerlockchange;
++  attribute EventHandler onpointerlockerror;
++  undefined exitPointerLock();
++  readonly attribute Element? pointerLockElement;
++};
++
++// (kweb) https://privacycg.github.io/storage-access/
++partial interface Document {
++  [NewObject] Promise<boolean> hasStorageAccess();
++  [NewObject] Promise<undefined> requestStorageAccess();
+ };
+ 
+ Document includes DocumentOrShadowRoot;
  
  // https://drafts.csswg.org/cssom-view/#extensions-to-the-document-interface
  partial interface Document {
@@ -2868,7 +3071,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  // https://w3c.github.io/selection-api/#dom-document
  partial interface Document {
-@@ -228,12 +230,14 @@
+@@ -228,12 +255,14 @@
  // https://drafts.csswg.org/web-animations-1/#extensions-to-the-document-interface
  partial interface Document {
      readonly attribute DocumentTimeline timeline;
@@ -3005,6 +3208,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    undefined scrollIntoView(optional (boolean or ScrollIntoViewOptions) arg = {});
    undefined scroll(optional ScrollToOptions options = {});
    undefined scroll(unrestricted double x, unrestricted double y);
+@@ -123,6 +135,10 @@
+   readonly attribute long clientHeight;
+ 
+   readonly attribute double currentCSSZoom;
++
++  // (kweb) Firefox's own.
++  [Func="Window::under_firefox_identity"] readonly attribute long scrollTopMax;
++  [Func="Window::under_firefox_identity"] readonly attribute long scrollLeftMax;
+ };
+ 
+ // https://html.spec.whatwg.org/multipage/#dom-parsing-and-serialization
+@@ -152,6 +168,32 @@
+ // https://fullscreen.spec.whatwg.org/#api
+ partial interface Element {
+   Promise<undefined> requestFullscreen();
++  // (kweb)
++  attribute EventHandler onfullscreenchange;
++  attribute EventHandler onfullscreenerror;
++};
++
++// (kweb) https://w3c.github.io/pointerlock/#extensions-to-the-element-interface
++// Refused, with a pointerlockerror event: Kite cannot hold the pointer.
++partial interface Element {
++  undefined requestPointerLock();
++};
++
++// (kweb) https://w3c.github.io/aria/#ARIANotifyMixin
++dictionary AriaNotificationOptions {
++  AriaNotifyPriority priority = "normal";
++};
++enum AriaNotifyPriority { "normal", "high" };
++partial interface Element {
++  undefined ariaNotify(DOMString announcement, optional AriaNotificationOptions options = {});
++};
++
++// (kweb) Firefox's own: older names, and the pointer held by an element.
++partial interface Element {
++  [Pure, Throws, Func="Window::under_firefox_identity"] boolean mozMatchesSelector(DOMString selectors);
++  [Func="Window::under_firefox_identity"] Promise<undefined> mozRequestFullScreen();
++  [Func="Window::under_firefox_identity"] undefined setCapture(optional boolean retargetToElement = false);
++  [Func="Window::under_firefox_identity"] undefined releaseCapture();
+ };
+ 
+ // https://w3c.github.io/pointerevents/#extensions-to-the-element-interface
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EventHandler.webidl b/servo-script-bindings/webidls/EventHandler.webidl
 --- a/servo-script-bindings/webidls/EventHandler.webidl
 +++ b/servo-script-bindings/webidls/EventHandler.webidl
@@ -3516,7 +3763,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLElement.webidl b/servo-script-bindings/webidls/HTMLElement.webidl
 --- a/servo-script-bindings/webidls/HTMLElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLElement.webidl
-@@ -25,8 +25,9 @@
+@@ -25,39 +25,43 @@
    undefined click();
    [CEReactions] attribute DOMString accessKey;
    readonly attribute DOMString accessKeyLabel;
@@ -3526,9 +3773,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [CEReactions] attribute boolean draggable;
 +  [CEReactions] attribute boolean spellcheck;
    // [CEReactions, ReflectSetter] attribute DOMString writingSuggestions;
-   // [CEReactions, ReflectSetter] attribute DOMString autocapitalize;
-   // [CEReactions] attribute boolean autocorrect;
-@@ -36,28 +37,28 @@
+-  // [CEReactions, ReflectSetter] attribute DOMString autocapitalize;
+-  // [CEReactions] attribute boolean autocorrect;
++  [CEReactions] attribute DOMString autocapitalize;
++  [CEReactions] attribute boolean autocorrect;
++  // (kweb)
++  [CEReactions] attribute DOMString enterKeyHint;
++  [CEReactions] attribute DOMString inputMode;
+ 
+   [CEReactions] attribute [LegacyNullToEmptyString] DOMString innerText;
+   [CEReactions, Throws] attribute [LegacyNullToEmptyString] DOMString outerText;
  
    [Throws] ElementInternals attachInternals();
  
@@ -3543,8 +3797,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] boolean togglePopover(optional (TogglePopoverOptions or boolean) options = {});
 +  [CEReactions] attribute DOMString? popover;
  
-   // [CEReactions, Reflect, ReflectRange=(0, 8)] attribute unsigned long headingOffset;
-   // [CEReactions, Reflect] attribute boolean headingReset;
+-  // [CEReactions, Reflect, ReflectRange=(0, 8)] attribute unsigned long headingOffset;
+-  // [CEReactions, Reflect] attribute boolean headingReset;
++  [CEReactions] attribute unsigned long headingOffset;
++  [CEReactions] attribute boolean headingReset;
  };
  
 -// dictionary ShowPopoverOptions {
@@ -5588,6 +5844,433 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [SameObject] readonly attribute DOMRect baseVal;
 +  [SameObject] readonly attribute DOMRectReadOnly animVal;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimateElement.webidl b/servo-script-bindings/webidls/SVGAnimateElement.webidl
+--- a/servo-script-bindings/webidls/SVGAnimateElement.webidl
++++ b/servo-script-bindings/webidls/SVGAnimateElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGAnimateElement : SVGAnimationElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimateMotionElement.webidl b/servo-script-bindings/webidls/SVGAnimateMotionElement.webidl
+--- a/servo-script-bindings/webidls/SVGAnimateMotionElement.webidl
++++ b/servo-script-bindings/webidls/SVGAnimateMotionElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGAnimateMotionElement : SVGAnimationElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimateTransformElement.webidl b/servo-script-bindings/webidls/SVGAnimateTransformElement.webidl
+--- a/servo-script-bindings/webidls/SVGAnimateTransformElement.webidl
++++ b/servo-script-bindings/webidls/SVGAnimateTransformElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGAnimateTransformElement : SVGAnimationElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimationElement.webidl b/servo-script-bindings/webidls/SVGAnimationElement.webidl
+--- a/servo-script-bindings/webidls/SVGAnimationElement.webidl
++++ b/servo-script-bindings/webidls/SVGAnimationElement.webidl
+@@ -0,0 +1,8 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++[Exposed=Window, Abstract]
++interface SVGAnimationElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGClipPathElement.webidl b/servo-script-bindings/webidls/SVGClipPathElement.webidl
+--- a/servo-script-bindings/webidls/SVGClipPathElement.webidl
++++ b/servo-script-bindings/webidls/SVGClipPathElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGClipPathElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGComponentTransferFunctionElement.webidl b/servo-script-bindings/webidls/SVGComponentTransferFunctionElement.webidl
+--- a/servo-script-bindings/webidls/SVGComponentTransferFunctionElement.webidl
++++ b/servo-script-bindings/webidls/SVGComponentTransferFunctionElement.webidl
+@@ -0,0 +1,8 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++[Exposed=Window, Abstract]
++interface SVGComponentTransferFunctionElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGDescElement.webidl b/servo-script-bindings/webidls/SVGDescElement.webidl
+--- a/servo-script-bindings/webidls/SVGDescElement.webidl
++++ b/servo-script-bindings/webidls/SVGDescElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGDescElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEBlendElement.webidl b/servo-script-bindings/webidls/SVGFEBlendElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEBlendElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEBlendElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEBlendElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEColorMatrixElement.webidl b/servo-script-bindings/webidls/SVGFEColorMatrixElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEColorMatrixElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEColorMatrixElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEColorMatrixElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEComponentTransferElement.webidl b/servo-script-bindings/webidls/SVGFEComponentTransferElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEComponentTransferElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEComponentTransferElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEComponentTransferElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFECompositeElement.webidl b/servo-script-bindings/webidls/SVGFECompositeElement.webidl
+--- a/servo-script-bindings/webidls/SVGFECompositeElement.webidl
++++ b/servo-script-bindings/webidls/SVGFECompositeElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFECompositeElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEConvolveMatrixElement.webidl b/servo-script-bindings/webidls/SVGFEConvolveMatrixElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEConvolveMatrixElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEConvolveMatrixElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEConvolveMatrixElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEDiffuseLightingElement.webidl b/servo-script-bindings/webidls/SVGFEDiffuseLightingElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEDiffuseLightingElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEDiffuseLightingElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEDiffuseLightingElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEDisplacementMapElement.webidl b/servo-script-bindings/webidls/SVGFEDisplacementMapElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEDisplacementMapElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEDisplacementMapElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEDisplacementMapElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEDistantLightElement.webidl b/servo-script-bindings/webidls/SVGFEDistantLightElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEDistantLightElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEDistantLightElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEDistantLightElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEDropShadowElement.webidl b/servo-script-bindings/webidls/SVGFEDropShadowElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEDropShadowElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEDropShadowElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEDropShadowElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEFloodElement.webidl b/servo-script-bindings/webidls/SVGFEFloodElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEFloodElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEFloodElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEFloodElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEFuncAElement.webidl b/servo-script-bindings/webidls/SVGFEFuncAElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEFuncAElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEFuncAElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEFuncAElement : SVGComponentTransferFunctionElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEFuncBElement.webidl b/servo-script-bindings/webidls/SVGFEFuncBElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEFuncBElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEFuncBElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEFuncBElement : SVGComponentTransferFunctionElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEFuncGElement.webidl b/servo-script-bindings/webidls/SVGFEFuncGElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEFuncGElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEFuncGElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEFuncGElement : SVGComponentTransferFunctionElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEFuncRElement.webidl b/servo-script-bindings/webidls/SVGFEFuncRElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEFuncRElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEFuncRElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEFuncRElement : SVGComponentTransferFunctionElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEGaussianBlurElement.webidl b/servo-script-bindings/webidls/SVGFEGaussianBlurElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEGaussianBlurElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEGaussianBlurElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEGaussianBlurElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEImageElement.webidl b/servo-script-bindings/webidls/SVGFEImageElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEImageElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEImageElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEImageElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEMergeElement.webidl b/servo-script-bindings/webidls/SVGFEMergeElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEMergeElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEMergeElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEMergeElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEMergeNodeElement.webidl b/servo-script-bindings/webidls/SVGFEMergeNodeElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEMergeNodeElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEMergeNodeElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEMergeNodeElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEMorphologyElement.webidl b/servo-script-bindings/webidls/SVGFEMorphologyElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEMorphologyElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEMorphologyElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEMorphologyElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEOffsetElement.webidl b/servo-script-bindings/webidls/SVGFEOffsetElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEOffsetElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEOffsetElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEOffsetElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEPointLightElement.webidl b/servo-script-bindings/webidls/SVGFEPointLightElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEPointLightElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEPointLightElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFEPointLightElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFESpecularLightingElement.webidl b/servo-script-bindings/webidls/SVGFESpecularLightingElement.webidl
+--- a/servo-script-bindings/webidls/SVGFESpecularLightingElement.webidl
++++ b/servo-script-bindings/webidls/SVGFESpecularLightingElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFESpecularLightingElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFESpotLightElement.webidl b/servo-script-bindings/webidls/SVGFESpotLightElement.webidl
+--- a/servo-script-bindings/webidls/SVGFESpotLightElement.webidl
++++ b/servo-script-bindings/webidls/SVGFESpotLightElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFESpotLightElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFETileElement.webidl b/servo-script-bindings/webidls/SVGFETileElement.webidl
+--- a/servo-script-bindings/webidls/SVGFETileElement.webidl
++++ b/servo-script-bindings/webidls/SVGFETileElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFETileElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFETurbulenceElement.webidl b/servo-script-bindings/webidls/SVGFETurbulenceElement.webidl
+--- a/servo-script-bindings/webidls/SVGFETurbulenceElement.webidl
++++ b/servo-script-bindings/webidls/SVGFETurbulenceElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFETurbulenceElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFilterElement.webidl b/servo-script-bindings/webidls/SVGFilterElement.webidl
+--- a/servo-script-bindings/webidls/SVGFilterElement.webidl
++++ b/servo-script-bindings/webidls/SVGFilterElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGFilterElement : SVGElement {
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFitToViewBox.webidl b/servo-script-bindings/webidls/SVGFitToViewBox.webidl
 --- a/servo-script-bindings/webidls/SVGFitToViewBox.webidl
 +++ b/servo-script-bindings/webidls/SVGFitToViewBox.webidl
@@ -5601,6 +6284,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +interface mixin SVGFitToViewBox {
 +  [SameObject] readonly attribute SVGAnimatedRect viewBox;
 +  //[SameObject] readonly attribute SVGAnimatedPreserveAspectRatio preserveAspectRatio;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGForeignObjectElement.webidl b/servo-script-bindings/webidls/SVGForeignObjectElement.webidl
+--- a/servo-script-bindings/webidls/SVGForeignObjectElement.webidl
++++ b/servo-script-bindings/webidls/SVGForeignObjectElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGForeignObjectElement : SVGGraphicsElement {
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGGeometryElement.webidl b/servo-script-bindings/webidls/SVGGeometryElement.webidl
 --- a/servo-script-bindings/webidls/SVGGeometryElement.webidl
@@ -5680,6 +6376,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] undefined newValueSpecifiedUnits(unsigned short unitType, float valueInSpecifiedUnits);
 +  [Throws] undefined convertToSpecifiedUnits(unsigned short unitType);
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGMarkerElement.webidl b/servo-script-bindings/webidls/SVGMarkerElement.webidl
+--- a/servo-script-bindings/webidls/SVGMarkerElement.webidl
++++ b/servo-script-bindings/webidls/SVGMarkerElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGMarkerElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGMaskElement.webidl b/servo-script-bindings/webidls/SVGMaskElement.webidl
+--- a/servo-script-bindings/webidls/SVGMaskElement.webidl
++++ b/servo-script-bindings/webidls/SVGMaskElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGMaskElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGMetadataElement.webidl b/servo-script-bindings/webidls/SVGMetadataElement.webidl
+--- a/servo-script-bindings/webidls/SVGMetadataElement.webidl
++++ b/servo-script-bindings/webidls/SVGMetadataElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGMetadataElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGMPathElement.webidl b/servo-script-bindings/webidls/SVGMPathElement.webidl
+--- a/servo-script-bindings/webidls/SVGMPathElement.webidl
++++ b/servo-script-bindings/webidls/SVGMPathElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGMPathElement : SVGElement {
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGPatternElement.webidl b/servo-script-bindings/webidls/SVGPatternElement.webidl
 --- a/servo-script-bindings/webidls/SVGPatternElement.webidl
 +++ b/servo-script-bindings/webidls/SVGPatternElement.webidl
@@ -5710,6 +6458,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [SameObject] readonly attribute SVGAnimatedLength rx;
 +  [SameObject] readonly attribute SVGAnimatedLength ry;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGScriptElement.webidl b/servo-script-bindings/webidls/SVGScriptElement.webidl
+--- a/servo-script-bindings/webidls/SVGScriptElement.webidl
++++ b/servo-script-bindings/webidls/SVGScriptElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGScriptElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGSetElement.webidl b/servo-script-bindings/webidls/SVGSetElement.webidl
+--- a/servo-script-bindings/webidls/SVGSetElement.webidl
++++ b/servo-script-bindings/webidls/SVGSetElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGSetElement : SVGAnimationElement {
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGStyleElement.webidl b/servo-script-bindings/webidls/SVGStyleElement.webidl
 --- a/servo-script-bindings/webidls/SVGStyleElement.webidl
 +++ b/servo-script-bindings/webidls/SVGStyleElement.webidl
@@ -5740,6 +6514,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +SVGSVGElement includes SVGFitToViewBox; // (kweb: the viewBox of it)
  //SVGSVGElement includes SVGZoomAndPan;
  //SVGSVGElement includes WindowEventHandlers;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGSwitchElement.webidl b/servo-script-bindings/webidls/SVGSwitchElement.webidl
+--- a/servo-script-bindings/webidls/SVGSwitchElement.webidl
++++ b/servo-script-bindings/webidls/SVGSwitchElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGSwitchElement : SVGGraphicsElement {
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGSymbolElement.webidl b/servo-script-bindings/webidls/SVGSymbolElement.webidl
 --- a/servo-script-bindings/webidls/SVGSymbolElement.webidl
 +++ b/servo-script-bindings/webidls/SVGSymbolElement.webidl
@@ -5775,6 +6562,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  long getCharNumAtPosition(optional DOMPointInit point = {});
 +  [Throws] undefined selectSubString(unsigned long charnum, unsigned long nchars);
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGTextPathElement.webidl b/servo-script-bindings/webidls/SVGTextPathElement.webidl
+--- a/servo-script-bindings/webidls/SVGTextPathElement.webidl
++++ b/servo-script-bindings/webidls/SVGTextPathElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGTextPathElement : SVGTextContentElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGTitleElement.webidl b/servo-script-bindings/webidls/SVGTitleElement.webidl
+--- a/servo-script-bindings/webidls/SVGTitleElement.webidl
++++ b/servo-script-bindings/webidls/SVGTitleElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGTitleElement : SVGElement {
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGViewElement.webidl b/servo-script-bindings/webidls/SVGViewElement.webidl
+--- a/servo-script-bindings/webidls/SVGViewElement.webidl
++++ b/servo-script-bindings/webidls/SVGViewElement.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// The element's class; its attributes are read as any element's (getAttribute).
++[Exposed=Window]
++interface SVGViewElement : SVGElement {
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/TaskAttributionTiming.webidl b/servo-script-bindings/webidls/TaskAttributionTiming.webidl
 --- a/servo-script-bindings/webidls/TaskAttributionTiming.webidl
 +++ b/servo-script-bindings/webidls/TaskAttributionTiming.webidl
@@ -6469,7 +7295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // https://html.spec.whatwg.org/multipage/#dom-sessionstorage
-@@ -180,5 +194,34 @@
+@@ -180,5 +194,41 @@
  };
  
  partial interface Window {
@@ -6504,6 +7330,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [NewObject, Func="Window::under_firefox_identity"] CSSStyleDeclaration? getDefaultComputedStyle(Element elt, optional DOMString pseudoElt = "");
 +  [Func="Window::under_firefox_identity"] undefined setResizable(boolean resizable);
 +  [Func="Window::under_firefox_identity"] undefined updateCommands(DOMString action);
++};
++
++// (kweb) https://w3c.github.io/deviceorientation/
++partial interface Window {
++  [SecureContext] attribute EventHandler ondevicemotion;
++  [SecureContext] attribute EventHandler ondeviceorientation;
++  [SecureContext] attribute EventHandler ondeviceorientationabsolute;
  };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/wrap.rs b/servo-script-bindings/wrap.rs
 --- a/servo-script-bindings/wrap.rs
