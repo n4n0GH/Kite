@@ -1457,7 +1457,25 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   page. `kwebt/frameblock.py`. Not done: generic hiding rules (those for no site in
   particular) in frames from another site. And an embedded player still stops after some
   45 s for a visitor YouTube does not know (a fresh Firefox plays on): its attestation
-  refuses kweb, as it does on YouTube's own pages.
+  refuses kweb, as it does on YouTube's own pages. What its check asks was
+  looked at with `KWEB_DOM_TRACE` (below): besides the usual marks of automated
+  browsers, a few names picked at random from a window, a `div`'s style and an `img`,
+  of which kweb lacks some that Firefox has, and `IntersectionObserverEntry.isVisible`,
+  which Firefox has not (hidden now). With all the interface names there it was refused
+  all the same: what the refusal turns on is not known.
+  Allowing cookies does not help on sites that embed from `www.youtube-nocookie.com`
+  (Know Your Meme does): that host has none of the visitor's.
+- **Errors tell a page what Firefox's do.** A `DOMException` has its `stack` (it was
+  empty), and its file, line and column; a stack ends where the running task began, with
+  no `async*` frames; `onerror` gets the kind of error with the message; a frame that
+  reaches for its parent on another site is told which property it was refused; and the
+  commonest texts are Firefox's. Found while looking for what YouTube's check sees (it
+  sends messages and stacks of the errors it meets); the refusal stayed. Not done: thirty
+  or so rarer texts of the 53 compared, and the stack of a failed `fetch()`. `site/domerr1.html`.
+- **`KWEB_DOM_TRACE=<part of a script's address>`** writes to the standard error stream
+  what a script with such an address asks of the DOM (getters, setters, methods, with
+  what they gave or threw, and names the window does not have). The page is not changed and
+  cannot tell. Not seen: JavaScript's own objects, and properties DOM objects lack.
 - **A drag keeps up with the pointer.** Kite waited for the page's answer at every move of
   a drag, up to a frame each, while a mouse tells hundreds of moves a second: it was
   seconds behind, and the page showed nothing of a list being sorted until after the

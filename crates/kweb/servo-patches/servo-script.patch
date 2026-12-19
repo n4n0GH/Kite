@@ -3621,7 +3621,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[cfg(feature = "js_backtrace")]
      unsafe {
          capture_stack!(&in(cx) let stack);
-@@ -254,7 +264,31 @@
+@@ -200,7 +210,7 @@
+             return Ok(DomRoot::upcast(QuotaExceededError::new(
+                 cx,
+                 global,
+-                DOMString::new(),
++                DOMString::from_static("The quota has been exceeded."),
+                 quota,
+                 requested,
+             )));
+@@ -254,7 +264,63 @@
  }
  
  impl ErrorInfo {
@@ -3650,11 +3659,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        })
 +    }
 +
++    /// (kweb) The name a native error goes by in the message a page is given: its `name`
++    /// ("Foo" of a class that sets one) where that is a plain value, else its kind. No
++    /// script of the page's runs for it. None for anything but a native error.
++    pub(crate) fn shown_name(cx: &mut JSContext, object: HandleObject) -> Option<String> {
++        let kind = ErrorInfo::native_error_kind(cx, object)?;
++        rooted!(&in(cx) let mut descriptor = js::jsapi::PropertyDescriptor::default());
++        rooted!(&in(cx) let mut holder = std::ptr::null_mut::<js::jsapi::JSObject>());
++        let mut is_none = true;
++        let found = unsafe {
++            js::rust::wrappers2::JS_GetPropertyDescriptor(
++                cx,
++                object,
++                c"name".as_ptr(),
++                descriptor.handle_mut(),
++                holder.handle_mut(),
++                &mut is_none,
++            )
++        };
++        if !found {
++            unsafe { js::jsapi::JS_ClearPendingException(cx.raw_cx()) };
++            return Some(kind.to_owned());
++        }
++        // (An accessor's value is undefined here.)
++        if !is_none && descriptor.value_.is_string() {
++            let name = NonNull::new(descriptor.value_.to_string())
++                .map(|name| unsafe { jsstr_to_string(cx, name) })
++                .unwrap_or_default();
++            return Some(if name.is_empty() { kind.to_owned() } else { name });
++        }
++        Some(kind.to_owned())
++    }
++
 +    pub(crate) fn from_native_error(cx: &JSContext, object: HandleObject) -> Option<ErrorInfo> {
          js::rust::borrowed_error_report(cx, |cx, report| {
              let success = unsafe { JS_ErrorFromException(cx, object, report) };
              if !success {
-@@ -343,6 +377,35 @@
+@@ -297,6 +363,15 @@
+ 
+     fn from_dom_exception(cx: &mut JSContext, object: HandleObject) -> Option<ErrorInfo> {
+         let exception = root_from_handleobject::<DOMException>(cx, object).ok()?;
++        // (kweb) Where it was made, if that is known: what runs now is the report of it.
++        if let Some((filename, lineno, column)) = exception.place() {
++            return Some(ErrorInfo {
++                message: exception.stringifier().into(),
++                filename,
++                lineno,
++                column,
++            });
++        }
+         let scripted_caller = describe_scripted_caller(cx).unwrap_or_default();
+         Some(ErrorInfo {
+             message: exception.stringifier().into(),
+@@ -343,6 +418,38 @@
  }
  
  /// Report a pending exception, thereby clearing it.
@@ -3666,7 +3723,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub(crate) fn exception_stack_text(cx: &mut JSContext, object: HandleObject) -> Option<String> {
 +    let stack = unsafe { js::rust::wrappers2::ExceptionStackOrNull(object) };
 +    if stack.is_null() {
-+        return None;
++        // (A DOMException keeps its own, indented here as the others.)
++        let text = root_from_handleobject::<DOMException>(cx, object).ok()?.stack_text()?;
++        let lines: Vec<String> = text.trim_end().lines().map(|line| format!("    {line}")).collect();
++        return Some(lines.join("\n"));
 +    }
 +    rooted!(&in(cx) let stack = stack);
 +    rooted!(&in(cx) let mut text = std::ptr::null_mut::<js::jsapi::JSString>());
@@ -16513,7 +16573,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fullscreen_element(&self) -> Option<DomRoot<Element>> {
          self.fullscreen_element.get()
      }
-@@ -6045,7 +6857,9 @@
+@@ -6045,9 +6857,11 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -16522,8 +16582,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            (domname::acid3_rules() && !domname::is_xml_name(&local_name.str()))
 +        {
              return Err(Error::InvalidCharacter(Some(
-                 "Provided element local name is invalid".into(),
+-                "Provided element local name is invalid".into(),
++                "Document.createElement: Invalid element name".into(),
              )));
+         }
+ 
 @@ -6682,6 +7496,12 @@
          })
      }
@@ -17242,6 +17305,302 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if !occupied_entry.get_mut().remove() {
              occupied_entry.remove();
          } else {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/domexception.rs b/servo-script/dom/domexception.rs
+--- a/servo-script/dom/domexception.rs
++++ b/servo-script/dom/domexception.rs
+@@ -6,6 +6,7 @@
+ use js::context::{JSContext, NoGC};
+ use js::rust::HandleObject;
+ use rustc_hash::FxHashMap;
++use script_bindings::cell::DomRefCell;
+ use script_bindings::domstring::TracedDOMString;
+ use script_bindings::match_domstring_ascii;
+ use script_bindings::reflector::{Reflector, reflect_dom_object, reflect_dom_object_with_proto};
+@@ -99,67 +100,75 @@
+     }
+ }
+ 
++/// (kweb) Where in the page's script an exception was made.
++#[derive(Clone, Default, JSTraceable, MallocSizeOf)]
++struct Origin {
++    stack: String,
++    filename: String,
++    line: u32,
++    column: u32,
++}
++
+ #[dom_struct]
+ pub(crate) struct DOMException {
+     reflector_: Reflector,
+     message: TracedDOMString,
+     name: TracedDOMString,
++    /// (kweb) None: not made by a script that was running.
++    origin: DomRefCell<Option<Box<Origin>>>,
+ }
+ 
+ impl DOMException {
+     fn get_error_data_by_code(code: DOMErrorName) -> (DOMString, DOMString) {
++        // (kweb) In Firefox's words (from its own library): pages read them, and bot checks
++        // tell the engine by them.
+         let message = match &code {
+-            DOMErrorName::IndexSizeError => "The index is not in the allowed range.",
+-            DOMErrorName::HierarchyRequestError => {
+-                "The operation would yield an incorrect node tree."
+-            },
+-            DOMErrorName::WrongDocumentError => "The object is in the wrong document.",
+-            DOMErrorName::InvalidCharacterError => "The string contains invalid characters.",
+-            DOMErrorName::NoModificationAllowedError => "The object can not be modified.",
+-            DOMErrorName::NotFoundError => "The object can not be found here.",
+-            DOMErrorName::NotSupportedError => "The operation is not supported.",
+-            DOMErrorName::InUseAttributeError => "The attribute already in use.",
+-            DOMErrorName::InvalidStateError => "The object is in an invalid state.",
+-            DOMErrorName::SyntaxError => "The string did not match the expected pattern.",
+-            DOMErrorName::InvalidModificationError => "The object can not be modified in this way.",
+-            DOMErrorName::NamespaceError => "The operation is incorrect with regard to namespaces.",
+-            DOMErrorName::InvalidAccessError => {
+-                "The object does not support the operation or argument."
++            DOMErrorName::IndexSizeError => "Index or size is negative or greater than the allowed amount",
++            DOMErrorName::HierarchyRequestError => "Node cannot be inserted at the specified point in the hierarchy",
++            DOMErrorName::WrongDocumentError => "Node cannot be used in a document other than the one in which it was created",
++            DOMErrorName::InvalidCharacterError => "String contains an invalid character",
++            DOMErrorName::NoModificationAllowedError => "Modifications are not allowed for this document",
++            DOMErrorName::NotFoundError => "Node was not found",
++            DOMErrorName::NotSupportedError => "Operation is not supported",
++            DOMErrorName::InUseAttributeError => "Attribute already in use",
++            DOMErrorName::InvalidStateError => "An attempt was made to use an object that is not, or is no longer, usable",
++            DOMErrorName::SyntaxError => "An invalid or illegal string was specified",
++            DOMErrorName::InvalidModificationError => "An attempt was made to modify the type of the underlying objec",
++            DOMErrorName::NamespaceError => {
++                "An attempt was made to create or change an object in a way which is incorrect with regard to namespaces"
+             },
++            DOMErrorName::InvalidAccessError => "A parameter or an operation is not supported by the underlying object",
+             DOMErrorName::SecurityError => "The operation is insecure.",
+             DOMErrorName::NetworkError => "A network error occurred.",
+-            DOMErrorName::AbortError => "The operation was aborted.",
+-            DOMErrorName::TypeMismatchError => "The given type does not match any expected type.",
++            DOMErrorName::AbortError => "The operation was aborted. ",
++            DOMErrorName::TypeMismatchError => {
++                "The type of an object is incompatible with the expected type of the parameter associated to the object"
++            },
+             DOMErrorName::URLMismatchError => "The given URL does not match another URL.",
+             DOMErrorName::QuotaExceededError => "The quota has been exceeded.",
+             DOMErrorName::TimeoutError => "The operation timed out.",
+             DOMErrorName::InvalidNodeTypeError => {
+                 "The supplied node is incorrect or has an incorrect ancestor for this operation."
+             },
+-            DOMErrorName::DataCloneError => "The object can not be cloned.",
+-            DOMErrorName::DataError => "Provided data is inadequate.",
++            DOMErrorName::DataCloneError => "The object could not be cloned.",
++            DOMErrorName::DataError => "Data provided to an operation does not meet requirements",
+             DOMErrorName::TransactionInactiveError => {
+                 "A request was placed against a transaction which is currently not active, or which is finished."
+             },
+             DOMErrorName::ReadOnlyError => {
+-                "The mutating operation was attempted in a \"readonly\" transaction."
++                "A mutation operation was attempted in a READ_ONLY transaction."
+             },
+             DOMErrorName::VersionError => {
+-                "An attempt was made to open a database using a lower version than the existing version."
+-            },
+-            DOMErrorName::EncodingError => {
+-                "The encoding operation (either encoded or decoding) failed."
++                "The operation failed because the stored database is a higher version than the version requested."
+             },
++            DOMErrorName::EncodingError => "The given encoding is not supported.",
+             DOMErrorName::NotReadableError => "The I/O read operation failed.",
+-            DOMErrorName::OperationError => {
+-                "The operation failed for an operation-specific reason."
+-            },
++            DOMErrorName::OperationError => "The operation failed for an operation-specific reason",
+             DOMErrorName::NotAllowedError => {
+-                r#"The request is not allowed by the user agent or the platform in the current context,
+-                possibly because the user denied permission."#
++                "The request is not allowed by the user agent or the platform in the current context, possibly because the user denied permission."
+             },
+             DOMErrorName::ConstraintError => {
+-                "A mutation operation in a transaction failed because a constraint was not satisfied."
++                "A mutation operation in the transaction failed because a constraint was not satisfied."
+             },
+         };
+ 
+@@ -174,7 +183,63 @@
+             reflector_: Reflector::new(),
+             message: message.traced(),
+             name: name.traced(),
++            origin: DomRefCell::new(None),
++        }
++    }
++
++    /// (kweb) Notes the script that is running as the place this exception comes from,
++    /// for `stack`, `lineNumber` and the like. The stack is written as `Error`'s is:
++    /// with the page's own principals, so no frame of another origin is in it.
++    #[expect(unsafe_code)]
++    pub(crate) fn note_origin(&self, cx: &mut JSContext) {
++        // (As many frames as an `Error` has.)
++        const FRAMES: u32 = 128;
++        let Ok(caller) = js::rust::describe_scripted_caller(cx) else {
++            return;
++        };
++        rooted!(&in(cx) let mut stack = std::ptr::null_mut::<js::jsapi::JSObject>());
++        rooted!(&in(cx) let mut text = std::ptr::null_mut::<js::jsapi::JSString>());
++        let written = unsafe {
++            let principals = js::jsapi::GetRealmPrincipals(js::jsapi::GetCurrentRealmOrNull(cx.raw_cx()));
++            let mut capture = std::mem::MaybeUninit::uninit();
++            js::jsapi::JS_StackCapture_MaxFrames(FRAMES, capture.as_mut_ptr());
++            js::rust::wrappers2::CaptureCurrentStack(
++                cx,
++                stack.handle_mut(),
++                capture.as_mut_ptr(),
++                HandleObject::null(),
++            ) && !stack.is_null() &&
++                js::rust::wrappers2::BuildStackString(
++                    cx,
++                    principals,
++                    stack.handle(),
++                    text.handle_mut(),
++                    0,
++                    js::jsapi::StackFormat::SpiderMonkey,
++                )
++        };
++        if !written {
++            unsafe { js::jsapi::JS_ClearPendingException(cx.raw_cx()) };
+         }
++        let stack = std::ptr::NonNull::new(text.get())
++            .map(|text| unsafe { js::conversions::jsstr_to_string(cx, text) })
++            .unwrap_or_default();
++        *self.origin.borrow_mut() = Some(Box::new(Origin {
++            stack,
++            filename: caller.filename,
++            line: caller.line,
++            column: caller.col + 1,
++        }));
++    }
++
++    /// (kweb) The file, line and column it was made at, if known.
++    pub(crate) fn place(&self) -> Option<(String, u32, u32)> {
++        self.origin.borrow().as_ref().map(|origin| (origin.filename.clone(), origin.line, origin.column))
++    }
++
++    /// (kweb) The stack as text, for the console; None without one.
++    pub(crate) fn stack_text(&self) -> Option<String> {
++        self.origin.borrow().as_ref().map(|origin| origin.stack.clone()).filter(|stack| !stack.is_empty())
+     }
+ 
+     pub(crate) fn new(
+@@ -184,11 +249,13 @@
+     ) -> DomRoot<DOMException> {
+         let (message, name) = DOMException::get_error_data_by_code(code);
+ 
+-        reflect_dom_object(
++        let exception = reflect_dom_object(
+             cx,
+             Box::new(DOMException::new_inherited(message, name)),
+             global,
+-        )
++        );
++        exception.note_origin(cx);
++        exception
+     }
+ 
+     pub(crate) fn new_with_custom_message(
+@@ -199,11 +266,13 @@
+     ) -> DomRoot<DOMException> {
+         let (_, name) = DOMException::get_error_data_by_code(code);
+ 
+-        reflect_dom_object(
++        let exception = reflect_dom_object(
+             cx,
+             Box::new(DOMException::new_inherited(DOMString::from(message), name)),
+             global,
+-        )
++        );
++        exception.note_origin(cx);
++        exception
+     }
+ 
+     // not an IDL stringifier, used internally
+@@ -221,12 +290,14 @@
+         message: DOMString,
+         name: DOMString,
+     ) -> Result<DomRoot<DOMException>, Error> {
+-        Ok(reflect_dom_object_with_proto(
++        let exception = reflect_dom_object_with_proto(
+             cx,
+             Box::new(DOMException::new_inherited(message, name)),
+             global,
+             proto,
+-        ))
++        );
++        exception.note_origin(cx);
++        Ok(exception)
+     }
+ 
+     /// <https://webidl.spec.whatwg.org/#dom-domexception-code>
+@@ -246,6 +317,46 @@
+     fn Message(&self) -> DOMString {
+         self.message.clone().root()
+     }
++
++    /// (kweb) Firefox's own number for the error (measured, its nsresult).
++    fn Result(&self) -> u32 {
++        const DOM: u32 = 0x8053_0000;
++        const INDEXED_DB: u32 = 0x8066_0000;
++        match DOMErrorName::from(&self.name) {
++            None => 0,
++            Some(code) if code <= DOMErrorName::DataCloneError => DOM + code as u32,
++            Some(DOMErrorName::DataError) => DOM + 0x1f,
++            Some(DOMErrorName::EncodingError) => DOM + 0x1c,
++            Some(DOMErrorName::OperationError) => DOM + 0x20,
++            Some(DOMErrorName::NotAllowedError) => DOM + 0x21,
++            Some(DOMErrorName::TransactionInactiveError) => INDEXED_DB + 7,
++            Some(DOMErrorName::ReadOnlyError) => INDEXED_DB + 9,
++            Some(DOMErrorName::VersionError) => INDEXED_DB + 0xc,
++            Some(DOMErrorName::NotReadableError) => INDEXED_DB + 0xd,
++            Some(DOMErrorName::ConstraintError) => INDEXED_DB + 4,
++            Some(_) => 0,
++        }
++    }
++
++    fn Filename(&self) -> DOMString {
++        self.origin.borrow().as_ref().map(|origin| DOMString::from(origin.filename.as_str())).unwrap_or_default()
++    }
++
++    fn LineNumber(&self) -> u32 {
++        self.origin.borrow().as_ref().map_or(0, |origin| origin.line)
++    }
++
++    fn ColumnNumber(&self) -> u32 {
++        self.origin.borrow().as_ref().map_or(0, |origin| origin.column)
++    }
++
++    fn GetData(&self, mut value: js::rust::MutableHandleObject) {
++        value.set(std::ptr::null_mut());
++    }
++
++    fn Stack(&self) -> DOMString {
++        self.stack_text().map(DOMString::from).unwrap_or_default()
++    }
+ }
+ 
+ impl Serializable<crate::DomTypeHolder> for DOMException {
+@@ -270,12 +381,15 @@
+     where
+         Self: Sized,
+     {
+-        Ok(Self::new_with_custom_message(
++        let exception = Self::new_with_custom_message(
+             cx,
+             owner,
+             DOMErrorName::from(&DOMString::from(serialized.name)).ok_or(())?,
+             serialized.message,
+-        ))
++        );
++        // (kweb) A copy says nothing of where it was made.
++        exception.origin.take();
++        Ok(exception)
+     }
+ 
+     fn serialized_storage<'a>(
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/element/create.rs b/servo-script/dom/element/create.rs
 --- a/servo-script/dom/element/create.rs
 +++ b/servo-script/dom/element/create.rs
@@ -17742,7 +18101,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          0 => None,
 -                        s => Some(s as i32),
 +                        s => Some(specified::NoCalcLength::from_servo_character_width(s as i32)),
-+                    },
+                     },
 +                    // An unknown type is a text field.
 +                    Some(kind)
 +                        if !matches!(
@@ -17756,7 +18115,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                                s as i32,
 +                            )),
 +                        }
-                     },
++                    },
 +                    _ => Some(specified::NoCalcLength::from_servo_character_width(20)),
                  }
              });
@@ -18017,7 +18376,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -4745,6 +5245,21 @@
+@@ -4081,7 +4581,7 @@
+         ) {
+             Err(_) => {
+                 return Err(Error::Syntax(
+-                    format!("'{selectors}' is not a valid selector").into(),
++                    format!("Element.matches: '{selectors}' is not a valid selector").into(),
+                 ));
+             },
+             Ok(selectors) => selectors,
+@@ -4115,7 +4615,11 @@
+             &selectors.str(),
+             &UrlExtraData(url.get_arc()),
+         ) {
+-            Err(_) => return Err(Error::Syntax(Some("Invalid selector".into()))),
++            Err(_) => {
++                return Err(Error::Syntax(
++                    format!("Element.closest: '{selectors}' is not a valid selector").into(),
++                ));
++            },
+             Ok(selectors) => selectors,
+         };
+ 
+@@ -4745,6 +5249,21 @@
          part
      }
  
@@ -18039,7 +18420,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4752,6 +5267,10 @@
+@@ -4752,6 +5271,10 @@
          keyframes: *mut JSObject,
          options: UnrestrictedDoubleOrKeyframeAnimationOptions,
      ) -> DomRoot<Animation> {
@@ -18050,7 +18431,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let window = self.owner_window();
  
          // Step 1. Let target be the object on which this method was called.
-@@ -4780,16 +5299,30 @@
+@@ -4780,16 +5303,30 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -18083,7 +18464,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 4. Construct a new Animation object, animation, in the relevant Realm of target by using
          // the same procedure as the Animation() constructor, passing effect and timeline as arguments of
-@@ -4802,14 +5335,53 @@
+@@ -4802,14 +5339,53 @@
              Some(Some(&timeline)),
          );
  
@@ -18139,7 +18520,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5410,22 @@
+@@ -4838,6 +5414,22 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -18162,7 +18543,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -4889,14 +5477,14 @@
+@@ -4889,14 +5481,14 @@
                              if let Some(old_value) = old_value {
                                  let old_value = old_value.as_atom();
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -18180,7 +18561,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  } else {
                                      document.register_element_id(cx, self, &value);
                                  }
-@@ -4905,9 +5493,9 @@
+@@ -4905,9 +5497,9 @@
                          AttributeMutation::Removed => {
                              if value != atom!("") {
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -18192,7 +18573,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  }
                              }
                          },
-@@ -4933,15 +5521,15 @@
+@@ -4933,15 +5525,15 @@
                      match mutation {
                          AttributeMutation::Set(old_value) => {
                              if let Some(old_value) = old_value {
@@ -18211,7 +18592,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              }
                          },
                      }
-@@ -4970,6 +5558,13 @@
+@@ -4970,6 +5562,13 @@
              },
          };
  
@@ -18225,7 +18606,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: This should really only take into account the actual attributes that are used
          // for the content attribute property.
          if self
-@@ -5075,17 +5670,116 @@
+@@ -5075,17 +5674,116 @@
              s.children_changed(cx, mutation);
          }
  
@@ -18343,7 +18724,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5787,9 @@
+@@ -5093,6 +5791,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -18353,7 +18734,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +5905,11 @@
+@@ -5208,6 +5909,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -18365,7 +18746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +6022,14 @@
+@@ -5320,6 +6026,14 @@
              return;
          }
  
@@ -18380,7 +18761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
-@@ -5648,3 +6358,25 @@
+@@ -5648,3 +6362,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }
@@ -21462,6 +21843,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/globalscope/globalscope.rs b/servo-script/dom/globalscope/globalscope.rs
 --- a/servo-script/dom/globalscope/globalscope.rs
 +++ b/servo-script/dom/globalscope/globalscope.rs
+@@ -88,7 +88,7 @@
+ use crate::dom::bindings::codegen::Bindings::WebGPUBinding::GPUDeviceLostReason;
+ use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+ use crate::dom::bindings::codegen::Bindings::WorkerGlobalScopeBinding::WorkerGlobalScopeMethods;
+-use crate::dom::bindings::conversions::{root_from_object, root_from_object_static};
++use crate::dom::bindings::conversions::{root_from_handleobject, root_from_object, root_from_object_static};
+ #[cfg(feature = "js_backtrace")]
+ use crate::dom::bindings::error::LAST_EXCEPTION_BACKTRACE;
+ use crate::dom::bindings::error::{
 @@ -307,6 +307,9 @@
      /// Is considered in a secure context
      inherited_secure_context: Option<bool>,
@@ -21606,7 +21996,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ),
          ));
  
-@@ -2816,6 +2901,15 @@
+@@ -2494,6 +2579,21 @@
+             }
+         });
+ 
++        // (kweb) The page's message says what kind of error it is ("TypeError: x is undefined",
++        // "SyntaxError: …" of a DOMException), as in Firefox; the kind was missing. A worker's
++        // error goes to its maker so as well.
++        let mut error_info = error_info;
++        if value.is_object() {
++            rooted!(&in(cx) let object = value.to_object());
++            if let Some(name) = crate::dom::bindings::error::ErrorInfo::shown_name(cx, object.handle()) {
++                error_info.message = format!("{name}: {}", error_info.message);
++            } else if root_from_handleobject::<crate::dom::domexception::DOMException>(cx, object.handle()).is_ok() &&
++                let Some(message) = error_info.message.strip_prefix("uncaught exception: ")
++            {
++                error_info.message = message.to_owned();
++            }
++        }
++
+         // Step 1. Let notHandled be true.
+         let mut not_handled = true;
+ 
+@@ -2816,6 +2916,15 @@
          }
      }
  
@@ -21622,7 +22034,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Returns the ["current"] global object.
      ///
      /// ["current"]: https://html.spec.whatwg.org/multipage/#current
-@@ -2867,6 +2961,7 @@
+@@ -2867,6 +2976,7 @@
              || {
                  EntryType::VARIANTS
                      .iter()
@@ -21630,7 +22042,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .map(|t| DOMString::from(t.as_str()))
                      .collect()
              },
-@@ -2878,6 +2973,75 @@
+@@ -2878,6 +2988,75 @@
          self.inherited_secure_context
      }
  
@@ -21706,7 +22118,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#secure-context>
      pub(crate) fn is_secure_context(&self) -> bool {
          // This differs from the specification, but it seems that
-@@ -3043,7 +3207,7 @@
+@@ -3043,7 +3222,7 @@
                  .map(|js| js.get())
                  .collect::<Vec<_>>());
  
@@ -21715,7 +22127,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          structuredclone::read(cx, self, data, retval)?;
  
-@@ -3233,6 +3397,8 @@
+@@ -3233,6 +3412,8 @@
  ) -> DomRoot<GlobalScope> {
      unsafe {
          assert!(!global.is_null());
@@ -21724,7 +22136,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let clasp = get_object_class(global);
          assert_ne!(
              ((*clasp).flags & (JSCLASS_IS_DOMJSCLASS | JSCLASS_IS_GLOBAL)),
-@@ -3246,6 +3412,8 @@
+@@ -3246,6 +3427,8 @@
  #[expect(unsafe_code)]
  unsafe fn global_scope_from_global_static(global: *mut JSObject) -> DomRoot<GlobalScope> {
      assert!(!global.is_null());
@@ -35652,7 +36064,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          /// Specifies whether the parser has set an associated form owner for
          /// this element. Only applicable for form-associatable elements.
-@@ -2077,6 +2089,9 @@
+@@ -1690,11 +1702,26 @@
+             let layout_node: LayoutDom<'_, _> = unsafe { traced_node.to_layout() };
+             ServoDangerousStyleNode::from(layout_node)
+                 .scope_match_a_selectors_string::<QueryFirst>(document_url, &selectors.str())
+-        })?;
++        })
++        .map_err(|error| self.name_selector_error(error, "querySelector"))?;
+ 
+         Ok(first_matching_element.map(ServoDangerousStyleElement::rooted))
+     }
+ 
++    /// (kweb) An invalid selector's error in Firefox's words, which name what was called:
++    /// "Document.querySelector: '!' is not a valid selector".
++    fn name_selector_error(&self, error: Error, method: &str) -> Error {
++        let interface = match self.type_id() {
++            NodeTypeId::Document(_) => "Document",
++            NodeTypeId::DocumentFragment(_) => "DocumentFragment",
++            _ => "Element",
++        };
++        match error {
++            Error::Syntax(Some(message)) => Error::Syntax(Some(format!("{interface}.{method}: {message}"))),
++            error => error,
++        }
++    }
++
+     /// <https://dom.spec.whatwg.org/#dom-parentnode-queryselectorall>
+     #[allow(unsafe_code)]
+     #[cfg_attr(crown, allow(crown::unrooted_must_root))]
+@@ -1718,7 +1745,8 @@
+             let layout_node: LayoutDom<'_, _> = unsafe { unrooted_node.to_layout() };
+             ServoDangerousStyleNode::from(layout_node)
+                 .scope_match_a_selectors_string::<QueryAll>(document_url, &selectors.str())
+-        })?;
++        })
++        .map_err(|error| self.name_selector_error(error, "querySelectorAll"))?;
+         let iter = matching_elements
+             .into_iter()
+             .map(ServoDangerousStyleElement::rooted)
+@@ -2077,6 +2105,9 @@
              node.get_cssom_stylesheet(cx)
          } else if let Some(node) = self.downcast::<HTMLLinkElement>() {
              node.get_cssom_stylesheet(cx)
@@ -35662,7 +36112,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else {
              None
          }
-@@ -2252,6 +2267,25 @@
+@@ -2252,6 +2283,25 @@
          self.ensure_rare_data().implemented_pseudo_element = Some(pseudo_element);
      }
  
@@ -35688,7 +36138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn implemented_pseudo_element(&self) -> Option<PseudoElement> {
          self.rare_data
              .borrow()
-@@ -2259,6 +2293,38 @@
+@@ -2259,6 +2309,38 @@
              .and_then(|rare_data| rare_data.implemented_pseudo_element)
      }
  
@@ -35727,7 +36177,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/editing/docs/execCommand/#editing-host-of>
      pub(crate) fn editing_host_of(&self) -> Option<DomRoot<Node>> {
          // > The editing host of node is null if node is neither editable nor an editing host;
-@@ -3111,7 +3177,10 @@
+@@ -3064,12 +3146,12 @@
+         match child.GetParentNode() {
+             Some(ref node) if &**node != parent => {
+                 return Err(Error::NotFound(Some(
+-                    "Child's parent does not match the parent node provided".into(),
++                    "Node.removeChild: The node to be removed is not a child of this node".into(),
+                 )));
+             },
+             None => {
+                 return Err(Error::NotFound(Some(
+-                    "Child does not have a parent node".into(),
++                    "Node.removeChild: The node to be removed is not a child of this node".into(),
+                 )));
+             },
+             _ => (),
+@@ -3111,7 +3193,10 @@
              document.live_range_pre_remove_steps(cx.no_gc(), node, parent, &mut lazy_index);
          }
  
@@ -35739,7 +36204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5.
          let old_previous_sibling = node.GetPreviousSibling();
-@@ -3650,6 +3719,73 @@
+@@ -3650,6 +3735,73 @@
          self.parent_node.get_unrooted(no_gc)
      }
  
@@ -35813,7 +36278,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Compares `other` with `self` in [tree order](https://dom.spec.whatwg.org/#concept-tree-order).
      pub(crate) fn compare_dom_tree_position(
          &self,
-@@ -3800,9 +3936,15 @@
+@@ -3800,9 +3952,15 @@
          if self.is_connected() {
              DomRoot::upcast(self.owner_document())
          } else {
@@ -37417,6 +37882,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.state.get()
      }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/quotaexceedederror.rs b/servo-script/dom/quotaexceedederror.rs
+--- a/servo-script/dom/quotaexceedederror.rs
++++ b/servo-script/dom/quotaexceedederror.rs
+@@ -55,11 +55,13 @@
+         quota: Option<Finite<f64>>,
+         requested: Option<Finite<f64>>,
+     ) -> DomRoot<Self> {
+-        reflect_dom_object(
++        let error = reflect_dom_object(
+             cx,
+             Box::new(Self::new_inherited(message, quota, requested)),
+             global,
+-        )
++        );
++        error.dom_exception.note_origin(cx);
++        error
+     }
+ }
+ 
+@@ -97,7 +99,7 @@
+         {
+             return Err(Error::Range(c"requested is less than quota".to_owned()));
+         }
+-        Ok(reflect_dom_object_with_proto(
++        let error = reflect_dom_object_with_proto(
+             cx,
+             Box::new(QuotaExceededError::new_inherited(
+                 message,
+@@ -106,7 +108,9 @@
+             )),
+             global,
+             proto,
+-        ))
++        );
++        error.dom_exception.note_origin(cx);
++        Ok(error)
+     }
+ 
+     /// <https://webidl.spec.whatwg.org/#dom-quotaexceedederror-quota>
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/range/range.rs b/servo-script/dom/range/range.rs
 --- a/servo-script/dom/range/range.rs
 +++ b/servo-script/dom/range/range.rs
@@ -43275,7 +43779,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn unicode_serialization_blob_url(origin: &ImmutableOrigin, id: &Uuid) -> String {
          // Step 1. Let result be the empty string.
          // Step 2. Append the string "blob:" to result.
-@@ -193,18 +207,31 @@
+@@ -136,7 +150,9 @@
+                     Ok(base) => Some(base),
+                     Err(error) => {
+                         // Step 2. Throw a TypeError if URL parsing fails.
+-                        return Err(Error::Type(cformat!("could not parse base: {}", error)));
++                        // (kweb: these in Firefox's words.)
++                        log::debug!("could not parse base: {error}");
++                        return Err(Error::Type(cformat!("URL constructor: {} is not a valid URL.", base.0)));
+                     },
+                 }
+             },
+@@ -145,7 +161,8 @@
+             Ok(url) => url,
+             Err(error) => {
+                 // Step 2. Throw a TypeError if URL parsing fails.
+-                return Err(Error::Type(cformat!("could not parse URL: {}", error)));
++                log::debug!("could not parse URL: {error}");
++                return Err(Error::Type(cformat!("URL constructor: {} is not a valid URL.", url.0)));
+             },
+         };
+ 
+@@ -193,18 +210,31 @@
      }
  
      /// <https://w3c.github.io/FileAPI/#dfn-createObjectURL>
@@ -43315,6 +43840,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // If the value provided for the url argument is not a Blob URL OR
          // if the value provided for the url argument does not have an entry in the Blob URL Store,
          // this method call does nothing. User agents may display a message on the error console.
+@@ -266,7 +296,7 @@
+                 self.search_params.set(None); // To be re-initialized in the SearchParams getter.
+                 Ok(())
+             },
+-            Err(error) => Err(Error::Type(cformat!("could not parse URL: {}", error))),
++            Err(_) => Err(Error::Type(cformat!("URL.href setter: {} is not a valid URL.", value.0))),
+         }
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/viewtransition.rs b/servo-script/dom/viewtransition.rs
 --- a/servo-script/dom/viewtransition.rs
 +++ b/servo-script/dom/viewtransition.rs
@@ -53863,6 +54397,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  id,
                  marked_for_deletion: Cell::new(false),
              },
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/webrtc/rtcerror.rs b/servo-script/dom/webrtc/rtcerror.rs
+--- a/servo-script/dom/webrtc/rtcerror.rs
++++ b/servo-script/dom/webrtc/rtcerror.rs
+@@ -58,12 +58,14 @@
+         init: &RTCErrorInit,
+         message: DOMString,
+     ) -> DomRoot<RTCError> {
+-        reflect_dom_object_with_proto(
++        let error = reflect_dom_object_with_proto(
+             cx,
+             Box::new(RTCError::new_inherited(init, message)),
+             window,
+             proto,
+-        )
++        );
++        error.exception.note_origin(cx);
++        error
+     }
+ }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/barprop.rs b/servo-script/dom/window/barprop.rs
 --- a/servo-script/dom/window/barprop.rs
 +++ b/servo-script/dom/window/barprop.rs
@@ -53907,6 +54461,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        true
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/dissimilaroriginwindow.rs b/servo-script/dom/window/dissimilaroriginwindow.rs
+--- a/servo-script/dom/window/dissimilaroriginwindow.rs
++++ b/servo-script/dom/window/dissimilaroriginwindow.rs
+@@ -7,7 +7,7 @@
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
+ use js::jsapi::JSObject;
+-use js::jsval::UndefinedValue;
++use js::jsval::NullValue;
+ use js::rust::{CustomAutoRooterGuard, HandleValue, MutableHandleValue};
+ use script_bindings::interfaces::HasOrigin;
+ use servo_base::generic_channel;
+@@ -206,7 +206,8 @@
+     /// <https://html.spec.whatwg.org/multipage/#dom-opener>
+     fn Opener(&self, _: &mut JSContext, mut retval: MutableHandleValue) {
+         // TODO: Implement x-origin opener
+-        retval.set(UndefinedValue());
++        // (kweb: null, the answer for a window nobody opened; undefined is no window's.)
++        retval.set(NullValue());
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-opener>
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/external.rs b/servo-script/dom/window/external.rs
 --- a/servo-script/dom/window/external.rs
 +++ b/servo-script/dom/window/external.rs
@@ -64011,6 +64587,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn add_element_unique_hashes(&self, filter: &mut BloomFilter) -> bool {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_dangerous_style_node.rs b/servo-script/layout_dom/servo_dangerous_style_node.rs
+--- a/servo-script/layout_dom/servo_dangerous_style_node.rs
++++ b/servo-script/layout_dom/servo_dangerous_style_node.rs
+@@ -53,7 +53,7 @@
+         // Step 2. If selector is failure, then throw a "SyntaxError" DOMException.
+         let Ok(selector_list) = selector_or_error else {
+             return Err(Error::Syntax(Some(format!(
+-                "'{selector}' is an invalid selector"
++                "'{selector}' is not a valid selector"
+             ))));
+         };
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_layout_element.rs b/servo-script/layout_dom/servo_layout_element.rs
 --- a/servo-script/layout_dom/servo_layout_element.rs
 +++ b/servo-script/layout_dom/servo_layout_element.rs
@@ -65910,6 +66498,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let csp_list = global.get_csp_list();
  
          // If we don't have any CSP checks to run, short-circuit all logic here
+@@ -780,7 +794,10 @@
+                 },
+             );
+             // TODO: handle js.discard_system_source.enabled
+-            // TODO: handle js.asyncstack.enabled (needs new Spidermonkey)
++            // (kweb) An error's stack ends where the running task began, as Firefox gives it
++            // to pages: with the awaits and timers before that ("async*…") only for a page
++            // that is being debugged.
++            (*js::rust::wrappers2::ContextOptionsRef(cx)).set_asyncStackCaptureDebuggeeOnly_(true);
+             // TODO: handle js.throw_on_debugee_would_run (needs new Spidermonkey)
+             // TODO: handle js.dump_stack_on_debugee_would_run (needs new Spidermonkey)
+             // TODO: handle js.shared_memory.enabled
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/scripting/script_execution.rs b/servo-script/scripting/script_execution.rs
 --- a/servo-script/scripting/script_execution.rs
 +++ b/servo-script/scripting/script_execution.rs

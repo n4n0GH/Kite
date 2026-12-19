@@ -649,21 +649,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      converter: CGThing
      def __init__(self, argument: IDLArgument | FakeArgument, index: int, args: str, argc: str, descriptorProvider: DescriptorProvider,
 -                 invalidEnumValueFatal: bool=True) -> None:
-+                 invalidEnumValueFatal: bool=True, methodName: str | None = None) -> None:
++                 invalidEnumValueFatal: bool=True, methodName: str | None = None, setter: bool = False) -> None:
          CGThing.__init__(self)
          assert not argument.defaultValue or argument.optional
  
-@@ -1501,7 +1549,8 @@
+@@ -1501,7 +1549,14 @@
              defaultValue=argument.defaultValue,
              isMember="Variadic" if argument.variadic else False,
              isAutoRooted=type_needs_auto_root(argument.type),
 -            allowTreatNonObjectAsNull=argument.allowTreatNonCallableAsNull())
 +            allowTreatNonObjectAsNull=argument.allowTreatNonCallableAsNull(),
++            # (kweb) In Firefox's words: "Node.appendChild: Argument 1 is not an object.",
++            # "HTMLMediaElement.currentTime setter: Value being assigned is not …".
++            sourceDescription=(
++                "value" if not methodName
++                else f"{methodName} setter: Value being assigned" if setter
++                else f"{methodName}: Argument {index + 1}"),
 +            enumErrorContext=(methodName, index + 1) if methodName else None)
          template = info.template
          default = info.default
          declType = info.declType
-@@ -1529,6 +1578,19 @@
+@@ -1529,6 +1584,19 @@
              self.converter = instantiateJSToNativeConversionTemplate(
                  template, replacementVariables, declType, arg,
                  needsAutoRoot=type_needs_auto_root(argument.type))
@@ -683,7 +689,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          else:
              assert argument.optional
-@@ -3353,6 +3415,13 @@
+@@ -3353,6 +3421,13 @@
              assert isinstance(func, list) and len(func) == 1
              conditions.append(f"D::{func[0]}(cx, aObj)")
  
@@ -697,7 +703,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          secure = iface.getExtendedAttribute("SecureContext")
          if secure:
              conditions.append("""
-@@ -3828,17 +3897,34 @@
+@@ -3828,17 +3903,34 @@
                """
          interface = self.descriptor.interface
          for m in interface.members:
@@ -733,7 +739,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                             global.handle()));
                      if is_satisfied {
                        rooted!(&in(cx) let mut temp = UndefinedValue());
-@@ -3850,7 +3936,8 @@
+@@ -3850,7 +3942,8 @@
                        }
                      }
                      """,
@@ -743,7 +749,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ret += 'true\n'
          return CGGeneric(ret)
  
-@@ -3981,6 +4068,18 @@
+@@ -3981,6 +4074,18 @@
                      rooted!(&in(cx) let mut prototype = ptr::null_mut::<JSObject>());
                      prototype.set(create_interface::<D>(cx, init, global, cache));
                      """)]
@@ -762,7 +768,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.descriptor.hasNamedPropertiesObject():
                   assert not self.haveUnscopables
  
-@@ -4478,9 +4577,12 @@
+@@ -4478,9 +4583,13 @@
          self.arguments = arguments
          self.argCount = len(arguments)
          cgThings: list[CGThing] = []
@@ -771,12 +777,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                               self.getArgc(), self.descriptor,
 -                                             invalidEnumValueFatal=not setter) for
 +                                             invalidEnumValueFatal=not setter,
++                                             setter=setter,
 +                                             methodName=errorContextName(
 +                                                 f"{descriptor.interface.identifier.name}.{memberName}")) for
                           i in range(argConversionStartsAt, self.argCount)])
  
          errorResult = None
-@@ -4519,7 +4621,7 @@
+@@ -4519,7 +4628,7 @@
          return "argc"
  
      def getArguments(self) -> list[tuple[IDLArgument | FakeArgument, str]]:
@@ -785,7 +792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      def isFallible(self) -> bool:
          return 'infallible' not in self.extendedAttributes
-@@ -5784,7 +5886,7 @@
+@@ -5784,7 +5893,7 @@
              Err(_) => Err(()),
              Ok((None, search)) => {{
                  Ok(ConversionResult::Failure(
@@ -794,7 +801,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ))
              }}
              Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
-@@ -9525,6 +9627,22 @@
+@@ -9525,6 +9634,22 @@
      return "_".join(m.group(0).upper() for m in re.finditer("[A-Z][a-z]*", s))
  
  
@@ -817,7 +824,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  def process_arg(expr: str, arg: IDLArgument | FakeArgument) -> str:
      if arg.type.isGeckoInterface() and not arg.type.unroll().inner.isCallback():
          if arg.variadic or arg.type.isSequence():
-@@ -9779,12 +9897,12 @@
+@@ -9779,12 +9904,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
@@ -894,7 +901,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      throw_type_error(cx, &error);
  }
  
-+fn name_of_function(cx: &mut JSContext, callee: *mut js::jsapi::JSObject) -> Option<String> {
++pub(crate) fn name_of_function(cx: &mut JSContext, callee: *mut js::jsapi::JSObject) -> Option<String> {
 +    if callee.is_null() {
 +        return None;
 +    }
@@ -919,6 +926,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/interface.rs b/servo-script-bindings/interface.rs
 --- a/servo-script-bindings/interface.rs
 +++ b/servo-script-bindings/interface.rs
+@@ -19,11 +19,11 @@
+     JSPROP_READONLY, JSPROP_RESOLVING, JSPropertySpec, JSString, JSTracer, ObjectOps,
+     OnNewGlobalHookOption, SymbolCode, TrueHandleValue, Value, jsid,
+ };
+-use js::jsval::{JSVal, NullValue, PrivateValue};
++use js::jsval::{JSVal, NullValue, PrivateValue, UndefinedValue};
+ use js::realm::AutoRealm;
+ use js::rust::wrappers2::{
+     GetWellKnownSymbol, JS_AtomizeAndPinString, JS_DefineProperty3, JS_DefineProperty4,
+-    JS_DefineProperty5, JS_DefinePropertyById5, JS_FireOnNewGlobalObject, JS_IterateCompartments,
++    JS_DefineProperty5, JS_DefinePropertyById5, JS_FireOnNewGlobalObject, JS_GetProperty, JS_IterateCompartments,
+     JS_LinkConstructorAndPrototype, JS_NewFunction, JS_NewGlobalObject, JS_SetTrustedPrincipals,
+     RUST_SYMBOL_TO_JSID,
+ };
 @@ -39,7 +39,7 @@
  use crate::constant::{ConstantSpec, define_constants};
  use crate::conversions::{DOM_OBJECT_SLOT, get_dom_class};
@@ -1046,6 +1067,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      unsafe {
          assert!(JS_DefineProperty3(
              cx,
+@@ -557,7 +632,19 @@
+ ) -> bool {
+     // SAFETY: it is safe to construct a JSContext from engine hook.
+     let mut cx = unsafe { js::context::JSContext::from_ptr(NonNull::new(cx).unwrap()) };
+-    throw_type_error(&mut cx, c"This constructor needs to be called with `new`.");
++    // (kweb) With the constructor's name, as Firefox says it.
++    let callee = unsafe { js::JS_CALLEE(cx.raw_cx_no_gc(), _vp).to_object_or_null() };
++    rooted!(&in(cx) let callee = callee);
++    rooted!(&in(cx) let mut name = UndefinedValue());
++    let known = !callee.is_null() &&
++        unsafe { JS_GetProperty(&mut cx, callee.handle(), c"name".as_ptr(), name.handle_mut()) };
++    if !known {
++        unsafe { js::jsapi::JS_ClearPendingException(cx.raw_cx()) };
++    }
++    let name = std::ptr::NonNull::new(if name.is_string() { name.to_string() } else { ptr::null_mut() })
++        .map(|name| unsafe { js::conversions::jsstr_to_string(&cx, name) })
++        .unwrap_or_default();
++    crate::error::throw_constructor_without_new(&mut cx, &name.replace('\0', ""));
+     false
+ }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/interfaces.rs b/servo-script-bindings/interfaces.rs
 --- a/servo-script-bindings/interfaces.rs
 +++ b/servo-script-bindings/interfaces.rs
@@ -1076,6 +1118,81 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  pub trait HasOrigin {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/namespace.rs b/servo-script-bindings/namespace.rs
+--- a/servo-script-bindings/namespace.rs
++++ b/servo-script-bindings/namespace.rs
+@@ -8,7 +8,12 @@
+ use std::ptr;
+ 
+ use js::context::JSContext;
+-use js::jsapi::{JSClass, JSFunctionSpec, JSPropertySpec};
++use js::conversions::ToJSValConvertible;
++use js::jsapi::{JSClass, JSFunctionSpec, JSPROP_READONLY, JSPropertySpec, SymbolCode};
++use js::jsapi::jsid;
++use js::jsval::UndefinedValue;
++use js::rooted;
++use js::rust::wrappers2::{GetWellKnownSymbol, JS_DefinePropertyById2, RUST_SYMBOL_TO_JSID};
+ use js::rust::{HandleObject, MutableHandleObject};
+ 
+ use crate::DomTypes;
+@@ -59,5 +64,14 @@
+         constants,
+         rval.reborrow(),
+     );
++    // (kweb) Its Symbol.toStringTag, the namespace's name (Web IDL, "create a namespace
++    // object"): Object.prototype.toString said "[object Object]" of `console` and `CSS`.
++    unsafe {
++        rooted!(&in(cx) let mut tag: jsid);
++        RUST_SYMBOL_TO_JSID(GetWellKnownSymbol(cx, SymbolCode::toStringTag), tag.handle_mut());
++        rooted!(&in(cx) let mut value = UndefinedValue());
++        name.to_str().unwrap_or_default().to_jsval(cx, value.handle_mut());
++        assert!(JS_DefinePropertyById2(cx, rval.handle(), tag.handle(), value.handle(), JSPROP_READONLY as u32));
++    }
+     define_on_global_object(cx, global, name, rval.handle());
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/proxyhandler.rs b/servo-script-bindings/proxyhandler.rs
+--- a/servo-script-bindings/proxyhandler.rs
++++ b/servo-script-bindings/proxyhandler.rs
+@@ -685,19 +685,29 @@
+     id: HandleId,
+     access: &str,
+ ) -> bool {
+-    if let Some(id) = id_to_source(cx, id) {
+-        debug!(
+-            "permission denied to {} property {} on cross-origin object",
+-            access,
+-            &*id.str(),
+-        );
+-    } else {
+-        debug!("permission denied to {} on cross-origin object", access);
++    // (kweb) The message names what was refused, in Firefox's words: 'Permission denied to
++    // access property "document" on cross-origin object'. A frame of another site reads it
++    // when it asks for its parent's document, which bot checks do.
++    let message = match id_to_source(cx, id) {
++        Some(id) => format!("Permission denied to {access} property {} on cross-origin object", &*id.str()),
++        None => format!("Permission denied to {access} on cross-origin object"),
++    };
++    debug!("{message}");
++    if !JS_IsExceptionPending(cx) {
++        let global = D::GlobalScope::from_current_realm(cx);
++        <D as DomHelpers<D>>::throw_dom_exception(cx, &global, Error::Security(Some(message)));
+     }
++    false
++}
++
++/// (kweb) The refusal of a call on an object of another origin, as Firefox words it:
++/// "Permission to call 'createElement' denied." Always returns `false`.
++pub(crate) fn report_cross_origin_call<D: DomTypes>(cx: &mut CurrentRealm, callee: *mut JSObject) -> bool {
++    let name = crate::error::name_of_function(cx, callee).unwrap_or_default();
+     if !JS_IsExceptionPending(cx) {
+         let global = D::GlobalScope::from_current_realm(cx);
+-        // TODO: include `id` and `access` in the exception message
+-        <D as DomHelpers<D>>::throw_dom_exception(cx, &global, Error::Security(None));
++        let message = format!("Permission to call '{name}' denied.");
++        <D as DomHelpers<D>>::throw_dom_exception(cx, &global, Error::Security(Some(message)));
+     }
+     false
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/reflector.rs b/servo-script-bindings/reflector.rs
 --- a/servo-script-bindings/reflector.rs
 +++ b/servo-script-bindings/reflector.rs
@@ -1184,6 +1301,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/utils.rs b/servo-script-bindings/utils.rs
 --- a/servo-script-bindings/utils.rs
 +++ b/servo-script-bindings/utils.rs
+@@ -47,7 +47,7 @@
+     JS_SetPendingException, PropertyFlags,
+ };
+ use crate::proxyhandler::{
+-    is_cross_origin_object, is_platform_object_same_origin, report_cross_origin_denial,
++    is_cross_origin_object, is_platform_object_same_origin, report_cross_origin_call,
+ };
+ use crate::str::DOMString;
+ use crate::trace::trace_object;
 @@ -521,7 +521,8 @@
      if !thisobj.get().is_null_or_undefined() && !thisobj.get().is_object() {
          // `thisobj` is not a platform object, so the security check is not
@@ -1194,16 +1320,175 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          return if EXCEPTION_TO_REJECTION {
              exception_to_promise(cx, args.rval())
          } else {
-@@ -557,7 +558,8 @@
+@@ -557,7 +558,17 @@
                  }
                  return true;
              } else {
 -                throw_invalid_this(cx, proto_id);
 +                let callee = unsafe { JS_CALLEE(cx.raw_cx_no_gc(), vp).to_object_or_null() };
-+                throw_invalid_this(cx, proto_id, callee);
++                // (kweb) A window or location of another origin: that is what is said of it,
++                // as in Firefox, before what it is.
++                let mut realm = js::realm::CurrentRealm::assert(cx);
++                if is_cross_origin_object::<D>(&mut realm, obj.handle()) &&
++                    !is_platform_object_same_origin(&realm, obj.handle())
++                {
++                    report_cross_origin_call::<D>(&mut realm, callee);
++                } else {
++                    throw_invalid_this(&mut realm, proto_id, callee);
++                }
                  return if EXCEPTION_TO_REJECTION {
                      exception_to_promise(cx, args.rval())
                  } else {
+@@ -577,10 +588,8 @@
+         {
+             // [this_class_cross_origin == true && this_same_origin == false]
+             // Throw a `SecurityError` `DOMException`.
+-            // FIXME: `Handle<jsid>` could have a default constructor
+-            //        like `Handle<Value>::null`
+-            rooted!(&in(*realm) let mut void_jsid: jsid);
+-            let result = report_cross_origin_denial::<D>(&mut realm, void_jsid.handle(), "call");
++            let callee = unsafe { JS_CALLEE(realm.raw_cx_no_gc(), vp).to_object_or_null() };
++            let result = report_cross_origin_call::<D>(&mut realm, callee);
+             return if EXCEPTION_TO_REJECTION {
+                 exception_to_promise(cx, args.rval())
+             } else {
+@@ -592,9 +601,123 @@
+         //  || cross_origin_operation == false && this_class_cross_origin == false]
+     }
+ 
++    if let Some(wanted) = dom_trace::WANTED.as_ref() {
++        let name = unsafe { dom_trace::name_of(cx, vp, argc) };
++        let caller = dom_trace::caller(cx, wanted);
++        let done = unsafe { call(info, cx, obj.handle(), this as *mut libc::c_void, argc, vp) };
++        if let Some(caller) = caller {
++            let interface = unsafe { get_object_class(obj.get()).as_ref() }
++                .map(|class| unsafe { CStr::from_ptr(class.name) }.to_string_lossy().into_owned())
++                .unwrap_or_default();
++            let gave = if done { unsafe { dom_trace::brief(cx, *vp) } } else { dom_trace::thrown(cx) };
++            eprintln!("KWEBDOM {caller} {interface}.{name} = {gave}");
++        }
++        return done;
++    }
+     unsafe { call(info, cx, obj.handle(), this as *mut libc::c_void, argc, vp) }
+ }
+ 
++/// (kweb) `KWEB_DOM_TRACE=<part of a script's address>`: each getter, setter and method of
++/// the DOM that a script with such an address uses is written to the standard error stream,
++/// with what it gave, and each name looked up on the window that is not there. For finding
++/// out what a site's script asks of the browser, as it is: nothing in the page is changed,
++/// and nothing in it can tell. (What is asked of JavaScript's own objects is not seen, nor
++/// properties that DOM objects do not have.)
++mod dom_trace {
++    use super::*;
++
++    pub(super) static WANTED: std::sync::LazyLock<Option<String>> =
++        std::sync::LazyLock::new(|| std::env::var("KWEB_DOM_TRACE").ok());
++
++    /// The line and column of the script that is running, if it is one that is asked for.
++    pub(super) fn caller(cx: &mut JSContext, wanted: &str) -> Option<String> {
++        let mut file = vec![0u8; 1024];
++        let (mut line, mut column) = (0, 0);
++        let known = unsafe {
++            js::rust::wrappers2::DescribeScriptedCaller(
++                cx,
++                file.as_mut_ptr().cast(),
++                file.len(),
++                &mut line,
++                &mut column,
++            )
++        };
++        let end = file.iter().position(|byte| *byte == 0).unwrap_or(0);
++        let file = String::from_utf8_lossy(&file[..end]);
++        (known && file.contains(wanted)).then(|| format!("{line}:{column}"))
++    }
++
++    pub(super) unsafe fn name_of(cx: &mut JSContext, vp: *mut JSVal, argc: u32) -> String {
++        unsafe {
++            rooted!(&in(cx) let callee = JS_CALLEE(cx.raw_cx_no_gc(), vp).to_object());
++            rooted!(&in(cx) let function = js::jsapi::JS_GetObjectFunction(callee.get()));
++            rooted!(&in(cx) let mut name = ptr::null_mut::<js::jsapi::JSString>());
++            if function.is_null() ||
++                !js::rust::wrappers2::JS_GetFunctionId(cx, function.handle(), name.handle_mut()) ||
++                name.is_null()
++            {
++                return "?".into();
++            }
++            let name = js::conversions::jsstr_to_string(cx, NonNull::new_unchecked(name.get()));
++            let args: Vec<String> = (0..argc.min(4))
++                .map(|i| brief(cx, *vp.add(2 + i as usize)))
++                .collect();
++            format!("{name}({})", args.join(", "))
++        }
++    }
++
++    /// What a call threw: "(threw NotFoundError: Node was not found)". A script can keep the
++    /// text, and only one engine has it so.
++    pub(super) fn thrown(cx: &mut JSContext) -> String {
++        rooted!(&in(cx) let mut error = UndefinedValue());
++        rooted!(&in(cx) let mut text = ptr::null_mut::<js::jsapi::JSString>());
++        unsafe {
++            if !js::rust::wrappers2::JS_GetPendingException(cx, error.handle_mut()) {
++                return "(threw)".into();
++            }
++            js::jsapi::JS_ClearPendingException(cx.raw_cx());
++            text.set(js::rust::ToString(cx, error.handle()));
++            let text = match NonNull::new(text.get()) {
++                Some(text) => js::conversions::jsstr_to_string(cx, text),
++                None => {
++                    js::jsapi::JS_ClearPendingException(cx.raw_cx());
++                    String::new()
++                },
++            };
++            js::rust::wrappers2::JS_SetPendingException(
++                cx,
++                error.handle(),
++                js::jsapi::ExceptionStackBehavior::Capture,
++            );
++            format!("(threw {text})")
++        }
++    }
++
++    pub(super) unsafe fn brief(cx: &mut JSContext, value: JSVal) -> String {
++        if value.is_undefined() {
++            return "undefined".into();
++        } else if value.is_null() {
++            return "null".into();
++        } else if value.is_boolean() {
++            return value.to_boolean().to_string();
++        } else if value.is_number() {
++            return value.to_number().to_string();
++        } else if value.is_string() {
++            let text = unsafe {
++                js::conversions::jsstr_to_string(cx, NonNull::new_unchecked(value.to_string()))
++            };
++            let short: String = text.chars().take(120).collect();
++            return format!("{short:?}{}", if short.len() < text.len() { "…" } else { "" });
++        } else if value.is_object() {
++            let class = unsafe { get_object_class(value.to_object()).as_ref() };
++            return class
++                .map(|class| unsafe { CStr::from_ptr(class.name) }.to_string_lossy().into_owned())
++                .unwrap_or_default();
++        }
++        "…".into()
++    }
++}
++
+ /// Generic method of IDL interface.
+ ///
+ /// # Safety
+@@ -867,6 +990,12 @@
+             (interface.define)(&mut cx, Handle::from_raw(obj));
+             *rval = true;
+         } else {
++            if let Some(wanted) = dom_trace::WANTED.as_ref() &&
++                let Some(caller) = dom_trace::caller(&mut cx, wanted)
++            {
++                let name = String::from_utf8_lossy(bytes);
++                eprintln!("KWEBDOM {caller} Window has no {name}");
++            }
+             *rval = false;
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Animatable.webidl b/servo-script-bindings/webidls/Animatable.webidl
 --- a/servo-script-bindings/webidls/Animatable.webidl
 +++ b/servo-script-bindings/webidls/Animatable.webidl
@@ -2600,6 +2885,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // https://html.spec.whatwg.org/multipage/#dom-document-nameditem-filter
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DOMException.webidl b/servo-script-bindings/webidls/DOMException.webidl
+--- a/servo-script-bindings/webidls/DOMException.webidl
++++ b/servo-script-bindings/webidls/DOMException.webidl
+@@ -40,12 +40,21 @@
+   const unsigned short INVALID_NODE_TYPE_ERR = 24;
+   const unsigned short DATA_CLONE_ERR = 25;
+ 
+-  // Error code as u16
+-  readonly attribute unsigned short code;
+-
+   // The name of the error code (ie, a string repr of |code|)
+   readonly attribute DOMString name;
+ 
+   // A custom message set by the thrower.
+   readonly attribute DOMString message;
++
++  // Error code as u16
++  readonly attribute unsigned short code;
++
++  // (kweb) Where it was made, as Firefox's say (its ExceptionMembers); `stack` came from
++  // Error.prototype and was empty.
++  [Func="Window::under_firefox_identity"] readonly attribute unsigned long result;
++  [Func="Window::under_firefox_identity"] readonly attribute DOMString filename;
++  [Func="Window::under_firefox_identity"] readonly attribute unsigned long lineNumber;
++  [Func="Window::under_firefox_identity"] readonly attribute unsigned long columnNumber;
++  [Func="Window::under_firefox_identity"] readonly attribute object? data;
++  readonly attribute DOMString stack;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DragEvent.webidl b/servo-script-bindings/webidls/DragEvent.webidl
 --- a/servo-script-bindings/webidls/DragEvent.webidl
 +++ b/servo-script-bindings/webidls/DragEvent.webidl
@@ -3896,6 +4209,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  boolean installChrome(unsigned short type, DOMString url, DOMString skin);
 +  boolean startSoftwareUpdate(DOMString url, optional unsigned short flags);
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/IntersectionObserverEntry.webidl b/servo-script-bindings/webidls/IntersectionObserverEntry.webidl
+--- a/servo-script-bindings/webidls/IntersectionObserverEntry.webidl
++++ b/servo-script-bindings/webidls/IntersectionObserverEntry.webidl
+@@ -12,7 +12,9 @@
+   readonly attribute DOMRectReadOnly boundingClientRect;
+   readonly attribute DOMRectReadOnly intersectionRect;
+   readonly attribute boolean isIntersecting;
+-  readonly attribute boolean isVisible;
++  // (kweb) Firefox has none of "IntersectionObserver v2": a page that takes kweb for it by
++  // its user agent and then finds this has found a browser that is not what it says.
++  [Func="Window::not_under_firefox_identity"] readonly attribute boolean isVisible;
+   readonly attribute double intersectionRatio;
+   readonly attribute Element target;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/IntersectionObserver.webidl b/servo-script-bindings/webidls/IntersectionObserver.webidl
 --- a/servo-script-bindings/webidls/IntersectionObserver.webidl
 +++ b/servo-script-bindings/webidls/IntersectionObserver.webidl
