@@ -411,6 +411,7 @@ And by Acid3's subtests:
 | Over HTTP/2 only the first request of a connection was as Firefox's: every other had the weight of a page (42), and taking the cookies out of the fields to split them moved the last field into their place | A weight by what is asked for (22, pictures 12, fonts 32, beacons 2), the fields in order with the cookies last | `h2`: `frame/headers.rs`, `client.rs` |
 | `Priority` was Firefox 161's: `u=4` with each `fetch()`; scripts the page waits for had none | Firefox 162's: none with `fetch()`, `u=2` for scripts in the head, `u=1` for preloaded ones; `Origin` before `Sec-Fetch-Storage-Access`; its `Accept` for fonts, sounds and videos | `servo-net`: `http_loader.rs`; `servo-net-traits`: `request.rs` (`Asker`); `servo-script`: `htmlscriptelement.rs`, `processingoptions.rs` |
 | The look-ahead scanner asked for pictures with `loading=lazy`, for `nomodule` scripts, and for modules as if they were plain scripts | It leaves out the first two and asks for modules with CORS | `servo-script`: `dom/servoparser/prefetch.rs` |
+| A frame always had the user agent of the page at the top, so a site's own (`set_site_user_agents`) did not reach its player in another site's page | Where the page at the top has none of its own, a frame goes by its own site, with its workers and requests (`user_agent_for_document`, `user_agent_for_origin`) | `servo-net-traits`: `user_agents.rs`; `servo-net`: `http_loader.rs`; `servo-script`: `dom/window/window.rs`, `dom/globalscope/globalscope.rs` |
 
 ### How `<object>` shows a document or a picture
 

@@ -549,7 +549,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/user_agents.rs b/servo-net-traits/user_agents.rs
 --- a/servo-net-traits/user_agents.rs
 +++ b/servo-net-traits/user_agents.rs
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,126 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -562,6 +562,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +//! The network side decides it: a top-level page's request (destination "document")
 +//! takes the user agent the embedder names for the host it goes to, or the preference,
 +//! and makes it the webview's; every other request of the webview sends the webview's.
++//! A frame of a site the embedder names a user agent for has that one, with its requests
++//! and workers, where the page at the top has none of its own.
 +//! A page keeps the one it was loaded with, and gives it back to its webview when it is
 +//! shown again from the back/forward cache (which makes no request).
 +//!
@@ -606,6 +608,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    webview
 +        .and_then(|webview| WEBVIEWS.read().unwrap().get(&webview).cloned())
 +        .unwrap_or_else(|| servo_config::pref!(user_agent))
++}
++
++/// The user agent of a document in a webview, or of a worker or request of one, by the
++/// host of its origin: the webview's where the page at the top has one of its own; else
++/// the embedder's for that host, so that a site's player or sign-in inside another site's
++/// page says what it says on its own pages; else the preference.
++pub fn user_agent_for_document(webview: Option<WebViewId>, host: &str) -> String {
++    webview
++        .and_then(|webview| WEBVIEWS.read().unwrap().get(&webview).cloned())
++        .unwrap_or_else(|| user_agent_for_site(host))
++}
++
++/// [`user_agent_for_document`] by an origin; `address` is for one without a host (a
++/// sandboxed frame's).
++pub fn user_agent_for_origin(
++    webview: Option<WebViewId>,
++    origin: &servo_url::ImmutableOrigin,
++    address: Option<&servo_url::ServoUrl>,
++) -> String {
++    let host = origin.host().map(|host| host.to_string());
++    let host = host.as_deref().or_else(|| address.and_then(|address| address.host_str()));
++    user_agent_for_document(webview, host.unwrap_or(""))
 +}
 +
 +/// A webview is gone.

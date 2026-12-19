@@ -118,7 +118,8 @@ pub struct Config {
     pub proxy: Option<String>,
     /// A user agent of its own for a site, by host (None: `user_agent`): what a top-level
     /// page there, its requests, frames and workers send and say (the network side
-    /// decides it, net_traits::user_agents).
+    /// decides it, net_traits::user_agents). A frame there in another site's page as well,
+    /// where that site has none.
     pub site_user_agent: Option<std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>>,
     /// Whether a host's cookies are kept and sent: `(host, third_party)`, where a third
     /// party's are those of a site other than the page shown at the top. None: all are.

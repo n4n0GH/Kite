@@ -1455,9 +1455,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   site a link led to, where scriptlets came too late before. Turning blocking off for a
   site turns it off in what it embeds, and what is blocked in a frame is counted on the
   page. `kwebt/frameblock.py`. Not done: generic hiding rules (those for no site in
-  particular) in frames from another site. And an embedded player still stops after some
-  45 s for a visitor YouTube does not know (a fresh Firefox plays on): its attestation
-  refuses kweb, as it does on YouTube's own pages. What its check asks was
+  particular) in frames from another site. And an embedded player stopped after some
+  45 s for a visitor YouTube does not know (a fresh Firefox plays on; solved since, see
+  below): its attestation refused kweb, as it did on YouTube's own pages. What its check asks was
   looked at with `KWEB_DOM_TRACE` (below): besides the usual marks of automated
   browsers, a few names picked at random from a window, a `div`'s style and an `img`,
   of which kweb lacks some that Firefox has, and `IntersectionObserverEntry.isVisible`,
@@ -1482,6 +1482,16 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   (`fftest.sh less`), and kweb none also when every name asked for was there.
   It is down to the name kweb gives itself: as "kweb, naming Servo" on www.youtube.com
   (Site Settings) the captions are there (2026-12-19).
+- **On YouTube kweb goes by its engine's own name.** YouTube's check (BotGuard) refuses a
+  browser that says it is Firefox and is not quite: captions came back empty, and videos
+  ended after some 45 seconds for visitors it did not know. Every step towards Firefox
+  left that as it was; saying "Servo" ended it, on youtube.com and in players on other
+  sites, signed out in a private window with cookies refused as well (tried by the user,
+  2026-12-19). So YouTube's pages, and its players in other sites' pages, are told Servo
+  while the page around them is told Firefox (`util::is_youtube`; not
+  `accounts.youtube.com`, a step of Google's sign-in). A user agent chosen for the site,
+  the page around it or all sites goes before it. `engine.kwebOwnNameOnYouTube`, Settings →
+  Web Engine → Identity. `kwebt/ytname.py`, against a stand-in for YouTube.
 - **Names Firefox has and kweb had not.** Compared name by name (`bg/names.html` in
   `target/kite-test`), and added where there is something behind them: what every element
   has (`inputMode`, `enterKeyHint`, `ariaControlsElements` …), storage access for

@@ -250,6 +250,10 @@ pub struct Privacy {
     pub cookie_rules: std::sync::RwLock<std::collections::HashMap<String, u8>>,
     /// Host → the user agent chosen for it (Site Settings), as stored.
     pub site_user_agents: std::sync::RwLock<std::collections::HashMap<String, String>>,
+    /// "engine.kwebOwnNameOnYouTube": kweb goes by its engine's name on YouTube.
+    pub own_name_on_youtube: AtomicBool,
+    /// "web.userAgent" is Kite's own, so that kweb says it is Firefox.
+    pub own_user_agent: AtomicBool,
     /// QtWebEngine's own user agent, naming it (set from QML once known).
     pub qtwebengine_user_agent: std::sync::RwLock<String>,
     /// The `Accept-Language` header the profiles were last given (browser.rs,
@@ -258,7 +262,14 @@ pub struct Privacy {
 }
 
 impl Privacy {
-    pub const KEYS: [&'static str; 4] = ["privacy.globalPrivacyControl", "privacy.stripTrackingParams", "privacy.httpsOnly", "privacy.siteCookieRules"];
+    pub const KEYS: [&'static str; 6] = [
+        "privacy.globalPrivacyControl",
+        "privacy.stripTrackingParams",
+        "privacy.httpsOnly",
+        "privacy.siteCookieRules",
+        "engine.kwebOwnNameOnYouTube",
+        "web.userAgent",
+    ];
 
     /// Follow a setting change (unknown keys are ignored).
     pub fn apply(&self, key: &str, v: &serde_json::Value) {
@@ -268,6 +279,11 @@ impl Privacy {
             "privacy.stripTrackingParams" => self.strip_params.store(on, Relaxed),
             "privacy.httpsOnly" => self.https_only.store(on, Relaxed),
             "privacy.siteCookieRules" => self.site_cookie_rules.store(on, Relaxed),
+            "engine.kwebOwnNameOnYouTube" => self.own_name_on_youtube.store(on, Relaxed),
+            "web.userAgent" => {
+                let chosen = v.as_str().unwrap_or("").trim();
+                self.own_user_agent.store(chosen.is_empty() || chosen == kite_core::util::QTWEBENGINE_USER_AGENT, Relaxed);
+            }
             _ => {}
         }
     }
@@ -306,11 +322,17 @@ impl Privacy {
         *self.cookie_rules.write().unwrap_or_else(|e| e.into_inner()) = rules;
     }
 
-    /// The user agent chosen for `host` in kweb, if any (see
+    /// The user agent kweb has for `host` alone, if any: the one chosen for it, else its
+    /// engine's own name on YouTube (see `kite_core::util::is_youtube` and
     /// `kite_core::util::resolve_kweb_user_agent`; `servo`: Servo's own).
     pub fn site_user_agent_kweb(&self, host: &str, servo: &str) -> Option<String> {
-        let chosen = self.site_user_agents.read().unwrap_or_else(|e| e.into_inner()).get(host)?.clone();
-        (!chosen.trim().is_empty()).then(|| kite_core::util::resolve_kweb_user_agent(&chosen, servo))
+        let chosen = self.site_user_agents.read().unwrap_or_else(|e| e.into_inner()).get(host).cloned().unwrap_or_default();
+        if !chosen.trim().is_empty() {
+            return Some(kite_core::util::resolve_kweb_user_agent(&chosen, servo));
+        }
+        // (Under its own name on YouTube, unless the user chose one for all sites.)
+        let own_name = self.own_name_on_youtube.load(Relaxed) && self.own_user_agent.load(Relaxed) && kite_core::util::is_youtube(host);
+        own_name.then(|| servo.to_owned())
     }
 
     /// The user agent chosen for `host` (exactly that host, as the rest of

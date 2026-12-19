@@ -411,6 +411,19 @@ pub fn resolve_kweb_user_agent(chosen: &str, servo: &str) -> String {
     }
 }
 
+/// Is this one of YouTube's hosts, its players for other sites (`youtube-nocookie.com`)
+/// among them? YouTube refuses a browser that says it is Firefox and isn't quite: kweb got
+/// no subtitles there, and signed-out visitors' videos ended after some 45 seconds. One
+/// that goes by a name of its own it takes as it is. (Not `accounts.youtube.com`, a step
+/// of Google's sign-in, which should see the browser the steps before it saw.)
+pub fn is_youtube(host: &str) -> bool {
+    let host = host.trim_end_matches('.');
+    host != "accounts.youtube.com"
+        && ["youtube.com", "youtube-nocookie.com", "youtu.be"]
+            .iter()
+            .any(|site| host.strip_suffix(site).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
+}
+
 /// Is this where Google signs people in? It refuses browsers it doesn't know.
 pub fn is_google_sign_in(url: &str) -> bool {
     url.starts_with("https://") && host_of(url) == "accounts.google.com"
@@ -448,6 +461,19 @@ mod display_url_tests {
         assert_eq!(display_url("https://kde.org/news/"), "kde.org/news/");
         assert_eq!(display_url("http://kde.org/"), "http://kde.org");
         assert_eq!(display_url("file:///home/me/a.html"), "file:///home/me/a.html");
+    }
+}
+
+#[cfg(test)]
+mod youtube_tests {
+    #[test]
+    fn its_hosts_and_players() {
+        for host in ["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com", "www.youtube-nocookie.com", "youtu.be"] {
+            assert!(super::is_youtube(host), "{host}");
+        }
+        for host in ["", "accounts.youtube.com", "accounts.google.com", "notyoutube.com", "youtube.com.example.org", "googlevideo.com"] {
+            assert!(!super::is_youtube(host), "{host}");
+        }
     }
 }
 

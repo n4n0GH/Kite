@@ -22868,7 +22868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if let Some(window) = self.downcast::<crate::dom::window::Window>() {
 +            return window.user_agent();
 +        }
-+        net_traits::user_agents::user_agent_for_webview(self.webview_id())
++        net_traits::user_agents::user_agent_for_origin(self.webview_id(), &self.origin().immutable().clone(), None)
 +    }
 +
      /// Returns the ["current"] global object.
@@ -60154,18 +60154,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(unsafe_code)]
      fn handle_accessibility_actions(
          &self,
-@@ -4150,8 +5578,10 @@
+@@ -4150,8 +5578,14 @@
              script_chan: control_chan,
          };
  
-+        let user_agent = net_traits::user_agents::user_agent_for_webview(Some(webview_state.id));
++        let user_agent = net_traits::user_agents::user_agent_for_origin(
++            Some(webview_state.id),
++            &origin.immutable().clone(),
++            Some(&creation_url),
++        );
          let win = Box::new(Self {
              webview_state,
 +            user_agent,
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5616,7 @@
+@@ -4186,6 +5620,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -60173,7 +60177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4196,6 +5627,8 @@
+@@ -4196,6 +5631,8 @@
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
              layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
@@ -60182,7 +60186,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4211,8 +5644,33 @@
+@@ -4211,8 +5648,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -60216,7 +60220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5679,19 @@
+@@ -4221,11 +5683,19 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -60236,7 +60240,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5701,13 @@
+@@ -4235,6 +5705,13 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -60250,7 +60254,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5980,43 @@
+@@ -4507,6 +5984,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -60294,7 +60298,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HasOrigin for Window {
-@@ -4514,3 +6024,70 @@
+@@ -4514,3 +6028,70 @@
          Window::origin(self)
      }
  }

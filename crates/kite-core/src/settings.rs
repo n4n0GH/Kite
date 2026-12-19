@@ -174,6 +174,9 @@ pub fn defaults() -> Map<String, Value> {
         // kweb follows the older rules that the Acid3 test checks, in the four places
         // where today's standards say otherwise (crates/kweb: Config::acid3_rules).
         "engine.kwebAcid3Rules": true,
+        // kweb goes by its engine's own name on YouTube and in its players on other sites
+        // (util::is_youtube), where it says it is Firefox elsewhere.
+        "engine.kwebOwnNameOnYouTube": true,
         // Extensions' content scripts in the pages kweb shows. A choice of its own: kweb
         // keeps such scripts in a world apart from the page, but not behind a wall as
         // QtWebEngine does (docs/kweb.md).

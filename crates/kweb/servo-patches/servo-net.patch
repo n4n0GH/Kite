@@ -1155,7 +1155,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  // Step 8.11.2: Append (`Referer`, referrerValue) to httpRequest’s header list.
                  http_request.headers.typed_insert(referer);
              } else {
-@@ -1525,9 +1782,34 @@
+@@ -1525,9 +1782,52 @@
      // Step 8.15: If httpRequest’s header list does not contain `User-Agent`, then user agents
      // should append (`User-Agent`, default `User-Agent` value) to httpRequest’s header list.
      if !http_request.headers.contains_key(header::USER_AGENT) {
@@ -1181,7 +1181,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +                net_traits::user_agents::set_webview_user_agent(webview, user_agent.clone());
 +                user_agent
 +            },
-+            (webview @ Some(_), _) => net_traits::user_agents::user_agent_for_webview(webview),
++            // (A frame's page goes by where it is; what a document or worker asks for, by
++            // the one that asks.)
++            (webview @ Some(_), Destination::Frame | Destination::IFrame | Destination::Object | Destination::Embed) => {
++                net_traits::user_agents::user_agent_for_document(
++                    webview,
++                    http_request.current_url().host_str().unwrap_or(""),
++                )
++            },
++            (webview @ Some(_), _) => {
++                let origin = match (&http_request.client, &http_request.origin) {
++                    (Some(RequestClient { origin: Origin::Origin(origin), .. }), _) => Some(origin),
++                    (_, Origin::Origin(origin)) => Some(origin),
++                    _ => None,
++                };
++                match origin {
++                    Some(origin) => net_traits::user_agents::user_agent_for_origin(webview, origin, None),
++                    None => net_traits::user_agents::user_agent_for_webview(webview),
++                }
++            },
 +            (None, _) => context.user_agent.clone(),
 +        };
 +        match user_agent.parse::<UserAgent>() {
@@ -1193,7 +1211,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  
      // Steps 8.16 to 8.18
-@@ -1556,11 +1838,14 @@
+@@ -1556,11 +1856,14 @@
          // Substep 1
          // TODO http://mxr.mozilla.org/servo/source/components/net/http_loader.rs#504
          // XXXManishearth http_loader has block_cookies: support content blocking here too
@@ -1213,7 +1231,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // Substep 2
          if !http_request.headers.contains_key(header::AUTHORIZATION) {
              // Substep 3
-@@ -1692,6 +1977,16 @@
+@@ -1692,6 +1995,16 @@
      let http_request = &mut http_fetch_params.request;
      let mut response = response.unwrap();
  
@@ -1230,7 +1248,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 11. Set response’s URL list to a clone of httpRequest’s URL list.
      response.url_list = http_request
          .url_list
-@@ -2170,6 +2465,8 @@
+@@ -2170,6 +2483,8 @@
  
      // Step 1: Let request be fetchParams’s request.
      let request = &mut fetch_params.request;
@@ -1239,7 +1257,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // TODO Step 2. If request’s client is offline, then return a network error.
  
-@@ -2221,10 +2518,20 @@
+@@ -2221,10 +2536,20 @@
                  )
              };
  
@@ -1260,7 +1278,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              );
              tls_config.alpn_protocols = vec!["http/1.1".into()];
  
-@@ -2270,7 +2577,16 @@
+@@ -2270,7 +2595,16 @@
              // This will only get the headers, the body is read later
              let (response_stream, msg) = match response_future.await {
                  Ok(wrapped_response) => wrapped_response,
@@ -1278,7 +1296,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              };
              (response_stream, msg)
          },
-@@ -2335,6 +2651,48 @@
+@@ -2335,6 +2669,48 @@
      response.referrer = request.referrer.to_url().cloned();
      response.referrer_policy = request.referrer_policy;
  
@@ -1327,7 +1345,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let response_body = response.body.clone();
  
      // We're about to spawn a future to be waited on here
-@@ -2391,6 +2749,19 @@
+@@ -2391,6 +2767,19 @@
      let _ = done_sender.send(Data::ContentLength(prealloc_size));
      *response_body.lock() = ResponseBody::Receiving(Vec::with_capacity(prealloc_size));
      let response_body2 = response_body.clone();
@@ -1347,7 +1365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      spawn_task(
          response_stream
-@@ -2419,11 +2790,14 @@
+@@ -2419,11 +2808,14 @@
                  };
                  // This allocation may be retained by the http-cache.
                  completed_body.shrink_to_fit();
@@ -1362,7 +1380,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  *body = ResponseBody::Done(completed_body);
                  #[cfg(feature = "devtools")]
                  send_response_values_to_devtools(
-@@ -2435,6 +2809,16 @@
+@@ -2435,6 +2827,16 @@
                      devtools_chan,
                  );
                  timing_ptr2.set_attribute(ResourceAttribute::ResponseEnd);
@@ -1379,7 +1397,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender2.send(Data::Done);
                  future::ready(Ok(()))
              })
-@@ -2445,6 +2829,15 @@
+@@ -2445,6 +2847,15 @@
                      let mut body = response_body2.lock();
  
                      *body = ResponseBody::Done(vec![]);
@@ -1395,7 +1413,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  }
                  debug!("finished response for {:?}", url2);
                  let mut body = response_body2.lock();
-@@ -2454,6 +2847,9 @@
+@@ -2454,6 +2865,9 @@
                  };
                  *body = ResponseBody::Done(completed_body);
                  timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
@@ -1405,7 +1423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender3.send(Data::Done);
              }),
      );
-@@ -2475,7 +2871,7 @@
+@@ -2475,7 +2889,7 @@
  
      // TODO this step isn't possible yet
      // Step 15
@@ -1414,7 +1432,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          set_cookies_from_headers(&url, &response.headers, &context.state.cookie_jar);
      }
      context
-@@ -2538,6 +2934,9 @@
+@@ -2538,6 +2952,9 @@
      preflight
          .headers
          .insert(ACCEPT, HeaderValue::from_static("*/*"));
@@ -1424,7 +1442,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 3. Append (`Access-Control-Request-Method`, request’s method) to preflight’s header list.
      preflight
-@@ -2888,8 +3287,24 @@
+@@ -2888,8 +3305,24 @@
      set_the_sec_fetch_user_header(r);
  }
  
@@ -1449,7 +1467,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      match http_request.cache_mode {
          // Step 8.16: If httpRequest’s cache mode is "default" and httpRequest’s header list
          // contains `If-Modified-Since`, `If-None-Match`, `If-Unmodified-Since`, `If-Match`, or
-@@ -2907,7 +3322,12 @@
+@@ -2907,7 +3340,12 @@
          // header list.
          // TODO: Implement request's prevent no-cache cache-control header modification flag
          // https://fetch.spec.whatwg.org/#no-cache-prevent-cache-control
@@ -1463,7 +1481,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              http_request
                  .headers
                  .typed_insert(CacheControl::new().with_max_age(Duration::from_secs(0)));
-@@ -2976,8 +3396,21 @@
+@@ -2976,8 +3414,21 @@
      // Step 3. Set header’s value to same-origin.
      let mut header = SecFetchSite::SameOrigin;
  
@@ -1486,7 +1504,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 5. If header’s value is not none, then for each url in r’s url list:
      if header != SecFetchSite::None {
-@@ -3010,8 +3443,21 @@
+@@ -3010,8 +3461,21 @@
      debug_assert!(r.current_url().is_potentially_trustworthy());
  
      // Step 2. If r is not a navigation request, or if r’s user-activation is false, return.
