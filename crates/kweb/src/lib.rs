@@ -253,6 +253,13 @@ pub enum Event {
     /// stands still until it is answered with [`View::answer_dialog`], which whoever
     /// takes a view's events has to do, whatever becomes of it.
     Dialog(DialogRequest),
+    /// A server asks for a name and a password itself (HTTP authentication), for a page or a
+    /// frame, which waits for [`View::answer_sign_in`].
+    SignIn(SignInRequest),
+    /// The field of the page that takes text and has the focus, or that there is none (any
+    /// more): an input method is to be on only while there is one. Told again when the
+    /// caret in it moves, once something was composed ([`View::compose`]).
+    TextField(Option<TextField>),
     /// The page took back a menu, list or dialog it asked for (it went elsewhere, say): what
     /// is shown for it should close. No answer is wanted any more.
     ControlClosed(u64),
@@ -295,12 +302,12 @@ pub enum Event {
     /// to show this address in the view's place.
     Diverted(String),
     /// The page at the top couldn't be loaded (the view shows an error page in its place):
-    /// its address, whether the server's certificate was the reason, and the reason in the
+    /// its address, the server's certificate if that was the reason, and the reason in the
     /// network's words, with what it came from ("HTTP failure: client error (Connect):
     /// tcp connect error: deadline has elapsed" for a server that never answered).
     LoadFailed {
         url: String,
-        certificate: bool,
+        certificate: Option<BadCertificate>,
         reason: String,
     },
     /// A script in one of the page's worlds wrote to its console (a world's console is
@@ -408,6 +415,80 @@ pub struct DialogRequest {
     pub value: String,
     /// The page has shown a dialog before: the browser may offer to have no more of them.
     pub again: bool,
+}
+
+/// A certificate nobody vouches for, or one that has run out, or is another server's: the
+/// reason a page was not loaded ([`Event::LoadFailed`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BadCertificate {
+    /// Its SHA-256, in hex: what [`accept_certificate`] takes.
+    pub fingerprint: String,
+    /// The user may go on all the same. Not where the server has said it is only to be
+    /// reached with a certificate in order (HSTS), nor where the issuer has taken it back.
+    pub overridable: bool,
+}
+
+/// The certificates accepted until the engine ends: by host and fingerprint.
+static ACCEPTED_CERTIFICATES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Whether the user has accepted the certificate with this fingerprint for this host, for
+/// good ([`set_certificate_exceptions`]).
+pub type CertificateExceptions = Box<dyn Fn(&str, &str) -> bool + Send + Sync>;
+
+/// Who knows of the certificates the user has accepted for good. To be called once; asked
+/// about a certificate that is not in order alone, on the network's threads.
+pub fn set_certificate_exceptions(exceptions: CertificateExceptions) {
+    net::certificates::set_accepted_certificates(Box::new(move |host, fingerprint| {
+        let for_now = ACCEPTED_CERTIFICATES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(h, f)| h == host && f == fingerprint);
+        for_now || exceptions(host, fingerprint)
+    }));
+}
+
+/// The user goes on to `host` with the certificate with this fingerprint, whatever is wrong
+/// with it, until the engine ends.
+pub fn accept_certificate(host: &str, fingerprint: &str) {
+    let accepted = (plain_host(host), fingerprint.to_owned());
+    let mut certificates = ACCEPTED_CERTIFICATES.lock().unwrap_or_else(|e| e.into_inner());
+    if !certificates.contains(&accepted) {
+        certificates.push(accepted);
+    }
+}
+
+/// Whether `host` was reached with a certificate that is not in order: what is sent there is
+/// encrypted, but who reads it is anybody's guess.
+pub fn certificate_passed_over(host: &str) -> bool {
+    net::certificates::was_passed_over(&plain_host(host))
+}
+
+/// As the TLS code names it: small letters, and an IPv6 address without its brackets.
+fn plain_host(host: &str) -> String {
+    host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
+}
+
+/// A server wants a name and a password ([`Event::SignIn`]).
+#[derive(Clone, Debug)]
+pub struct SignInRequest {
+    pub id: u64,
+    /// What is asked for; the login is for its origin.
+    pub url: String,
+    /// What the server names what it guards by: its own words.
+    pub realm: String,
+    /// What was given before was refused.
+    pub refused: bool,
+}
+
+pub use script::ime::FieldKind;
+
+/// A field that takes text ([`Event::TextField`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextField {
+    /// Another for another field.
+    pub id: u64,
+    pub kind: FieldKind,
+    pub multiline: bool,
+    /// Where the caret is, in the engine's device pixels from the view's corner: x, y,
+    /// width, height.
+    pub caret: [f32; 4],
 }
 
 /// What an input's picker picks.
@@ -731,6 +812,14 @@ pub(crate) enum ViewCmd {
     AnswerSelect(u64, Option<Vec<usize>>),
     AnswerFiles(u64, Option<Vec<std::path::PathBuf>>),
     AnswerPick(u64, Option<String>),
+    Compose {
+        text: String,
+        caret: u32,
+        target: Option<(u32, u32)>,
+    },
+    CommitText(String),
+    AnswerSignIn(u64, Option<(String, String)>),
+    FinishComposing,
     AnswerDialog {
         id: u64,
         accepted: bool,
@@ -1454,6 +1543,26 @@ impl View {
     /// further dialogs are answered no unseen, until it has gone.
     pub fn answer_dialog(&self, id: u64, accepted: bool, text: String, no_more: bool) {
         self.send(ViewCmd::AnswerDialog { id, accepted, text, no_more })
+    }
+    /// The name and password for a server that asks ([`Event::SignIn`]), kept for its origin
+    /// until the engine ends; or None, and the server's own page for strangers is shown.
+    pub fn answer_sign_in(&self, id: u64, login: Option<(String, String)>) {
+        self.send(ViewCmd::AnswerSignIn(id, login))
+    }
+    /// What an input method composes in the page's field is `text` now (empty: it was taken
+    /// back), with the caret at `caret` in it and `target` the part being converted, in
+    /// UTF-16 code units.
+    pub fn compose(&self, text: String, caret: u32, target: Option<(u32, u32)>) {
+        self.send(ViewCmd::Compose { text, caret, target })
+    }
+    /// What was composed has become `text`; or text that was not composed is put in (an
+    /// emoji from a panel). What is one key's is better sent as that ([`View::key`]).
+    pub fn commit_text(&self, text: String) {
+        self.send(ViewCmd::CommitText(text))
+    }
+    /// The input method was turned off: what is composed stays as it is.
+    pub fn finish_composing(&self) {
+        self.send(ViewCmd::FinishComposing)
     }
     /// What was picked for an input ([`Event::Pick`]): a value as the request's are
     /// written (an empty one clears a date or time input), or None when the picker was

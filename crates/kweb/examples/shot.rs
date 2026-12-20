@@ -47,6 +47,7 @@ fn main() {
         pdf_viewer_off: std::env::var_os("KWEB_NO_PDF").is_some(),
         ..Default::default()
     });
+    kweb::set_certificate_exceptions(Box::new(|_, _| false));
     // (KWEB_SCRIPTS: user scripts, as `world:when:frames:file` joined by `;`, `when` one
     // of start, end, idle and `frames` one of all, top. KWEB_WORLD: the world the script
     // arguments are evaluated in, with an `a` after the number in the frames as well.)
@@ -151,6 +152,7 @@ fn main() {
     let mut last = None;
     let mut downloads: Vec<u64> = Vec::new();
     let mut frames = 0;
+    let mut sign_ins = 0;
     loop {
         let _ = rx.recv_timeout(Duration::from_millis(50));
         while input.last().is_some_and(|(at, _, _, _)| *at <= started.elapsed().as_millis()) {
@@ -209,6 +211,27 @@ fn main() {
                         });
                     }
                 }
+                // ("compose 2 text": what an input method composes, with the caret at 2;
+                // "compose 2,0,3 text": the part from 0 to 3 being converted; "compose 0":
+                // taken back; "commit - text": it has become that; "finish": the input
+                // method is gone. "type - text": keys.)
+                "compose" => view.compose(words.clone(), point.0 as u32, (n.len() == 3).then(|| (n[1] as u32, n[2] as u32))),
+                "commit" => view.commit_text(words.clone()),
+                "finish" => view.finish_composing(),
+                "type" => {
+                    for character in words.chars() {
+                        for down in [true, false] {
+                            view.key(kweb::KeyInput {
+                                down,
+                                key: kweb::keys::Key::Character(character.to_string()),
+                                code: kweb::keys::Code::Unidentified,
+                                location: kweb::keys::Location::Standard,
+                                modifiers: kweb::keys::Modifiers::empty(),
+                                repeat: false,
+                            });
+                        }
+                    }
+                }
                 "wheel" => view.wheel(point.0, point.1, n.get(2).copied().unwrap_or(0.0) as f64, n.get(3).copied().unwrap_or(0.0) as f64, false),
                 "reload" => view.reload(),
                 "goback" => view.go_back(),
@@ -257,6 +280,25 @@ fn main() {
                         last = Some(frame);
                     }
                 }
+                // (KWEB_ACCEPT_CERTIFICATES=1: one that is not in order is accepted, and the page
+                // asked for again.)
+                kweb::Event::LoadFailed { url, certificate, reason } => {
+                    println!("{at:>6} ms  failed   {url} {certificate:?} {reason}");
+                    if let Some(bad) = certificate.filter(|bad| bad.overridable && std::env::var_os("KWEB_ACCEPT_CERTIFICATES").is_some()) {
+                        let host = url.split('/').nth(2).unwrap_or("").rsplit_once(':').map_or("", |(host, _)| host);
+                        kweb::accept_certificate(host, &bad.fingerprint);
+                        view.load(&url);
+                    }
+                }
+                // (KWEB_SIGN_IN: "name:password" for servers that ask; a second and third,
+                // after "|", for when they refuse. Nobody without it.)
+                kweb::Event::SignIn(s) => {
+                    println!("{at:>6} ms  sign in  {} {:?}{}", s.url, s.realm, if s.refused { " (refused)" } else { "" });
+                    let logins = std::env::var("KWEB_SIGN_IN").unwrap_or_default();
+                    let login = logins.split('|').nth(sign_ins).and_then(|login| login.split_once(':'));
+                    sign_ins += 1;
+                    view.answer_sign_in(s.id, login.map(|(name, password)| (name.to_owned(), password.to_owned())));
+                }
                 // (KWEB_DIALOGS: what a page's dialogs are answered, "no" without it: "ok",
                 // "ok:text" for what a prompt is given, "none" to leave them open.)
                 kweb::Event::Dialog(d) => {
@@ -267,6 +309,7 @@ fn main() {
                         view.answer_dialog(d.id, answer.starts_with("ok"), text, false);
                     }
                 }
+                kweb::Event::TextField(field) => println!("{at:>6} ms  field    {field:?}"),
                 kweb::Event::Url(url) => println!("{at:>6} ms  url      {url}"),
                 kweb::Event::Title(title) => println!("{at:>6} ms  title    {title}"),
                 kweb::Event::Cursor(cursor) => println!("{at:>6} ms  cursor   {cursor}"),

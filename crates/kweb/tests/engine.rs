@@ -4,7 +4,8 @@
 //!
 //! There is one engine in a process, so this is one test that goes through its parts in
 //! turn: a view loads, reports and paints; scripts answer; a view is resized and loads
-//! again; a page's dialogs are told, answered, and closed when their page goes; an SVG picture's `<foreignObject>` (foreign.rs) is painted onto a canvas, and
+//! again; a page's dialogs are told, answered, and closed when their page goes; text is
+//! composed as by an input method; an SVG picture's `<foreignObject>` (foreign.rs) is painted onto a canvas, and
 //! nothing in it runs or loads anything.
 
 use std::collections::BTreeSet;
@@ -111,6 +112,67 @@ fn answered(view: &mut Watched, script: &str, accepted: bool, text: &str, no_mor
         _ => false,
     });
     (asked, answer.unwrap())
+}
+
+/// Waits until a script evaluates to `want`. (What is typed goes to the page with its next
+/// update; a script is run at once.)
+fn until(view: &mut Watched, script: &str, want: &str) {
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        let got = evaluate(view, script);
+        if got.as_deref() == Ok(want) {
+            return;
+        }
+        assert!(Instant::now() < end, "{script} is {got:?}, not {want:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// What an input method does: in a text field, and in editable content.
+fn composed_text(view: &mut Watched) {
+    for (field, read) in [("<input id=f value='ab'>", "f.value"), ("<div id=f contenteditable>ab</div>", "f.textContent")] {
+        let begin = format!(
+            "document.body.innerHTML = {field:?}; f.focus(); window.told = []; \
+             for (const t of ['compositionstart', 'compositionupdate', 'compositionend', 'input']) f.addEventListener(t, e => told.push(t[0] == 'i' ? e.inputType : t)); \
+             'value' in f ? f.setSelectionRange(1, 1) : getSelection().collapse(f.firstChild, 1)"
+        );
+        // (Not waited for with `evaluate`, which passes over what is told before the answer.)
+        view.view.evaluate(&begin);
+        let mut told = None;
+        view.wait_for(30, "the field", |e| {
+            if let kweb::Event::TextField(Some(field)) = e {
+                told = Some(*field);
+            }
+            told.is_some()
+        });
+        let told = told.unwrap();
+        assert_eq!((told.kind, told.multiline), (kweb::FieldKind::Text, field.starts_with("<div")));
+        assert!(told.caret[2] > 0.0 && told.caret[3] > 5.0, "a caret as high as a letter: {told:?}");
+        view.view.compose("ni".into(), 2, None);
+        until(view, read, "\"anib\"");
+        view.view.compose("nih".into(), 1, Some((0, 2)));
+        until(view, read, "\"anihb\""); // (In the place of what was.)
+        view.view.commit_text("你".into());
+        view.view.compose("x".into(), 1, None);
+        view.view.compose(String::new(), 0, None);
+        view.view.commit_text("😀".into());
+        until(view, read, "\"a你😀b\"");
+        assert_eq!(
+            evaluate(view, "told.join(' ')"),
+            Ok("\"compositionstart compositionupdate insertCompositionText compositionupdate insertCompositionText \
+                compositionupdate insertCompositionText compositionend compositionstart compositionupdate insertCompositionText \
+                compositionupdate insertCompositionText compositionend insertText\""
+                .into())
+        );
+        // The page moves the focus while something is composed: it stays.
+        view.view.compose("z".into(), 1, None);
+        until(view, read, "\"a你😀zb\"");
+        view.view.evaluate("f.blur()");
+        view.wait_for(30, "the field gone", |e| matches!(e, kweb::Event::TextField(None)));
+        view.view.compose("nowhere".into(), 1, None);
+        until(view, read, "\"a你😀zb\"");
+        assert_eq!(evaluate(view, "told.at(-1)"), Ok("\"compositionend\"".into()));
+    }
 }
 
 /// `alert`, `confirm` and `prompt` (the view shows a page of the server at `base`).
@@ -271,6 +333,7 @@ fn views_scripts_and_foreign_objects() {
     assert_eq!(evaluate(view, "document.title"), Ok("\"again 42\"".into()));
 
     dialogs(view, &base);
+    composed_text(view);
 
     // An SVG picture's <foreignObject>, drawn on a canvas: the HTML in it is painted, what
     // is around it stays transparent, the SVG's own shapes are there too.

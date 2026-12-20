@@ -66,3 +66,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
          message: String,
          default: String,
          response_sender: GenericSender<PromptResponse>,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-embedder-traits/input_events.rs b/servo-embedder-traits/input_events.rs
+--- a/servo-embedder-traits/input_events.rs
++++ b/servo-embedder-traits/input_events.rs
+@@ -419,6 +419,19 @@
+ pub enum ImeEvent {
+     Composition(CompositionEvent),
+     Dismissed,
++    /// (kweb) What is being composed is this now, empty when it was taken back: from the
++    /// first of these on the page composes. `caret` is the place in it, `target` the part
++    /// being converted, both in UTF-16 code units.
++    Preedit {
++        text: String,
++        caret: u32,
++        target: Option<(u32, u32)>,
++    },
++    /// (kweb) What was composed has become this, or this text comes without having been
++    /// composed (an emoji from a panel).
++    Commit(String),
++    /// (kweb) The input method was turned off: what is composed stays as it is.
++    Finish,
+ }
+ 
+ #[cfg(feature = "gamepad")]

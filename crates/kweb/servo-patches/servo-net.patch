@@ -42,6 +42,103 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  features = ["bundled"]
  
  [dependencies.rustc-hash]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/certificates.rs b/servo-net/certificates.rs
+--- a/servo-net/certificates.rs
++++ b/servo-net/certificates.rs
+@@ -0,0 +1,93 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Servers whose certificate nobody vouches for (a router's own, one that has run
++//! out): whether to go on is the embedder's to say, for the host and the very certificate,
++//! by its SHA-256 fingerprint (`set_accepted_certificates`). Servo's way, a button on its own
++//! error page, accepted the certificate for every host, and left the embedder out.
++//!
++//! What is asked is only whether an error may be passed over: a certificate that is in
++//! order is never asked about, and the server must prove in any case that it holds the
++//! certificate's key.
++
++use std::collections::HashSet;
++use std::sync::{Mutex, OnceLock};
++
++use aws_lc_rs::digest;
++
++/// Whether the user has accepted the certificate with this fingerprint (`fingerprint`) for
++/// this host, as it is in an address.
++pub type Accepted = Box<dyn Fn(&str, &str) -> bool + Send + Sync>;
++
++static ACCEPTED: OnceLock<Accepted> = OnceLock::new();
++/// Hosts that have said they are only to be reached with a certificate in order (HSTS), of
++/// those whose certificate was not.
++static STRICT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
++/// Hosts whose certificate was accepted though it was not in order.
++static PASSED_OVER: Mutex<Option<HashSet<String>>> = Mutex::new(None);
++
++/// Who knows (once). Without it no certificate that is not in order is accepted.
++pub fn set_accepted_certificates(accepted: Accepted) {
++    let _ = ACCEPTED.set(accepted);
++}
++
++/// A certificate's SHA-256, in hex.
++pub fn fingerprint(certificate: &[u8]) -> String {
++    digest::digest(&digest::SHA256, certificate)
++        .as_ref()
++        .iter()
++        .map(|byte| format!("{byte:02x}"))
++        .collect()
++}
++
++pub(crate) fn is_accepted(host: &str, certificate: &[u8]) -> bool {
++    let accepted = ACCEPTED
++        .get()
++        .is_some_and(|accepted| accepted(host, &fingerprint(certificate)));
++    if accepted {
++        PASSED_OVER
++            .lock()
++            .unwrap_or_else(|e| e.into_inner())
++            .get_or_insert_with(HashSet::new)
++            .insert(host.to_owned());
++    }
++    accepted
++}
++
++/// The certificate of `host` is in order (by now).
++pub(crate) fn in_order(host: &str) {
++    if let Some(hosts) = &mut *PASSED_OVER.lock().unwrap_or_else(|e| e.into_inner()) {
++        hosts.remove(host);
++    }
++}
++
++/// Whether `host` was reached with a certificate that is not in order: what goes to it is
++/// encrypted, but nobody says who reads it.
++pub fn was_passed_over(host: &str) -> bool {
++    PASSED_OVER
++        .lock()
++        .unwrap_or_else(|e| e.into_inner())
++        .as_ref()
++        .is_some_and(|hosts| hosts.contains(host))
++}
++
++/// The certificate of `host` was not in order; `strict` as its HSTS entry has it.
++pub(crate) fn failed(host: &str, strict: bool) {
++    let mut hosts = STRICT.lock().unwrap_or_else(|e| e.into_inner());
++    let hosts = hosts.get_or_insert_with(HashSet::new);
++    if strict {
++        hosts.insert(host.to_owned());
++    } else {
++        hosts.remove(host);
++    }
++}
++
++/// Whether the user may not pass over what is wrong with the certificate of `host`.
++pub fn is_strict(host: &str) -> bool {
++    STRICT
++        .lock()
++        .unwrap_or_else(|e| e.into_inner())
++        .as_ref()
++        .is_some_and(|hosts| hosts.contains(host))
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/connector.rs b/servo-net/connector.rs
 --- a/servo-net/connector.rs
 +++ b/servo-net/connector.rs
@@ -241,7 +338,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          self.main_verifier.supported_verify_schemes()
      }
  
-@@ -585,7 +730,22 @@
+@@ -549,7 +694,10 @@
+             ocsp_response,
+             now,
+         ) {
+-            Ok(result) => return Ok(result),
++            Ok(result) => {
++                crate::certificates::in_order(&server_name.to_str());
++                return Ok(result);
++            },
+             Err(error) => error,
+         };
+ 
+@@ -558,6 +706,16 @@
+             return Ok(rustls::client::danger::ServerCertVerified::assertion());
+         }
+ 
++        // (kweb) The user has accepted this very certificate for this host. (Never one that its
++        // issuer has taken back.)
++        if !matches!(
++            error,
++            rustls::Error::InvalidCertificate(rustls::CertificateError::Revoked)
++        ) && crate::certificates::is_accepted(&server_name.to_str(), end_entity)
++        {
++            return Ok(rustls::client::danger::ServerCertVerified::assertion());
++        }
++
+         // If there's an override for this certificate, just accept it.
+         for cert_with_exception in &*self.override_manager.0.lock().overrides {
+             if *end_entity == *cert_with_exception {
+@@ -585,7 +743,22 @@
  
  impl std::fmt::Display for ConnectionError {
      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -265,7 +391,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  }
  
-@@ -636,6 +796,20 @@
+@@ -636,6 +809,20 @@
  
      fn call(&mut self, req: Destination) -> Self::Future {
          match self.matcher.intercept(&req) {
@@ -286,7 +412,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Some(intercept) => {
                  let mut tunnel = Tunnel::new(intercept.uri().clone(), self.client.clone());
                  let final_tunnel = if let Some(auth) = intercept.basic_auth() {
-@@ -658,7 +832,11 @@
+@@ -658,7 +845,11 @@
  
  pub type ServoClient = Client<InstrumentedConnector<ProxyConnector>, BoxedBody>;
  
@@ -299,7 +425,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let connector = hyper_rustls::HttpsConnectorBuilder::new()
          .with_tls_config(tls_config)
          .https_or_http()
-@@ -666,8 +844,20 @@
+@@ -666,8 +857,20 @@
          .enable_http2()
          .wrap_connector(ProxyConnector::new());
  
@@ -673,6 +799,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Clears the disk cache.
      /// Should only be called in sync context and will panic.
      #[servo_tracing::instrument(skip(self))]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/embedder.rs b/servo-net/embedder.rs
+--- a/servo-net/embedder.rs
++++ b/servo-net/embedder.rs
+@@ -33,6 +33,10 @@
+         WebViewId,
+         ServoUrl,
+         bool, /* for proxy */
++        /// (kweb) The realm, which the server names what it guards by.
++        String,
++        /// (kweb) Whether what was given before was refused.
++        bool,
+         TokioOneshotSender<Option<AuthenticationResponse>>,
+     ),
+     /// Response to an asynchronous request from SiteDataManager with cookies result.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/fetch/methods.rs b/servo-net/fetch/methods.rs
 --- a/servo-net/fetch/methods.rs
 +++ b/servo-net/fetch/methods.rs
@@ -789,7 +929,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/http_loader.rs b/servo-net/http_loader.rs
 --- a/servo-net/http_loader.rs
 +++ b/servo-net/http_loader.rs
-@@ -126,7 +126,11 @@
+@@ -99,7 +99,8 @@
+     CacheKey, CachedResourcesOrGuard, HttpCache, ValidationStatus, construct_response,
+     invalidate_cached_resources, refresh,
+ };
+-use crate::resource_thread::{AuthCache, AuthCacheEntry};
++use crate::resource_thread::AuthCache;
++use crate::signin::{self, SignedIn};
+ use crate::websocket_loader::start_websocket;
+ 
+ #[cfg(feature = "devtools")]
+@@ -126,7 +127,11 @@
      pub auth_cache: RwLock<AuthCache>,
      pub cors_cache: RwLock<CorsCache>,
      pub history_states: RwLock<FxHashMap<HistoryStateId, Vec<u8>>>,
@@ -801,7 +951,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      pub override_manager: CertificateErrorOverrideManager,
      pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
  }
-@@ -200,9 +204,20 @@
+@@ -160,11 +165,12 @@
+     async fn request_authentication(
+         &self,
+         request: &Request,
+-        response: &Response,
++        for_proxy: bool,
++        realm: String,
++        refused: bool,
+     ) -> Option<AuthenticationResponse> {
+         // We do not make an authentication request for non-WebView associated HTTP requests.
+         let webview_id = request.target_webview_id?;
+-        let for_proxy = response.status == StatusCode::PROXY_AUTHENTICATION_REQUIRED;
+ 
+         // If this is not actually a navigation request return None.
+         if request.mode != RequestMode::Navigate {
+@@ -175,8 +181,11 @@
+         self.embedder_proxy
+             .send(NetToEmbedderMsg::RequestAuthentication(
+                 webview_id,
+-                request.url(),
++                // (kweb: not the first address of a row of redirects.)
++                request.current_url(),
+                 for_proxy,
++                realm,
++                refused,
+                 sender,
+             ));
+         receiver.await.ok()?
+@@ -200,9 +209,20 @@
              Destination::Document | Destination::Frame | Destination::IFrame => {
                  DOCUMENT_ACCEPT_HEADER_VALUE
              },
@@ -825,7 +1003,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Destination::Json => HeaderValue::from_static("application/json,*/*;q=0.5"),
              Destination::Style => HeaderValue::from_static("text/css,*/*;q=0.1"),
              Destination::Text => HeaderValue::from_static("text/plain,*/*;q=0.5"),
-@@ -369,6 +384,202 @@
+@@ -369,6 +389,202 @@
      }
  }
  
@@ -1028,7 +1206,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  fn set_cookie_for_url(cookie_jar: &RwLock<CookieStorage>, request: &ServoUrl, cookie_val: &str) {
      let mut cookie_jar = cookie_jar.write();
      let source = CookieSource::HTTP;
-@@ -453,6 +664,8 @@
+@@ -429,21 +645,32 @@
+     }
+ }
+ 
+-fn auth_from_cache(
+-    auth_cache: &RwLock<AuthCache>,
+-    origin: &ImmutableOrigin,
+-) -> Option<Authorization<Basic>> {
+-    if let Some(auth_entry) = auth_cache
+-        .read()
++/// (kweb) The `Authorization` header for what the user has signed in with at the server a
++/// request goes to, if they have. (Not where the address names another user.)
++fn authorization_for(auth_cache: &RwLock<AuthCache>, request: &Request) -> Option<HeaderValue> {
++    let url = request.current_url();
++    let mut auth_cache = auth_cache.write();
++    let signed_in = auth_cache
+         .entries
+-        .get(origin.ascii_serialization().as_ref())
+-    {
+-        let user_name = &auth_entry.user_name;
+-        let password = &auth_entry.password;
+-        Some(Authorization::basic(user_name, password))
+-    } else {
+-        None
++        .get_mut(url.origin().ascii_serialization().as_ref())?;
++    if has_credentials(&url) && decoded(url.username()) != signed_in.user_name {
++        return None;
+     }
++    let uri = match url.query() {
++        Some(query) => format!("{}?{query}", url.path()),
++        None => url.path().to_owned(),
++    };
++    let client_nonce = uuid::Uuid::new_v4().simple().to_string();
++    let header = signed_in.header(request.method.as_str(), &uri, &client_nonce);
++    let mut value = HeaderValue::from_bytes(header.as_bytes()).ok()?;
++    value.set_sensitive(true);
++    Some(value)
++}
++
++fn decoded(part: &str) -> String {
++    content_security_policy::percent_encoding::percent_decode_str(part)
++        .decode_utf8_lossy()
++        .into_owned()
+ }
+ 
+ /// Messages from the IPC route to the fetch worker,
+@@ -453,6 +680,8 @@
      Chunk(GenericSharedMemory),
      /// Body is done.
      Done,
@@ -1037,7 +1261,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  /// The stream side of the body passed to hyper.
-@@ -501,6 +714,19 @@
+@@ -501,6 +730,19 @@
              },
          }
      }
@@ -1057,7 +1281,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  fn request_body_stream_closed_error(action: &str) -> NetworkError {
-@@ -548,6 +774,11 @@
+@@ -548,6 +790,11 @@
          )
      };
  
@@ -1069,7 +1293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let method = &fetch_params.request.method;
      let source_is_null = fetch_params
          .request
-@@ -606,7 +837,12 @@
+@@ -606,7 +853,12 @@
                              body.extend_from_slice(&bytes);
                          },
                          Some(BodyChunk::Done) => break,
@@ -1083,7 +1307,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      }
                  }
                  Full::new(body.into()).map_err(|_| unreachable!()).boxed()
-@@ -648,7 +884,7 @@
+@@ -648,7 +900,7 @@
          Ok(request) => request,
          Err(error) => return Err(NetworkError::HttpError(error.to_string())),
      };
@@ -1092,7 +1316,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      let connect_end = CrossProcessInstant::now();
      fetch_params
-@@ -674,11 +910,22 @@
+@@ -674,11 +926,22 @@
      fetch_params
          .timing_info
          .set_attribute(ResourceAttribute::RequestStart);
@@ -1118,7 +1342,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              #[cfg(feature = "devtools")]
              let msg = if let Some(request_id) = request_id {
                  let send_end = CrossProcessInstant::now();
-@@ -819,7 +1066,7 @@
+@@ -819,7 +1082,7 @@
                          );
                      }
                      if let Some(sink) = sink.take() {
@@ -1127,7 +1351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      }
  
                      return;
-@@ -984,7 +1231,15 @@
+@@ -984,7 +1247,15 @@
  
          // Step 4.5. If the TAO check for request and response returns failure,
          // then set request’s timing allow failed flag.
@@ -1144,7 +1368,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              fetch_params.timing_info.inner().mark_timing_check_failed();
          }
          fetch_result.return_internal = false;
-@@ -1495,7 +1750,9 @@
+@@ -1401,6 +1672,9 @@
+         &mut http_fetch_params.request
+     };
+ 
++    // (kweb) Whether the request says who the user is.
++    let mut signed_in_before = false;
++
+     // Step 8.3: Let includeCredentials be true if one of:
+     let include_credentials = match http_request.credentials_mode {
+         // request’s credentials mode is "include"
+@@ -1495,7 +1769,9 @@
          Referrer::Client(ref http_request_referrer) => {
              // Step 8.11.1: Let referrerValue be httpRequest’s referrer, serialized and isomorphic
              // encoded.
@@ -1155,7 +1389,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  // Step 8.11.2: Append (`Referer`, referrerValue) to httpRequest’s header list.
                  http_request.headers.typed_insert(referer);
              } else {
-@@ -1525,9 +1782,52 @@
+@@ -1525,9 +1801,52 @@
      // Step 8.15: If httpRequest’s header list does not contain `User-Agent`, then user agents
      // should append (`User-Agent`, default `User-Agent` value) to httpRequest’s header list.
      if !http_request.headers.contains_key(header::USER_AGENT) {
@@ -1211,7 +1445,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  
      // Steps 8.16 to 8.18
-@@ -1556,11 +1856,14 @@
+@@ -1556,37 +1875,25 @@
          // Substep 1
          // TODO http://mxr.mozilla.org/servo/source/components/net/http_loader.rs#504
          // XXXManishearth http_loader has block_cookies: support content blocking here too
@@ -1230,8 +1464,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        }
          // Substep 2
          if !http_request.headers.contains_key(header::AUTHORIZATION) {
-             // Substep 3
-@@ -1692,6 +1995,16 @@
+-            // Substep 3
+-            let mut authorization_value = None;
+-
+-            // Substep 4
+-            if let Some(basic) = auth_from_cache(&context.state.auth_cache, &current_url.origin()) &&
+-                (!http_request.use_url_credentials || !has_credentials(&current_url))
+-            {
+-                authorization_value = Some(basic);
+-            }
+-
+-            // Substep 5
+-            if authentication_fetch_flag &&
+-                authorization_value.is_none() &&
+-                has_credentials(&current_url)
++            // Substep 3-6. (kweb) What the address names is taken from it when the server
++            // asks (step 14), and is with the rest from then on.
++            if let Some(authorization) =
++                authorization_for(&context.state.auth_cache, http_request)
+             {
+-                authorization_value = Some(Authorization::basic(
+-                    current_url.username(),
+-                    current_url.password().unwrap_or(""),
+-                ));
+-            }
+-
+-            // Substep 6
+-            if let Some(basic) = authorization_value {
+-                http_request.headers.typed_insert(basic);
++                http_request
++                    .headers
++                    .insert(header::AUTHORIZATION, authorization);
++                signed_in_before = true;
+             }
+         }
+     }
+@@ -1692,6 +1999,16 @@
      let http_request = &mut http_fetch_params.request;
      let mut response = response.unwrap();
  
@@ -1248,7 +1516,182 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 11. Set response’s URL list to a clone of httpRequest’s URL list.
      response.url_list = http_request
          .url_list
-@@ -2170,6 +2483,8 @@
+@@ -1712,14 +2029,70 @@
+     // TODO(#33616): Figure out what to do with request window objects
+     // NOTE: Requiring a WWW-Authenticate header here is ad-hoc, but seems to match what other browsers are
+     // doing. See Step 14.1.
+-    if response.status.try_code() == Some(StatusCode::UNAUTHORIZED) &&
++    //
++    // (kweb) Step 14.1: of what the server takes, the best that can be done (`signin.rs`).
++    // What is given is kept for the origin, not put into the request's address, which the
++    // page could read.
++    let challenge = if response.status.try_code() == Some(StatusCode::UNAUTHORIZED) &&
+         !cors_flag &&
+-        include_credentials &&
+-        response.headers.contains_key(WWW_AUTHENTICATE)
++        include_credentials
+     {
+-        // TODO: Step 14.1 Spec says requires testing on multiple WWW-Authenticate headers
+-
++        let asked: Vec<_> = response
++            .headers
++            .get_all(WWW_AUTHENTICATE)
++            .iter()
++            .flat_map(|header| signin::challenges(&String::from_utf8_lossy(header.as_bytes())))
++            .collect();
++        signin::answerable(&asked).cloned()
++    } else {
++        None
++    };
++    if let Some(challenge) = challenge {
+         let request = &mut fetch_params.request;
++        let url = request.current_url();
++        let key = url.origin().ascii_serialization().into_owned();
++        let known = if signed_in_before {
++            context.state.auth_cache.read().entries.get(&key).cloned()
++        } else {
++            None
++        };
++
++        let signed_in = if let Some(known) = known.as_ref().filter(|known| {
++            // A digest's nonce has served its time: the same once more, with the new one.
++            !authentication_fetch_flag && known.may_be_stale(&challenge)
++        }) {
++            Some(SignedIn::new(
++                &challenge,
++                known.user_name.clone(),
++                known.password.clone(),
++            ))
++        } else if !authentication_fetch_flag && has_credentials(&url) {
++            // What the address names ("https://user:password@…").
++            Some(SignedIn::new(
++                &challenge,
++                decoded(url.username()),
++                decoded(url.password().unwrap_or("")),
++            ))
++        } else {
++            // Step 14.3 The user is asked; for a page, not for what it loads.
++            context
++                .state
++                .request_authentication(
++                    request,
++                    false,
++                    challenge.realm().to_owned(),
++                    signed_in_before,
++                )
++                .await
++                .map(|given| SignedIn::new(&challenge, given.username, given.password))
++        };
++        let Some(signed_in) = signed_in else {
++            // What was refused is not sent again.
++            if signed_in_before {
++                context.state.auth_cache.write().entries.remove(&key);
++            }
++            return response;
++        };
+ 
+         // Step 14.2 If request’s body is non-null, then:
+         // “If request’s body’s source is null, then return a network error.”
+@@ -1730,33 +2103,7 @@
+         {
+             return Response::network_error(NetworkError::ConnectionFailure);
+         }
+-
+-        // Step 14.3 If request’s use-URL-credentials flag is unset or isAuthenticationFetch is true, then:
+-        if !request.use_url_credentials || authentication_fetch_flag {
+-            let Some(credentials) = context
+-                .state
+-                .request_authentication(request, &response)
+-                .await
+-            else {
+-                return response;
+-            };
+-
+-            if let Err(err) = request
+-                .current_url_mut()
+-                .set_username(&credentials.username)
+-            {
+-                error!("error setting username for url: {:?}", err);
+-                return response;
+-            };
+-
+-            if let Err(err) = request
+-                .current_url_mut()
+-                .set_password(Some(&credentials.password))
+-            {
+-                error!("error setting password for url: {:?}", err);
+-                return response;
+-            };
+-        }
++        context.state.auth_cache.write().entries.insert(key, signed_in);
+ 
+         // Make sure this is set to None,
+         // since we're about to start a new `http_network_or_cache_fetch`.
+@@ -1774,60 +2121,9 @@
+     }
+ 
+     // Step 15. If response’s status is 407, then:
+-    if response.status == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+-        let request = &mut fetch_params.request;
+-        // Step 15.1 If request’s traversable for user prompts is "no-traversable", then return a network error.
+-
+-        if request.traversable_for_user_prompts == TraversableForUserPrompts::NoTraversable {
+-            return Response::network_error(NetworkError::ResourceLoadError(
+-                "Can't find Window object".into(),
+-            ));
+-        }
+-
+-        // (Step 15.2 does not exist, requires testing on Proxy-Authenticate headers)
+-
+-        // TODO(#33616): Step 15.3 If fetchParams is canceled, then return
+-        // the appropriate network error for fetchParams.
+-
+-        // Step 15.4 Prompt the end user as appropriate in request’s window
+-        // window and store the result as a proxy-authentication entry.
+-        let Some(credentials) = context
+-            .state
+-            .request_authentication(request, &response)
+-            .await
+-        else {
+-            return response;
+-        };
+-
+-        // Store the credentials as a proxy-authentication entry.
+-        let entry = AuthCacheEntry {
+-            user_name: credentials.username,
+-            password: credentials.password,
+-        };
+-        {
+-            let mut auth_cache = context.state.auth_cache.write();
+-            let key = request
+-                .current_url()
+-                .origin()
+-                .ascii_serialization()
+-                .into_owned();
+-            auth_cache.entries.insert(key, entry);
+-        }
+-
+-        // Make sure this is set to None,
+-        // since we're about to start a new `http_network_or_cache_fetch`.
+-        *done_chan = None;
+-
+-        // Step 15.5 Set response to the result of running HTTP-network-or-cache fetch given fetchParams.
+-        response = http_network_or_cache_fetch(
+-            fetch_params,
+-            false, /* authentication flag */
+-            cors_flag,
+-            done_chan,
+-            context,
+-        )
+-        .await;
+-    }
++    // (kweb) The user is not asked: Servo kept the answer as the login of the server the
++    // request was for, and would have sent it there. A proxy's login is part of its address
++    // in the embedder's settings.
+ 
+     // TODO(#33616): Step 16. If all of the following are true:
+     // * response’s status is 421
+@@ -2170,6 +2466,8 @@
  
      // Step 1: Let request be fetchParams’s request.
      let request = &mut fetch_params.request;
@@ -1257,7 +1700,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // TODO Step 2. If request’s client is offline, then return a network error.
  
-@@ -2221,10 +2536,20 @@
+@@ -2221,10 +2519,20 @@
                  )
              };
  
@@ -1278,7 +1721,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              );
              tls_config.alpn_protocols = vec!["http/1.1".into()];
  
-@@ -2270,7 +2595,16 @@
+@@ -2270,7 +2578,23 @@
              // This will only get the headers, the body is read later
              let (response_stream, msg) = match response_future.await {
                  Ok(wrapped_response) => wrapped_response,
@@ -1291,12 +1734,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +                        &fetch_params.timing_info,
 +                        format!("{error:?}"),
 +                    );
++                    // (kweb) Whether the user may go on all the same (`certificates.rs`).
++                    if matches!(error, NetworkError::SslValidation(..)) &&
++                        let Some(host) = url.host_str()
++                    {
++                        let strict = context.state.hsts_list.read().is_host_secure(host);
++                        crate::certificates::failed(host, strict);
++                    }
 +                    return Response::network_error(error);
 +                },
              };
              (response_stream, msg)
          },
-@@ -2335,6 +2669,48 @@
+@@ -2335,6 +2659,48 @@
      response.referrer = request.referrer.to_url().cloned();
      response.referrer_policy = request.referrer_policy;
  
@@ -1345,7 +1795,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let response_body = response.body.clone();
  
      // We're about to spawn a future to be waited on here
-@@ -2391,6 +2767,19 @@
+@@ -2391,6 +2757,19 @@
      let _ = done_sender.send(Data::ContentLength(prealloc_size));
      *response_body.lock() = ResponseBody::Receiving(Vec::with_capacity(prealloc_size));
      let response_body2 = response_body.clone();
@@ -1365,7 +1815,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      spawn_task(
          response_stream
-@@ -2419,11 +2808,14 @@
+@@ -2419,11 +2798,14 @@
                  };
                  // This allocation may be retained by the http-cache.
                  completed_body.shrink_to_fit();
@@ -1380,7 +1830,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  *body = ResponseBody::Done(completed_body);
                  #[cfg(feature = "devtools")]
                  send_response_values_to_devtools(
-@@ -2435,6 +2827,16 @@
+@@ -2435,6 +2817,16 @@
                      devtools_chan,
                  );
                  timing_ptr2.set_attribute(ResourceAttribute::ResponseEnd);
@@ -1397,7 +1847,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender2.send(Data::Done);
                  future::ready(Ok(()))
              })
-@@ -2445,6 +2847,15 @@
+@@ -2445,6 +2837,15 @@
                      let mut body = response_body2.lock();
  
                      *body = ResponseBody::Done(vec![]);
@@ -1413,7 +1863,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  }
                  debug!("finished response for {:?}", url2);
                  let mut body = response_body2.lock();
-@@ -2454,6 +2865,9 @@
+@@ -2454,6 +2855,9 @@
                  };
                  *body = ResponseBody::Done(completed_body);
                  timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
@@ -1423,7 +1873,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender3.send(Data::Done);
              }),
      );
-@@ -2475,7 +2889,7 @@
+@@ -2475,7 +2879,7 @@
  
      // TODO this step isn't possible yet
      // Step 15
@@ -1432,7 +1882,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          set_cookies_from_headers(&url, &response.headers, &context.state.cookie_jar);
      }
      context
-@@ -2538,6 +2952,9 @@
+@@ -2538,6 +2942,9 @@
      preflight
          .headers
          .insert(ACCEPT, HeaderValue::from_static("*/*"));
@@ -1442,7 +1892,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 3. Append (`Access-Control-Request-Method`, request’s method) to preflight’s header list.
      preflight
-@@ -2888,8 +3305,24 @@
+@@ -2888,8 +3295,24 @@
      set_the_sec_fetch_user_header(r);
  }
  
@@ -1467,7 +1917,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      match http_request.cache_mode {
          // Step 8.16: If httpRequest’s cache mode is "default" and httpRequest’s header list
          // contains `If-Modified-Since`, `If-None-Match`, `If-Unmodified-Since`, `If-Match`, or
-@@ -2907,7 +3340,12 @@
+@@ -2907,7 +3330,12 @@
          // header list.
          // TODO: Implement request's prevent no-cache cache-control header modification flag
          // https://fetch.spec.whatwg.org/#no-cache-prevent-cache-control
@@ -1481,7 +1931,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              http_request
                  .headers
                  .typed_insert(CacheControl::new().with_max_age(Duration::from_secs(0)));
-@@ -2976,8 +3414,21 @@
+@@ -2976,8 +3404,21 @@
      // Step 3. Set header’s value to same-origin.
      let mut header = SecFetchSite::SameOrigin;
  
@@ -1504,7 +1954,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 5. If header’s value is not none, then for each url in r’s url list:
      if header != SecFetchSite::None {
-@@ -3010,8 +3461,21 @@
+@@ -3010,8 +3451,21 @@
      debug_assert!(r.current_url().is_potentially_trustworthy());
  
      // Step 2. If r is not a navigation request, or if r’s user-activation is false, return.
@@ -2425,7 +2875,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/lib.rs b/servo-net/lib.rs
 --- a/servo-net/lib.rs
 +++ b/servo-net/lib.rs
-@@ -18,11 +18,14 @@
+@@ -5,6 +5,7 @@
+ #![deny(unsafe_code)]
+ 
+ pub mod async_runtime;
++pub mod certificates;
+ pub mod connector;
+ pub mod cookie;
+ pub mod cookie_storage;
+@@ -18,11 +19,15 @@
  pub mod http_cache;
  pub mod http_loader;
  pub mod image_cache;
@@ -2435,6 +2893,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  pub mod request_interceptor;
  pub mod resource_thread;
 +pub mod sealed;
++pub mod signin;
  pub mod subresource_integrity;
 +mod svg_foreign;
  #[cfg(feature = "test-util")]
@@ -2482,13 +2941,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/resource_thread.rs b/servo-net/resource_thread.rs
 --- a/servo-net/resource_thread.rs
 +++ b/servo-net/resource_thread.rs
-@@ -207,9 +207,13 @@
-     let mut auth_cache = AuthCache::default();
+@@ -204,27 +204,35 @@
+     embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
+ ) -> (Arc<HttpState>, Arc<HttpState>) {
+     let mut hsts_list = HstsList::default();
+-    let mut auth_cache = AuthCache::default();
      let mut cookie_jar = CookieStorage::new(150);
      if let Some(config_dir) = config_dir {
 -        servo_base::read_json_from_file(&mut auth_cache, config_dir, "auth_cache.json");
-+        // (kweb: the jar and the HTTP-auth cache sealed with the embedder's key, sealed.rs.)
-+        crate::sealed::read_json(&mut auth_cache, config_dir, "auth_cache.json");
++        // (kweb: the jar sealed with the embedder's key, sealed.rs. Logins of servers that
++        // ask for one themselves are kept for the session and not written down, as in other
++        // browsers; the file there was of them goes.)
++        let _ = std::fs::remove_file(config_dir.join("auth_cache.json"));
          servo_base::read_json_from_file(&mut hsts_list, config_dir, "hsts_list.json");
 -        servo_base::read_json_from_file(&mut cookie_jar, config_dir, "cookie_jar.json");
 +        crate::sealed::read_json(&mut cookie_jar, config_dir, "cookie_jar.json");
@@ -2498,8 +2962,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  
      let override_manager = CertificateErrorOverrideManager::new();
-@@ -219,12 +223,15 @@
-         auth_cache: RwLock::new(auth_cache),
+     let http_state = HttpState {
+         hsts_list: RwLock::new(hsts_list),
+         cookie_jar: RwLock::new(cookie_jar),
+-        auth_cache: RwLock::new(auth_cache),
++        auth_cache: RwLock::new(AuthCache::default()),
          cors_cache: RwLock::new(CorsCache::default()),
          history_states: RwLock::new(FxHashMap::default()),
 -        http_cache: HttpCache::new(HttpCacheAssignment::Public),
@@ -2520,7 +2987,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          override_manager,
          embedder_proxy: embedder_proxy.clone(),
      };
-@@ -237,16 +244,68 @@
+@@ -237,16 +245,68 @@
          cors_cache: RwLock::new(CorsCache::default()),
          history_states: RwLock::new(FxHashMap::default()),
          http_cache: HttpCache::new(HttpCacheAssignment::Private),
@@ -2595,7 +3062,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  impl ResourceChannelManager {
-@@ -623,6 +682,18 @@
+@@ -470,6 +530,10 @@
+                     .cookie_jar
+                     .write()
+                     .clear_storage(request.as_ref());
++                // (kweb: with all cookies, all that one is signed in by.)
++                if request.is_none() {
++                    http_state.auth_cache.write().entries.clear();
++                }
+                 if let Some(sender) = sender {
+                     let _ = sender.send(());
+                 }
+@@ -623,6 +687,18 @@
                  cookie_jar.remove_all_expired_cookies();
                  sender.send_or_ignore(cookie_jar.cookie_site_descriptors());
              },
@@ -2614,14 +3092,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              CoreResourceMsg::GetHistoryState(history_state_id, consumer) => {
                  let history_states = http_state.history_states.read();
                  consumer.send_or_ignore(history_states.get(&history_state_id).cloned());
-@@ -665,9 +736,16 @@
+@@ -664,10 +740,15 @@
+             },
              CoreResourceMsg::Exit(sender) => {
                  if let Some(ref config_dir) = self.config_dir {
-                     let auth_cache = http_state.auth_cache.read();
+-                    let auth_cache = http_state.auth_cache.read();
 -                    servo_base::write_json_to_file(&*auth_cache, config_dir, "auth_cache.json");
 -                    let jar = http_state.cookie_jar.read();
 -                    servo_base::write_json_to_file(&*jar, config_dir, "cookie_jar.json");
-+                    crate::sealed::write_json(&*auth_cache, config_dir, "auth_cache.json");
 +                    // (kweb: without the cookies of the session, which end with it; the
 +                    // last write, so the saver writes no more.)
 +                    let _one = JAR_WRITES.lock().unwrap_or_else(|e| e.into_inner());
@@ -2634,6 +3112,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      let hsts = http_state.hsts_list.read();
                      servo_base::write_json_to_file(&*hsts, config_dir, "hsts_list.json");
                  }
+@@ -685,25 +766,11 @@
+     }
+ }
+ 
+-#[derive(Clone, Debug, Deserialize, Serialize, MallocSizeOf)]
+-pub struct AuthCacheEntry {
+-    pub user_name: String,
+-    pub password: String,
+-}
+-
+-impl Default for AuthCache {
+-    fn default() -> Self {
+-        Self {
+-            version: 1,
+-            entries: HashMap::new(),
+-        }
+-    }
+-}
+-
+-#[derive(Clone, Debug, Deserialize, Serialize, MallocSizeOf)]
++/// (kweb) What the user has signed in with at servers that ask for it themselves, by origin
++/// (`signin.rs`).
++#[derive(Clone, Debug, Default, MallocSizeOf)]
+ pub struct AuthCache {
+-    pub version: u32,
+-    pub entries: HashMap<String, AuthCacheEntry>,
++    pub entries: HashMap<String, crate::signin::SignedIn>,
+ }
+ 
+ #[cfg(feature = "devtools")]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/sealed.rs b/servo-net/sealed.rs
 --- a/servo-net/sealed.rs
 +++ b/servo-net/sealed.rs
@@ -2767,6 +3275,314 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        },
 +        None => servo_base::write_json_to_file(data, dir, name),
 +    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/signin.rs b/servo-net/signin.rs
+--- a/servo-net/signin.rs
++++ b/servo-net/signin.rs
+@@ -0,0 +1,304 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Signing in to a server that asks for a name and a password itself (HTTP
++//! authentication, RFC 9110): Basic (RFC 7617) and Digest (RFC 7616: MD5 and SHA-256, also
++//! as `-sess`), which routers and cameras ask for. Servo knew Basic, for a page alone: what
++//! was typed went into the page's address, where the page could read it, and was forgotten
++//! with it, so that the pictures of the page were refused.
++//!
++//! What the user signed in with is kept for the origin until Kite ends, and is sent along
++//! from then on; it is not written to disk.
++
++use std::collections::HashMap;
++
++use aws_lc_rs::digest;
++use malloc_size_of_derive::MallocSizeOf;
++
++/// What a server asks for (one challenge of a `WWW-Authenticate` header).
++#[derive(Clone, Debug, PartialEq)]
++pub struct Challenge {
++    /// In lower case.
++    pub scheme: String,
++    /// By names in lower case.
++    pub parameters: HashMap<String, String>,
++}
++
++impl Challenge {
++    pub fn realm(&self) -> &str {
++        self.parameters.get("realm").map_or("", String::as_str)
++    }
++}
++
++fn is_token(c: char) -> bool {
++    c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)
++}
++
++/// The challenges of a header. Commas stand between challenges and between the parameters
++/// of one; a token without a "=" after it begins a challenge.
++pub fn challenges(header: &str) -> Vec<Challenge> {
++    let mut found: Vec<Challenge> = Vec::new();
++    let mut rest = header.trim_start();
++    while !rest.is_empty() {
++        rest = rest.trim_start_matches(|c: char| c == ',' || c.is_ascii_whitespace());
++        let end = rest.find(|c| !is_token(c)).unwrap_or(rest.len());
++        if end == 0 {
++            // (Nothing that belongs here: on to what comes after the next comma.)
++            rest = rest.find(',').map_or("", |comma| &rest[comma..]);
++            continue;
++        }
++        let (name, after) = rest.split_at(end);
++        let value = after.trim_start();
++        // ("Negotiate abc==": a token68 is no parameter.)
++        let is_parameter = value.starts_with('=') &&
++            !value.trim_start_matches('=').trim_start().is_empty() &&
++            !found.is_empty() &&
++            !value.starts_with("==");
++        if !is_parameter {
++            if !value.starts_with('=') {
++                found.push(Challenge {
++                    scheme: name.to_ascii_lowercase(),
++                    parameters: HashMap::new(),
++                });
++            }
++            rest = value.trim_start_matches('=');
++            continue;
++        }
++        let value = value[1..].trim_start();
++        let (value, after) = if let Some(quoted) = value.strip_prefix('"') {
++            let mut text = String::new();
++            let mut characters = quoted.char_indices();
++            let mut end = quoted.len();
++            while let Some((at, c)) = characters.next() {
++                match c {
++                    '"' => {
++                        end = at + 1;
++                        break;
++                    },
++                    '\\' => text.extend(characters.next().map(|(_, c)| c)),
++                    _ => text.push(c),
++                }
++            }
++            (text, &quoted[end..])
++        } else {
++            let end = value
++                .find(|c: char| c == ',' || c.is_ascii_whitespace())
++                .unwrap_or(value.len());
++            (value[..end].to_owned(), &value[end..])
++        };
++        if let Some(challenge) = found.last_mut() {
++            challenge
++                .parameters
++                .entry(name.to_ascii_lowercase())
++                .or_insert(value);
++        }
++        rest = after;
++    }
++    found
++}
++
++#[derive(Clone, Copy, Debug, MallocSizeOf, PartialEq)]
++enum Hash {
++    Md5,
++    Sha256,
++}
++
++impl Hash {
++    fn of(self, text: &str) -> String {
++        match self {
++            Hash::Md5 => md5(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect(),
++            Hash::Sha256 => digest::digest(&digest::SHA256, text.as_bytes())
++                .as_ref()
++                .iter()
++                .map(|b| format!("{b:02x}"))
++                .collect(),
++        }
++    }
++}
++
++/// How a server is signed in to.
++#[derive(Clone, Debug, MallocSizeOf)]
++enum Way {
++    Basic,
++    Digest {
++        hash: Hash,
++        /// "MD5-sess": as the server wrote it.
++        algorithm: Option<String>,
++        session: bool,
++        realm: String,
++        nonce: String,
++        opaque: Option<String>,
++        /// Whether the server takes `qop="auth"` (all but the oldest do).
++        counted: bool,
++        /// How often the nonce was used.
++        count: u32,
++    },
++}
++
++/// What the user signed in with.
++#[derive(Clone, Debug, MallocSizeOf)]
++pub struct SignedIn {
++    pub user_name: String,
++    pub password: String,
++    way: Way,
++}
++
++/// The challenge Kite can answer, the strongest of them; none if it knows no such way.
++pub fn answerable(challenges: &[Challenge]) -> Option<&Challenge> {
++    let strength = |challenge: &Challenge| match &*challenge.scheme {
++        "basic" => Some(0),
++        "digest" => digest_of(challenge).map(|(hash, ..)| if hash == Hash::Sha256 { 2 } else { 1 }),
++        _ => None,
++    };
++    challenges
++        .iter()
++        .filter_map(|challenge| strength(challenge).map(|strength| (strength, challenge)))
++        .reduce(|best, next| if next.0 > best.0 { next } else { best })
++        .map(|(_, challenge)| challenge)
++}
++
++/// The hash a digest challenge asks for, whether it is for a session, and whether it counts.
++fn digest_of(challenge: &Challenge) -> Option<(Hash, bool, bool)> {
++    challenge.parameters.get("nonce")?;
++    let algorithm = challenge
++        .parameters
++        .get("algorithm")
++        .map_or("md5".to_owned(), |name| name.to_ascii_lowercase());
++    let (hash, session) = match &*algorithm {
++        "md5" => (Hash::Md5, false),
++        "md5-sess" => (Hash::Md5, true),
++        "sha-256" => (Hash::Sha256, false),
++        "sha-256-sess" => (Hash::Sha256, true),
++        _ => return None,
++    };
++    let counted = match challenge.parameters.get("qop") {
++        None => false,
++        Some(ways) => {
++            if !ways.split(',').any(|way| way.trim().eq_ignore_ascii_case("auth")) {
++                return None;
++            }
++            true
++        },
++    };
++    Some((hash, session, counted))
++}
++
++impl SignedIn {
++    /// For a challenge that is `answerable`.
++    pub fn new(challenge: &Challenge, user_name: String, password: String) -> Self {
++        let way = match digest_of(challenge) {
++            Some((hash, session, counted)) if challenge.scheme == "digest" => Way::Digest {
++                hash,
++                algorithm: challenge.parameters.get("algorithm").cloned(),
++                session,
++                realm: challenge.realm().to_owned(),
++                nonce: challenge.parameters["nonce"].clone(),
++                opaque: challenge.parameters.get("opaque").cloned(),
++                counted,
++                count: 0,
++            },
++            _ => Way::Basic,
++        };
++        Self { user_name, password, way }
++    }
++
++    /// Whether the server may have refused only the nonce, which had served its time, and not
++    /// the name and password: they are to be sent once more, with the new one.
++    pub fn may_be_stale(&self, challenge: &Challenge) -> bool {
++        matches!(self.way, Way::Digest { .. }) && challenge.scheme == "digest"
++    }
++
++    /// The `Authorization` header for a request. `uri`: path and query, as they are sent.
++    pub fn header(&mut self, method: &str, uri: &str, client_nonce: &str) -> String {
++        match &mut self.way {
++            Way::Basic => {
++                use base64::Engine as _;
++                format!(
++                    "Basic {}",
++                    base64::engine::general_purpose::STANDARD
++                        .encode(format!("{}:{}", self.user_name, self.password))
++                )
++            },
++            Way::Digest { hash, algorithm, session, realm, nonce, opaque, counted, count } => {
++                *count += 1;
++                let count = format!("{count:08x}");
++                let quoted = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
++                let mut secret = hash.of(&format!("{}:{realm}:{}", self.user_name, self.password));
++                if *session {
++                    secret = hash.of(&format!("{secret}:{nonce}:{client_nonce}"));
++                }
++                let asked = hash.of(&format!("{method}:{uri}"));
++                let response = if *counted {
++                    hash.of(&format!("{secret}:{nonce}:{count}:{client_nonce}:auth:{asked}"))
++                } else {
++                    hash.of(&format!("{secret}:{nonce}:{asked}"))
++                };
++                let mut header = format!(
++                    "Digest username=\"{}\", realm=\"{}\", nonce=\"{}\", uri=\"{uri}\"",
++                    quoted(&self.user_name),
++                    quoted(realm),
++                    quoted(nonce),
++                );
++                if let Some(algorithm) = algorithm {
++                    header += &format!(", algorithm={algorithm}");
++                }
++                header += &format!(", response=\"{response}\"");
++                if let Some(opaque) = opaque {
++                    header += &format!(", opaque=\"{}\"", quoted(opaque));
++                }
++                if *counted {
++                    header += &format!(", qop=auth, nc={count}, cnonce=\"{client_nonce}\"");
++                } else if *session {
++                    header += &format!(", cnonce=\"{client_nonce}\"");
++                }
++                header
++            },
++        }
++    }
++}
++
++/// MD5 (RFC 1321). Broken as a hash for signatures; digest authentication is made of it,
++/// and what asks for that takes nothing else.
++fn md5(message: &[u8]) -> [u8; 16] {
++    const SHIFTS: [[u32; 4]; 4] = [[7, 12, 17, 22], [5, 9, 14, 20], [4, 11, 16, 23], [6, 10, 15, 21]];
++    let sines: Vec<u32> = (1..=64)
++        .map(|i| ((i as f64).sin().abs() * 4_294_967_296.0) as u32)
++        .collect();
++    let mut state: [u32; 4] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
++    let mut padded = message.to_vec();
++    padded.push(0x80);
++    while padded.len() % 64 != 56 {
++        padded.push(0);
++    }
++    padded.extend_from_slice(&((message.len() as u64).wrapping_mul(8)).to_le_bytes());
++    for block in padded.chunks_exact(64) {
++        let words: Vec<u32> = block
++            .chunks_exact(4)
++            .map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]]))
++            .collect();
++        let [mut a, mut b, mut c, mut d] = state;
++        for i in 0..64 {
++            let (mix, word) = match i / 16 {
++                0 => ((b & c) | (!b & d), i),
++                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
++                2 => (b ^ c ^ d, (3 * i + 5) % 16),
++                _ => (c ^ (b | !d), (7 * i) % 16),
++            };
++            let turned = a
++                .wrapping_add(mix)
++                .wrapping_add(sines[i])
++                .wrapping_add(words[word])
++                .rotate_left(SHIFTS[i / 16][i % 4]);
++            (a, d, c, b) = (d, c, b, b.wrapping_add(turned));
++        }
++        for (kept, new) in state.iter_mut().zip([a, b, c, d]) {
++            *kept = kept.wrapping_add(new);
++        }
++    }
++    let mut out = [0; 16];
++    for (bytes, word) in out.chunks_exact_mut(4).zip(state) {
++        bytes.copy_from_slice(&word.to_le_bytes());
++    }
++    out
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/svg_foreign.rs b/servo-net/svg_foreign.rs
 --- a/servo-net/svg_foreign.rs

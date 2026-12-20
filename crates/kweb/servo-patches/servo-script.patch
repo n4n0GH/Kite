@@ -14166,6 +14166,526 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let events = std::mem::take(&mut *self.pending_events.safe_borrow_mut(cx.no_gc()));
          if events.is_empty() {
              return;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/composition.rs b/servo-script/dom/document/composition.rs
+--- a/servo-script/dom/document/composition.rs
++++ b/servo-script/dom/document/composition.rs
+@@ -0,0 +1,516 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Text from an input method: Chinese, Japanese and Korean, accents made with dead
++//! keys, emoji from a panel. While it is composed it stands in the field, underlined, and
++//! each change takes the place of what was there (<https://w3c.github.io/uievents/#events-compositionevents>).
++//!
++//! Servo had this for text controls, where what was composed was kept selected, and left
++//! who sends the events to see to their order. In editable content (`contenteditable`)
++//! each change was put in after the one before. Here the document keeps what is being
++//! composed and where: the embedder says what the text is now (`ImeEvent::Preedit`), what
++//! it has become (`ImeEvent::Commit`), or that the input method is gone (`ImeEvent::Finish`).
++//! A page that moves the focus meanwhile keeps the text as it is, as in other browsers.
++
++use std::cell::Cell;
++
++use embedder_traits::{
++    EditingAction, ImeEvent, InputEventResult, KeyboardEvent as EmbedderKeyboardEvent,
++};
++use js::context::JSContext;
++use keyboard_types::{Code, CompositionState, Key, KeyState, Location, Modifiers, NamedKey};
++use script_bindings::cell::DomRefCell;
++use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
++use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
++use script_bindings::inheritance::Castable;
++use servo_base::text::Utf16CodeUnits;
++use style::color::AbsoluteColor;
++
++use crate::dom::Document;
++use crate::dom::bindings::codegen::Bindings::CharacterDataBinding::CharacterDataMethods;
++use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::characterdata::CharacterData;
++use crate::dom::document::editing::{EditingContext, editing_caret_place};
++use crate::dom::element::Element;
++use crate::dom::event::Event;
++use crate::dom::execcommand::execcommands::DocumentExecCommandSupport;
++use crate::dom::html::form_controls::input_type::InputType;
++use crate::dom::html::form_controls::text_input::SelectionDirection;
++use crate::dom::html::htmlinputelement::HTMLInputElement;
++use crate::dom::node::{Node, NodeTraits};
++use crate::dom::selection::Selection;
++use crate::dom::types::{CompositionEvent, HTMLTextAreaElement};
++use crate::ime::{self, Field, FieldKind};
++
++/// What is being composed in a window's document. Offsets are in UTF-16 code units.
++#[derive(Default, JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++pub(crate) struct Composition {
++    /// The element it is composed in, which has the focus; none when nothing is composed.
++    element: MutNullableDom<Element>,
++    /// What stands there now.
++    text: DomRefCell<String>,
++    /// The text node it stands in, in editable content. (A text control has one of its own.)
++    node: MutNullableDom<Node>,
++    /// Where it begins, in the node or the control's value, and how long it is there.
++    start: Cell<u32>,
++    length: Cell<u32>,
++    /// Where in it the caret is to be.
++    caret: Cell<u32>,
++    /// The part of it being converted, if the input method says so.
++    target: Cell<Option<(u32, u32)>>,
++    /// The text goes into editable content just now: the command that puts it in tells
++    /// the page that it is composed.
++    inserting: Cell<bool>,
++}
++
++impl Composition {
++    pub(crate) fn composing(&self) -> bool {
++        self.element.get().is_some()
++    }
++
++    pub(crate) fn inserting(&self) -> bool {
++        self.inserting.get()
++    }
++
++    fn forget(&self) {
++        self.element.set(None);
++        self.node.set(None);
++        self.text.borrow_mut().clear();
++        self.length.set(0);
++        self.target.set(None);
++    }
++
++    /// The lines under the text, for `Window::update_highlights`: by text node, from this
++    /// character to that. The part being converted has a thicker one.
++    pub(crate) fn marks(&self) -> Vec<(DomRoot<Node>, u32, u32, layout_api::HighlightColors)> {
++        let Some(element) = self.element.get() else {
++            return Vec::new();
++        };
++        let node = match EditingContext::try_from(element.upcast::<Node>()) {
++            Ok(EditingContext::TextControl(control)) => {
++                control.text_control_element().value_text_node()
++            },
++            _ => self.node.get(),
++        };
++        let (Some(node), true) = (node, self.length.get() > 0) else {
++            return Vec::new();
++        };
++        let Some(data) = node.downcast::<CharacterData>().map(|data| data.Data()) else {
++            return Vec::new();
++        };
++        let data = data.str();
++        let characters = |offset: u32| Utf16CodeUnits(offset).to_utf32_code_units_in(&data).0;
++        let line = |thickness: u8| layout_api::HighlightColors {
++            background: AbsoluteColor::TRANSPARENT_BLACK,
++            text: None,
++            underline: thickness,
++        };
++        let (start, end) = (self.start.get(), self.start.get() + self.length.get());
++        let mut marks = vec![(node.clone(), characters(start), characters(end), line(1))];
++        if let Some((from, to)) = self.target.get() {
++            let (from, to) = ((start + from).min(end), (start + to).min(end));
++            if from < to {
++                marks.push((node, characters(from), characters(to), line(2)));
++            }
++        }
++        marks
++    }
++}
++
++/// `text` from one UTF-16 offset for a length, if it has that much.
++fn part(text: &str, start: u32, length: u32) -> Option<String> {
++    let units: Vec<u16> = text
++        .encode_utf16()
++        .skip(start as usize)
++        .take(length as usize)
++        .collect();
++    (units.len() == length as usize).then(|| String::from_utf16_lossy(&units))
++}
++
++fn utf16_length(text: &str) -> u32 {
++    text.encode_utf16().count() as u32
++}
++
++impl Document {
++    fn composition(&self) -> &Composition {
++        self.window().composition()
++    }
++
++    /// What the embedder's input method says.
++    pub(crate) fn handle_ime_event(
++        &self,
++        cx: &mut JSContext,
++        event: ImeEvent,
++    ) -> InputEventResult {
++        ime::set_in_use();
++        let composition = self.composition();
++        let focused = self
++            .focus_handler()
++            .focused_area()
++            .element()
++            .map(DomRoot::from_ref);
++        // (What was composed in an element that has gone, or has lost the focus without a
++        // word, is the page's text by now.)
++        if composition.composing() && composition.element.get() != focused {
++            composition.forget();
++            self.window().set_find_highlights_stale();
++        }
++        let Some(element) = focused else {
++            return Default::default();
++        };
++        let consumed = match event {
++            ImeEvent::Dismissed => return Default::default(),
++            // (As Servo's own embedders say it.)
++            ImeEvent::Composition(event) => match event.state {
++                CompositionState::Start => return Default::default(),
++                CompositionState::Update => {
++                    let caret = utf16_length(&event.data);
++                    self.compose(cx, &element, &event.data, caret, None)
++                },
++                CompositionState::End => self.commit(cx, &element, &event.data),
++            },
++            ImeEvent::Preedit { text, caret, target } => {
++                self.compose(cx, &element, &text, caret, target)
++            },
++            ImeEvent::Commit(text) => self.commit(cx, &element, &text),
++            ImeEvent::Finish => {
++                self.finish_composition(cx);
++                true
++            },
++        };
++        if consumed {
++            InputEventResult::Consumed
++        } else {
++            Default::default()
++        }
++    }
++
++    /// A key that the input method took, as pages know it from other browsers: a key
++    /// without a name (`keyCode` 229), by which they tell the Enter that chooses a word
++    /// from one that sends a message.
++    fn fire_processed_key(&self, cx: &mut JSContext, state: KeyState) {
++        let event = keyboard_types::KeyboardEvent {
++            state,
++            key: Key::Named(NamedKey::Process),
++            code: Code::Unidentified,
++            location: Location::Standard,
++            modifiers: Modifiers::empty(),
++            repeat: false,
++            is_composing: self.composition().composing(),
++        };
++        self.event_handler()
++            .handle_keyboard_event(cx, EmbedderKeyboardEvent::new(event));
++    }
++
++    fn fire_composition_event(
++        &self,
++        cx: &mut JSContext,
++        element: &Element,
++        state: CompositionState,
++        data: &str,
++    ) {
++        let event = CompositionEvent::new(
++            cx,
++            self.window(),
++            state.event_type().into(),
++            true,
++            state == CompositionState::Start,
++            Some(self.window()),
++            0,
++            DOMString::from(data),
++        );
++        let event = event.upcast::<Event>();
++        event.set_composed(true);
++        event.fire(cx, element.upcast());
++    }
++
++    /// Whether `element` takes text.
++    fn takes_text(&self, element: &Element) -> bool {
++        self.text_field_kind(element).is_some()
++    }
++
++    /// The text that stands in the field while it is composed is `text` now, with the caret
++    /// at `caret` in it.
++    fn compose(
++        &self,
++        cx: &mut JSContext,
++        element: &Element,
++        text: &str,
++        caret: u32,
++        target: Option<(u32, u32)>,
++    ) -> bool {
++        let composition = self.composition();
++        if !composition.composing() && (text.is_empty() || !self.takes_text(element)) {
++            return false;
++        }
++        self.fire_processed_key(cx, KeyState::Down);
++        if self.begin_composition(cx, element) {
++            self.put_composed_text(cx, element, text, caret, target);
++            // (All of it taken back: there is nothing to compose any more.)
++            if text.is_empty() {
++                self.finish_composition(cx);
++            }
++        }
++        self.fire_processed_key(cx, KeyState::Up);
++        true
++    }
++
++    /// The text is this for good.
++    fn commit(&self, cx: &mut JSContext, element: &Element, text: &str) -> bool {
++        let composition = self.composition();
++        if !composition.composing() && (text.is_empty() || !self.takes_text(element)) {
++            return false;
++        }
++        self.fire_processed_key(cx, KeyState::Down);
++        if !composition.composing() {
++            // (Nothing was composed: typed, as from the keyboard.)
++            self.editing_context(cx.no_gc(), element.upcast())
++                .perform_editing_action(cx, EditingAction::InsertText(text.to_owned()));
++        } else if self.begin_composition(cx, element) {
++            if *composition.text.borrow() != text {
++                self.put_composed_text(cx, element, text, utf16_length(text), None);
++            }
++            self.finish_composition(cx);
++        }
++        self.fire_processed_key(cx, KeyState::Up);
++        true
++    }
++
++    /// Whether `element` is being composed in, from now on if it wasn't. (A listener of the
++    /// page's can have moved the focus.)
++    fn begin_composition(&self, cx: &mut JSContext, element: &Element) -> bool {
++        let composition = self.composition();
++        let has_focus = || self.focus_handler().focused_area().element() == Some(element);
++        if !has_focus() {
++            return false;
++        }
++        if !composition.composing() {
++            composition.forget();
++            composition.element.set(Some(element));
++            // (What it will take the place of.)
++            let selected = self
++                .editing_context(cx.no_gc(), element.upcast())
++                .selection_content(cx)
++                .unwrap_or_default();
++            self.fire_composition_event(cx, element, CompositionState::Start, &selected);
++        }
++        has_focus() && composition.composing()
++    }
++
++    fn put_composed_text(
++        &self,
++        cx: &mut JSContext,
++        element: &Element,
++        text: &str,
++        caret: u32,
++        target: Option<(u32, u32)>,
++    ) {
++        let composition = self.composition();
++        self.fire_composition_event(cx, element, CompositionState::Update, text);
++        if !composition.composing() {
++            return;
++        }
++        let before = std::mem::replace(&mut *composition.text.borrow_mut(), text.to_owned());
++        composition.caret.set(caret);
++        let editing_context = self.editing_context(cx.no_gc(), element.upcast());
++        match &editing_context {
++            EditingContext::TextControl(control) => {
++                let control = control.text_control_element();
++                // What stood there is selected, and so replaced, if it stands there still.
++                let (start, length) = (composition.start.get(), composition.length.get());
++                if length > 0 {
++                    let value = control.text_input().get_content();
++                    if part(&value.str(), start, length).as_deref() == Some(&*before) {
++                        control.text_input_mut().set_selection_range_utf16(
++                            Utf16CodeUnits(start),
++                            Utf16CodeUnits(start + length),
++                            SelectionDirection::Forward,
++                        );
++                    }
++                }
++                let start = control.text_input().selection_start_utf16();
++                composition.start.set(start.0);
++                composition.length.set(0);
++                control.text_input_mut().composed_caret = caret;
++                // (Not through the control itself, which would not see that the page has hidden it.)
++                editing_context
++                    .perform_editing_action(cx, EditingAction::InsertCompositionText(text.to_owned()));
++                if composition.composing() {
++                    composition.length.set(control.text_input().composed_length);
++                }
++            },
++            EditingContext::Document(_) => {
++                let Some(selection) = self.GetSelection(cx) else {
++                    return;
++                };
++                let (start, length) = (composition.start.get(), composition.length.get());
++                if length > 0 &&
++                    let Some(node) = composition.node.get() &&
++                    node.is_connected() &&
++                    node.downcast::<CharacterData>().is_some_and(|data| {
++                        // (Spaces can have been put in as ones that don't break.)
++                        part(&data.Data().str(), start, length)
++                            .is_some_and(|there| there.replace('\u{a0}', " ") == before.replace('\u{a0}', " "))
++                    })
++                {
++                    let _ =
++                        selection.SetBaseAndExtent(cx, &node, start, &node, start + length);
++                }
++                composition.node.set(None);
++                composition.length.set(0);
++                composition.inserting.set(true);
++                self.exec_command_for_command_id(
++                    cx,
++                    DOMString::from_static("inserttext"),
++                    DOMString::from(text),
++                );
++                composition.inserting.set(false);
++                super::editing::reveal_editing_caret(cx, self);
++            },
++        }
++        composition.target.set(target);
++        self.window().set_find_highlights_stale();
++    }
++
++    /// In editable content, as the command that puts the text in has done so and before the
++    /// page hears of it: the text ends at the caret, which goes to its place in it.
++    pub(crate) fn composed_text_put_in(&self, cx: &mut JSContext, selection: &Selection) {
++        let composition = self.composition();
++        let length = utf16_length(&composition.text.borrow());
++        let (node, end) = (selection.GetFocusNode(cx), selection.FocusOffset(cx));
++        if length > 0 &&
++            let Some(node) = node &&
++            node.is::<CharacterData>() &&
++            let Some(start) = end.checked_sub(length)
++        {
++            composition.node.set(Some(&node));
++            composition.start.set(start);
++            composition.length.set(length);
++            let caret = composition.caret.get();
++            if caret < length {
++                let _ = selection.Collapse(cx, Some(&node), start + caret);
++            }
++        }
++    }
++
++    /// What is composed stays as it is, with the caret after it, and the page is told.
++    pub(crate) fn finish_composition(&self, cx: &mut JSContext) {
++        let composition = self.composition();
++        let Some(element) = composition.element.get() else {
++            return;
++        };
++        let text = composition.text.borrow().clone();
++        let (start, length) = (composition.start.get(), composition.length.get());
++        if length > 0 {
++            match EditingContext::try_from(element.upcast::<Node>()) {
++                Ok(EditingContext::TextControl(control)) => {
++                    let control = control.text_control_element();
++                    let end = Utf16CodeUnits(start + length);
++                    control.text_input_mut().set_selection_range_utf16(
++                        end,
++                        end,
++                        SelectionDirection::None,
++                    );
++                    control.maybe_update_shared_selection();
++                },
++                _ => {
++                    if let Some(node) = composition.node.get() &&
++                        node.is_connected() &&
++                        let Some(selection) = self.GetSelection(cx)
++                    {
++                        let _ = selection.Collapse(cx, Some(&node), start + length);
++                    }
++                },
++            }
++        }
++        composition.forget();
++        self.window().set_find_highlights_stale();
++        self.fire_composition_event(cx, &element, CompositionState::End, &text);
++    }
++
++    /// What `element` is for an input method; none if it takes no text.
++    fn text_field_kind(&self, element: &Element) -> Option<(FieldKind, bool)> {
++        if let Some(input) = element.downcast::<HTMLInputElement>() {
++            use crate::dom::html::form_controls::text_control::TextControlElement;
++            let kind = match &*input.input_type() {
++                InputType::Text(_) => FieldKind::Text,
++                InputType::Search(_) => FieldKind::Search,
++                InputType::Email(_) => FieldKind::Email,
++                InputType::Number(_) => FieldKind::Number,
++                InputType::Password(_) => FieldKind::Password,
++                InputType::Tel(_) => FieldKind::Tel,
++                InputType::Url(_) => FieldKind::Url,
++                // (Dates and times are typed in parts, a digit at a time.)
++                _ => return None,
++            };
++            return (!input.read_only_or_disabled()).then_some((kind, false));
++        }
++        if let Some(text_area) = element.downcast::<HTMLTextAreaElement>() {
++            use crate::dom::html::form_controls::text_control::TextControlElement;
++            return (!text_area.read_only_or_disabled()).then_some((FieldKind::Text, true));
++        }
++        // Editable content: with the caret in it, be it in the shadow tree of what has the
++        // focus.
++        let editable = element.upcast::<Node>().is_editable_or_editing_host() ||
++            self.selection()
++                .is_some_and(|selection| selection.is_in_focused_editing_host());
++        editable.then_some((FieldKind::Text, true))
++    }
++
++    /// Tells the embedder's input method of the field that has the focus here, and where the
++    /// caret in it is.
++    pub(crate) fn tell_text_field(&self, cx: &mut JSContext) {
++        let window = self.window();
++        let (webview, pipeline) = (window.webview_id(), window.pipeline_id());
++        let element = if self.is_fully_active() && self.focus_handler().has_focus() {
++            self.focus_handler().focused_area().element().map(DomRoot::from_ref)
++        } else {
++            None
++        };
++        let field = element.and_then(|element| {
++            self.text_field_kind(&element).map(|(kind, multiline)| (element, kind, multiline))
++        });
++        let Some((element, kind, multiline)) = field else {
++            ime::tell(webview, pipeline, None);
++            return;
++        };
++        let id = element.upcast::<Node>().to_opaque().0 as u64;
++        let told = ime::told(webview, pipeline).filter(|told| told.id == id);
++        let caret = match told {
++            Some(told) if !ime::in_use() => told.caret,
++            _ => self.caret_in_view(cx, &element),
++        };
++        ime::tell(webview, pipeline, Some(Field { id, kind, multiline, caret }));
++    }
++
++    fn caret_in_view(&self, cx: &mut JSContext, element: &Element) -> [f32; 4] {
++        let window = self.window();
++        let place = match EditingContext::try_from(element.upcast::<Node>()) {
++            Ok(EditingContext::TextControl(control)) => {
++                let control = control.text_control_element();
++                let caret = control.text_input().edit_point_character_offset();
++                let rect = control
++                    .value_text_node()
++                    .and_then(|text| window.text_rects_query(cx, &text, caret..caret).into_iter().last());
++                rect.or_else(|| element.upcast::<Node>().content_box(cx)).map(|rect| {
++                    (rect.min_x().to_f32_px(), rect.min_y().to_f32_px(), rect.max_y().to_f32_px())
++                })
++            },
++            _ => editing_caret_place(cx, self)
++                .map(|place| (place.x as f32, place.top as f32, place.bottom as f32)),
++        };
++        let (x, top, bottom) = place.unwrap_or_default();
++        let (frame_x, frame_y) = self.embedder_controls().frames_offset(cx);
++        let scale = window.device_pixel_ratio().get();
++        [
++            (x + frame_x) * scale,
++            (top + frame_y) * scale,
++            1.0,
++            (bottom - top).max(1.0) * scale,
++        ]
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_embedder_controls.rs b/servo-script/dom/document/document_embedder_controls.rs
 --- a/servo-script/dom/document/document_embedder_controls.rs
 +++ b/servo-script/dom/document/document_embedder_controls.rs
@@ -14189,7 +14709,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// That is as old as the last mouse event over the frame, so a control opened by
 +    /// the keyboard after the page around the frame was scrolled is off by the scroll;
 +    /// a frame no mouse was over is placed from its own corner, as all were.
-+    fn frames_offset(&self, cx: &mut JSContext) -> (f32, f32) {
++    pub(crate) fn frames_offset(&self, cx: &mut JSContext) -> (f32, f32) {
 +        let scale = self.window.device_pixel_ratio().get();
 +        let (mut frame_x, mut frame_y) = (0.0f32, 0.0f32);
 +        let mut learnt: Option<(std::time::Instant, f32, f32)> = None;
@@ -14439,14 +14959,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_event_handler.rs b/servo-script/dom/document/document_event_handler.rs
 --- a/servo-script/dom/document/document_event_handler.rs
 +++ b/servo-script/dom/document/document_event_handler.rs
-@@ -20,6 +20,7 @@
+@@ -9,7 +9,7 @@
+ use std::time::{Duration, Instant};
+ 
+ use embedder_traits::{
+-    Cursor, EmbedderMsg, ImeEvent, InputEvent, InputEventId, InputEventOutcome, InputEventResult,
++    Cursor, EmbedderMsg, InputEvent, InputEventId, InputEventOutcome, InputEventResult,
+     KeyboardEvent as EmbedderKeyboardEvent, MouseButton, MouseButtonAction, MouseButtonEvent,
+     MouseLeftViewportEvent, MouseMoveEvent, TouchEvent as EmbedderTouchEvent, TouchEventType,
+     TouchId, TouchPointerType, UntrustedNodeAddress, WheelEvent as EmbedderWheelEvent,
+@@ -20,8 +20,9 @@
  };
  use euclid::{Point2D, Vector2D};
  use js::context::{JSContext, NoGC};
 +use crate::dom::html::links::user_opened::UserLink;
  use keyboard_types::{
-     Code, CompositionState, Key, KeyState, KeyboardEvent as KeyboardTypesEvent, Modifiers, NamedKey,
+-    Code, CompositionState, Key, KeyState, KeyboardEvent as KeyboardTypesEvent, Modifiers, NamedKey,
++    Code, Key, KeyState, KeyboardEvent as KeyboardTypesEvent, Modifiers, NamedKey,
  };
+ use layout_api::{HitTestFlags, ScrollContainerQueryFlags, node_id_from_scroll_id};
+ use rustc_hash::FxHashMap;
 @@ -33,8 +34,10 @@
  use script_bindings::codegen::GenericBindings::GamepadBinding::GamepadMappingType;
  use script_bindings::codegen::GenericBindings::HTMLElementBinding::HTMLElementMethods;
@@ -14458,11 +14990,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use script_bindings::codegen::GenericBindings::WindowBinding::{ScrollBehavior, WindowMethods};
  use script_bindings::inheritance::Castable;
  use script_bindings::num::Finite;
-@@ -77,9 +80,54 @@
+@@ -58,7 +61,7 @@
+ use crate::dom::bindings::trace::NoTrace;
+ use crate::dom::document::FireMouseEventType;
+ use crate::dom::document::editing::{
+-    editing_action_from_composition_event, editing_action_from_keyboard_event,
++    editing_action_from_keyboard_event,
+ };
+ use crate::dom::document::focus::FocusableArea;
+ use crate::dom::document::interactive_element_command::InteractiveElementCommand;
+@@ -76,10 +79,55 @@
+ use crate::dom::node::{self, Node, NodeTraits};
  use crate::dom::pointerevent::{PointerEvent, PointerId};
  use crate::dom::types::{
-     CompositionEvent, Element, Event, EventTarget, GlobalScope, HTMLAnchorElement, HTMLAreaElement,
+-    CompositionEvent, Element, Event, EventTarget, GlobalScope, HTMLAnchorElement, HTMLAreaElement,
 -    HTMLElement, HTMLLabelElement, MouseEvent, Touch, TouchEvent, TouchList, WheelEvent, Window,
++    Element, Event, EventTarget, GlobalScope, HTMLAnchorElement, HTMLAreaElement,
 +    HTMLElement, HTMLIFrameElement, HTMLLabelElement, MouseEvent, Touch, TouchEvent, TouchList,
 +    WheelEvent, Window,
 +};
@@ -14549,7 +15092,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let result = match event.event.event {
                  InputEvent::MouseButton(mouse_button_event) => {
                      self.handle_native_mouse_button_event(cx, mouse_button_event, &event);
-@@ -510,12 +571,12 @@
+@@ -422,7 +483,9 @@
+                 InputEvent::Keyboard(keyboard_event) => {
+                     self.handle_keyboard_event(cx, keyboard_event)
+                 },
+-                InputEvent::Ime(ime_event) => self.handle_ime_event(cx, ime_event),
++                InputEvent::Ime(ime_event) => {
++                    self.window.Document().handle_ime_event(cx, ime_event)
++                },
+                 #[cfg(feature = "gamepad")]
+                 InputEvent::Gamepad(gamepad_event) => {
+                     self.handle_gamepad_event(gamepad_event);
+@@ -510,12 +573,12 @@
          input_event: &ConstellationInputEvent,
          mouse_leave_event: &MouseLeftViewportEvent,
      ) {
@@ -14566,7 +15120,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  element.set_hover_state(cx.no_gc(), false);
              }
  
-@@ -564,6 +625,7 @@
+@@ -564,6 +627,7 @@
              // then clear it.
              self.window
                  .send_to_embedder(EmbedderMsg::Status(self.window.webview_id(), None));
@@ -14574,7 +15128,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.set_cursor(None);
          } else {
              self.current_cursor.set(None);
-@@ -589,19 +651,25 @@
+@@ -589,19 +653,25 @@
  
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -14607,7 +15161,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .collect();
  
          // The order for dispatching mouseenter/pointerenter events starts from the topmost
-@@ -677,6 +745,14 @@
+@@ -677,6 +747,14 @@
              return;
          };
  
@@ -14622,7 +15176,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          {
              let mut maybe_drag_gesture = self.drag_gesture.borrow_mut();
              if maybe_drag_gesture.as_mut().is_some_and(|drag_gesture| {
-@@ -686,6 +762,20 @@
+@@ -686,6 +764,20 @@
              }
          }
  
@@ -14643,7 +15197,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let old_mouse_move_point = self
              .most_recent_mousemove_point
              .replace(Some(hit_test_result.point_in_frame));
-@@ -698,12 +788,13 @@
+@@ -698,12 +790,13 @@
          }
  
          // Update the cursor when the mouse moves, if it has changed.
@@ -14662,7 +15216,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return;
          };
-@@ -727,11 +818,7 @@
+@@ -727,11 +820,7 @@
                  // If the old target is an ancestor of the new target, this can be skipped
                  // completely, since the node's hover state will be reset below.
                  if !old_target_is_ancestor_of_new_target {
@@ -14675,7 +15229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          element.set_hover_state(cx.no_gc(), false);
                      }
                  }
-@@ -776,11 +863,7 @@
+@@ -776,11 +865,7 @@
              }
  
              // Dispatch pointerover/mouseover and pointerenter/mouseenter to new target.
@@ -14688,7 +15242,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  element.set_hover_state(cx.no_gc(), true);
              }
  
-@@ -874,6 +957,13 @@
+@@ -874,6 +959,13 @@
          let previous_hover_target = self.current_hover_target.get();
          self.current_hover_target.set(new_hover_target.as_deref());
  
@@ -14702,7 +15256,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // If the new hover target is an anchor with a status value, inform the embedder
          // of the new value.
          if let Some(target) = self.current_hover_target.get() &&
-@@ -975,6 +1065,57 @@
+@@ -975,6 +1067,57 @@
      ) {
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -14760,7 +15314,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          {
              let mut maybe_drag_gesture = self.drag_gesture.borrow_mut();
              if maybe_drag_gesture
-@@ -1012,10 +1153,7 @@
+@@ -1012,10 +1155,7 @@
                  .set_sequential_focus_navigation_starting_point(&hit_test_result.node);
          }
  
@@ -14772,7 +15326,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return;
          };
-@@ -1023,6 +1161,20 @@
+@@ -1023,6 +1163,20 @@
          let node = element.upcast::<Node>();
          debug!("{:?} on {:?}", mouse_button_event.action, node.debug_str());
  
@@ -14793,7 +15347,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // <https://html.spec.whatwg.org/multipage/#selector-active>
          // > If the element is being actively pointed at the element is being activated.
          // Disabled elements can also be activated, so this must happen before the
-@@ -1077,6 +1229,14 @@
+@@ -1077,6 +1231,14 @@
              click_count,
          );
  
@@ -14808,7 +15362,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match mouse_button_event.action {
              MouseButtonAction::Down => {
                  // Step 6. Dispatch pointerdown event.
-@@ -1136,15 +1296,48 @@
+@@ -1136,15 +1298,48 @@
                  // If neither the `mousedown` nor the `pointerdown` event had `preventDefault()`
                  // called on them, call the default mousdown handler on retargeted node
                  // (`mouse_event.target` is mutated by `dispatch` above).
@@ -14863,7 +15417,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
  
                  // Step 8. If result is true and target is a focusable area
-@@ -1168,6 +1361,23 @@
+@@ -1168,6 +1363,23 @@
              },
              // https://w3c.github.io/pointerevents/#dfn-handle-native-mouse-up
              MouseButtonAction::Up => {
@@ -14887,7 +15441,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  if !is_compatibility_event_for_touch {
                      // Step 6. Dispatch pointerup event.
                      let mouse_button_state = self.mouse_button_state.get();
-@@ -1222,10 +1432,16 @@
+@@ -1222,10 +1434,16 @@
                  }
  
                  // Step 7. dispatch event at target.
@@ -14905,7 +15459,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Click counts should still work for other buttons even though they
                  // do not trigger "click" and "dblclick" events, so we increment
                  // even when those events are not fired.
-@@ -1240,6 +1456,18 @@
+@@ -1240,6 +1458,18 @@
                      &hit_test_result,
                      &element,
                  );
@@ -14924,7 +15478,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
          }
      }
-@@ -1279,7 +1507,15 @@
+@@ -1279,7 +1509,15 @@
                  input_event.active_keyboard_modifiers,
                  click_count,
              );
@@ -14941,7 +15495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              event.dispatch(cx, element.upcast(), false);
              event.flags()
          };
-@@ -1319,7 +1555,10 @@
+@@ -1319,7 +1557,10 @@
              // > depends upon the pointer device and the environment configuration, e.g., it
              // > MAY depend on the screen location or the delay between the press and
              // > release of the pointing device button.
@@ -14952,7 +15506,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              MouseButton::Back |
              MouseButton::Forward |
              MouseButton::Other(..) => {
-@@ -1327,7 +1566,13 @@
+@@ -1327,7 +1568,13 @@
                  if !event_flags.intersects(EventFlags::Canceled | EventFlags::Handled) &&
                      event.button == MouseButton::Auxiliary
                  {
@@ -14967,7 +15521,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
              },
              _ => {},
-@@ -1350,8 +1595,13 @@
+@@ -1350,8 +1597,13 @@
              EventBubbles::Bubbles,       // can_bubble
              EventCancelable::Cancelable, // cancelable
              Some(&self.window),          // view
@@ -14983,7 +15537,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              hit_test_result.point_in_frame.to_i32(),
              hit_test_result
                  .point_relative_to_initial_containing_block
-@@ -1364,7 +1614,7 @@
+@@ -1364,7 +1616,7 @@
              PointerId::Mouse as i32,         // pointer_id
              1,                               // width
              1,                               // height
@@ -14992,7 +15546,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              0.0,                             // tangential_pressure
              0,                               // tilt_x
              0,                               // tilt_y
-@@ -1377,6 +1627,7 @@
+@@ -1377,6 +1629,7 @@
              vec![],                          // predicted_events
          );
          menu_event.upcast::<Event>().set_composed(true);
@@ -15000,7 +15554,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 3. Let result = dispatch menuevent at target.
          let result = menu_event.upcast::<Event>().fire(cx, target);
-@@ -1406,10 +1657,7 @@
+@@ -1406,10 +1659,7 @@
  
          let TouchId(identifier) = event.touch_id;
  
@@ -15012,7 +15566,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              self.update_active_touch_points_when_early_return(event);
              return Default::default();
-@@ -1788,6 +2036,17 @@
+@@ -1771,7 +2021,7 @@
+     }
+ 
+     /// The entry point for all key processing for web content
+-    fn handle_keyboard_event(
++    pub(crate) fn handle_keyboard_event(
+         &self,
+         cx: &mut JSContext,
+         keyboard_event: EmbedderKeyboardEvent,
+@@ -1788,6 +2038,17 @@
          event.set_composed(true);
          event.fire(cx, target);
  
@@ -15030,7 +15593,68 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // From https://w3c.github.io/uievents/#keys-cancelable-keys:
          // > Canceling the default action of a keydown event MUST NOT affect its
          // > respective keyup event, but it MUST prevent the respective beforeinput and
-@@ -1890,10 +2149,7 @@
+@@ -1823,60 +2084,6 @@
+         self.run_default_keydown_handler(cx, target, &keyboard_event, flags.into())
+     }
+ 
+-    fn handle_ime_event(&self, cx: &mut JSContext, event: ImeEvent) -> InputEventResult {
+-        let document = self.window.Document();
+-        let composition_event = match event {
+-            ImeEvent::Dismissed => {
+-                document
+-                    .focus_handler()
+-                    .focus(cx, &FocusableArea::Viewport, FocusTrigger::Script);
+-                return Default::default();
+-            },
+-            ImeEvent::Composition(composition_event) => composition_event,
+-        };
+-
+-        // spec: https://w3c.github.io/uievents/#compositionstart
+-        // spec: https://w3c.github.io/uievents/#compositionupdate
+-        // spec: https://w3c.github.io/uievents/#compositionend
+-        // > Event.target : focused element processing the composition
+-        let focused_area = document.focus_handler().focused_area();
+-        let Some(focused_element) = focused_area.element() else {
+-            // Event is only dispatched if there is a focused element.
+-            return Default::default();
+-        };
+-
+-        let cancelable = composition_event.state == CompositionState::Start;
+-        let event = CompositionEvent::new(
+-            cx,
+-            &self.window,
+-            composition_event.state.event_type().into(),
+-            true,
+-            cancelable,
+-            Some(&self.window),
+-            0,
+-            DOMString::from(composition_event.data.as_str()),
+-        );
+-
+-        let event = event.upcast::<Event>();
+-        event.fire(cx, focused_element.upcast());
+-        let composition_event_result: InputEventResult = event.flags().into();
+-
+-        if event
+-            .flags()
+-            .intersects(EventFlags::Canceled | EventFlags::Handled)
+-        {
+-            return composition_event_result;
+-        }
+-
+-        let editing_action = editing_action_from_composition_event(&composition_event);
+-        let editing_host = document.editing_context(cx.no_gc(), focused_element.upcast());
+-        if editing_host.perform_editing_action(cx, editing_action) {
+-            return composition_event_result | InputEventResult::Consumed;
+-        }
+-
+-        composition_event_result
+-    }
+-
+     fn handle_wheel_event(
+         &self,
+         cx: &mut JSContext,
+@@ -1890,10 +2097,7 @@
              return Default::default();
          };
  
@@ -15042,7 +15666,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return Default::default();
          };
-@@ -1927,7 +2183,11 @@
+@@ -1927,7 +2131,11 @@
              cancelable,
              Some(&self.window),
              0i32,
@@ -15055,7 +15679,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              hit_test_result.point_in_frame.to_i32(),
              hit_test_result
                  .point_relative_to_initial_containing_block
-@@ -2186,10 +2446,7 @@
+@@ -2186,10 +2394,7 @@
              let node = unsafe {
                  node::from_untrusted_node_address(UntrustedNodeAddress::from_id(node_id))
              };
@@ -15067,7 +15691,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              };
  
-@@ -2321,6 +2578,20 @@
+@@ -2321,6 +2526,20 @@
              if scrolling_box.is_viewport() {
                  break;
              }
@@ -15088,7 +15712,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parent = scrolling_box.parent().unwrap_or_else(|| {
                  document.viewport_scrolling_box(ScrollContainerQueryFlags::Inclusive)
              });
-@@ -2357,11 +2628,27 @@
+@@ -2357,11 +2576,27 @@
              )
          };
  
@@ -15117,7 +15741,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let (_, delta) = calculate_current_scroll_offset_and_delta();
              self.window
                  .paint_api()
-@@ -2396,7 +2683,39 @@
+@@ -2396,7 +2631,39 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
@@ -15158,7 +15782,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Get or create a pointer ID for the given touch identifier.
-@@ -3036,6 +3355,88 @@
+@@ -3036,6 +3303,88 @@
          }
      }
  
@@ -15247,7 +15871,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      pub(crate) fn install_drag_gesture(&self, drag_gesture: DragGesture) {
          *self.drag_gesture.borrow_mut() = Some(drag_gesture);
-@@ -3043,7 +3444,12 @@
+@@ -3043,7 +3392,12 @@
  
      /// Maybe activate a link in this node or one of its ancestors when it is the target
      /// of an auxiliary click.
@@ -15261,7 +15885,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let no_gc = cx.no_gc();
          let Some(url) = node
              .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
-@@ -3059,17 +3465,21 @@
+@@ -3059,17 +3413,21 @@
          else {
              return;
          };
@@ -15572,7 +16196,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn browsing_context(&self) -> Option<DomRoot<WindowProxy>> {
          if self.has_browsing_context {
              self.window.undiscarded_window_proxy()
-@@ -1187,6 +1352,12 @@
+@@ -1187,6 +1352,13 @@
          self.title_changed();
          self.notify_embedder_favicon();
          self.dirty_all_nodes(cx.no_gc());
@@ -15581,11 +16205,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if self.window().is_top_level() {
 +            net_traits::user_agents::set_webview_user_agent(self.window().webview_id(), self.window().user_agent());
 +            crate::dialogs::page_shown(self.window().webview_id());
++            crate::ime::page_shown(self.window().webview_id());
 +        }
          self.window().resume(cx);
          media.resume(&client_context_id);
  
-@@ -1268,7 +1439,27 @@
+@@ -1268,7 +1440,27 @@
      }
  
      pub(crate) fn set_url(&self, url: ServoUrl) {
@@ -15613,7 +16238,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn about_base_url(&self) -> Option<ServoUrl> {
-@@ -1286,9 +1477,12 @@
+@@ -1286,9 +1478,12 @@
          if document_url.as_str() == "about:srcdoc" {
              // Step 1.1: Assert: document's about base URL is non-null.
              // Step 1.2: Return document's about base URL.
@@ -15629,7 +16254,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2: If document's URL matches about:blank and document's about base URL is
-@@ -1383,6 +1577,8 @@
+@@ -1383,6 +1578,8 @@
              .next();
          self.target_base_element
              .set(new_target_base_element.as_deref());
@@ -15638,7 +16263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn quirks_mode(&self) -> QuirksMode {
-@@ -1392,7 +1588,13 @@
+@@ -1392,7 +1589,13 @@
      pub(crate) fn set_quirks_mode(&self, new_mode: QuirksMode) {
          let old_mode = self.quirks_mode.replace(new_mode);
  
@@ -15653,7 +16278,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.window.layout_mut().set_quirks_mode(new_mode);
          }
      }
-@@ -1418,25 +1620,25 @@
+@@ -1418,25 +1621,25 @@
      }
  
      /// Remove any existing association between the provided id and any elements in this document.
@@ -15686,16 +16311,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn register_form_id_listener<T: ?Sized + FormControl>(
-@@ -1622,6 +1824,8 @@
+@@ -1622,6 +1825,9 @@
                  LoadStatus::Started,
              ));
              self.send_to_embedder(EmbedderMsg::Status(webview_id, None));
 +            crate::tooltips::tell(webview_id, None);
 +            crate::dialogs::page_shown(webview_id);
++            crate::ime::page_shown(webview_id);
          }
  
          self.ready_state.set(DocumentReadyState::Loading);
-@@ -1677,6 +1881,8 @@
+@@ -1677,6 +1883,8 @@
      pub(crate) fn scripting_enabled(&self) -> bool {
          // Scripting is enabled for a node node if node's node document's browsing context is non-null,
          // and scripting is enabled for node's relevant settings object.
@@ -15704,7 +16330,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.has_browsing_context() &&
          // Either settings's global object is not a Window object,
          // or settings's global object's associated Document's active sandboxing flag
-@@ -1789,31 +1995,30 @@
+@@ -1789,31 +1997,30 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -15755,7 +16381,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2: For each item (target, type) in doc’s pending scroll events, in
-@@ -1823,16 +2028,29 @@
+@@ -1823,16 +2030,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -15793,7 +16419,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1843,6 +2061,32 @@
+@@ -1843,6 +2063,32 @@
          // Note: This is done above.
      }
  
@@ -15826,7 +16452,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
      ///
      /// > Whenever a viewport gets scrolled (whether in response to user interaction or
-@@ -1886,9 +2130,112 @@
+@@ -1886,9 +2132,112 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
@@ -15939,7 +16565,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
      pub(crate) fn node_from_nodes_and_strings(
          &self,
-@@ -2577,6 +2924,15 @@
+@@ -2577,6 +2926,15 @@
                  );
                  load_event.set_trusted(true);
                  debug!("About to dispatch load for {:?}", document.url());
@@ -15955,7 +16581,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  window.dispatch_event_with_target_override(cx, &load_event);
  
                  // Step 9.6. Invoke WebDriver BiDi load complete with the Document's browsing context,
-@@ -2618,6 +2974,13 @@
+@@ -2618,6 +2976,13 @@
                  if let Some(fragment) = document.url().fragment() {
                      document.scroll_to_the_fragment(cx, fragment);
                  }
@@ -15969,7 +16595,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }));
  
          // Step 9.
-@@ -2832,7 +3195,11 @@
+@@ -2832,7 +3197,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -15981,7 +16607,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,16 +3757,27 @@
+@@ -3390,16 +3759,27 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -16011,7 +16637,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.current_rendering_epoch
-@@ -3428,8 +3806,61 @@
+@@ -3428,8 +3808,65 @@
              );
          }
  
@@ -16065,6 +16691,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            statistics = statistics_again;
 +        }
 +
++        // (kweb) The field that has the focus, for an input method (`ime.rs`): it may have
++        // come or gone without a change of the focus, and its caret has another place.
++        self.tell_text_field(cx);
++
 +        // (kweb) `scroll-initial-target`: a box that was not scrolled yet begins at the
 +        // element that says so (`dom/window/scroll_snap.rs`).
 +        if reflow_phases
@@ -16075,7 +16705,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -3517,6 +3948,12 @@
+@@ -3517,6 +3954,12 @@
          cx: &mut JSContext,
          depth: &ResizeObservationDepth,
      ) -> bool {
@@ -16088,7 +16718,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // As the interior of the loop can trigger garbage collection, we must clone the resize observers
          // before iterating them.
          let mut has_active_resize_observations = false;
-@@ -3657,12 +4094,77 @@
+@@ -3657,12 +4100,77 @@
          self.window()
              .reflow_for_non_flushing_update_the_rendering_queries(cx);
  
@@ -16166,7 +16796,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Step 2.1-2.2 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
      fn update_single_intersection_observer_steps(
          &self,
-@@ -4087,6 +4589,16 @@
+@@ -4087,6 +4595,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -16183,7 +16813,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4252,6 +4764,7 @@
+@@ -4252,6 +4770,7 @@
              document_or_shadow_root: DocumentOrShadowRoot::new(window),
              window: Dom::from_ref(window),
              has_browsing_context,
@@ -16191,7 +16821,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              implementation: Default::default(),
              content_type,
              last_modified,
-@@ -4275,6 +4788,7 @@
+@@ -4275,6 +4794,7 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -16199,7 +16829,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              anchors: Default::default(),
              applets: Default::default(),
              iframes: IFrameCollection::new(),
-@@ -4313,17 +4827,26 @@
+@@ -4313,17 +4833,26 @@
              ignore_opens_during_unload_counter: Default::default(),
              spurious_animation_frames: Cell::new(0),
              fullscreen_element: MutNullableDom::new(None),
@@ -16226,7 +16856,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              completely_loaded: Cell::new(false),
              script_and_layout_blockers: Cell::new(0),
              delayed_tasks: Default::default(),
-@@ -4350,6 +4873,7 @@
+@@ -4350,6 +4879,7 @@
              has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
              intersection_observer_task_queued: Cell::new(false),
              intersection_observers: Default::default(),
@@ -16234,7 +16864,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              highlighted_dom_node: Default::default(),
              lcp_candidates: DomRefCell::new(Default::default()),
              paint_timing_info: Cell::new(PaintTimingInfo::now()),
-@@ -4357,6 +4881,7 @@
+@@ -4357,6 +4887,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -16242,7 +16872,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4891,8 @@
+@@ -4366,6 +4897,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -16251,7 +16881,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +4913,9 @@
+@@ -4386,6 +4919,9 @@
              )),
              image_cache,
              history: Default::default(),
@@ -16261,7 +16891,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4582,6 +5112,44 @@
+@@ -4582,6 +5118,44 @@
          image_cache: StdArc<dyn ImageCache>,
      ) -> DomRoot<Document> {
          let timeline = DocumentTimeline::new(cx, window);
@@ -16306,7 +16936,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document = reflect_dom_object_with_proto(
              cx,
              Box::new(Document::new_inherited(
-@@ -4633,6 +5201,16 @@
+@@ -4633,6 +5207,16 @@
          self.resource_fetch_timing.borrow()
      }
  
@@ -16323,7 +16953,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn navigation_timing(&self) -> Rc<NavigationTiming> {
          self.navigation_timing.clone()
      }
-@@ -4665,6 +5243,43 @@
+@@ -4665,6 +5249,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -16367,7 +16997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4807,6 +5422,25 @@
+@@ -4807,6 +5428,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -16393,7 +17023,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5459,10 @@
+@@ -4825,6 +5465,10 @@
              return;
          }
  
@@ -16404,7 +17034,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5046,15 +5684,10 @@
+@@ -5046,15 +5690,10 @@
          debug_assert!(cssom_stylesheet.is_constructed());
  
          let sheet = cssom_stylesheet.style_stylesheet().clone();
@@ -16424,7 +17054,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.has_browsing_context() {
              self.add_stylesheet_to_stylist(
-@@ -5152,6 +5785,14 @@
+@@ -5152,6 +5791,14 @@
              .current_time_in_seconds()
      }
  
@@ -16439,7 +17069,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5856,9 @@
+@@ -5215,6 +5862,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -16449,7 +17079,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5490,6 +6134,149 @@
+@@ -5490,6 +6140,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -16599,7 +17229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -5505,6 +6292,39 @@
+@@ -5505,6 +6298,39 @@
          self.favicon.borrow().clone()
      }
  
@@ -16639,7 +17269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fullscreen_element(&self) -> Option<DomRoot<Element>> {
          self.fullscreen_element.get()
      }
-@@ -6045,9 +6865,11 @@
+@@ -6045,9 +6871,11 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -16653,7 +17283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )));
          }
  
-@@ -6682,6 +7504,12 @@
+@@ -6682,6 +7510,12 @@
          })
      }
  
@@ -16666,7 +17296,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -6791,6 +7619,10 @@
+@@ -6791,6 +7625,10 @@
          }
  
          let url = self.url();
@@ -16677,7 +17307,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (tx, rx) =
              profile_generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let _ = self
-@@ -6815,6 +7647,9 @@
+@@ -6815,6 +7653,9 @@
          if !cookie.is_valid_for_cookie() {
              return Ok(());
          }
@@ -16687,7 +17317,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let cookies = if let Some(cookie) = Cookie::parse(cookie.to_string()).ok().map(Serde) {
              vec![cookie]
-@@ -6840,6 +7675,33 @@
+@@ -6840,6 +7681,33 @@
          self.set_body_attribute(cx, &local_name!("bgcolor"), value)
      }
  
@@ -16721,7 +17351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-fgcolor>
      fn FgColor(&self) -> DOMString {
          self.get_body_attribute(&local_name!("text"))
-@@ -7019,6 +7881,39 @@
+@@ -7019,6 +7887,39 @@
          )
      }
  
@@ -16761,7 +17391,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7270,6 +8165,20 @@
+@@ -7270,6 +8171,20 @@
          _show_ui: bool,
          value: TrustedHTMLOrString,
      ) -> Fallible<bool> {
@@ -16782,7 +17412,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if command_id == "insertHTML" {
              TrustedHTML::get_trusted_type_compliant_string(
                  cx,
-@@ -7291,12 +8200,20 @@
+@@ -7291,12 +8206,20 @@
  
      /// <https://w3c.github.io/editing/docs/execCommand/#querycommandenabled()>
      fn QueryCommandEnabled(&self, cx: &mut JSContext, command_id: DOMString) -> bool {
@@ -16803,7 +17433,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // > When the queryCommandSupported(command) method on the Document interface is invoked,
          // the user agent must return true if command is supported and available
          // within the current script on the current site, and false otherwise.
-@@ -7328,6 +8245,62 @@
+@@ -7328,6 +8251,62 @@
          SetOnfullscreenchange
      );
  
@@ -16866,7 +17496,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreenenabled>
      fn FullscreenEnabled(&self) -> bool {
          self.get_allow_fullscreen()
-@@ -7469,6 +8442,60 @@
+@@ -7469,6 +8448,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -16927,7 +17557,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  fn update_with_current_instant(marker: &Cell<Option<CrossProcessInstant>>) {
-@@ -7677,3 +8704,15 @@
+@@ -7677,3 +8710,15 @@
          None
      }
  }
@@ -17073,7 +17703,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/editing.rs b/servo-script/dom/document/editing.rs
 --- a/servo-script/dom/document/editing.rs
 +++ b/servo-script/dom/document/editing.rs
-@@ -359,7 +359,7 @@
+@@ -11,8 +11,7 @@
+ };
+ use js::context::{JSContext, NoGC};
+ use keyboard_types::{
+-    CompositionEvent, CompositionState, Key, KeyState, KeyboardEvent as KeyboardTypesEvent,
+-    Modifiers, NamedKey, ShortcutMatcher,
++    Key, KeyState, KeyboardEvent as KeyboardTypesEvent, Modifiers, NamedKey, ShortcutMatcher,
+ };
+ use layout_api::{QueryMsg, SegmentGranularity};
+ use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
+@@ -359,7 +358,7 @@
                              data.to_string(),
                          ));
                      },
@@ -17082,10 +17722,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          // Step 1.2.2 If data is of a type listed in the mandatory data types list, then
                          // Step 1.2.2.1 Place part on clipboard with the appropriate OS clipboard format description
                          // Step 1.2.3 Else this is left to the implementation
-@@ -394,8 +394,36 @@
+@@ -394,8 +393,36 @@
          // This function does not do any checks for whether or not we are actually inside an
          // editing host, since those checks are performed by exec_command_for_command_id either way.
          let (command, argument) = match editing_action {
+-            // TODO: composition should be supported once editing hosts have selection support
+-            EditingAction::MoveCursor(..) |
 +            // (kweb) The keys that move a caret, in editable content: Servo did nothing
 +            // for them there. As `Selection.modify()` does it; a page up or down is
 +            // left to the scrolling of the page.
@@ -17115,12 +17757,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    step,
 +                );
 +            },
-             // TODO: composition should be supported once editing hosts have selection support
--            EditingAction::MoveCursor(..) |
++            // (kweb) (What is composed: `composition.rs`.)
              EditingAction::StartComposition |
              EditingAction::EndComposition(..) => return false,
              EditingAction::SelectAll | EditingAction::Clipboard(_) => {
-@@ -719,6 +747,22 @@
+@@ -434,7 +461,6 @@
+             // > with value equal to the text the user provided. If the user inserts multiple
+             // > characters at once or in quick succession, this specification does not define
+             // > whether it is treated as one insertion or several consecutive insertions.
+-            // TODO: composition should be supported once editing hosts have selection support
+             EditingAction::InsertText(text) | EditingAction::InsertCompositionText(text) => (
+                 DOMString::from_static("inserttext"),
+                 DOMString::from(text.as_str()),
+@@ -523,7 +549,7 @@
+ }
+ 
+ impl TextControlElementEditingContext {
+-    fn text_control_element(&self) -> &dyn TextControlElement {
++    pub(crate) fn text_control_element(&self) -> &dyn TextControlElement {
+         match self {
+             TextControlElementEditingContext::TextArea(text_area) => &**text_area,
+             TextControlElementEditingContext::Input(input) => &**input,
+@@ -719,6 +745,22 @@
          }
      }
  
@@ -17143,7 +17801,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fire_paste_events(&self, text_content: &str) {
          match self {
              EditingContext::TextControl(element) => {
-@@ -780,7 +824,13 @@
+@@ -780,7 +822,13 @@
              EditingContext::TextControl(element) => element
                  .text_control_element()
                  .perform_editing_action(cx, action),
@@ -17158,7 +17816,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -895,6 +945,22 @@
+@@ -895,6 +943,22 @@
                  update_selection,
              ))
          })
@@ -17181,17 +17839,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          .shortcut(Modifiers::empty(), Key::Named(NamedKey::Home), || {
              Some(EditingAction::MoveCursor(
                  EditingDirection::Backward,
-@@ -992,3 +1058,142 @@
-         CompositionState::End => EditingAction::EndComposition(event.data.to_string()),
-     }
+@@ -985,10 +1049,150 @@
+         .flatten()
  }
-+
+ 
+-pub(crate) fn editing_action_from_composition_event(event: &CompositionEvent) -> EditingAction {
+-    match event.state {
+-        CompositionState::Start => EditingAction::StartComposition,
+-        CompositionState::Update => EditingAction::InsertCompositionText(event.data.to_string()),
+-        CompositionState::End => EditingAction::EndComposition(event.data.to_string()),
 +/// (kweb) After an edit or a caret move in editable content, the caret is scrolled into
 +/// view, as browsers do: each scrolling box around it (`overflow: auto` or `scroll`), then
 +/// the page, by as little as it takes. Servo did it for text controls only
 +/// (`scroll_caret_into_view`): typing past the bottom of a contenteditable box that scrolls
 +/// went on out of sight (work.txt 2026-12-16, Reddit).
-+fn reveal_editing_caret(cx: &mut JSContext, document: &Document) {
++pub(crate) fn reveal_editing_caret(cx: &mut JSContext, document: &Document) {
++    if let Some(place) = editing_caret_place(cx, document) {
++        reveal_lines_from(cx, place.start, place.top, place.bottom);
++    }
++}
++
++/// (kweb) Where the caret of editable content is, in the viewport's coordinates.
++pub(crate) struct EditingCaretPlace {
++    /// The element it is in.
++    start: Option<DomRoot<crate::dom::types::Element>>,
++    pub(crate) x: f64,
++    pub(crate) top: f64,
++    pub(crate) bottom: f64,
++}
++
++pub(crate) fn editing_caret_place(cx: &mut JSContext, document: &Document) -> Option<EditingCaretPlace> {
 +    use script_bindings::codegen::GenericBindings::DOMRectBinding::DOMRectMethods;
 +    use script_bindings::codegen::GenericBindings::ElementBinding::ElementMethods;
 +    use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
@@ -17205,14 +17882,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    use servo_base::text::Utf16CodeUnits;
 +    use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
 +
-+    let Some(selection) = document.GetSelection(cx) else {
-+        return;
-+    };
-+    let (Some(focus), offset) = (selection.GetFocusNode(cx), selection.FocusOffset(cx)) else {
-+        return;
-+    };
++    let selection = document.GetSelection(cx)?;
++    let (focus, offset) = (selection.GetFocusNode(cx)?, selection.FocusOffset(cx));
 +    if !focus.is_editable_or_editing_host() {
-+        return;
++        return None;
 +    }
 +    // Where the caret is: in a text node, or at an element's box.
 +    let nonempty_text = |node: &Node| {
@@ -17244,22 +17917,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            }
 +        };
 +    let window = document.window();
-+    let (top, bottom, start) = if let Some((text, offset)) = text {
++    let (x, top, bottom, start) = if let Some((text, offset)) = text {
 +        let data: DOMString = text.downcast::<CharacterData>().map(|data| data.Data()).unwrap_or_default();
 +        let caret = Utf16CodeUnits(offset).to_utf32_code_units_in(&data.str());
-+        let Some(rect) = window.text_rects_query(cx, &text, caret..caret).into_iter().last() else {
-+            return;
-+        };
-+        (rect.min_y().to_f64_px(), rect.max_y().to_f64_px(), text.GetParentElement())
++        let rect = window.text_rects_query(cx, &text, caret..caret).into_iter().last()?;
++        (rect.min_x().to_f64_px(), rect.min_y().to_f64_px(), rect.max_y().to_f64_px(), text.GetParentElement())
 +    } else if let Some(element) = element {
 +        let rect = element.GetBoundingClientRect(cx);
 +        let bottom = rect.Y() + rect.Height().min(window.InnerHeight() as f64);
 +        let parent = DomRoot::from_ref(&*element);
-+        (rect.Y(), bottom, Some(parent))
++        (rect.X(), rect.Y(), bottom, Some(parent))
 +    } else {
-+        return;
++        return None;
 +    };
-+    reveal_lines_from(cx, start, top, bottom);
++    Some(EditingCaretPlace { start, x, top, bottom })
 +}
 +
 +/// (kweb) Scrolls the boxes from `start` outwards (those with `overflow: auto` or `scroll`),
@@ -17322,8 +17993,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        window.ScrollBy_(cx, 0.0, (bottom - height).ceil());
 +    } else if top < 0.0 {
 +        window.ScrollBy_(cx, 0.0, top.floor());
-+    }
-+}
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/focus.rs b/servo-script/dom/document/focus.rs
 --- a/servo-script/dom/document/focus.rs
 +++ b/servo-script/dom/document/focus.rs
@@ -17341,6 +18012,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Get the last sequence number sent to the constellation.
+@@ -304,6 +311,11 @@
+         new_focus_target: &FocusableArea,
+         focus_trigger: FocusTrigger,
+     ) {
++        // (kweb) What an input method composes in the element that loses the focus stays
++        // there, as it is (`composition.rs`).
++        if *self.focused_area() != *new_focus_target {
++            self.window.Document().finish_composition(cx);
++        }
+         rooted!(&in(cx) let new_focus_chain = new_focus_target.focus_chain());
+         rooted!(&in(cx) let old_focus_chain = self.current_focus_chain());
+ 
+@@ -357,6 +369,8 @@
+                 sequence,
+             ),
+         );
++        // (kweb) At once, for the key that comes next (`ime.rs`).
++        self.window.Document().tell_text_field(cx);
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#focus-update-steps>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/mod.rs b/servo-script/dom/document/mod.rs
+--- a/servo-script/dom/document/mod.rs
++++ b/servo-script/dom/document/mod.rs
+@@ -13,6 +13,7 @@
+ pub(crate) mod documenttype;
+ pub(crate) mod domimplementation;
+ pub(crate) mod domparser;
++pub(crate) mod composition;
+ pub(crate) mod editing;
+ pub(crate) mod focus;
+ mod iframe_collection;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/tree_ordered_index_map.rs b/servo-script/dom/document/tree_ordered_index_map.rs
 --- a/servo-script/dom/document/tree_ordered_index_map.rs
 +++ b/servo-script/dom/document/tree_ordered_index_map.rs
@@ -20122,6 +20825,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[expect(clippy::too_many_arguments)]
+@@ -353,6 +369,8 @@
+         Code::F22 => 133,
+         Code::F23 => 134,
+         Code::F24 => 135,
++        // (kweb) A key that an input method took (`dom/document/composition.rs`).
++        _ if keyboard_event.key == Key::Named(NamedKey::Process) => 229,
+         _ => keyboard_event.key.legacy_keycode(),
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/mod.rs b/servo-script/dom/event/mod.rs
 --- a/servo-script/dom/event/mod.rs
 +++ b/servo-script/dom/event/mod.rs
@@ -21324,10 +22036,138 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  mod element;
  pub(crate) mod htmlelement;
  pub(crate) mod node;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/contenteditable/node.rs b/servo-script/dom/execcommand/contenteditable/node.rs
+--- a/servo-script/dom/execcommand/contenteditable/node.rs
++++ b/servo-script/dom/execcommand/contenteditable/node.rs
+@@ -1990,9 +1990,7 @@
+                 // and the end offsetth code unit of end node's data is a space (0x0020):
+                 // call deleteData(end offset, 1) on end node, then continue this loop from the beginning.
+                 let has_space_at_offset = text
+-                    .data()
+-                    .chars()
+-                    .nth(end_offset as usize)
++                    .code_unit_at(end_offset)
+                     .is_some_and(|c| c == '\u{0020}');
+                 if fix_collapsed_space && collapse_spaces && has_space_at_offset {
+                     if text
+@@ -2007,9 +2005,7 @@
+                 // Step 7.3.2. Set collapse spaces to true if the end offsetth code unit of
+                 // end node's data is a space (0x0020), false otherwise.
+                 collapse_spaces = text
+-                    .data()
+-                    .chars()
+-                    .nth(end_offset as usize)
++                    .code_unit_at(end_offset)
+                     .is_some_and(|c| c == '\u{0020}');
+                 // Step 7.3.3. Add one to end offset.
+                 end_offset += 1;
+@@ -2110,7 +2106,7 @@
+             // Step 10.3.1. Remove the first code unit from replacement whitespace, and let element be that code unit.
+             if let Some(element) = replacement_whitespace_chars.next() {
+                 // Step 10.3.2. If element is not the same as the start offsetth code unit of start node's data:
+-                if start_node_as_text.data().chars().nth(start_offset as usize) != Some(element) {
++                if start_node_as_text.code_unit_at(start_offset) != Some(element) {
+                     let character_data = start_node_as_text.upcast::<CharacterData>();
+                     // Step 10.3.2.1. Call insertData(start offset, element) on start node.
+                     if character_data
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/contenteditable/range.rs b/servo-script/dom/execcommand/contenteditable/range.rs
+--- a/servo-script/dom/execcommand/contenteditable/range.rs
++++ b/servo-script/dom/execcommand/contenteditable/range.rs
+@@ -14,7 +14,7 @@
+ use crate::dom::execcommand::basecommand::{
+     BoolOrOptionalString, CommandName, RecordedStateOfCommand,
+ };
+-use crate::dom::execcommand::commands::fontsize::legacy_font_size_for;
++use crate::dom::execcommand::commands::fontsize::maybe_normalize_pixels;
+ use crate::dom::html::htmllielement::HTMLLIElement;
+ use crate::dom::iterators::ShadowIncluding;
+ use crate::dom::node::Node;
+@@ -317,7 +317,13 @@
+                             CommandName::CreateLink => {
+                                 let value_override =
+                                     context_object.value_override(&CommandName::CreateLink);
+-                                if value_override != optional_string {
++                                // (kweb) Without an override the node's own value counts, as the
++                                // standard has it.
++                                let there = match value_override {
++                                    Some(value_override) => Some(value_override),
++                                    None => node.effective_command_value(&CommandName::CreateLink),
++                                };
++                                if there != optional_string {
+                                     CommandName::CreateLink.execute(
+                                         cx,
+                                         context_object,
+@@ -333,20 +339,23 @@
+                             CommandName::FontSize => {
+                                 let value_override =
+                                     context_object.value_override(&CommandName::FontSize);
+-                                if value_override != optional_string ||
+-                                    (value_override.is_none() &&
+-                                        !CommandName::FontSize.are_loosely_equivalent_values(
+-                                            node.effective_command_value(&CommandName::FontSize)
+-                                                .as_ref(),
+-                                            optional_string.as_ref(),
+-                                        ))
+-                                {
++                                // (kweb) No override was taken for one that differs, and the size
++                                // ("20px") was read as a whole number, which it is not, and so
++                                // became 7: what was typed over selected text came out huge.
++                                let differs = match &value_override {
++                                    Some(_) => value_override != optional_string,
++                                    None => !CommandName::FontSize.are_loosely_equivalent_values(
++                                        node.effective_command_value(&CommandName::FontSize)
++                                            .as_ref(),
++                                        optional_string.as_ref(),
++                                    ),
++                                };
++                                if differs {
+                                     // Step 2.5. Convert override to an integer number of pixels,
+                                     // and set override to the legacy font size for the result.
+                                     let pixels = optional_string
+-                                        .and_then(|value| value.parse::<i32>().ok())
+-                                        .map(|value| {
+-                                            legacy_font_size_for(value as f32, context_object)
++                                        .and_then(|value| {
++                                            maybe_normalize_pixels(&value, context_object)
+                                         })
+                                         .unwrap_or(DOMString::from_static("7"));
+                                     // Step 2.6. Take the action for "fontSize", with value equal to override.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/contenteditable/text.rs b/servo-script/dom/execcommand/contenteditable/text.rs
+--- a/servo-script/dom/execcommand/contenteditable/text.rs
++++ b/servo-script/dom/execcommand/contenteditable/text.rs
+@@ -132,6 +132,17 @@
+         false
+     }
+ 
++    /// (kweb) The code unit of the text at `offset`, as what it is if it stands for a
++    /// character (not half of an emoji, say). Servo took the character with that number: with
++    /// an emoji before it that was another one, and a space typed or kept after it was put
++    /// into the emoji's middle.
++    pub(crate) fn code_unit_at(&self, offset: u32) -> Option<char> {
++        self.data()
++            .encode_utf16()
++            .nth(offset as usize)
++            .and_then(|unit| char::from_u32(u32::from(unit)))
++    }
++
+     /// Part of <https://w3c.github.io/editing/docs/execCommand/#canonicalize-whitespace>
+     /// and deduplicated here, since we need to do this for both start and end nodes
+     pub(crate) fn has_whitespace_and_has_parent_with_whitespace_preserve(
+@@ -152,9 +163,7 @@
+                 style.get_inherited_text().white_space_collapse != WhiteSpaceCollapse::Preserve
+             });
+         let has_space_character = self
+-            .data()
+-            .chars()
+-            .nth(offset as usize)
++            .code_unit_at(offset)
+             .is_some_and(|c| space_characters.contains(&&c));
+         has_preserve_space && has_space_character
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/execcommands.rs b/servo-script/dom/execcommand/execcommands.rs
 --- a/servo-script/dom/execcommand/execcommands.rs
 +++ b/servo-script/dom/execcommand/execcommands.rs
-@@ -275,6 +275,14 @@
+@@ -275,6 +275,26 @@
          let Some((command, mut selection)) = self.check_support_and_enabled(cx, &command_id) else {
              return false;
          };
@@ -21339,31 +22179,68 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // browser and then took it out again as none of its own, in an empty paragraph:
 +        // nothing could be typed into a new comment.
 +        let inserted_text = matches!(command, CommandName::InsertText).then(|| value.clone()).filter(|text| !text.is_empty());
++        // (kweb) Text an input method composes goes in by the same command, and is told as
++        // what it is; it cannot be cancelled (`dom/document/composition.rs`).
++        let composed = window.composition().inserting();
++        let input_type = || {
++            if composed {
++                DOMString::from_static("insertCompositionText")
++            } else {
++                mapped_value_of_command(command)
++            }
++        };
++        let inserted_text = inserted_text.or_else(|| composed.then(DOMString::new));
++        let composing = if composed { InputEventFlags::COMPOSING } else { InputEventFlags::empty() };
          // Step 4. If command is not in the Miscellaneous commands section:
          let affected_editing_host = if !is_command_listed_in_miscellaneous_section(command) {
              // Step 4.1. Let affected editing host be the editing host that is an inclusive ancestor
-@@ -299,7 +307,7 @@
-                 InputEventFlags::BUBBLES | InputEventFlags::CANCELABLE,
+@@ -296,11 +316,15 @@
+                 window,
+                 None,
+                 atom!("beforeinput"),
+-                InputEventFlags::BUBBLES | InputEventFlags::CANCELABLE,
++                if composed {
++                    InputEventFlags::BUBBLES | composing
++                } else {
++                    InputEventFlags::BUBBLES | InputEventFlags::CANCELABLE
++                },
                  Some(window),
                  0,
 -                None,
+-                mapped_value_of_command(command),
 +                inserted_text.clone(),
-                 mapped_value_of_command(command),
++                input_type(),
              );
              let event = event.upcast::<Event>();
-@@ -350,7 +358,7 @@
-                 InputEventFlags::BUBBLES,
+             // Step 4.3. If the value returned by the previous step is false, return false.
+@@ -341,17 +365,20 @@
+         // Step 7. If the action modified DOM tree, then fire an event named "input" at affected editing
+         // host using InputEvent, with its isTrusted and bubbles attributes initialized to true,
+         // inputType attribute initialized to the mapped value of command, and its data attribute initialized to null.
++        if composed {
++            self.composed_text_put_in(cx, &selection);
++        }
+         if let Some(affected_editing_host) = affected_editing_host {
+             let event = InputEvent::new(
+                 cx,
+                 window,
+                 None,
+                 atom!("input"),
+-                InputEventFlags::BUBBLES,
++                InputEventFlags::BUBBLES | composing,
                  Some(window),
                  0,
 -                None,
+-                mapped_value_of_command(command),
 +                inserted_text,
-                 mapped_value_of_command(command),
++                input_type(),
              );
              let event = event.upcast::<Event>();
+             event.set_trusted(true);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/findinpage.rs b/servo-script/dom/findinpage.rs
 --- a/servo-script/dom/findinpage.rs
 +++ b/servo-script/dom/findinpage.rs
-@@ -0,0 +1,456 @@
+@@ -0,0 +1,458 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -21447,10 +22324,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let passive = layout_api::HighlightColors {
 +            background: AbsoluteColor::srgb_legacy(255, 255, 0, 1.0),
 +            text: Some(black),
++            underline: 0,
 +        };
 +        let active = layout_api::HighlightColors {
 +            background: AbsoluteColor::srgb_legacy(255, 150, 50, 1.0),
 +            text: Some(black),
++            underline: 0,
 +        };
 +        let nodes = self.nodes.borrow();
 +        let mut marks = Vec::new();
@@ -23053,7 +23932,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/highlight.rs b/servo-script/dom/highlight.rs
 --- a/servo-script/dom/highlight.rs
 +++ b/servo-script/dom/highlight.rs
-@@ -0,0 +1,458 @@
+@@ -0,0 +1,460 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -23435,7 +24314,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// drawn anew then.
 +    pub(crate) fn update_highlights(&self, laid_out: bool) -> bool {
 +        let registry = self.highlight_registry().get();
-+        let found = self.find_state().has_marks();
++        let composed = self.composition().marks();
++        let found = self.find_state().has_marks() || !composed.is_empty();
 +        if registry.is_none() && !found && !self.highlights_shown().get() {
 +            return false;
 +        }
@@ -23489,7 +24369,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // is now: it may have changed since the search.)
 +        if found {
 +            let mut lengths: FxHashMap<usize, u32> = FxHashMap::default();
-+            for (node, start, end, colors) in self.find_state().marks() {
++            // (And the line under what an input method composes.)
++            for (node, start, end, colors) in self.find_state().marks().into_iter().chain(composed) {
 +                if !node.is_connected() {
 +                    continue;
 +                }
@@ -26859,7 +27740,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              text_input.previous_selection_range = selection_range;
              text_input.selection_for_layout = selection;
              selection
-@@ -1064,9 +1140,30 @@
+@@ -1055,6 +1131,14 @@
+         }
+     }
+ 
++    fn value_text_node(&self) -> Option<DomRoot<Node>> {
++        self.input_type
++            .borrow()
++            .as_specific()
++            .text_input_widget()
++            .and_then(|widget| widget.borrow().value_text_node())
++    }
++
+     fn is_password_field(&self) -> bool {
+         matches!(*self.input_type(), InputType::Password(_))
+     }
+@@ -1064,9 +1148,30 @@
      }
  
      fn value_text(&self) -> DOMString {
@@ -26890,7 +27786,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn read_only_or_disabled(&self) -> bool {
          self.ReadOnly() || self.Disabled()
      }
-@@ -1083,21 +1180,306 @@
+@@ -1083,21 +1188,300 @@
                  self.implicit_submission(cx);
              },
              KeyReaction::DispatchInput(text, input_type) => {
@@ -27111,13 +28007,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) The caret kept in view while one types in a one-line field (see
 +    /// `text_input_widget::scroll_caret_into_view`).
 +    fn kweb_scroll_caret_into_view(&self, cx: &mut JSContext) {
-+        let text = self
-+            .input_type
-+            .borrow()
-+            .as_specific()
-+            .text_input_widget()
-+            .and_then(|widget| widget.borrow().value_text_node());
-+        let Some(text) = text else {
++        let Some(text) = self.value_text_node() else {
 +            return;
 +        };
 +        let caret = self.text_input.borrow().edit_point_character_offset();
@@ -27198,7 +28088,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-input-accept
      make_getter!(Accept, "accept");
  
-@@ -1332,6 +1714,11 @@
+@@ -1332,6 +1716,11 @@
      /// <https://html.spec.whatwg.org/multipage/#dom-input-valueasdate>
      #[expect(unsafe_code)]
      fn GetValueAsDate(&self, cx: &mut JSContext, mut return_value: MutableHandleObject) {
@@ -27210,7 +28100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(date_time) = self
              .input_type()
              .as_specific()
-@@ -1677,6 +2064,7 @@
+@@ -1677,6 +2066,7 @@
      /// Steps range from 5.1 to 5.10 (specific to HTMLInputElement)
      pub(crate) fn form_datums(
          &self,
@@ -27218,7 +28108,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          submitter: Option<FormSubmitterElement>,
          encoding: Option<&'static Encoding>,
      ) -> (Vec<FormDatum>, bool) {
-@@ -1772,15 +2160,26 @@
+@@ -1772,15 +2162,26 @@
                  // Step 5.2-5.7
                  let name = self.Name();
  
@@ -27249,7 +28139,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          })
                      },
                      // Step 5.8.2: Otherwise, for each file in selected files, create an entry with name and a File object representing the file, and append it to entry list.
-@@ -1963,7 +2362,10 @@
+@@ -1963,7 +2364,10 @@
              self.upcast::<Element>()
                  .set_placeholder_shown_state(no_gc, false);
          } else {
@@ -27261,7 +28151,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let has_value = !self.text_input.borrow().is_empty();
              self.upcast::<Element>()
                  .set_placeholder_shown_state(no_gc, has_placeholder && !has_value);
-@@ -2078,6 +2480,12 @@
+@@ -2078,6 +2482,12 @@
      }
  
      fn update_related_validity_states(&self, cx: &mut JSContext) {
@@ -27274,7 +28164,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *self.input_type() {
              InputType::Radio(_) => {
                  perform_radio_group_validation(cx, self, self.radio_group_name().as_ref())
-@@ -2092,9 +2500,58 @@
+@@ -2092,11 +2502,60 @@
      fn value_changed(&self, cx: &mut JSContext) {
          self.maybe_update_shared_selection();
          self.update_related_validity_states(cx);
@@ -27297,9 +28187,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            } else {
 +                self.input_type().as_specific().update_shadow_tree(cx, self);
 +            }
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// (kweb) Whether this is a text field whose inner tree is not made yet.
 +    fn ua_widget_not_made(&self) -> bool {
 +        self.input_type()
@@ -27317,7 +28207,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        node.set_flag(NodeFlags::WANTS_UA_WIDGET, false);
 +        if !node.is_connected() {
 +            return;
-         }
++        }
 +        let input_type = self.input_type();
 +        let specific = input_type.as_specific();
 +        specific.update_shadow_tree(cx, self);
@@ -27332,10 +28222,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.input_type()
 +            .as_specific()
 +            .update_placeholder_contents(cx, self);
-     }
- 
++    }
++
      /// Fire the events a value change asks for, in spec order.
-@@ -2132,6 +2589,17 @@
+     ///
+     /// Shared function for the "fire `input`, then fire `change`" pair that several input
+@@ -2132,6 +2591,17 @@
              return;
          }
  
@@ -27353,7 +28245,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 6. Otherwise, the user agent should show the relevant user interface for selecting a value for element,
          // in the way it normally would when the user interacts with the control.
          self.input_type()
-@@ -2144,8 +2612,18 @@
+@@ -2144,8 +2614,18 @@
          cx: &mut JSContext,
          response: Option<RgbColor>,
      ) {
@@ -27374,7 +28266,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2154,8 +2632,16 @@
+@@ -2154,8 +2634,16 @@
          cx: &mut JSContext,
          response: Option<Vec<SelectedFile>>,
      ) {
@@ -27393,7 +28285,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2166,7 +2652,11 @@
+@@ -2166,7 +2654,11 @@
          // This hides the control if the input element has lost focus, but doesn't do this for
          // file selection dialogs, which are often modal dialogs that may be represented as
          // separate windows.
@@ -27406,7 +28298,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              document
                  .embedder_controls()
                  .hide_embedder_control(self.upcast());
-@@ -2345,9 +2835,7 @@
+@@ -2345,9 +2837,7 @@
                  }
  
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -27417,7 +28309,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  self.update_checked_state(cx.no_gc());
                  self.update_indeterminate_state(cx.no_gc());
-@@ -2368,6 +2856,25 @@
+@@ -2368,6 +2858,25 @@
                      .set_content(value);
                  self.update_placeholder_shown_state(cx.no_gc());
              },
@@ -27443,7 +28335,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("maxlength") if self.does_minmaxlength_apply() => match *attr.value() {
                  AttrValue::Int(_, value) => {
                      let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
-@@ -2402,9 +2909,7 @@
+@@ -2402,9 +2911,7 @@
                      }
                  }
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -27454,7 +28346,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              local_name!("readonly") => {
                  if self.input_type().is_textual() {
-@@ -2492,6 +2997,13 @@
+@@ -2492,6 +2999,13 @@
              .as_specific()
              .unbind_from_tree(cx, self, form_owner, context);
  
@@ -27468,7 +28360,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.validity_state(cx)
              .perform_validation_and_update(cx, ValidationFlags::all());
      }
-@@ -2510,6 +3022,8 @@
+@@ -2510,6 +3024,8 @@
              .input_type()
              .as_specific()
              .handle_event(cx, self, event);
@@ -27477,7 +28369,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.value_changed(cx);
  
-@@ -2581,8 +3095,13 @@
+@@ -2581,8 +3097,13 @@
      }
  
      fn validity_state(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
@@ -27493,7 +28385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn is_instance_validatable(&self, no_gc: &NoGC) -> bool {
-@@ -2736,11 +3255,17 @@
+@@ -2736,11 +3257,17 @@
  
          // Step 3. If element has a form owner and element's type attribute
          // is not in the Button state, then return.
@@ -27872,7 +28764,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn selection_api_applies(&self) -> bool {
          true
      }
-@@ -335,20 +390,43 @@
+@@ -261,6 +316,10 @@
+         self.value_dirty.set(value)
+     }
+ 
++    fn value_text_node(&self) -> Option<DomRoot<Node>> {
++        self.text_input_widget.borrow().value_text_node()
++    }
++
+     fn select_all(&self) {
+         self.text_input.borrow_mut().select_all();
+         self.maybe_update_shared_selection();
+@@ -335,20 +394,43 @@
          match action {
              KeyReaction::TriggerDefaultAction => (),
              KeyReaction::DispatchInput(text, input_type) => {
@@ -29380,7 +30283,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use crate::dom::node::focus::FocusTrigger;
  use crate::dom::node::{Node, NodeTraits};
-@@ -56,17 +57,62 @@
+@@ -50,23 +51,70 @@
+     fn read_only_or_disabled(&self) -> bool;
+     fn handle_text_content_changed(&self, cx: &mut JSContext);
+     fn handle_key_reaction(&self, cx: &mut JSContext, action: KeyReaction);
++    /// (kweb) The text node of the control's inner tree that shows its value.
++    fn value_text_node(&self) -> Option<DomRoot<Node>>;
+ 
+     fn insert_content(&self, cx: &mut JSContext, text_content: &str) {
+         self.text_input_mut().insert(text_content);
          self.handle_text_content_changed(cx);
      }
  
@@ -29443,7 +30354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let key_reaction = self.text_input_mut().perform_editing_action(action);
          if key_reaction == KeyReaction::Nothing {
              return false;
-@@ -141,6 +187,35 @@
+@@ -141,6 +189,35 @@
              !node.is_being_rendered_or_delegates_rendering(None)
      }
  
@@ -29497,7 +30408,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  /// Encapsulated state for handling keyboard input in a single or multiline text input control.
  #[derive(JSTraceable, MallocSizeOf)]
  pub struct TextInput<T: ClipboardProvider> {
-@@ -170,6 +178,8 @@
+@@ -154,6 +162,11 @@
+     /// Was last change made by set_content?
+     was_last_change_by_set_content: bool,
+ 
++    /// (kweb) Where in the text that is composed next the caret is to be, in UTF-16 code
++    /// units; and how much of that text there was room for (`dom/document/composition.rs`).
++    pub(crate) composed_caret: u32,
++    pub(crate) composed_length: u32,
++
+     #[no_trace]
+     pub(crate) previous_selection_range: Range<RopeIndex>,
+     #[no_trace]
+@@ -170,6 +183,8 @@
      DeleteByCut,
      DeleteContentBackward,
      DeleteContentForward,
@@ -29506,7 +30429,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl InputEventType {
-@@ -182,6 +192,7 @@
+@@ -182,6 +197,7 @@
              Self::DeleteByCut => "deleteByCut",
              Self::DeleteContentBackward => "deleteContentBackward",
              Self::DeleteContentForward => "deleteContentForward",
@@ -29514,7 +30437,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -226,6 +237,12 @@
+@@ -217,6 +233,8 @@
+             min_length: Default::default(),
+             selection_direction: SelectionDirection::None,
+             was_last_change_by_set_content: true,
++            composed_caret: 0,
++            composed_length: 0,
+             previous_selection_range: Default::default(),
+             selection_for_layout: None,
+         }
+@@ -226,6 +244,12 @@
          self.edit_point
      }
  
@@ -29527,7 +30459,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub fn selection_origin(&self) -> Option<RopeIndex> {
          self.selection_origin
      }
-@@ -459,6 +476,35 @@
+@@ -459,6 +483,35 @@
          self.update_selection_direction();
      }
  
@@ -29563,7 +30495,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub fn modify_selection_or_edit_point(
          &mut self,
          amount: isize,
-@@ -644,6 +690,15 @@
+@@ -559,7 +612,13 @@
+                 KeyReaction::DispatchInput(Some(text), InputEventType::InsertText)
+             },
+             EditingAction::InsertCompositionText(text) => {
+-                self.insert_for_composition(&text);
++                // (kweb) What it takes the place of is selected by who sends it
++                // (`dom/document/composition.rs`).
++                let start = self.selection_start_utf16().0;
++                self.insert(&text);
++                self.composed_length = self.selection_end_utf16().0.saturating_sub(start);
++                let caret = Utf16CodeUnits(start + self.composed_caret.min(self.composed_length));
++                self.set_selection_range_utf16(caret, caret, SelectionDirection::None);
+                 KeyReaction::DispatchInput(Some(text), InputEventType::InsertCompositionText)
+             },
+             EditingAction::EndComposition(..) => {
+@@ -596,17 +655,6 @@
+         }
+     }
+ 
+-    fn insert_for_composition<S: Into<String>>(&mut self, insertion: S) {
+-        let start = self.selection_start_offset();
+-        let insertion = insertion.into();
+-        self.insert(&insertion);
+-        self.set_selection_range_utf8(
+-            start,
+-            start + Utf8CodeUnits(insertion.len() as u32),
+-            SelectionDirection::Forward,
+-        );
+-    }
+-
+     fn edit_point_for_hit_test_result(&self, hit_test_result: &HitTestResult) -> RopeIndex {
+         hit_test_result
+             .dom_position_for_selection
+@@ -644,6 +692,15 @@
          self.update_selection_direction();
      }
  
@@ -29579,7 +30544,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handle a "mousedown" event that happened on this [`TextInput`], belonging to the
      /// given [`Node`].
      ///
-@@ -711,7 +766,15 @@
+@@ -711,7 +768,15 @@
      /// Newline stripping only happens for incremental updates to the [`Rope`] as `<input>`
      /// elements currently need to store unsanitized values while being created.
      pub fn set_content(&mut self, content: DOMString) {
@@ -39312,7 +40277,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use rustc_hash::{FxHashMap, FxHashSet};
  use script_bindings::cell::DomRefCell;
  use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
-@@ -333,6 +333,40 @@
+@@ -333,6 +333,48 @@
          });
      }
  
@@ -39321,14 +40286,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// caret of a box that is not being typed into would mislead). Text inputs paint
 +    /// theirs from their own selection. Reddit's comment box showed no caret, 2026-12-12.
 +    pub(crate) fn editing_caret(&self) -> Option<EditingCaret> {
++        if !self.collapsed() || !self.is_in_focused_editing_host() {
++            return None;
++        }
 +        let (node, offset) = {
 +            let range = self.range.borrow();
 +            let range = range.as_ref()?;
-+            if !range.collapsed() {
-+                return None;
-+            }
 +            (DomRoot::from_ref(&*range.start.container), range.start.offset)
 +        };
++        editing_caret_at(&node, offset, 0)
++    }
++
++    /// (kweb) Whether this selection begins in content that is editable and whose editing
++    /// host has the focus: what is typed goes there.
++    pub(crate) fn is_in_focused_editing_host(&self) -> bool {
++        self.focused_editing_host().is_some()
++    }
++
++    fn focused_editing_host(&self) -> Option<DomRoot<Node>> {
++        let node = DomRoot::from_ref(&*self.range.borrow().as_ref()?.start.container);
 +        if !node.is_connected() {
 +            return None;
 +        }
@@ -39344,16 +40320,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let has_focus = *focused == *host ||
 +            (focused.is_shadow_including_inclusive_ancestor_of(&host) &&
 +                !focused.is_inclusive_ancestor_of(&host));
-+        if !has_focus {
-+            return None;
-+        }
-+        editing_caret_at(&node, offset, 0)
++        has_focus.then_some(host)
 +    }
 +
      pub(crate) fn update_overlaps_document_selection_flags(&self, no_gc: &NoGC) {
          if !self.visible_selection_dirty.take() {
              return;
-@@ -774,6 +808,69 @@
+@@ -774,6 +816,69 @@
          }
      }
  
@@ -39423,7 +40396,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Call [`Selection::SetBaseAndExtent`] with the given `anchor` and `focus`
      /// arguments. Like `SetBaseAndExtent` the selection direction is determined by the
      /// order of `anchor` and `focus` in the DOM.
-@@ -885,6 +982,67 @@
+@@ -885,6 +990,67 @@
          }
      }
  
@@ -39491,7 +40464,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/selection-api/#dom-selection-getrangeat>
      fn GetRangeAt(&self, cx: &mut JSContext, index: u32) -> Fallible<DomRoot<Range>> {
          // > The method must throw an IndexSizeError exception if index is not 0, or if this
-@@ -1689,7 +1847,23 @@
+@@ -1689,7 +1855,23 @@
      fn traversal(&self) -> VisibleSelectionTraversal<'no_gc> {
          let start_position = position_in_flat_tree_for_selection(self.no_gc, &self.start);
          let end_position = position_in_flat_tree_for_selection(self.no_gc, &self.end);
@@ -39515,7 +40488,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              following: start_position
                  .node()
                  .following_flat_tree_nodes_unrooted(self.no_gc),
-@@ -1707,6 +1881,9 @@
+@@ -1707,6 +1889,9 @@
      end: FlatTreeNodePosition,
      finished: bool,
      skip_subtree: bool,
@@ -39525,7 +40498,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl<'no_gc> Iterator for VisibleSelectionTraversal<'no_gc> {
-@@ -1737,6 +1914,9 @@
+@@ -1737,6 +1922,9 @@
                      {
                          self.skip_subtree = true;
                      }
@@ -39535,7 +40508,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      return Some(node);
                  },
                  PrePostIteration::Leave(node) => {
-@@ -1843,7 +2023,13 @@
+@@ -1843,7 +2031,13 @@
                  flat_tree_selection.range_for_character_data(character_data)
              });
              self.set_character_data_selection(character_data, range);
@@ -39550,7 +40523,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.needs_new_display_list = true;
          }
      }
-@@ -1857,3 +2043,60 @@
+@@ -1857,3 +2051,60 @@
          }
      }
  }
@@ -40437,20 +41410,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let performance_entry = PerformanceNavigationTiming::new(cx, &document.global(), document);
          self.pushed_entry_index = document
-@@ -1554,6 +1689,12 @@
+@@ -1554,14 +1689,23 @@
          // navigationParams's navigable, navigationParams's id, navigationParams's navigation timing type,
          // and navigationParams's user involvement.
          if let Some(error) = error {
-+            let certificate = matches!(error, NetworkError::SslValidation(..));
++            let certificate = match &error {
++                NetworkError::SslValidation(_, certificate) => Some(certificate.clone()),
++                _ => None,
++            };
 +            // (kweb) For the embedder, below. (The page put in a crashed one's place comes
 +            // this way too, and is no load that failed: the embedder hears of a crash by
 +            // another road.)
-+            let reason = format!("{error:?}");
++            let reason = match &error {
++                // (Without the certificate's bytes, which are given apart.)
++                NetworkError::SslValidation(reason, _) => reason.clone(),
++                _ => format!("{error:?}"),
++            };
 +            let crashed = matches!(error, NetworkError::Crash(..));
              let page = match error {
-                 NetworkError::SslValidation(reason, bytes) => {
-                     let page = resources::read_string(Resource::BadCertHTML);
-@@ -1606,6 +1747,16 @@
+-                NetworkError::SslValidation(reason, bytes) => {
+-                    let page = resources::read_string(Resource::BadCertHTML);
+-                    let page = page.replace("${reason}", &reason);
+-                    let encoded_bytes = general_purpose::STANDARD_NO_PAD.encode(bytes);
+-                    let page = page.replace("${bytes}", encoded_bytes.as_str());
+-                    page.replace("${secret}", &net_traits::PRIVILEGED_SECRET.to_string())
+-                },
++                // (kweb) Without Servo's button to go on, which accepts the certificate for
++                // every host: the embedder asks (`servo-net/certificates.rs`).
++                NetworkError::SslValidation(reason, _) |
+                 NetworkError::BlobURLStoreError(reason) |
+                 NetworkError::WebsocketConnectionFailure(reason) |
+                 NetworkError::HttpError(reason) |
+@@ -1606,6 +1750,16 @@
                      return;
                  },
              };
@@ -40467,7 +41458,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parser = document
                  .get_current_parser()
                  .expect("Must have a parser for errors");
-@@ -1614,6 +1765,10 @@
+@@ -1614,6 +1768,10 @@
      }
  
      pub(crate) fn process_response_chunk(&mut self, cx: &mut JSContext, payload: Bytes) {
@@ -40478,7 +41469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.is_synthesized_document {
              return;
          }
-@@ -1650,6 +1805,25 @@
+@@ -1650,6 +1808,25 @@
          timing: ResourceFetchTiming,
      ) {
          let parser = self.parser.as_ref().map(|parser| parser.root());
@@ -40504,7 +41495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if parser.as_ref().is_some_and(|parser| parser.aborted.get()) ||
              self.is_synthesized_document
          {
-@@ -1842,8 +2016,21 @@
+@@ -1842,8 +2019,21 @@
      parsing_algorithm: ParsingAlgorithm,
      #[conditional_malloc_size_of]
      custom_element_reaction_stack: Rc<CustomElementReactionStack>,
@@ -40526,7 +41517,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl Sink {
      fn same_tree(&self, x: &Dom<Node>, y: &Dom<Node>) -> bool {
          let x = x.downcast::<Element>().expect("Element node expected");
-@@ -1998,6 +2185,9 @@
+@@ -1998,6 +2188,9 @@
      #[expect(unsafe_code)]
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      fn append_before_sibling(&self, sibling: &Dom<Node>, new_node: NodeOrText<Dom<Node>>) {
@@ -40536,7 +41527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: https://github.com/servo/servo/issues/42839
          let mut cx = unsafe { temp_cx() };
          let cx = &mut cx;
-@@ -2018,6 +2208,11 @@
+@@ -2018,6 +2211,11 @@
  
      fn parse_error(&self, msg: Cow<'static, str>) {
          debug!("Parse error: {}", msg);
@@ -40548,7 +41539,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn set_quirks_mode(&self, mode: QuirksMode) {
-@@ -2032,6 +2227,18 @@
+@@ -2032,6 +2230,18 @@
      #[expect(unsafe_code)]
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      fn append(&self, parent: &Dom<Node>, child: NodeOrText<Dom<Node>>) {
@@ -40567,7 +41558,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: https://github.com/servo/servo/issues/42839
          let mut cx = unsafe { temp_cx() };
          let cx = &mut cx;
-@@ -2483,6 +2690,33 @@
+@@ -2483,6 +2693,33 @@
          output
      }
  
@@ -58587,7 +59578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -440,6 +593,16 @@
+@@ -440,6 +593,18 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -58600,11 +59591,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    highlights_shown: Cell<bool>,
 +    /// (kweb) What find in page found and marks (`dom/findinpage.rs`).
 +    find_state: crate::dom::findinpage::FindState,
++    /// (kweb) What an input method composes here (`dom/document/composition.rs`).
++    composition: crate::dom::document::composition::Composition,
 +
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -453,6 +616,16 @@
+@@ -453,6 +618,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -58621,7 +59614,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -462,6 +635,11 @@
+@@ -462,6 +637,11 @@
      /// no longer active or when the `WebView` that contains them is hidden.
      throttled: Cell<bool>,
  
@@ -58633,7 +59626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A shared marker for the validity of any cached layout values. A value of true
      /// indicates that any such values remain valid; any new layout that invalidates
      /// those values will cause the marker to be set to false.
-@@ -492,6 +670,29 @@
+@@ -492,6 +672,29 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -58663,7 +59656,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +725,11 @@
+@@ -524,6 +727,11 @@
  }
  
  impl Window {
@@ -58675,7 +59668,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -533,6 +739,11 @@
+@@ -533,6 +741,11 @@
          self.webview_state.id
      }
  
@@ -58687,7 +59680,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -571,6 +782,10 @@
+@@ -571,6 +784,10 @@
          self.stop_geolocation_watches();
          self.as_global_scope()
              .remove_web_messaging_and_dedicated_workers_infra();
@@ -58698,7 +59691,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.current_state.set(WindowState::Zombie);
          self.as_global_scope()
              .task_manager()
-@@ -818,6 +1033,14 @@
+@@ -818,6 +1035,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -58713,7 +59706,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +1053,30 @@
+@@ -830,6 +1055,30 @@
          nodes.remove();
      }
  
@@ -58744,7 +59737,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1110,23 @@
+@@ -863,6 +1112,23 @@
          &self.paint_api
      }
  
@@ -58768,7 +59761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -904,6 +1168,11 @@
+@@ -904,6 +1170,11 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#nav-stop>
@@ -58780,7 +59773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn stop_loading(&self, cx: &mut JSContext) {
          // 1. Let document be navigable's active document.
          let document = self.Document();
-@@ -981,19 +1250,34 @@
+@@ -981,19 +1252,34 @@
          // Step 2: If window's relevant settings object's origin and window's relevant settings
          // object's top-level origin are not same origin-domain, then return true.
          //
@@ -58821,7 +59814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5: Return false.
          false
-@@ -1018,6 +1302,33 @@
+@@ -1018,6 +1304,33 @@
          &self.close_watcher_manager
      }
  
@@ -58855,7 +59848,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn perform_a_microtask_checkpoint(&self, cx: &mut JSContext) {
          self.script_thread().perform_a_microtask_checkpoint(cx);
      }
-@@ -1274,23 +1585,14 @@
+@@ -1274,23 +1587,14 @@
          // Step 6: If userPromptHandler is "none", then:
          //  1. Show message to the user, treating U+000A LF as a line break.
          //  2. Optionally, pause while waiting for the user to acknowledge the message.
@@ -58882,7 +59875,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1330,6 +1632,7 @@
+@@ -1330,6 +1634,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Confirm {
              id: self.Document().embedder_controls().next_control_id(),
@@ -58890,7 +59883,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1381,6 +1684,7 @@
+@@ -1381,6 +1686,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Prompt {
              id: self.Document().embedder_controls().next_control_id(),
@@ -58898,7 +59891,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              default: String::from(default),
              response_sender: sender,
-@@ -1579,6 +1883,11 @@
+@@ -1579,6 +1885,11 @@
          self.Document().history(cx)
      }
  
@@ -58910,7 +59903,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1692,7 +2001,15 @@
+@@ -1692,7 +2003,15 @@
              return None;
          }
          // Step 7.
@@ -58927,7 +59920,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1880,6 +2197,11 @@
+@@ -1880,6 +2199,11 @@
      // https://html.spec.whatwg.org/multipage/#windoweventhandlers
      window_event_handlers!();
  
@@ -58939,7 +59932,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://developer.mozilla.org/en-US/docs/Web/API/Window/screen>
      fn Screen(&self, cx: &mut JSContext) -> DomRoot<Screen> {
          self.screen.or_init(|| Screen::new(cx, self))
-@@ -1897,6 +2219,188 @@
+@@ -1897,6 +2221,188 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -59128,7 +60121,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2537,61 @@
+@@ -2033,10 +2539,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -59190,7 +60183,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2599,14 @@
+@@ -2044,6 +2601,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -59205,7 +60198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2744,10 @@
+@@ -2181,7 +2746,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -59217,7 +60210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2250,6 +2816,15 @@
+@@ -2250,6 +2818,15 @@
          self.client_window().min.x
      }
  
@@ -59233,7 +60226,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +2942,19 @@
+@@ -2367,6 +2944,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -59253,7 +60246,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2534,6 +3122,25 @@
+@@ -2534,6 +3124,29 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -59276,10 +60269,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        &self.find_state
 +    }
 +
++    pub(crate) fn composition(&self) -> &crate::dom::document::composition::Composition {
++        &self.composition
++    }
++
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +3238,488 @@
+@@ -2631,11 +3244,488 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -59770,7 +60767,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3745,8 @@
+@@ -2661,6 +3751,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -59779,7 +60776,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2800,7 +3886,7 @@
+@@ -2800,7 +3892,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -59788,7 +60785,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +3913,7 @@
+@@ -2827,6 +3919,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -59796,7 +60793,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2840,6 +3927,9 @@
+@@ -2840,6 +3933,9 @@
              highlighted_dom_node: document.highlighted_dom_node().map(|node| node.to_opaque()),
              frame_focused: self.webview_state().has_system_focus.get() &&
                  document.focus_handler().has_focus(),
@@ -59806,7 +60803,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2848,7 +3938,27 @@
+@@ -2848,7 +3944,27 @@
              accessibility,
          };
  
@@ -59835,7 +60832,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +3973,35 @@
+@@ -2863,11 +3979,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -59873,7 +60870,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +4022,51 @@
+@@ -2888,6 +4028,51 @@
  
          document.update_animations_post_reflow();
  
@@ -59925,7 +60922,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +4246,28 @@
+@@ -3067,6 +4252,28 @@
          );
      }
  
@@ -59954,7 +60951,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4325,26 @@
+@@ -3124,14 +4331,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -59982,7 +60979,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4375,41 @@
+@@ -3162,6 +4381,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -60024,7 +61021,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4500,9 @@
+@@ -3252,6 +4506,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -60034,7 +61031,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3389,6 +4640,12 @@
+@@ -3389,6 +4646,12 @@
          self.layout().hit_test(flags, point)
      }
  
@@ -60047,7 +61044,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn query_effective_overflow(&self, node: &Node) -> Option<AxesOverflow> {
          self.layout_reflow_deprecated(QueryMsg::EffectiveOverflow);
          self.query_effective_overflow_without_reflow(node)
-@@ -3663,6 +4920,47 @@
+@@ -3663,6 +4926,47 @@
          self.parent_info.is_none()
      }
  
@@ -60095,7 +61092,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +5076,28 @@
+@@ -3778,6 +5082,28 @@
          self.throttled.get()
      }
  
@@ -60124,7 +61121,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3794,6 +5114,11 @@
+@@ -3794,6 +5120,11 @@
          self.navigation_start.get()
      }
  
@@ -60136,7 +61133,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3859,14 +5184,26 @@
+@@ -3859,14 +5190,26 @@
  
          if !changed_web_fonts.added_font_faces.is_empty() {
              fonts.switch_to_loading(cx);
@@ -60168,7 +61165,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
-@@ -3924,10 +5261,8 @@
+@@ -3924,10 +5267,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -60179,7 +61176,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,12 +5324,112 @@
+@@ -3989,12 +5330,112 @@
              }
          }
  
@@ -60297,7 +61294,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[expect(unsafe_code)]
-@@ -4150,8 +5585,14 @@
+@@ -4150,8 +5591,14 @@
              script_chan: control_chan,
          };
  
@@ -60312,7 +61309,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5627,7 @@
+@@ -4186,6 +5633,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -60320,7 +61317,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4196,6 +5638,8 @@
+@@ -4196,6 +5644,8 @@
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
              layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
@@ -60329,7 +61326,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4211,8 +5655,33 @@
+@@ -4211,8 +5661,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -60363,7 +61360,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5690,19 @@
+@@ -4221,11 +5696,20 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -60371,6 +61368,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            highlights_stale: Cell::new(false),
 +            highlights_shown: Cell::new(false),
 +            find_state: Default::default(),
++            composition: Default::default(),
              exists_mut_observer: Cell::new(false),
              paint_api,
              user_scripts,
@@ -60383,7 +61381,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5712,13 @@
+@@ -4235,6 +5719,13 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -60397,7 +61395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +5991,43 @@
+@@ -4507,6 +5998,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -60441,7 +61439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HasOrigin for Window {
-@@ -4514,3 +6035,70 @@
+@@ -4514,3 +6042,70 @@
          Window::origin(self)
      }
  }
@@ -63931,13 +64929,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      if !res {
          ScriptThread::prepare_for_shutdown();
 +        return res;
-     }
--    res
++    }
 +    // (kweb) A Stop or Reload of a tab whose script kept the thread busy (busy_script.rs).
 +    if crate::event_loop::busy_script::should_stop() {
 +        warn!("kweb: a script that kept its page busy was ended for a Stop or Reload");
 +        return false;
-+    }
+     }
+-    res
 +    true
  }
  
@@ -64612,12 +65610,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(document) = document {
              // We should never have a pipeline that's still an incomplete load, but also has a Document.
              debug_assert!(
-@@ -3269,11 +3711,22 @@
+@@ -3269,11 +3711,23 @@
                  parser.abort(cx, AbortReason::PipelineExited);
              }
  
 +            // (kweb) Stop its sound and pictures.
 +            document.stop_media_elements(cx.no_gc());
++            crate::ime::tell(webview_id, pipeline_id, None);
 +
 +            // (kweb) Where it was scrolled to, should it be loaded again by Back.
 +            if page_exited && !document.window_detached() {
@@ -64635,7 +65634,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Clear any active animations and unroot all of the associated DOM objects.
              debug!("{pipeline_id}: Clearing animations");
              document.animation_manager().clear();
-@@ -3326,9 +3779,89 @@
+@@ -3326,9 +3780,89 @@
          // or that have been dropped on other threads.
          LivePromiseReferences::expensive_prune_dropped_promises();
  
@@ -64725,7 +65724,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handles a request to exit the script thread and shut down layout.
      fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
          debug!("Exiting script thread.");
-@@ -3605,6 +4138,16 @@
+@@ -3605,6 +4139,16 @@
                  )
              },
          };
@@ -64742,7 +65741,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          #[cfg(feature = "devtools")]
          if self.senders.devtools_server_sender.is_some() {
              self.debugger_global.fire_add_debuggee(
-@@ -3615,6 +4158,13 @@
+@@ -3615,6 +4159,13 @@
              );
          }
  
@@ -64756,7 +65755,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut realm = enter_auto_realm(cx, &*window);
          let cx = &mut realm;
  
-@@ -3638,6 +4188,14 @@
+@@ -3638,6 +4189,14 @@
              Some(final_url.clone()),
          );
  
@@ -64771,7 +65770,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +4214,12 @@
+@@ -3656,6 +4215,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -64784,7 +65783,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -3702,6 +4266,20 @@
+@@ -3702,6 +4267,20 @@
              image_cache,
          );
  
@@ -64805,7 +65804,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 8. Let loadTimingInfo be a new document load timing info with its
          //   navigation start time set to navigationParams's response's timing
          //   info's start time.
-@@ -3873,6 +4451,8 @@
+@@ -3873,6 +4452,8 @@
  
          if incomplete.throttled {
              window.set_throttled(true);
@@ -64814,7 +65813,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          document
-@@ -4149,14 +4729,19 @@
+@@ -4149,14 +4730,19 @@
              self.start_synchronous_page_load(cx, incomplete, source_origin);
              return;
          }
@@ -64836,7 +65835,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              incomplete.webview_id(),
              incomplete.pipeline_id,
              incomplete.load_data.url.clone(),
-@@ -4165,6 +4750,10 @@
+@@ -4165,6 +4751,10 @@
              incomplete.target_snapshot_params,
              source_origin,
          );
@@ -64847,7 +65846,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.incomplete_parser_contexts
              .0
              .borrow_mut()
-@@ -4192,6 +4781,18 @@
+@@ -4192,6 +4782,18 @@
              return;
          };
  
@@ -64866,7 +65865,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match message {
              FetchResponseMsg::ProcessResponse(_request_id, metadata) => {
                  self.handle_fetch_metadata(cx, pipeline_id, metadata)
-@@ -4210,6 +4811,37 @@
+@@ -4210,6 +4812,37 @@
          }
      }
  
@@ -64904,7 +65903,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_fetch_metadata(
          &self,
          cx: &mut JSContext,
-@@ -4231,6 +4863,10 @@
+@@ -4231,6 +4864,10 @@
          if let Some(&mut (_, ref mut ctxt)) = parser {
              ctxt.process_response(self, cx, fetch_metadata);
          }
@@ -64915,7 +65914,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_fetch_chunk(&self, cx: &mut JSContext, pipeline_id: PipelineId, chunk: Bytes) {
-@@ -4616,18 +5252,68 @@
+@@ -4616,18 +5253,68 @@
              return;
          };
  
@@ -64991,7 +65990,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4805,3 +5491,114 @@
+@@ -4805,3 +5492,114 @@
      // TODO
      Some(browsing_context)
  }
@@ -65656,6 +66655,117 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.response.set_type(cx, DOMResponseType::Error);
                  self.response
                      .error_stream(cx, Error::Type(c"Network error occurred".to_owned()));
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/ime.rs b/servo-script/ime.rs
+--- a/servo-script/ime.rs
++++ b/servo-script/ime.rs
+@@ -0,0 +1,107 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The field of a page that takes text, for the embedder's input method: it is to
++//! be on only while there is one, and shows its candidates by the caret
++//! (`set_field_sink`). What is composed comes back as `ImeEvent`s
++//! (`dom/document/composition.rs`). Servo's own word for it, an `InputMethod` control, is of
++//! text controls alone, and is told once, as the control gets the focus.
++
++use std::collections::HashMap;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Mutex, OnceLock};
++
++use servo_base::id::{PipelineId, WebViewId};
++
++/// What a field is for, as far as an input method goes about it otherwise.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum FieldKind {
++    Text,
++    Email,
++    Number,
++    Password,
++    Search,
++    Tel,
++    Url,
++}
++
++/// The field that has the focus.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub struct Field {
++    /// Another for another field.
++    pub id: u64,
++    pub kind: FieldKind,
++    pub multiline: bool,
++    /// Where the caret is, in pixels of the device from the corner of the view: x, y,
++    /// width, height.
++    pub caret: [f32; 4],
++}
++
++/// What hears of a view's field: the one there is now, or none.
++pub type FieldSink = Box<dyn Fn(WebViewId, Option<Field>) + Send + Sync>;
++
++static SINK: OnceLock<FieldSink> = OnceLock::new();
++/// What was told of each view, and by which document. (One that has lost the focus says so,
++/// which may come after another document, on another thread, has told of its field.)
++static TOLD: Mutex<Option<HashMap<WebViewId, (PipelineId, Field)>>> = Mutex::new(None);
++static IN_USE: AtomicBool = AtomicBool::new(false);
++
++/// Who hears of fields (once).
++pub fn set_field_sink(sink: FieldSink) {
++    let _ = SINK.set(sink);
++}
++
++/// An input method is there, as something was composed: the caret is followed from now on.
++/// (Until then its place is asked for only as a field gets the focus.)
++pub(crate) fn in_use() -> bool {
++    IN_USE.load(Ordering::Relaxed)
++}
++
++pub(crate) fn set_in_use() {
++    IN_USE.store(true, Ordering::Relaxed);
++}
++
++/// The field told of last, if this document told of it.
++pub(crate) fn told(webview: WebViewId, document: PipelineId) -> Option<Field> {
++    let told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
++    told.as_ref()?
++        .get(&webview)
++        .filter(|(teller, _)| *teller == document)
++        .map(|(_, field)| *field)
++}
++
++/// The field this document has the focus in, or that it has none.
++pub(crate) fn tell(webview: WebViewId, document: PipelineId, field: Option<Field>) {
++    let Some(sink) = SINK.get() else {
++        return;
++    };
++    {
++        let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
++        let told = told.get_or_insert_with(HashMap::new);
++        match (told.get(&webview), field) {
++            (None, None) => return,
++            (Some((teller, _)), None) if *teller != document => return,
++            (Some((teller, shown)), Some(field)) if *teller == document && *shown == field => {
++                return;
++            },
++            _ => {},
++        }
++        match field {
++            Some(field) => told.insert(webview, (document, field)),
++            None => told.remove(&webview),
++        };
++    }
++    sink(webview, field);
++}
++
++/// Another page is at the top of `webview`, whose fields are to come.
++pub(crate) fn page_shown(webview: WebViewId) {
++    let teller = {
++        let told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
++        told.as_ref().and_then(|told| told.get(&webview).map(|(teller, _)| *teller))
++    };
++    if let Some(teller) = teller {
++        tell(webview, teller, None);
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/layout_dom/servo_dangerous_style_document.rs b/servo-script/layout_dom/servo_dangerous_style_document.rs
 --- a/servo-script/layout_dom/servo_dangerous_style_document.rs
 +++ b/servo-script/layout_dom/servo_dangerous_style_document.rs
@@ -66009,7 +67119,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs
-@@ -28,10 +28,17 @@
+@@ -28,10 +28,18 @@
  
  pub(crate) mod conversions;
  mod css;
@@ -66018,6 +67128,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub mod drags;
 +pub mod pickers;
 +pub mod tooltips;
++pub mod ime;
 +pub mod load_errors;
  mod fetch;
  #[macro_use]
@@ -66027,7 +67138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  mod drag;
  mod engine;
  mod event_loop;
-@@ -49,7 +56,23 @@
+@@ -49,7 +57,23 @@
  mod window_named_properties;
  mod xpath;
  
@@ -66051,7 +67162,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
  
-@@ -62,3 +85,15 @@
+@@ -62,3 +86,15 @@
  pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
  pub use crate::engine::handle::JSEngineSetup;
  pub use crate::engine::init::init;
@@ -66076,8 +67187,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
 +//! (kweb) A top-level page that couldn't be loaded (Servo shows its error page in its
-+//! place): the embedder hears of it, with the address, whether it was the server's
-+//! certificate, and the network's words for what went wrong, to offer what its other
++//! place): the embedder hears of it, with the address, the server's certificate if that
++//! was why, and the network's words for what went wrong, to offer what its other
 +//! engine does (the http page, when an upgrade to https failed) and to say what happened
 +//! in a page of its own. Servo has no "load failed" status of its own.
 +
@@ -66085,10 +67196,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +use servo_base::id::WebViewId;
 +
-+/// What hears of it: the view, the address, whether the certificate was the reason, and
++/// What hears of it: the view, the address, the certificate if it was the reason, and
 +/// the reason in the network's words ("HTTP failure: client error (Connect): tcp connect
 +/// error: deadline has elapsed").
-+pub type LoadErrorSink = Box<dyn Fn(WebViewId, String, bool, String) + Send + Sync>;
++pub type LoadErrorSink = Box<dyn Fn(WebViewId, String, Option<Vec<u8>>, String) + Send + Sync>;
 +
 +static SINK: OnceLock<LoadErrorSink> = OnceLock::new();
 +
@@ -66097,7 +67208,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    let _ = SINK.set(sink);
 +}
 +
-+pub(crate) fn tell(webview_id: WebViewId, url: String, certificate: bool, reason: String) {
++pub(crate) fn tell(webview_id: WebViewId, url: String, certificate: Option<Vec<u8>>, reason: String) {
 +    if let Some(sink) = SINK.get() {
 +        sink(webview_id, url, certificate, reason);
 +    }

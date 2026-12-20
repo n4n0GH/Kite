@@ -147,7 +147,7 @@ QQC2.TextField {
         height: parent.height - 4; width: height
         padding: 0
         flat: true
-        icon.name: !field.tab ? "globe" : field.extName !== "" ? "kite-extension" : field.tab.isSecure ? "security-high" : field.tab.url.startsWith("http:") ? "security-low" : "globe"
+        icon.name: !field.tab ? "globe" : field.extName !== "" ? "kite-extension" : field.tab.isSecure ? "security-high" : field.tab.url.startsWith("http:") || field.tab.certPassedOver ? "security-low" : "globe"
         onClicked: siteInfo.open()
         QQC2.ToolTip.text: field.extName !== "" ? PlainText.plain("Extension (" + field.extName + ")") : field.tab && field.tab.isSecure ? "Connection is secure" : "Connection is not secure"
         QQC2.ToolTip.visible: hovered
@@ -480,7 +480,7 @@ QQC2.TextField {
             Kirigami.Heading { level: 4; textFormat: Text.PlainText; text: field.extName !== "" ? field.extName : Browser.hostOf(field.tab ? field.tab.url : ""); elide: Text.ElideRight; Layout.fillWidth: true }
             QQC2.Label {
                 Layout.fillWidth: true; wrapMode: Text.Wrap
-                text: field.extName !== "" ? "This page is provided by an extension." : field.tab && field.tab.isSecure ? "Your connection to this site is encrypted." : "Your connection to this site is not encrypted. Information you submit could be viewed by others."
+                text: field.extName !== "" ? "This page is provided by an extension." : field.tab && field.tab.isSecure ? "Your connection to this site is encrypted." : field.tab && field.tab.certPassedOver ? "You went on although this site's certificate is not in order. The connection is encrypted, but nobody vouches for who is at the other end." : "Your connection to this site is not encrypted. Information you submit could be viewed by others."
             }
             RowLayout {
                 Layout.fillWidth: true

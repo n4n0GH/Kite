@@ -404,6 +404,13 @@ fn engine() -> &'static kweb::Engine {
             pdf_viewer_off: !a.shared.settings().get_bool("web.pdfViewer"),
         });
         kweb::set_site_scripts(site_scripts);
+        // (Settings → Privacy → Certificate Exceptions, as QtWebEngine's pages have them.)
+        kweb::set_certificate_exceptions(Box::new(|host, fingerprint| {
+            let now = kite_core::util::now_ms() / 1000;
+            let db = app().shared.db();
+            kite_core::certs::accepted(&db, host, fingerprint, now)
+                || (host.contains(':') && kite_core::certs::accepted(&db, &format!("[{host}]"), fingerprint, now))
+        }));
         kweb::set_send_referer(a.send_referer.load(std::sync::atomic::Ordering::Relaxed));
         languages_changed();
         kweb::set_scripts_enabled(a.shared.settings().get_bool("web.javascript"));
@@ -757,7 +764,11 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                     kweb::Event::FullScreen(on) => json!({"t": "fullscreen", "on": on}),
                     kweb::Event::Console { level, message, url, line, column } => json!({"t": "console", "level": level, "message": message, "url": url, "line": line, "column": column}),
                     kweb::Event::Diverted(url) => json!({"t": "divert", "url": url}),
-                    kweb::Event::LoadFailed { url, certificate, reason } => json!({"t": "loadfailed", "url": url, "certificate": certificate, "reason": reason}),
+                    kweb::Event::LoadFailed { url, certificate, reason } => {
+                        let words = certificate.as_ref().map(|_| certificate_words(&reason));
+                        json!({"t": "loadfailed", "url": url, "certificate": certificate.is_some(), "reason": words.unwrap_or(&reason),
+                               "fingerprint": certificate.as_ref().map_or("", |c| &c.fingerprint), "overridable": certificate.as_ref().is_some_and(|c| c.overridable)})
+                    }
                     kweb::Event::Request { url, method, kind, main_frame, blocked } => {
                         json!({"t": "request", "url": url, "method": method, "kind": kind, "main": main_frame, "blocked": blocked})
                     }
@@ -833,6 +844,17 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                         kweb::DialogKind::Confirm => "confirm",
                         kweb::DialogKind::Prompt => "prompt",
                     }, "origin": d.origin, "message": d.message, "value": d.value, "again": d.again}),
+                    kweb::Event::SignIn(s) => json!({"t": "signin", "id": s.id.to_string(), "url": s.url, "realm": s.realm, "refused": s.refused}),
+                    kweb::Event::TextField(None) => json!({"t": "field", "on": false}),
+                    kweb::Event::TextField(Some(f)) => json!({"t": "field", "on": true, "id": f.id.to_string(), "kind": match f.kind {
+                        kweb::FieldKind::Text => "text",
+                        kweb::FieldKind::Email => "email",
+                        kweb::FieldKind::Number => "number",
+                        kweb::FieldKind::Password => "password",
+                        kweb::FieldKind::Search => "search",
+                        kweb::FieldKind::Tel => "tel",
+                        kweb::FieldKind::Url => "url",
+                    }, "multiline": f.multiline, "x": f.caret[0], "y": f.caret[1], "width": f.caret[2], "height": f.caret[3]}),
                     kweb::Event::ControlClosed(id) => json!({"t": "controlClosed", "id": id.to_string()}),
                     kweb::Event::Evaluated { id, result } => match result {
                         Ok(value) => json!({"t": "evaluated", "id": id.to_string(), "value": value}),
@@ -1153,6 +1175,69 @@ pub unsafe extern "C" fn kweb_view_answer_files(h: *mut KwebHandle, id: u64, pat
             let paths = if paths.is_null() { "" } else { std::ffi::CStr::from_ptr(paths).to_str().unwrap_or("") };
             let paths = serde_json::from_str::<Vec<String>>(paths).ok().map(|paths| paths.into_iter().map(std::path::PathBuf::from).collect());
             (*h).view.answer_files(id, paths)
+        }
+    })
+}
+
+/// What is wrong with a server's certificate, for the user, from the TLS library's words.
+fn certificate_words(reason: &str) -> &str {
+    let says = |words: &str| reason.contains(words);
+    if says("not valid for name") || says("NotValidForName") {
+        "The certificate is for another server than this one."
+    } else if says("expired") || says("Expired") {
+        "The certificate has expired."
+    } else if says("not valid yet") || says("NotValidYet") {
+        "The certificate is not valid yet. (Is this computer's clock right?)"
+    } else if says("Revoked") {
+        "The certificate has been taken back by who issued it."
+    } else if says("UnknownIssuer") || says("CaUsedAsEndEntity") {
+        "The certificate was made by the server itself, or by somebody this computer doesn't know: nobody says whose it is."
+    } else {
+        reason
+    }
+}
+
+/// The name and password for a server that asks for them; a null name: none.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_answer_sign_in(h: *mut KwebHandle, id: u64, name: *const c_char, password: *const c_char) {
+    crate::ffi::guard("kweb_view_answer_sign_in", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `name` and `password` are
+        // null or NUL-terminated strings C++ keeps for the call.
+        unsafe {
+            let login = (!name.is_null()).then(|| (text(&name).to_owned(), text(&password).to_owned()));
+            (*h).view.answer_sign_in(id, login)
+        }
+    })
+}
+
+/// What an input method composes in the page's field is `words` now (empty: taken back),
+/// with the caret at `caret` in it and the part from `target_start` to `target_end` being
+/// converted (none where they are the same), in UTF-16 code units.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_compose(h: *mut KwebHandle, words: *const c_char, caret: u32, target_start: u32, target_end: u32) {
+    crate::ffi::guard("kweb_view_compose", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `words` is null or a
+        // NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let words = text(&words).to_owned();
+            (*h).view.compose(words, caret, (target_start < target_end).then_some((target_start, target_end)))
+        }
+    })
+}
+
+/// Text of the input method's goes into the page's field for good; null: the input method
+/// is gone, and what is composed stays as it is.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_commit_text(h: *mut KwebHandle, words: *const c_char) {
+    crate::ffi::guard("kweb_view_commit_text", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `words` is null or a
+        // NUL-terminated string C++ keeps for the call.
+        unsafe {
+            if words.is_null() {
+                (*h).view.finish_composing()
+            } else {
+                (*h).view.commit_text(text(&words).to_owned())
+            }
         }
     })
 }
@@ -1742,6 +1827,21 @@ fn code_of(scan: u32) -> Code {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The TLS library's words, as it writes them with and without the particulars.
+    #[test]
+    fn certificate_faults_in_plain_words() {
+        for (reason, words) in [
+            ("client error (Connect): invalid peer certificate: UnknownIssuer", "made by the server itself"),
+            ("invalid peer certificate: certificate not valid for name \"a.example\"; certificate is only valid for DnsName(\"b.example\")", "another server"),
+            ("invalid peer certificate: certificate expired: verification time 5 (UNIX), but certificate is not valid after 4 (1 seconds ago)", "has expired"),
+            ("invalid peer certificate: certificate not valid yet: verification time 5 (UNIX)", "not valid yet"),
+            ("invalid peer certificate: Revoked", "taken back"),
+            ("something new", "something new"),
+        ] {
+            assert!(super::certificate_words(reason).contains(words), "{reason}: {}", super::certificate_words(reason));
+        }
+    }
 
     #[test]
     fn keys_from_qt() {

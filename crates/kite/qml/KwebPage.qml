@@ -551,6 +551,19 @@ KwebView {
         }
     }
 
+    // ---- servers that ask for a name and a password themselves ----
+    // Kite's dialog for it, as for QtWebEngine's pages (AuthDialog.qml), given a request of
+    // the shape QtWebEngine's has. It waits while the tab is not looked at.
+    property var _signIn: null
+    onSignInRequested: request => {
+        const id = request.id
+        _signIn = {id: id, url: request.url, realm: request.realm, refused: request.refused,
+                   type: AuthenticationDialogRequest.AuthenticationTypeHTTP,
+                   dialogAccept: (name, password) => page.answerSignIn(id, true, name, password),
+                   dialogReject: () => page.answerSignIn(id, false, "", "")}
+        wt.askAuthentication(_signIn)
+    }
+
     // ---- file inputs ----
     // Kite's dialog for a page's file input (PageFileDialog.qml, as for QtWebEngine's
     // pages), given a request of the shape QtWebEngine's has.
@@ -571,6 +584,7 @@ KwebView {
     onControlClosed: id => {
         if (_menu && _menu.id === id) { _menu = null; wt.pageContextMenu().close() }
         if (_dialog && _dialog.request.id === id) closeDialog()
+        if (_signIn && _signIn.id === id) { wt.authenticationGone(_signIn); _signIn = null }
         if (_select && _select.request.id === id) { _select.answered = true; _select.close() }
         if (_pick && (_pick.requestId === id || (_pick.request && _pick.request.id === id))) { _pick.answered = true; _pick.close(); _pick = null }
     }
@@ -744,6 +758,8 @@ KwebView {
         wt.loadStartedAt = Date.now()
         wt.crashed = false
         wt.loadError = null
+        if (wt.certError && wt.certError.kweb) wt.certError = null
+        wt.certPassedOver = /^https:/i.test(u.toString()) && Browser.kwebCertificatePassedOver(Browser.hostOf(u.toString()))
         wt.readerAvailable = false
         wt.window.setTabProperty(wt.tabId, "icon", Browser.cachedFavicon(u.toString()))
         wt.sendUpdate({status: "loading", url: u.toString()})
@@ -785,11 +801,12 @@ KwebView {
     // inside the request, kwebview.rs.)
     // Any other load that failed for the network's reasons: the start-up screen says what
     // is known of it (PostScreen.qml), over the engine's own page for it.
-    onLoadFailed: (url, certificate, reason, waitedMs) => {
+    onLoadFailed: (url, certificate, reason, waitedMs, fingerprint, overridable) => {
         const secure = url.replace(/^http:/, "https:")
         if (!certificate && Browser.httpsUpgradeFailed(secure))
             Qt.callLater(() => wt.load("kite:https-only?url=" + encodeURIComponent(secure.replace(/^https:/, "http:"))))
-        else if (!certificate)
+        else if (certificate) wt.kwebCertificateFailed(url, fingerprint, reason, overridable)
+        else
             wt.loadError = {kweb: true, url: url, shown: String(wt.url), reason: reason, code: 0, at: Date.now(), waitedMs: waitedMs}
     }
     // A file the page saves: Kite decides where it goes as for any download

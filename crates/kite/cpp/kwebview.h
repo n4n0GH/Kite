@@ -11,6 +11,7 @@
 
 #include <QElapsedTimer>
 #include <QHash>
+#include <QJsonObject>
 #include <QImage>
 #include <QJSValue>
 #include <QQuickItem>
@@ -165,6 +166,8 @@ public:
     // What became of a page's dialog (dialogRequested): whether it was accepted, with the
     // text of a prompt; `noMore`: the page's further dialogs are answered no unseen.
     Q_INVOKABLE void answerDialog(const QString &id, bool accepted, const QString &text, bool noMore);
+    // The name and password for a server that asks (signInRequested); `given` false: none.
+    Q_INVOKABLE void answerSignIn(const QString &id, bool given, const QString &name, const QString &password);
     // Whether the user lets the page read the clipboard (clipboardReadRequested).
     Q_INVOKABLE void answerClipboardRead(const QString &id, bool allowed);
     // Closes a view a page opened (newViewRequested) that isn't going to be shown.
@@ -226,6 +229,10 @@ Q_SIGNALS:
     // origin, message, value (a prompt's text to begin with), again (it has shown one
     // before)}.
     void dialogRequested(const QVariantMap &request);
+    // A server asks for a name and a password itself (HTTP authentication), and the page
+    // waits: {id, url, realm (the server's words), refused (what was given before)}. To be
+    // answered with answerSignIn.
+    void signInRequested(const QVariantMap &request);
     // The page took back the menu, list or dialog with this id.
     void controlClosed(const QString &id);
     void fullScreenRequested(bool on);
@@ -242,7 +249,9 @@ Q_SIGNALS:
     // server's certificate was why, and the network's words for what went wrong.
     // `waitedMs`: how long ago the page was asked for when the engine gave up (-1 if
     // not known).
-    void loadFailed(const QString &url, bool certificate, const QString &reason, int waitedMs);
+    // With a certificate: its `fingerprint` (SHA-256, hex) and whether the user may go on all
+    // the same (Browser.acceptKwebCertificate).
+    void loadFailed(const QString &url, bool certificate, const QString &reason, int waitedMs, const QString &fingerprint, bool overridable);
     // What the network says of a request while it is watched (watchNetwork):
     // {phase: "answered" | "finished" | "failed", id, …}.
     void networkEvent(const QVariantMap &event);
@@ -273,6 +282,8 @@ protected:
     void keyReleaseEvent(QKeyEvent *event) override;
     void focusInEvent(QFocusEvent *event) override;
     void focusOutEvent(QFocusEvent *event) override;
+    void inputMethodEvent(QInputMethodEvent *event) override;
+    QVariant inputMethodQuery(Qt::InputMethodQuery query) const override;
 
 private Q_SLOTS:
     // Takes what the engine has for this view. Queued by notify.
@@ -288,6 +299,14 @@ private:
     void key(QKeyEvent *event, bool down);
     void wheelStep();
     void button(QMouseEvent *event, bool down);
+    // The page's field that takes text, for an input method, and what that composes there.
+    void setTextField(const QJsonObject &field);
+    void finishComposing();
+    void typeKey(int key, const QString &text);
+    QString m_fieldId;
+    Qt::InputMethodHints m_fieldHints = Qt::ImhNone;
+    QRectF m_caret;
+    bool m_composing = false;
 
     KwebHandle *m_view = nullptr;
     QUrl m_url;
@@ -309,6 +328,8 @@ private:
     QString m_failedUrl;
     QString m_failedReason;
     bool m_failedCertificate = false;
+    QString m_failedFingerprint;
+    bool m_failedOverridable = false;
     int m_failedWaited = -1;
     // Since the page on its way was asked for (a load, a reload, a step in the history,
     // or a link or script of the page itself).

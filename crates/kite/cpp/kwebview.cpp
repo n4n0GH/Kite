@@ -25,6 +25,9 @@
 #include <QtEndian>
 #include <optional>
 #include <QGuiApplication>
+#include <QInputMethod>
+#include <QInputMethodEvent>
+#include <QTextFormat>
 #include <QPalette>
 #include <QColor>
 #include <QJSEngine>
@@ -79,6 +82,9 @@ void kweb_view_answer_menu(KwebHandle *view, quint64 id, int action);
 void kweb_view_answer_select(KwebHandle *view, quint64 id, const quint32 *options, size_t count, int keep);
 void kweb_view_answer_files(KwebHandle *view, quint64 id, const char *paths);
 void kweb_view_answer_pick(KwebHandle *view, quint64 id, const char *value);
+void kweb_view_answer_sign_in(KwebHandle *view, quint64 id, const char *name, const char *password);
+void kweb_view_compose(KwebHandle *view, const char *text, quint32 caret, quint32 target_start, quint32 target_end);
+void kweb_view_commit_text(KwebHandle *view, const char *text);
 void kweb_view_answer_dialog(KwebHandle *view, quint64 id, int accepted, const char *text, int no_more);
 void kweb_set_accent(const char *color);
 void kweb_set_date_formats(const char *date, const char *time, const char *months, const char *am, const char *pm, const char *week);
@@ -610,6 +616,13 @@ void KwebView::answerDialog(const QString &id, bool accepted, const QString &tex
     kweb_view_answer_dialog(m_view, id.toULongLong(), accepted ? 1 : 0, text.toUtf8().constData(), noMore ? 1 : 0);
 }
 
+void KwebView::answerSignIn(const QString &id, bool given, const QString &name, const QString &password)
+{
+    if (!m_view) return;
+    const QByteArray n = name.toUtf8(), p = password.toUtf8();
+    kweb_view_answer_sign_in(m_view, id.toULongLong(), given ? n.constData() : nullptr, p.constData());
+}
+
 void KwebView::answerClipboardRead(const QString &id, bool allowed)
 {
     if (!m_view) return;
@@ -803,7 +816,7 @@ void KwebView::pump()
                 if (!busy && !m_failedUrl.isEmpty()) {
                     const QString url = m_failedUrl, reason = m_failedReason;
                     m_failedUrl.clear();
-                    if (QUrl(url) == m_url) Q_EMIT loadFailed(url, m_failedCertificate, reason, m_failedWaited);
+                    if (QUrl(url) == m_url) Q_EMIT loadFailed(url, m_failedCertificate, reason, m_failedWaited, m_failedFingerprint, m_failedOverridable);
                 }
             } else if (loading() != wasLoading) {
                 Q_EMIT loadingChanged();
@@ -855,6 +868,8 @@ void KwebView::pump()
             // is kept until that load has ended (above); with no load to wait for, now.
             m_failedUrl = e.value(QLatin1String("url")).toString();
             m_failedCertificate = e.value(QLatin1String("certificate")).toBool();
+            m_failedFingerprint = e.value(QLatin1String("fingerprint")).toString();
+            m_failedOverridable = e.value(QLatin1String("overridable")).toBool();
             m_failedReason = e.value(QLatin1String("reason")).toString();
             m_failedWaited = m_askedAt.isValid() ? int(qMin<qint64>(m_askedAt.elapsed(), INT_MAX)) : -1;
             if (m_failedUrl.isEmpty()) m_failedUrl = m_url.toString();
@@ -905,6 +920,12 @@ void KwebView::pump()
                 if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::selectRequested))) Q_EMIT selectRequested(request);
                 else answerSelect(id, QVariant());
             }
+        } else if (t == QLatin1String("signin")) {
+            // (Nobody to ask: nobody.)
+            if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::signInRequested))) Q_EMIT signInRequested(e.toVariantMap());
+            else answerSignIn(e.value(QLatin1String("id")).toString(), false, QString(), QString());
+        } else if (t == QLatin1String("field")) {
+            setTextField(e);
         } else if (t == QLatin1String("dialog")) {
             // (Nobody to ask: no. The page stands still until it is answered.)
             if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::dialogRequested))) Q_EMIT dialogRequested(e.toVariantMap());
@@ -935,6 +956,7 @@ void KwebView::pump()
             qWarning("kweb: a page's content failed: %s", qPrintable(e.value(QLatin1String("reason")).toString()));
             m_crashReason = e.value(QLatin1String("reason")).toString();
             if (!m_crashed) { m_crashed = true; Q_EMIT crashedChanged(); }
+            setTextField({});
             m_crashPage = true;
             const bool wasLoading = loading();
             m_loading = false;
@@ -1319,6 +1341,8 @@ bool KwebView::finger(QMouseEvent *event, int phase)
 
 void KwebView::mousePressEvent(QMouseEvent *event)
 {
+    // (What is being composed stays where it is; the click puts the caret elsewhere.)
+    finishComposing();
     forceActiveFocus(Qt::MouseFocusReason);
     tellPlaceIfMoved();
     if (finger(event, 0)) return;
@@ -1459,6 +1483,131 @@ void KwebView::key(QKeyEvent *event, bool down)
 void KwebView::keyPressEvent(QKeyEvent *event) { key(event, true); }
 void KwebView::keyReleaseEvent(QKeyEvent *event) { key(event, false); }
 
+// ---- input methods ----
+// Chinese, Japanese and Korean, accents made with dead keys, emoji from a panel: text that
+// comes as QInputMethodEvents. Qt (and on Wayland the compositor) turns the input method on
+// only for an item that says it takes text, so the item says so while a field of the page
+// has the focus ("field" events, kweb::Event::TextField), and the page gets plain keys else:
+// its own shortcuts and Vim keys. With an input method running, on Wayland, every letter
+// comes as text that is already typed; a page gets that as the key it was.
+
+void KwebView::setTextField(const QJsonObject &field)
+{
+    const bool on = field.value(QLatin1String("on")).toBool();
+    const QString id = field.value(QLatin1String("id")).toString();
+    // (The page has moved the focus while something was composed, and kept that as it was.)
+    if (m_composing && (!on || id != m_fieldId)) {
+        m_composing = false;
+        if (hasActiveFocus()) QGuiApplication::inputMethod()->reset();
+    }
+    m_fieldId = id;
+    Qt::InputMethodQueries changed = Qt::ImCursorRectangle | Qt::ImAnchorRectangle;
+    if (on) {
+        const QString kind = field.value(QLatin1String("kind")).toString();
+        Qt::InputMethodHints hints = field.value(QLatin1String("multiline")).toBool() ? Qt::ImhMultiLine : Qt::ImhNone;
+        if (kind == QLatin1String("password"))
+            hints |= Qt::ImhHiddenText | Qt::ImhSensitiveData | Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase;
+        else if (kind == QLatin1String("email")) hints |= Qt::ImhEmailCharactersOnly | Qt::ImhNoAutoUppercase;
+        else if (kind == QLatin1String("url")) hints |= Qt::ImhUrlCharactersOnly | Qt::ImhNoAutoUppercase;
+        else if (kind == QLatin1String("number")) hints |= Qt::ImhFormattedNumbersOnly;
+        else if (kind == QLatin1String("tel")) hints |= Qt::ImhDialableCharactersOnly;
+        // (What is typed in a private window is not for a keyboard to learn from.)
+        if (m_private) hints |= Qt::ImhSensitiveData | Qt::ImhNoPredictiveText;
+        if (hints != m_fieldHints) changed |= Qt::ImHints;
+        m_fieldHints = hints;
+        // (The engine's device pixels: the item's own from here on.)
+        const qreal s = scale();
+        const auto at = [&](const char *name) { return field.value(QLatin1String(name)).toDouble() / s; };
+        m_caret = QRectF(at("x"), at("y"), qMax(1.0, at("width")), at("height"));
+    }
+    if (on != flags().testFlag(ItemAcceptsInputMethod)) {
+        setFlag(ItemAcceptsInputMethod, on);
+        changed |= Qt::ImEnabled | Qt::ImHints;
+        // Qt 6.12.1 on Wayland (6.12.0 and 6.11 not, and it is mended in what becomes 6.12.2:
+        // QWaylandInputContext::update) asks whether an item takes text only as it gets the
+        // focus: the input method stayed off for a field clicked in a page that had it, and on
+        // after one. So the focus goes to the window and back, as far as Qt's input methods know.
+        static const bool asksOnlyWithFocus = QGuiApplication::platformName().startsWith(QLatin1String("wayland")) && !qstrcmp(qVersion(), "6.12.1");
+        if (asksOnlyWithFocus && window() && QGuiApplication::focusObject() == this) {
+            Q_EMIT window()->focusObjectChanged(window());
+            Q_EMIT window()->focusObjectChanged(this);
+        }
+    }
+    if (hasActiveFocus()) QGuiApplication::inputMethod()->update(changed);
+}
+
+QVariant KwebView::inputMethodQuery(Qt::InputMethodQuery query) const
+{
+    switch (query) {
+    case Qt::ImEnabled: return flags().testFlag(ItemAcceptsInputMethod);
+    case Qt::ImHints: return QVariant::fromValue(int(m_fieldHints));
+    case Qt::ImCursorRectangle:
+    case Qt::ImAnchorRectangle: return m_caret;
+    case Qt::ImInputItemClipRectangle: return boundingRect();
+    default: return QQuickItem::inputMethodQuery(query);
+    }
+}
+
+void KwebView::inputMethodEvent(QInputMethodEvent *event)
+{
+    event->accept();
+    if (!m_view) return;
+    // An on-screen keyboard's Backspace, and a word it corrects: what is before the caret
+    // goes first. (Other replacements need the text of the field, which is not told.)
+    if (!m_composing && event->replacementLength() > 0 && event->replacementStart() == -event->replacementLength())
+        for (int i = 0; i < qMin(event->replacementLength(), 64); ++i) typeKey(Qt::Key_Backspace, QString());
+    const QString commit = event->commitString();
+    if (!commit.isEmpty()) {
+        // One letter that was not composed is a key to the page: one typed while an input
+        // method is on, or with an accent from a dead key. (Pages listen for keys.)
+        const QList<uint> letters = commit.toUcs4();
+        if (!m_composing && letters.size() == 1 && QChar::isPrint(letters.first())) {
+            const QString capital = commit.toUpper();
+            typeKey(capital.size() == 1 ? capital.at(0).unicode() : 0, commit);
+        } else {
+            kweb_view_commit_text(m_view, commit.toUtf8().constData());
+        }
+        m_composing = false;
+    }
+    const QString composed = event->preeditString();
+    if (composed.isEmpty()) {
+        if (m_composing) kweb_view_compose(m_view, "", 0, 0, 0);
+        m_composing = false;
+        return;
+    }
+    int caret = int(composed.size()), from = 0, to = 0;
+    for (const QInputMethodEvent::Attribute &a : event->attributes()) {
+        // (A caret of no length is one that is not to be seen: at its place all the same.)
+        if (a.type == QInputMethodEvent::Cursor) caret = qBound(0, a.start, int(composed.size()));
+        // The part being converted is told by a background of its own.
+        if (a.type == QInputMethodEvent::TextFormat && a.length != 0 && a.length < composed.size()
+            && a.value.value<QTextFormat>().toCharFormat().background().style() != Qt::NoBrush) {
+            from = qBound(0, qMin(a.start, a.start + a.length), int(composed.size()));
+            to = qBound(0, qMax(a.start, a.start + a.length), int(composed.size()));
+        }
+    }
+    m_composing = true;
+    kweb_view_compose(m_view, composed.toUtf8().constData(), quint32(caret), quint32(from), quint32(to));
+}
+
+// A key pressed and let go, as the page is to see it.
+void KwebView::typeKey(int key, const QString &text)
+{
+    const QByteArray typed = text.toUtf8();
+    const bool capital = text.size() == 1 && text.at(0).isUpper();
+    for (const int down : {1, 0})
+        kweb_view_key(m_view, down, key, typed.constData(), 0, quint32(capital ? Qt::ShiftModifier : Qt::NoModifier), 0);
+}
+
+// What is being composed stays in the page as it is, and the input method begins anew.
+void KwebView::finishComposing()
+{
+    if (!m_composing) return;
+    m_composing = false;
+    if (m_view) kweb_view_commit_text(m_view, nullptr);
+    if (hasActiveFocus()) QGuiApplication::inputMethod()->reset();
+}
+
 void KwebView::focusInEvent(QFocusEvent *event)
 {
     QQuickItem::focusInEvent(event);
@@ -1467,6 +1616,7 @@ void KwebView::focusInEvent(QFocusEvent *event)
 
 void KwebView::focusOutEvent(QFocusEvent *event)
 {
+    finishComposing();
     QQuickItem::focusOutEvent(event);
     // A menu or list opened for the page takes the keyboard while it is up. The page
     // isn't told: to it that would be the user leaving, and it would take its list back

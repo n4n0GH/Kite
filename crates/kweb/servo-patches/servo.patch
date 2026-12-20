@@ -41,7 +41,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  #[cfg(all(
      feature = "media-gstreamer",
      not(any(target_os = "android", target_env = "ohos"))
-@@ -859,14 +868,21 @@
+@@ -503,12 +512,16 @@
+                 webview_id,
+                 url,
+                 for_proxy,
++                realm,
++                refused,
+                 response_sender,
+             ) => {
+                 if let Some(webview) = self.get_webview_handle(webview_id) {
+                     let authentication_request = AuthenticationRequest::new(
+                         url.into_url(),
+                         for_proxy,
++                        realm,
++                        refused,
+                         response_sender,
+                         self.servo_errors.sender(),
+                     );
+@@ -859,14 +872,21 @@
      fn handle_constellation_embedder_message(&self, message: ConstellationToEmbedderMsg) {
          match message {
              ConstellationToEmbedderMsg::ShutdownComplete => self.finish_shutting_down(),
@@ -63,7 +80,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
                          pipeline_id,
                          constellation_proxy: self.constellation_proxy.clone(),
                          response_sent: false,
-@@ -1069,6 +1085,41 @@
+@@ -1069,6 +1089,41 @@
          });
  
          let protocols = Arc::new(protocols);
@@ -105,7 +122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          let (public_resource_threads, private_resource_threads, async_runtime) =
              new_resource_threads(
                  devtools_sender.clone(),
-@@ -1081,11 +1132,25 @@
+@@ -1081,11 +1136,25 @@
                  protocols.clone(),
              );
  
@@ -132,7 +149,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  
          create_constellation(
              embedder_to_constellation_receiver,
-@@ -1103,6 +1168,7 @@
+@@ -1103,6 +1172,7 @@
              async_runtime,
              public_storage_threads.clone(),
              private_storage_threads.clone(),
@@ -140,7 +157,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          );
  
          net::connector::prewarm_tls();
-@@ -1179,6 +1245,15 @@
+@@ -1179,6 +1249,15 @@
          log::set_max_level(filter);
      }
  
@@ -156,7 +173,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
      pub fn create_memory_report(&self, snd: GenericCallback<MemoryReportResult>) {
          self.0
              .constellation_proxy
-@@ -1328,6 +1403,7 @@
+@@ -1328,6 +1407,7 @@
      async_runtime: Box<dyn net_traits::AsyncRuntime>,
      public_storage_threads: StorageThreads,
      private_storage_threads: StorageThreads,
@@ -164,7 +181,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  ) {
      // Global configuration options, parsed from the command line.
      let opts = opts::get();
-@@ -1359,6 +1435,7 @@
+@@ -1359,6 +1439,7 @@
          private_resource_threads,
          public_storage_threads,
          private_storage_threads,
@@ -274,7 +291,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
      pub(crate) pipeline_id: PipelineId,
      pub(crate) constellation_proxy: ConstellationProxy,
      pub(crate) response_sent: bool,
-@@ -721,6 +723,16 @@
+@@ -193,6 +195,8 @@
+ pub struct AuthenticationRequest {
+     pub(crate) url: Url,
+     pub(crate) for_proxy: bool,
++    pub(crate) realm: String,
++    pub(crate) refused: bool,
+     pub(crate) responder: AutomaticResponder<Option<AuthenticationResponse>>,
+     pub(crate) error_sender: ServoErrorSender,
+ }
+@@ -201,12 +205,16 @@
+     pub(crate) fn new(
+         url: Url,
+         for_proxy: bool,
++        realm: String,
++        refused: bool,
+         response_sender: Sender<Option<AuthenticationResponse>>,
+         error_sender: ServoErrorSender,
+     ) -> Self {
+         Self {
+             url,
+             for_proxy,
++            realm,
++            refused,
+             responder: AutomaticResponder::new_same_process(
+                 Box::new(OneshotSender::from(response_sender)),
+                 None,
+@@ -223,6 +231,14 @@
+     pub fn for_proxy(&self) -> bool {
+         self.for_proxy
+     }
++    /// (kweb) What the server names what it guards by: the server's own words.
++    pub fn realm(&self) -> &str {
++        &self.realm
++    }
++    /// (kweb) Whether a name and password were given before, and refused.
++    pub fn refused(&self) -> bool {
++        self.refused
++    }
+     /// Respond to the [`AuthenticationRequest`] with the given username and password.
+     pub fn authenticate(mut self, username: String, password: String) {
+         if let Err(error) = self
+@@ -721,6 +737,16 @@
  }
  
  impl SimpleDialog {
@@ -291,7 +349,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
      fn id(&self) -> EmbedderControlId {
          match self {
              SimpleDialog::Alert(alert_dialog) => alert_dialog.id,
-@@ -735,31 +747,37 @@
+@@ -735,31 +761,37 @@
          match simple_dialog_request {
              SimpleDialogRequest::Alert {
                  id,
@@ -329,7 +387,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
                  message,
                  current_value: default,
                  response_sender,
-@@ -775,6 +793,7 @@
+@@ -775,6 +807,7 @@
  /// Pressing "Ok" always causes the DOM API to return `undefined`.
  pub struct AlertDialog {
      id: EmbedderControlId,
@@ -337,7 +395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
      message: String,
      response_sender: GenericSender<AlertResponse>,
      response_sent: bool,
-@@ -807,6 +826,7 @@
+@@ -807,6 +840,7 @@
  /// "Cancel" will send `false`.
  pub struct ConfirmDialog {
      id: EmbedderControlId,
@@ -345,7 +403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
      message: String,
      response_sender: GenericSender<ConfirmResponse>,
      response_sent: bool,
-@@ -849,6 +869,7 @@
+@@ -849,6 +883,7 @@
  /// [`Self::set_current_value`].
  pub struct PromptDialog {
      id: EmbedderControlId,
@@ -353,7 +411,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
      message: String,
      current_value: String,
      response_sender: GenericSender<PromptResponse>,
-@@ -983,6 +1004,10 @@
+@@ -983,6 +1018,10 @@
      /// Whether or not to allow a [`WebView`] to load a URL in its main frame or one of its
      /// nested `<iframe>`s. [`NavigationRequest`]s are accepted by default.
      fn request_navigation(&self, _webview: WebView, _navigation_request: NavigationRequest) {}

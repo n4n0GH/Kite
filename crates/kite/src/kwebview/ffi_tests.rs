@@ -172,6 +172,11 @@ fn in_a_process_of_its_own() {
         kweb_view_answer_files(h, u64::MAX, std::ptr::null());
         kweb_view_answer_pick(h, u64::MAX, std::ptr::null());
         kweb_view_answer_dialog(h, u64::MAX, 1, std::ptr::null(), 1);
+        kweb_view_answer_sign_in(h, u64::MAX, std::ptr::null(), std::ptr::null());
+        // (Nothing has the focus: nothing to compose in.)
+        kweb_view_compose(h, std::ptr::null(), 7, 9, 3);
+        kweb_view_commit_text(h, not_utf8.as_ptr());
+        kweb_view_commit_text(h, std::ptr::null());
     }
     let (mut received, mut total) = (7i64, 7i64);
     // SAFETY: the out-pointers are written for the call only if the download is known.

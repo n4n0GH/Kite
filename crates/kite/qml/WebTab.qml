@@ -153,6 +153,17 @@ Item {
             load(u)
         }
     }
+    // kweb did not load a page for the server's certificate: the same warning as for
+    // QtWebEngine's. Nothing waits for the answer; going on loads the page again.
+    function kwebCertificateFailed(url, fingerprint, description, overridable) {
+        if (!shownInPane) { certRetryUrl = url; return }
+        certFingerprint = fingerprint
+        certError = {
+            kweb: true, url: url, description: description, overridable: overridable,
+            rejectCertificate: () => {},
+            acceptCertificate: () => { Browser.acceptKwebCertificate(Browser.hostOf(url), fingerprint); Qt.callLater(() => wt.load(url)) }
+        }
+    }
     // Password manager
     property var logins: []
     property bool loginForm: false
@@ -346,7 +357,10 @@ Item {
         else finish()
     }
     readonly property bool isExtensionPage: url.startsWith("moz-extension:")
-    readonly property bool isSecure: url.startsWith("https:") || url.startsWith("kite:") || isExtensionPage
+    // (kweb) The page came from a server whose certificate is not in order, and the user went
+    // on all the same: encrypted, but to whom nobody says.
+    property bool certPassedOver: false
+    readonly property bool isSecure: (url.startsWith("https:") && !certPassedOver) || url.startsWith("kite:") || isExtensionPage
     signal activated()
     Connections {
         target: wt.app
@@ -1450,6 +1464,8 @@ Item {
                 sourceComponent: Rectangle {
                     anchors.fill: parent
                     color: Kirigami.Theme.backgroundColor
+                    // (kweb has a page of its own under it, which takes nothing.)
+                    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; hoverEnabled: true; onWheel: wheel => wheel.accepted = true }
                     ColumnLayout {
                         anchors.centerIn: parent
                         width: Math.min(parent.width - Kirigami.Units.gridUnit * 4, Kirigami.Units.gridUnit * 36)
@@ -1470,10 +1486,10 @@ Item {
                         }
                         RowLayout {
                             Layout.alignment: Qt.AlignHCenter
-                            QQC2.Button { text: "Go Back (Recommended)"; icon.name: "go-previous"; onClicked: { wt.certError.rejectCertificate(); wt.certError = null; if (web.canGoBack) web.goBack() } }
+                            QQC2.Button { text: "Go Back (Recommended)"; icon.name: "go-previous"; onClicked: { wt.certError.rejectCertificate(); wt.certError = null; if (wt.view.canGoBack) wt.view.goBack() } }
                             QQC2.Button {
                                 text: "Accept the Risk and Continue"; visible: wt.certError && wt.certError.overridable
-                                onClicked: { wt.certError.acceptCertificate(); wt.certError = null }
+                                onClicked: { const e = wt.certError; e.acceptCertificate(); wt.certError = null }
                             }
                             // For good, for this certificate; another one on this site gets
                             // this warning again. (A private window leaves nothing behind.)
@@ -1963,6 +1979,11 @@ Item {
         }
         if (!_authDialog) _authDialog = authDialogComponent.createObject(wt, {tab: wt})
         _authDialog.ask(request)
+    }
+    // Nobody waits for it any more (kweb: the tab has gone elsewhere, or loads again).
+    function authenticationGone(request) {
+        if (heldAuth === request) heldAuth = null
+        if (_authDialog && _authDialog.request === request) { _authDialog.request = null; _authDialog.close() }
     }
 
     Loader {

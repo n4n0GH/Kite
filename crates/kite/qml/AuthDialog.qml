@@ -27,11 +27,14 @@ Kirigami.Dialog {
         request = r
         site = r.url.toString()
         const saved = forProxy ? null : JSON.parse(Passwords.httpAuth(site))
-        user.text = saved ? saved.username : ""
-        pass.text = saved ? saved.password : ""
+        // (Refused: the name typed before stays, for another password.)
+        const name = r.refused ? user.text : ""
+        user.text = name || (saved ? saved.username : "")
+        pass.text = saved && !r.refused ? saved.password : ""
         remember.checked = !!saved
         open()
-        user.forceActiveFocus()
+        if (name) pass.forceActiveFocus()
+        else user.forceActiveFocus()
     }
     onAccepted: {
         if (!request) return
@@ -49,6 +52,14 @@ Kirigami.Dialog {
             textFormat: Text.PlainText
             text: dlg.request ? ((dlg.request.type === AuthenticationDialogRequest.AuthenticationTypeProxy ? "The proxy " + dlg.request.proxyHost : Browser.hostOf(dlg.site))
                                  + " requires a username and password." + (dlg.request.realm ? "\nThe site says: “" + dlg.request.realm + "”" : "")) : ""
+        }
+        // (kweb says so.)
+        QQC2.Label {
+            Layout.fillWidth: true
+            visible: !!dlg.request && !!dlg.request.refused
+            wrapMode: Text.Wrap
+            color: Kirigami.Theme.negativeTextColor
+            text: "The username or password was not accepted."
         }
         Kirigami.FormLayout {
             Layout.fillWidth: true

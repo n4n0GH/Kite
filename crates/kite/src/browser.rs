@@ -903,6 +903,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "certAccepted"]
         fn cert_accepted(self: &Browser, host: &QString, fingerprint: &QString) -> bool;
+        /// The same for a page of kweb's, until Kite ends.
+        #[qinvokable]
+        #[cxx_name = "acceptKwebCertificate"]
+        fn accept_kweb_certificate(self: &Browser, host: &QString, fingerprint: &QString);
+        /// Whether kweb reached this host with a certificate that is not in order.
+        #[qinvokable]
+        #[cxx_name = "kwebCertificatePassedOver"]
+        fn kweb_certificate_passed_over(self: &Browser, host: &QString) -> bool;
         #[qinvokable]
         #[cxx_name = "addCertException"]
         fn add_cert_exception(self: &Browser, host: &QString, fingerprint: &QString, description: &QString);
@@ -2883,6 +2891,20 @@ impl qobject::Browser {
 
     fn cert_accepted(&self, host: &QString, fingerprint: &QString) -> bool {
         kite_core::certs::accepted(&app().shared.db(), &host.to_string(), &fingerprint.to_string(), kite_core::util::now_ms() / 1000)
+    }
+
+    #[cfg_attr(not(feature = "kweb"), allow(unused_variables))]
+    fn accept_kweb_certificate(&self, host: &QString, fingerprint: &QString) {
+        #[cfg(feature = "kweb")]
+        kweb::accept_certificate(&host.to_string(), &fingerprint.to_string());
+    }
+
+    #[cfg_attr(not(feature = "kweb"), allow(unused_variables))]
+    fn kweb_certificate_passed_over(&self, host: &QString) -> bool {
+        #[cfg(feature = "kweb")]
+        return kweb::certificate_passed_over(&host.to_string());
+        #[cfg(not(feature = "kweb"))]
+        false
     }
 
     fn add_cert_exception(&self, host: &QString, fingerprint: &QString, description: &QString) {

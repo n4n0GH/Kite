@@ -10,11 +10,12 @@ use std::sync::Arc;
 use dpi::PhysicalSize;
 use euclid::{Point2D, Scale};
 use servo::{
-    ClipboardAction, ConsoleLogLevel, ContextMenuAction, ContextMenuElementInformationFlags, CreateNewWebViewRequest, Cursor, DeviceIntRect, DevicePoint,
-    EmbedderControl, EmbedderControlId, EventLoopWaker, InputEvent, JSValue, KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent,
-    MouseLeftViewportEvent, MouseMoveEvent, NavigationRequest, Opts, PixelFormat, PrefValue, Preferences, RenderingContext, SelectElementOptionOrOptgroup,
-    Servo, ServoBuilder, SimpleDialog, SoftwareRenderingContext, StorageType, Theme, TouchEvent, TouchEventType, TouchId, TouchPointerType, WebResourceLoad,
-    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
+    AuthenticationRequest, ClipboardAction, ConsoleLogLevel, ContextMenuAction, ContextMenuElementInformationFlags, CreateNewWebViewRequest, Cursor,
+    DeviceIntRect, DevicePoint, EmbedderControl, EmbedderControlId, EventLoopWaker, InputEvent, JSValue, KeyboardEvent, LoadStatus, MouseButton,
+    MouseButtonAction, MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, NavigationRequest, Opts, PixelFormat, PrefValue, Preferences,
+    RenderingContext, SelectElementOptionOrOptgroup, Servo, ServoBuilder, SimpleDialog, SoftwareRenderingContext, StorageType, Theme, TouchEvent,
+    TouchEventType, TouchId, TouchPointerType, WebResourceLoad, WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
+    WheelMode,
 };
 use url::Url;
 
@@ -25,6 +26,8 @@ use crate::{
 
 /// The menus and lists a page waits for an answer to, by the number kweb gave them.
 type Controls = Rc<RefCell<HashMap<u64, EmbedderControl>>>;
+/// The servers that wait for a name and a password, likewise.
+type SignIns = Rc<RefCell<HashMap<u64, AuthenticationRequest>>>;
 
 pub(crate) fn spawn(config: Config) -> Sender<Cmd> {
     let (tx, rx) = channel();
@@ -63,6 +66,7 @@ struct Page {
     context: Rc<dyn RenderingContext>,
     shared: Arc<Shared>,
     controls: Controls,
+    sign_ins: SignIns,
     /// Browsing privately (`Engine::new_view`; or opened by a page that is).
     private: bool,
 }
@@ -204,6 +208,11 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // each change of the element under the pointer).
     script::load_errors::set_load_error_sink(Box::new(|id, url, certificate, reason| {
         if let Some(shared) = crate::downloads::view(id) {
+            let host = Url::parse(&url).ok().and_then(|url| url.host_str().map(crate::plain_host)).unwrap_or_default();
+            let certificate = certificate.map(|certificate| crate::BadCertificate {
+                fingerprint: net::certificates::fingerprint(&certificate),
+                overridable: !net::certificates::is_strict(&host) && !reason.contains("Revoked"),
+            });
             shared.push(Event::LoadFailed { url, certificate, reason });
         }
     }));
@@ -238,6 +247,16 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             width: request.width,
             height: request.height,
         }));
+    }));
+    script::ime::set_field_sink(Box::new(|id, field| {
+        if let Some(shared) = crate::downloads::view(id) {
+            shared.push(Event::TextField(field.map(|field| crate::TextField {
+                id: field.id,
+                kind: field.kind,
+                multiline: field.multiline,
+                caret: field.caret,
+            })));
+        }
     }));
     // Drags of pages: the embedder's to carry as the desktop's, or played here within
     // the view (`set_desktop_drags`).
@@ -540,9 +559,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     }
                 }
                 Cmd::View(id, cmd) => {
-                    let page = core.pages.borrow().get(&id).map(|p| (p.webview.clone(), p.context.clone(), p.shared.clone(), p.controls.clone()));
-                    if let Some((webview, context, shared, controls)) = page {
-                        view_command(&webview, &context, &shared, &controls, cmd)
+                    let page =
+                        core.pages.borrow().get(&id).map(|p| (p.webview.clone(), p.context.clone(), p.shared.clone(), p.controls.clone(), p.sign_ins.clone()));
+                    if let Some((webview, context, shared, controls, sign_ins)) = page {
+                        view_command(&webview, &context, &shared, &controls, &sign_ins, cmd)
                     }
                 }
             }
@@ -581,6 +601,7 @@ impl Core {
         let context = crate::clock::Clocked::wrap(context, shared.clone());
         *shared.gpu.lock().unwrap_or_else(|e| e.into_inner()) = handoff.clone();
         let controls = Controls::default();
+        let sign_ins = SignIns::default();
         let delegate = Rc::new(Delegate {
             core: self.clone(),
             shared: shared.clone(),
@@ -588,6 +609,7 @@ impl Core {
             handoff,
             wanted: Cell::new(true),
             controls: controls.clone(),
+            sign_ins: sign_ins.clone(),
             foreign,
         });
         let mut builder = WebViewBuilder::new(servo, context.clone())
@@ -611,7 +633,7 @@ impl Core {
             webview.set_focused(true);
             crate::downloads::register_view(webview.id(), &shared);
         }
-        self.pages.borrow_mut().insert(id, Page { webview, context, shared, controls, private });
+        self.pages.borrow_mut().insert(id, Page { webview, context, shared, controls, sign_ins, private });
     }
 }
 
@@ -694,10 +716,15 @@ fn dismiss_dialogs(webview: &WebView, controls: &Controls, shared: &Shared) {
     }
 }
 
-fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &Arc<Shared>, controls: &Controls, cmd: ViewCmd) {
+fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &Arc<Shared>, controls: &Controls, sign_ins: &SignIns, cmd: ViewCmd) {
     let at = |x: f32, y: f32| DevicePoint::new(x, y).into();
     if matches!(cmd, ViewCmd::Load(_) | ViewCmd::Reload | ViewCmd::Stop | ViewCmd::GoBack | ViewCmd::GoForward) {
         dismiss_dialogs(webview, controls, shared);
+        // (What was waited for is not any more.)
+        let waiting = std::mem::take(&mut *sign_ins.borrow_mut());
+        for id in waiting.keys() {
+            shared.push(Event::ControlClosed(*id));
+        }
         // (Servo tells nothing as a page that is loaded again or was kept for Back begins.)
         if !matches!(cmd, ViewCmd::Stop) {
             shared.dialog_shown.store(false, Ordering::Relaxed);
@@ -853,6 +880,22 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
             let state = if key.down { servo::KeyState::Down } else { servo::KeyState::Up };
             let event = KeyboardEvent::new_without_event(state, key.key, key.code, key.location, key.modifiers, key.repeat, false);
             webview.notify_input_event(InputEvent::Keyboard(event));
+        }
+        ViewCmd::AnswerSignIn(id, login) => {
+            let request = sign_ins.borrow_mut().remove(&id);
+            // (Dropped, it is answered no.)
+            if let (Some(request), Some((name, password))) = (request, login) {
+                request.authenticate(name, password);
+            }
+        }
+        ViewCmd::Compose { text, caret, target } => {
+            webview.notify_input_event(InputEvent::Ime(servo::ImeEvent::Preedit { text, caret, target }));
+        }
+        ViewCmd::CommitText(text) => {
+            webview.notify_input_event(InputEvent::Ime(servo::ImeEvent::Commit(text)));
+        }
+        ViewCmd::FinishComposing => {
+            webview.notify_input_event(InputEvent::Ime(servo::ImeEvent::Finish));
         }
         ViewCmd::Edit(edit) => {
             let action = match edit {
@@ -1122,6 +1165,7 @@ struct Delegate {
     /// False once the page asked to be closed.
     wanted: Cell<bool>,
     controls: Controls,
+    sign_ins: SignIns,
     /// A view of kweb's own painting a picture's `<foreignObject>` (`foreign.rs`).
     foreign: bool,
 }
@@ -1302,6 +1346,7 @@ impl WebViewDelegate for Delegate {
         let context = crate::clock::Clocked::wrap(context, shared.clone());
         *shared.gpu.lock().unwrap_or_else(|e| e.into_inner()) = handoff.clone();
         let controls = Controls::default();
+        let sign_ins = SignIns::default();
         let delegate = Rc::new(Delegate {
             core: self.core.clone(),
             shared: shared.clone(),
@@ -1309,6 +1354,7 @@ impl WebViewDelegate for Delegate {
             handoff,
             wanted: Cell::new(true),
             controls: controls.clone(),
+            sign_ins: sign_ins.clone(),
             foreign: false,
         });
         // (A container's page opens one of the same container; a private one, a private
@@ -1328,7 +1374,7 @@ impl WebViewDelegate for Delegate {
         }
         let id = crate::next_id();
         crate::downloads::register_view(webview.id(), &shared);
-        self.core.pages.borrow_mut().insert(id, Page { webview, context, shared: shared.clone(), controls, private });
+        self.core.pages.borrow_mut().insert(id, Page { webview, context, shared: shared.clone(), controls, sign_ins, private });
         let user_link = script::take_user_opened_link();
         self.shared.push(Event::Opened {
             view: View { id, shared, tx: self.core.tx.clone() },
@@ -1518,7 +1564,7 @@ impl WebViewDelegate for Delegate {
                     again: self.shared.dialog_shown.swap(true, Ordering::Relaxed),
                 })
             }
-            // Input methods are not told of yet.
+            // (An input method's field is told by `Event::TextField`.)
             // Dropping one answers it with its default, so a page is never left waiting.
             other => {
                 log::debug!("kweb: a control was asked for and dismissed: {:?}", other.id());
@@ -1535,6 +1581,21 @@ impl WebViewDelegate for Delegate {
             }
         );
         self.controls.borrow_mut().insert(id, control);
+        self.shared.push(event);
+    }
+
+    fn request_authentication(&self, _: WebView, request: AuthenticationRequest) {
+        if self.foreign || request.for_proxy() {
+            return;
+        }
+        let id = crate::next_id();
+        let event = Event::SignIn(crate::SignInRequest {
+            id,
+            url: request.url().to_string(),
+            realm: request.realm().chars().take(200).collect(),
+            refused: request.refused(),
+        });
+        self.sign_ins.borrow_mut().insert(id, request);
         self.shared.push(event);
     }
 
