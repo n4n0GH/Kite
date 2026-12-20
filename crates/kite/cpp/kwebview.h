@@ -38,6 +38,8 @@ class KwebView : public QQuickItem
     // kweb doesn't say how far a load is, only its stages: 10, 60, then 100.
     Q_PROPERTY(int loadProgress READ loadProgress NOTIFY loadProgressChanged)
     Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY canGoBackChanged)
+    // The page is being told where the user is, or waits for that.
+    Q_PROPERTY(bool locating READ locating NOTIFY locatingChanged)
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY canGoForwardChanged)
     Q_PROPERTY(qreal zoomFactor READ zoomFactor WRITE setZoomFactor NOTIFY zoomFactorChanged)
     // The page's icon as a data: address, or empty.
@@ -91,6 +93,7 @@ public:
     int loadProgress() const { return m_navigatingUrl.isEmpty() ? m_progress : 5; }
     QUrl navigatingUrl() const { return m_navigatingUrl; }
     bool canGoBack() const { return m_canGoBack; }
+    bool locating() const { return m_locating; }
     bool canGoForward() const { return m_canGoForward; }
     qreal zoomFactor() const { return m_zoom; }
     void setZoomFactor(qreal zoom);
@@ -156,6 +159,9 @@ public:
     // callback gets the page's answer; the frames' are dropped.
     // The user's answer to permissionAsked.
     Q_INVOKABLE void answerPermission(const QString &id, bool granted);
+    // What became of a notification of noticeShown: 0 it was clicked, 1 it is gone, 2 it was not
+    // shown.
+    Q_INVOKABLE void noticeIs(const QString &id, int what);
     // For pointerWished: the pointer is held for the page now; it isn't, or no longer; how
     // far the mouse went meanwhile, in the page's pixels.
     Q_INVOKABLE void pointerHeld();
@@ -218,6 +224,15 @@ Q_SIGNALS:
     // The page asks for something that is the user's to give ("wakeLock").
     void permissionAsked(const QString &id, const QString &what);
     void screenOnChanged(bool on);
+    void locatingChanged();
+    // The page was let know where the user is, and the system can't say: 1 its location
+    // service refused Kite, 2 there is none.
+    void noPlace(int why);
+    // The page shows a notification (`icon`: a file, "" for none), and takes one away.
+    void noticeShown(const QString &id, const QString &origin, const QString &title, const QString &body, const QString &icon, bool stays);
+    void noticeClosed(const QString &id);
+    // One was clicked, and the page has nothing against coming to the front.
+    void broughtUp();
     // kweb's engine has ended by a fault: no page of its does anything any more.
     void engineEnded(const QString &reason);
     void pointerWished(bool hold, bool unadjusted);
@@ -365,6 +380,11 @@ private:
     void setNavigating(const QUrl &to);
     int m_progress = 0;
     bool m_canGoBack = false;
+    bool m_locating = false;
+    void setLocating(bool on);
+    // Notifications that are shown, with the files of their icons.
+    QHash<QString, QString> m_notices;
+    void dropNotice(const QString &id);
     bool m_canGoForward = false;
     qreal m_zoom = 1;
     QUrl m_icon;

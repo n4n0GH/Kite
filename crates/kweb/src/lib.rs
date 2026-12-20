@@ -49,6 +49,7 @@ pub fn engine_versions() -> (&'static str, &'static str, &'static str) {
 mod clock;
 pub mod downloads;
 mod gpu;
+mod locating;
 mod private_storage;
 pub use gpu::{QtShare, SharedFrame};
 mod userscripts;
@@ -72,6 +73,47 @@ pub type RequestFilter = Arc<dyn Fn(&Request) -> Decision + Send + Sync>;
 pub enum Permission {
     /// To keep the screen from switching off.
     KeepScreenOn,
+    /// To know where the user is (`navigator.geolocation`): see [`Event::Locating`].
+    Location,
+    /// To show notifications ([`Event::Notice`]).
+    Notifications,
+}
+
+/// Whether the user has answered a site before ([`Config::permissions`]).
+pub struct PermissionQuestion<'a> {
+    /// The page shown, whatever frame of it asks.
+    pub page: &'a str,
+    /// [`Permission::Location`] or [`Permission::Notifications`].
+    pub what: Permission,
+    /// In a private view.
+    pub private: bool,
+}
+
+/// Where the user is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Whereabouts {
+    pub latitude: f64,
+    pub longitude: f64,
+    /// In metres, as are the others; the speed in metres a second, the heading in degrees
+    /// from the north.
+    pub accuracy: f64,
+    pub altitude: Option<f64>,
+    pub altitude_accuracy: Option<f64>,
+    pub heading: Option<f64>,
+    pub speed: Option<f64>,
+}
+
+/// A notification of a page's.
+pub struct Notice {
+    pub id: u64,
+    /// The site it is from ("https://example.org").
+    pub origin: String,
+    pub title: String,
+    pub body: String,
+    pub icon: Option<Frame>,
+    /// It stays until the user has seen to it.
+    pub stays: bool,
+    pub silent: bool,
 }
 
 /// What a [`RequestFilter`] answers: at once, or with the work that finds out, which is
@@ -161,6 +203,11 @@ pub struct Config {
     /// Whether a host's cookies are kept and sent: `(host, third_party)`, where a third
     /// party's are those of a site other than the page shown at the top. None: all are.
     pub cookie_filter: Option<std::sync::Arc<dyn Fn(&str, bool) -> bool + Send + Sync>>,
+    /// What the user has answered a site before: true and false are given to the page
+    /// unasked, also as what `Notification.permission` and `navigator.permissions` say; None:
+    /// it is asked ([`Event::Permission`]), and the answer is to be kept before it is given.
+    /// Called on a page's thread.
+    pub permissions: Option<Arc<dyn Fn(&PermissionQuestion) -> Option<bool> + Send + Sync>>,
     /// Asked for every request, on the engine's thread.
     pub request_filter: Option<RequestFilter>,
     /// Follow the rules of the time of the Acid3 test (2008) in the four places where
@@ -301,6 +348,18 @@ pub enum Event {
         id: u64,
         what: Permission,
     },
+    /// The page, which the user lets know, waits to be told where that is
+    /// ([`View::place`]): Some(true) if as exactly as can be. None: no longer. Told anew for
+    /// each time it asks: one that was told already wants what is known now.
+    Locating(Option<bool>),
+    /// It could not be told, for what `place_teller` was given.
+    NoPlace,
+    /// The page shows a notification: [`View::notice_clicked`], [`View::notice_closed`].
+    Notice(Notice),
+    /// It takes one away.
+    NoticeClosed(u64),
+    /// A notification of the page was clicked: the view is to come to the front.
+    BringUp,
     /// The page keeps the screen on now, or no longer (`navigator.wakeLock`).
     KeepsScreenOn(bool),
     /// The page wants the pointer held (`requestPointerLock()`): [`View::pointer_held`] when it
@@ -903,6 +962,7 @@ pub(crate) enum ViewCmd {
     CommitText(String),
     AnswerSignIn(u64, Option<(String, String)>),
     AnswerPermission(u64, bool),
+    Located(Result<Whereabouts, String>),
     Mute(bool),
     FinishComposing,
     AnswerDialog {
@@ -1677,6 +1737,21 @@ impl View {
     /// The user's answer to [`Event::Permission`].
     pub fn answer_permission(&self, id: u64, granted: bool) {
         self.send(ViewCmd::AnswerPermission(id, granted))
+    }
+    /// Where the user is, or why that can't be told ([`Event::Locating`]); from any thread.
+    pub fn place_teller(&self) -> impl Fn(Result<Whereabouts, String>) + Send + Sync + 'static {
+        let (id, tx) = (self.id, self.tx.clone());
+        move |place| {
+            let _ = tx.send(Cmd::View(id, ViewCmd::Located(place)));
+        }
+    }
+    /// A notification ([`Event::Notice`]) was clicked.
+    pub fn notice_clicked(&self, id: u64) {
+        script::notices::happened(id, script::notices::Outcome::Clicked)
+    }
+    /// It is gone, or could not be shown.
+    pub fn notice_closed(&self, id: u64, shown: bool) {
+        script::notices::happened(id, if shown { script::notices::Outcome::Closed } else { script::notices::Outcome::Failed })
     }
     /// The pointer is held for the page ([`Event::HoldPointer`]).
     pub fn pointer_held(&self) {

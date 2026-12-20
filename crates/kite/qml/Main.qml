@@ -600,7 +600,7 @@ QtObject {
         if (last) saveSession()
         windows = windows.filter(x => x !== w)
         Extensions.browserEvent("windowRemoved", JSON.stringify({windowId: w.windowId}))
-        if (w.privateMode && !windows.some(x => x.privateMode)) Browser.forgetPrivateDownloads()
+        if (w.privateMode && !windows.some(x => x.privateMode)) { Browser.forgetPrivateDownloads(); Browser.forgetPrivateAnswers() }
         if (!quitting && !last && !w.privateMode && !w.popupType) Browser.pushClosedWindow(JSON.stringify(w.saveState()))
         if (activeWindow === w) activeWindow = windows.length ? windows[windows.length - 1] : null
         if (last) quit(true)
@@ -1786,11 +1786,15 @@ QtObject {
     }
     // `buttons`: a list of {label, run}; `run` is given the activation token the
     // desktop sent along with the click, or "" (for showInFolder). `timeoutSeconds`:
-    // how long it stays (0 or none: as the desktop's settings say).
+    // how long it stays (0 or none: as the desktop's settings say; -1: until it is seen to).
+    // `iconUrl`: a picture's file, in place of Kite's icon. What is returned can be closed.
+    property string noticeToken: ""   // (what the desktop gave with the click, to come to the front with)
     function showNotification(title, text, iconUrl, onClick, onClose, buttons, timeoutSeconds) {
         // (The desktop reads a notification's text as markup: a page's or a file's words
         // are shown as they are, not as links or pictures of its making.)
         const n = notificationComponent.createObject(app, {title: title, text: PlainText.escaped(text)})
+        if (String(iconUrl || "").startsWith("/")) n.iconName = iconUrl
+        if (timeoutSeconds < 0) n.flags = Notification.Persistent
         if (timeoutSeconds > 0) {
             n.flags = Notification.Persistent
             notificationCloserComponent.createObject(n, {notification: n, interval: timeoutSeconds * 1000})
@@ -1807,6 +1811,7 @@ QtObject {
         }
         if (onClose) n.closed.connect(onClose)
         n.sendEvent()
+        return n
     }
 
     function toast(message, icon) {

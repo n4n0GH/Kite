@@ -472,7 +472,7 @@ Item {
         // (What its page had goes with it, unsaid.)
         setWakeLock(false)
         releasePointerLock()
-        pendingPermissions = pendingPermissions.filter(p => !p.wakeLock)
+        pendingPermissions = pendingPermissions.filter(p => !p.wakeLock && !p.siteAnswer)
     }
     // kweb's engine is gone (Main.kwebHasEnded): the page is loaded again by QtWebEngine, at
     // once in a tab that is shown, else as it is gone to.
@@ -1439,13 +1439,23 @@ Item {
                         permission.deny()
                         return
                     }
+                    // (Kite's own answer, which a page of kweb's may have had.)
+                    const what = permission.permissionType === WebEnginePermission.PermissionType.Geolocation ? "geolocation" : permission.permissionType === WebEnginePermission.PermissionType.Notifications ? "notifications" : ""
+                    const site = Browser.hostOf(permission.origin.toString())
+                    const kept = what === "" || site === "" ? 0 : Browser.siteAnswer(site, what, wt.window.privateMode)
+                    if (kept) { if (kept === 1) permission.grant(); else permission.deny(); return }
                     // One bar for one question, and not a pile of them: asked again while it
                     // is still up, or after four others, it waits (unanswered, it can be asked
                     // again later). Each bar pushes the page down, which a page could use to
                     // put "Allow" under a click it is expecting.
                     const asked = wt.pendingPermissions.some(p => p.permission && p.originUrl === permission.origin.toString() && p.permission.permissionType === permission.permissionType)
                     if (asked || wt.pendingPermissions.length >= 4) return
-                    wt.pendingPermissions = wt.pendingPermissions.concat([{permission: permission, origin: wt.promptOrigin(permission.origin.toString()), originUrl: permission.origin.toString()}])
+                    const asks = what === "" || site === "" ? permission : {
+                        permissionType: permission.permissionType,
+                        grant: () => { Browser.keepSiteAnswer(site, what, wt.window.privateMode, 1); permission.grant() },
+                        deny: () => { Browser.keepSiteAnswer(site, what, wt.window.privateMode, 2); permission.deny() },
+                    }
+                    wt.pendingPermissions = wt.pendingPermissions.concat([{permission: asks, origin: wt.promptOrigin(permission.origin.toString()), originUrl: permission.origin.toString()}])
                 }
 
                 onCertificateError: error => {
@@ -1730,6 +1740,8 @@ Item {
 
     function permissionText(type) {
         if (type === "wakeLock") return "keep your screen on"
+        if (type === "geolocation") return "know your location"
+        if (type === "notifications") return "show notifications"
         if (String(type).startsWith("protocolHandler:")) return "open all " + String(type).slice(16).replace(/[^a-z0-9+.-]/gi, "") + ": links, from any site"
         if (type === "midi") return "use your MIDI devices"
         if (type === "midiSysex") return "fully control your MIDI devices, which can change their settings and firmware (SysEx)"
@@ -1770,14 +1782,16 @@ Item {
         if (!m) return []
         const P = WebEnginePermission.PermissionType
         const kinds = [
-            {type: P.Geolocation, name: "Location", icon: "mark-location"},
-            {type: P.Notifications, name: "Notifications", icon: "notifications"},
+            {type: P.Geolocation, name: "Location", icon: "mark-location", what: "geolocation"},
+            {type: P.Notifications, name: "Notifications", icon: "notifications", what: "notifications"},
             {type: P.ClipboardReadWrite, name: "Clipboard", icon: "edit-paste"},
             {type: P.LocalFontsAccess, name: "Local fonts", icon: "preferences-desktop-font"},
         ]
         // (QtWebEngine's answers, kept in its profile: none while it isn't started.)
-        const list = web.profile ? kinds.map(k => ({name: k.name, icon: k.icon, perm: web.profile.queryPermission(m[0], k.type)})) : []
+        // (Location and notifications are kept by Kite, for both engines; what QtWebEngine
+        // was answered before that counts where Kite has no answer.)
         const site = Browser.hostOf(url)
+        const list = kinds.filter(k => k.what || web.profile).map(k => ({name: k.name, icon: k.icon, what: k.what, site: site, perm: web.profile ? web.profile.queryPermission(m[0], k.type) : null}))
         list.push({name: "Keep screen on", icon: "video-display", wakeLock: true, key: (window.privateMode ? "private:" : "") + site})
         list.push({name: "MIDI devices", icon: "audio-midi", midi: true, sysex: false, site: site})
         list.push({name: "Full control of MIDI devices", icon: "audio-midi", midi: true, sysex: true, site: site})
@@ -1790,6 +1804,8 @@ Item {
         if (p.wakeLock) { const d = app.wakeLockSites[p.key]; return d === undefined ? 0 : d ? 1 : 2 }
         if (p.midi) return midiChoice(p.site, p.sysex)
         if (p.handler) { const h = (JSON.parse(Browser.siteSettings(Browser.hostOf(p.url))).handlers || {})[p.scheme]; return h ? h.decision : 0 }
+        const kept = p.what ? Browser.siteAnswer(p.site, p.what, window.privateMode) : 0
+        if (kept || !p.perm) return kept
         const S = WebEnginePermission.State
         return p.perm.state === S.Granted ? 1 : p.perm.state === S.Denied ? 2 : 0
     }
@@ -1797,13 +1813,41 @@ Item {
         if (p.wakeLock) { if (i === 0) app.forgetWakeLock(p.key); else app.rememberWakeLock(p.key, i === 1); return }
         if (p.midi) { setMidiChoice(p.site, p.sysex, i); return }
         if (p.handler) { answerLinkHandler(p.scheme, p.url, i); return }
+        if (p.what) Browser.keepSiteAnswer(p.site, p.what, window.privateMode, i)
+        if (!p.perm) return
         if (i === 1) p.perm.grant(); else if (i === 2) p.perm.deny(); else p.perm.reset()
     }
     // Whether the page makes use of it right now, as far as Kite is the one to know.
     function permissionInUse(p) {
         if (p.wakeLock) return wakeLockHeld
         if (p.midi) return midiSite !== "" && (!p.sysex || midiSysex)
+        if (p.what === "geolocation") return shownByKweb && view.locating === true
         return false
+    }
+
+    // Where the user is, notifications: a page of kweb's asks (only one the user has not
+    // answered before: the engine knows those, kwebview.rs `site_permission`). `answer` takes
+    // whether it may, once the answer is kept, which is where the engine looks from then on.
+    function requestSiteAnswer(what, answer) {
+        const u = pageUrl(), site = Browser.hostOf(u)
+        if (site === "" || !secureHere()) { answer(false); return }
+        // (What QtWebEngine was answered, when it was asked.)
+        if (web.profile) {
+            const P = WebEnginePermission.PermissionType, S = WebEnginePermission.State
+            const before = web.profile.queryPermission(originOf(u), what === "geolocation" ? P.Geolocation : P.Notifications).state
+            if (before === S.Granted || before === S.Denied) {
+                Browser.keepSiteAnswer(site, what, window.privateMode, before === S.Granted ? 1 : 2)
+                answer(before === S.Granted)
+                return
+            }
+        }
+        const open = pendingPermissions.find(p => p.siteAnswer === what)
+        if (open) { open.answers.push(answer); return }
+        if (pendingPermissions.length >= 4) { answer(false); return }
+        const entry = {origin: promptOrigin(originOf(u)), siteAnswer: what, answers: [answer]}
+        const settle = granted => { Browser.keepSiteAnswer(site, what, window.privateMode, granted ? 1 : 2); entry.answers.forEach(a => a(granted)) }
+        entry.permission = {permissionType: what, grant: () => settle(true), deny: () => settle(false)}
+        pendingPermissions = pendingPermissions.concat([entry])
     }
 
     // Screen Wake Lock (crates/kite/src/js/wakelock.js): prompt in the

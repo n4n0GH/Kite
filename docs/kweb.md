@@ -1528,6 +1528,26 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   drop. It waits now only where the answer counts (`KwebView::dragMoved`).
   `kwebt/dragrate.sh`: 1750 moves in 4.2 s, the last one handled 4.6 s late before, at
   once now.
+- **Where the user is, and notifications** (2026-12-20). Both are asked about in the bar over
+  the page, and the answer is kept with the site's settings, for both engines
+  (`siteanswers.rs`; in private windows until the last of them is closed). The engine looks
+  there itself (`kweb::Config::permissions`), so `Notification.permission` and
+  `navigator.permissions.query()` are right from the start.
+  - *Geolocation*: places come from GeoClue over D-Bus (`kite-core/src/location.rs`), not from
+    Qt Positioning, whose GeoClue plugin many systems don't have installed. It runs only
+    while a page that is seen waits or follows; not for a hidden tab or a page kept for Back.
+    If GeoClue refuses, or there is none, the page hears "unavailable" and Kite says why.
+  - *Notifications* (`notices.rs` in servo-script): shown by the desktop with the site's name
+    and their picture (not in the Flatpak, whose files the desktop doesn't see); `click`,
+    `close`, `close()`, tags. A click brings the page to the front unless it prevents that.
+    They go with their page. One without a picture never showed, and the page stood still
+    while the user was asked.
+  - *Frames*: one of another site never shows notifications, and asks for the place only if
+    its element says so (`allow="geolocation"`). What the user allows a page was any frame's.
+  - Not there: the Push API and a service worker's notifications
+    (`registration.showNotification()`): they need service workers that run.
+
+  `kwebt/asks.py` (and `asks.py private`), with `mock_desk.py` in the desktop's place.
 - **One page's fault is one tab's.** On pokebonk.com (2026-12-20) WebRender gave up on a box
   that clips a layer turned in space, where the layer holds shapes it draws in tiles: the
   clip is asked for relative to the layer, which lies in it and not the other way around.

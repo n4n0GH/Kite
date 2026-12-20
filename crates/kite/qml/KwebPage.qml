@@ -773,7 +773,7 @@ KwebView {
         tellNavigation(u.toString())
         _toldNavigation = ""
         // (What the page before asked for is nobody's any more.)
-        if (wt.pendingPermissions.some(p => p.wakeLock)) wt.pendingPermissions = wt.pendingPermissions.filter(p => !p.wakeLock)
+        if (wt.pendingPermissions.some(p => p.wakeLock || p.siteAnswer)) wt.pendingPermissions = wt.pendingPermissions.filter(p => !p.wakeLock && !p.siteAnswer)
         wt.loadsStarted++
         wt.loadStartedAt = Date.now()
         wt.crashed = false
@@ -818,9 +818,22 @@ KwebView {
     // What a page asks the user for. (One of another page is answered no as that is left.)
     onPermissionAsked: (id, what) => {
         if (what === "wakeLock") wt.requestWakeLock(granted => page.answerPermission(id, granted))
+        else if (what === "geolocation" || what === "notifications") wt.requestSiteAnswer(what, granted => page.answerPermission(id, granted))
         else answerPermission(id, false)
     }
     onScreenOnChanged: on => wt.setWakeLock(on)
+    onNoPlace: why => wt.window.toast(why === 1 ? "The system's location service has refused Kite. It decides by the system's own settings." : "This system has no location service (GeoClue), so the site can't be told where you are.", "mark-location", 8000)
+    // Notifications of the page, as the desktop shows them: by their number, until they are gone.
+    property var _notices: ({})
+    onNoticeShown: (id, origin, title, body, icon, stays) => {
+        const p = page
+        const notice = wt.app.showNotification(title, Browser.hostOf(origin) + (body !== "" ? "\n" + body : ""), icon,
+            () => { wt.app.noticeToken = notice.xdgActivationToken || ""; p.noticeIs(id, 0) },
+            () => { if (p && p._notices[id]) { delete p._notices[id]; p.noticeIs(id, 1) } }, null, stays ? -1 : 0)
+        _notices[id] = notice
+    }
+    onNoticeClosed: id => { const n = _notices[id]; delete _notices[id]; if (n) n.close() }
+    onBroughtUp: { Browser.useActivationToken(wt.app.noticeToken); wt.app.noticeToken = ""; wt.activate() }
     // No page of kweb's does anything any more: the tab goes on with QtWebEngine.
     onEngineEnded: reason => { const t = wt; t.app.kwebHasEnded(reason); Qt.callLater(() => t.leaveEndedKweb()) }
     // The pointer held for a page (requestPointerLock): Kite has the desktop do it, as for
@@ -896,7 +909,7 @@ KwebView {
         if (!wt || !wt.extBridge || !wt.window) return
         for (const ctx in gone) Extensions.call(wt.extBridge.viewKey, wt.tabId, wt.window.windowId, gone[ctx].url, gone[ctx].token, ctx, "_.unregister", "[]", 0)
     }
-    Component.onDestruction: dropContexts()
+    Component.onDestruction: { dropContexts(); const left = _notices; _notices = ({}); for (const id in left) left[id].close() }
     onWorldMessage: (world, top, url, level, text, document) => {
         // The developer tools' script (world 2), which the tools hear themselves (KwebDevTools.qml).
         if (world === 2) return

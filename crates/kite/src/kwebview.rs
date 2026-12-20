@@ -330,6 +330,7 @@ fn engine() -> &'static kweb::Engine {
                 },
             })),
             request_filter: Some(filter),
+            permissions: Some(Arc::new(|asked| site_permission(asked.page, asked.what, asked.private))),
             clipboard: Some(Arc::new(DesktopClipboard)),
             acid3_rules,
             schemes: vec![("moz-extension".to_owned(), Arc::new(extension_file)), ("kite".to_owned(), Arc::new(kite_page))],
@@ -614,6 +615,122 @@ pub struct KwebHandle {
     /// (`kweb_view_watch_network`): by the request's number, with the answer's content
     /// type. The oldest go when it is more than `NET_KEPT` in all.
     net: Mutex<NetContents>,
+    /// Icons of notifications, until C++ takes them (`kweb_view_notice_icon`).
+    notice_icons: Mutex<HashMap<u64, kweb::Frame>>,
+    /// The page waits to be told where the user is, and whether as exactly as can be; and
+    /// whether the view is shown.
+    locating: Mutex<(Option<bool>, bool)>,
+}
+
+/// For kweb's pages (`kweb::Config::permissions`).
+fn site_permission(page: &str, what: kweb::Permission, private: bool) -> Option<bool> {
+    let what = match what {
+        kweb::Permission::Location => "geolocation",
+        kweb::Permission::Notifications => "notifications",
+        kweb::Permission::KeepScreenOn => return None,
+    };
+    // (Settings → Privacy: private windows show none.)
+    if what == "notifications" && (private || app().private) && !app().shared.settings().get_bool("privacy.privateNotifications") {
+        return Some(false);
+    }
+    let host = kite_core::util::host_of(page);
+    if host.is_empty() {
+        return None;
+    }
+    match crate::siteanswers::site_answer(&host, what, private) {
+        1 => Some(true),
+        2 => Some(false),
+        _ => None,
+    }
+}
+
+/// Where the user is, for pages that may know.
+static LOCATOR: kite_core::location::Locator = kite_core::location::Locator::new();
+
+impl KwebHandle {
+    fn new(view: kweb::View) -> Self {
+        Self { view, net: Mutex::default(), notice_icons: Mutex::default(), locating: Mutex::new((None, true)) }
+    }
+
+    /// The page waits for a place, or no longer.
+    fn locate(&self, exact: Option<bool>) {
+        let mut locating = self.locating.lock().unwrap_or_else(|e| e.into_inner());
+        locating.0 = exact;
+        self.follow_place(*locating);
+    }
+
+    /// (In a tab nobody sees nothing is told, and nothing is asked for.)
+    fn shown(&self, shown: bool) {
+        let mut locating = self.locating.lock().unwrap_or_else(|e| e.into_inner());
+        if std::mem::replace(&mut locating.1, shown) != shown && locating.0.is_some() {
+            self.follow_place(*locating);
+        }
+    }
+
+    fn follow_place(&self, locating: (Option<bool>, bool)) {
+        let (Some(exact), true) = locating else { return LOCATOR.enough(self.view.id()) };
+        let tell = self.view.place_teller();
+        LOCATOR.want(
+            self.view.id(),
+            exact,
+            Arc::new(move |place| {
+                tell(match place {
+                    Ok(fix) => Ok(kweb::Whereabouts {
+                        latitude: fix.latitude,
+                        longitude: fix.longitude,
+                        accuracy: fix.accuracy,
+                        altitude: fix.altitude,
+                        altitude_accuracy: None,
+                        heading: fix.heading,
+                        speed: fix.speed,
+                    }),
+                    Err(kite_core::location::Trouble::Refused) => {
+                        NO_PLACE.store(1, std::sync::atomic::Ordering::Relaxed);
+                        Err("The system's location service has refused the browser.".to_owned())
+                    }
+                    Err(kite_core::location::Trouble::Unavailable(_)) => {
+                        NO_PLACE.store(2, std::sync::atomic::Ordering::Relaxed);
+                        Err("The system has no location service.".to_owned())
+                    }
+                })
+            }),
+        );
+    }
+}
+
+impl Drop for KwebHandle {
+    fn drop(&mut self) {
+        LOCATOR.enough(self.view.id());
+    }
+}
+
+/// Why no place could be told last: 1 the location service refused, 2 there is none.
+static NO_PLACE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// The icon of a notification (the event "notice" with "icon"), as `kweb_view_frame`. Once.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_notice_icon(h: *mut KwebHandle, id: u64, width: *mut u32, height: *mut u32) -> KiteBuf {
+    crate::ffi::guard("kweb_view_notice_icon", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `width` points to C++'s
+        // u32, written for the call; `height` points to C++'s u32, written for the call.
+        unsafe {
+            let icon = (*h).notice_icons.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+            picture(icon, width, height)
+        }
+    })
+}
+
+/// What became of a notification: 0 clicked, 1 gone, 2 it was not shown.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_notice_is(h: *mut KwebHandle, id: u64, what: c_int) {
+    crate::ffi::guard("kweb_view_notice_is", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        let view = unsafe { &(*h).view };
+        match what {
+            0 => view.notice_clicked(id),
+            what => view.notice_closed(id, what == 1),
+        }
+    })
 }
 
 #[derive(Default)]
@@ -715,7 +832,7 @@ pub unsafe extern "C" fn kweb_view_new(
             kweb::set_desktop_drags(true);
             let _ = STARTED.set(());
             watch(&view, notify, ctx);
-            Box::into_raw(Box::new(KwebHandle { view, net: Default::default() }))
+            Box::into_raw(Box::new(KwebHandle::new(view)))
         }
     })
 }
@@ -726,7 +843,7 @@ pub unsafe extern "C" fn kweb_view_adopt(token: u64, notify: extern "C" fn(*mut 
     crate::ffi::guard("kweb_view_adopt", || {
         let Some(view) = opened().lock().unwrap_or_else(|e| e.into_inner()).remove(&token) else { return std::ptr::null_mut() };
         watch(&view, notify, ctx);
-        Box::into_raw(Box::new(KwebHandle { view, net: Default::default() }))
+        Box::into_raw(Box::new(KwebHandle::new(view)))
     })
 }
 
@@ -770,7 +887,24 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                     kweb::Event::Title(title) => json!({"t": "title", "title": title}),
                     kweb::Event::Permission { id, what } => json!({"t": "permission", "id": id.to_string(), "what": match what {
                         kweb::Permission::KeepScreenOn => "wakeLock",
+                        kweb::Permission::Location => "geolocation",
+                        kweb::Permission::Notifications => "notifications",
                     }}),
+                    kweb::Event::Locating(exact) => {
+                        h.locate(exact);
+                        json!({"t": "locating", "on": exact.is_some()})
+                    }
+                    kweb::Event::Notice(notice) => {
+                        let shown = json!({"t": "notice", "id": notice.id.to_string(), "origin": notice.origin, "title": notice.title, "body": notice.body,
+                                           "stays": notice.stays, "silent": notice.silent, "icon": notice.icon.is_some()});
+                        if let Some(icon) = notice.icon {
+                            h.notice_icons.lock().unwrap_or_else(|e| e.into_inner()).insert(notice.id, icon);
+                        }
+                        shown
+                    }
+                    kweb::Event::NoPlace => json!({"t": "noPlace", "why": NO_PLACE.load(std::sync::atomic::Ordering::Relaxed)}),
+                    kweb::Event::NoticeClosed(id) => json!({"t": "noticeClosed", "id": id.to_string()}),
+                    kweb::Event::BringUp => json!({"t": "bringUp"}),
                     kweb::Event::KeepsScreenOn(on) => json!({"t": "screenOn", "on": on}),
                     kweb::Event::HoldPointer { unadjusted } => json!({"t": "pointer", "hold": true, "unadjusted": unadjusted}),
                     kweb::Event::FreePointer => json!({"t": "pointer", "hold": false}),
@@ -1079,7 +1213,10 @@ pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_in
             let view = &(*h).view;
             match what {
                 0 => view.set_focused(on != 0),
-                1 => view.set_visible(on != 0),
+                1 => {
+                    view.set_visible(on != 0);
+                    (*h).shown(on != 0);
+                }
                 2 => view.set_dark(on != 0),
                 3 => kweb::set_smooth_scrolling(on != 0),
                 4 => view.set_muted(on != 0),

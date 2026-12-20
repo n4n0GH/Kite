@@ -65,6 +65,16 @@ pub(crate) fn spawn(config: Config) -> Sender<Cmd> {
     tx
 }
 
+/// A notification's icon, as the browser takes it.
+fn icon_of(image: &pixels::RasterImage) -> Option<Frame> {
+    if image.frames.is_empty() || !matches!(image.format, pixels::PixelFormat::BGRA8 | pixels::PixelFormat::RGBA8) {
+        return None;
+    }
+    let mut picture = image.as_snapshot();
+    picture.transform(pixels::SnapshotAlphaMode::Transparent { premultiplied: false }, pixels::SnapshotPixelFormat::RGBA);
+    Some(Frame { width: image.metadata.width, height: image.metadata.height, pixels: picture.as_raw_bytes().to_vec() })
+}
+
 fn words_of(fault: &(dyn std::any::Any + Send)) -> String {
     fault.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| fault.downcast_ref::<String>().cloned()).unwrap_or_else(|| "no words for it".into())
 }
@@ -192,6 +202,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // did something, and reading only once the user says so (`Event::ClipboardRead`).
     preferences.dom_async_clipboard_enabled = true;
     preferences.dom_wakelock_enabled = true;
+    preferences.dom_geolocation_enabled = true;
+    preferences.dom_notification_enabled = true;
     if let Some(pages) = config.back_forward_pages {
         preferences.session_history_max_length = pages as i64;
     }
@@ -318,6 +330,39 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             shared.push(Event::KeepsScreenOn(on));
         }
     }));
+    script::notices::set_notice_sink(Box::new(|word| {
+        use script::notices::Word;
+        let (id, event) = match word {
+            Word::Show(notice) => (
+                notice.webview,
+                Event::Notice(crate::Notice {
+                    id: notice.id,
+                    origin: notice.origin,
+                    title: notice.title,
+                    body: notice.body,
+                    icon: notice.icon.as_deref().and_then(icon_of),
+                    stays: notice.stays,
+                    silent: notice.silent,
+                }),
+            ),
+            Word::Close(id, notice) => (id, Event::NoticeClosed(notice)),
+            Word::BringUp(id) => (id, Event::BringUp),
+        };
+        if let Some(shared) = crate::downloads::view(id) {
+            shared.push(event);
+        }
+    }));
+    if let Some(permissions) = config.permissions.clone() {
+        script::site_permissions::set_lookup(Box::new(move |view, feature, page| {
+            let what = match feature {
+                servo::PermissionFeature::Geolocation => crate::Permission::Location,
+                servo::PermissionFeature::Notifications => crate::Permission::Notifications,
+                _ => return None,
+            };
+            let private = view.is_some_and(net_traits::site_rules::is_private_webview);
+            permissions(&crate::PermissionQuestion { page, what, private })
+        }));
+    }
     script::pointer_lock::set_wish_sink(Box::new(|id, wish| {
         if let Some(shared) = crate::downloads::view(id) {
             shared.push(match wish {
@@ -644,6 +689,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         script::refuse_dialogs(page.webview.id(), false);
                         script::view_sound::set_view_muted(page.webview.id(), false);
                         watch_network(page.webview.id(), None);
+                        crate::locating::forget(page.webview.id());
                         servo::view_places::forget(page.webview.id());
                         // The last private view: what private browsing kept goes with it.
                         if page.private && !core.pages.borrow().values().any(|other| other.private) {
@@ -768,6 +814,7 @@ impl Core {
             .hidpi_scale_factor(Scale::new(scale))
             .delegate(delegate)
             .clipboard_delegate(Rc::new(ClipboardBridge(self.config.clipboard.clone(), shared.clone())))
+            .geolocation_delegate(Rc::new(crate::locating::Delegate(shared.clone())))
             .private(private)
             .container(container);
         // Given to the builder: a load asked for right after the view is made can get lost.
@@ -1112,6 +1159,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                 request.allow();
             }
         }
+        ViewCmd::Located(place) => crate::locating::tell(webview.id(), place),
         ViewCmd::AnswerSignIn(id, login) => {
             let waiting = waits.borrow_mut().remove(&id);
             // (Dropped, it is answered no.)
@@ -1540,7 +1588,11 @@ impl WebViewDelegate for Delegate {
         self.shared.push(Event::FullScreen(full_screen));
     }
 
-    fn notify_crashed(&self, _: WebView, reason: String, _backtrace: Option<String>) {
+    fn notify_crashed(&self, webview: WebView, reason: String, _backtrace: Option<String>) {
+        // (The page can't say any more that it has no use for these.)
+        script::notices::view_gone(webview.id());
+        crate::locating::forget(webview.id());
+        self.shared.push(Event::Locating(None));
         self.shared.push(Event::Crashed(reason));
     }
 
@@ -1611,6 +1663,7 @@ impl WebViewDelegate for Delegate {
             .hidpi_scale_factor(parent.hidpi_scale_factor())
             .delegate(delegate)
             .clipboard_delegate(Rc::new(ClipboardBridge(self.core.config.clipboard.clone(), shared.clone())))
+            .geolocation_delegate(Rc::new(crate::locating::Delegate(shared.clone())))
             .build();
         // (Servo makes it private as its opener is; kweb notes it for the scripts, which
         // ask net_traits, and for clearing when the last private view goes.)
@@ -1669,6 +1722,8 @@ impl WebViewDelegate for Delegate {
     fn request_permission(&self, _: WebView, request: servo::PermissionRequest) {
         let what = match request.feature() {
             servo::PermissionFeature::ScreenWakeLock(_) => crate::Permission::KeepScreenOn,
+            servo::PermissionFeature::Geolocation => crate::Permission::Location,
+            servo::PermissionFeature::Notifications => crate::Permission::Notifications,
             _ => return request.deny(),
         };
         let id = crate::next_id();

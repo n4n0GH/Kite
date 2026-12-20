@@ -222,6 +222,18 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "downloadUpdate"]
         fn download_update(self: Pin<&mut Browser>, json: &QString) -> i32;
+        /// What a site has been answered when it asked for its "geolocation" or
+        /// "notifications": 0 nothing yet, 1 yes, 2 no. In private windows that is kept
+        /// until the last of them is closed.
+        #[qinvokable]
+        #[cxx_name = "siteAnswer"]
+        fn site_answer(self: &Browser, host: &QString, what: &QString, private_window: bool) -> i32;
+        #[qinvokable]
+        #[cxx_name = "keepSiteAnswer"]
+        fn keep_site_answer(self: &Browser, host: &QString, what: &QString, private_window: bool, answer: i32);
+        #[qinvokable]
+        #[cxx_name = "forgetPrivateAnswers"]
+        fn forget_private_answers(self: &Browser);
         /// The last private window closed: its finished downloads leave the list.
         #[qinvokable]
         #[cxx_name = "forgetPrivateDownloads"]
@@ -1808,6 +1820,15 @@ impl qobject::Browser {
         crate::extensions::apply_effects_async(fx);
         self.downloads_changed();
         id as i32
+    }
+    fn site_answer(&self, host: &QString, what: &QString, private_window: bool) -> i32 {
+        crate::siteanswers::site_answer(&host.to_string(), &what.to_string(), private_window)
+    }
+    fn keep_site_answer(&self, host: &QString, what: &QString, private_window: bool, answer: i32) {
+        crate::siteanswers::keep_site_answer(&host.to_string(), &what.to_string(), private_window, answer)
+    }
+    fn forget_private_answers(&self) {
+        crate::siteanswers::forget_private_answers()
     }
     fn forget_private_downloads(self: Pin<&mut Self>) {
         app().shared.downloads().forget_private();

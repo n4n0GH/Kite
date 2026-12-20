@@ -27,6 +27,7 @@ mod passwords;
 mod postscreen;
 mod rpc;
 mod sealed;
+mod siteanswers;
 mod startpage;
 mod state;
 mod translator;

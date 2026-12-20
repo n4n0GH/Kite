@@ -76,6 +76,8 @@ void kweb_download_forget(quint64 id);
 void kweb_view_set(KwebHandle *view, int what, int on);
 void kweb_view_set_tab(KwebHandle *view, qint64 tab);
 void kweb_view_answer_permission(KwebHandle *view, quint64 id, int granted);
+KiteBuf kweb_view_notice_icon(KwebHandle *view, quint64 id, quint32 *width, quint32 *height);
+void kweb_view_notice_is(KwebHandle *view, quint64 id, int what);
 void kweb_view_pointer_held(KwebHandle *view, const char *why);
 void kweb_view_pointer_moved(KwebHandle *view, double dx, double dy);
 void kweb_view_zoom(KwebHandle *view, float zoom);
@@ -379,6 +381,9 @@ KwebView::KwebView(QQuickItem *parent) : QQuickItem(parent)
 
 KwebView::~KwebView()
 {
+    for (const QString &icon : std::as_const(m_notices)) {
+        if (!icon.isEmpty()) QFile::remove(icon);
+    }
     if (m_view) kweb_view_free(m_view);
 }
 
@@ -521,6 +526,8 @@ void KwebView::letGo()
     if (!m_view) return;
     kweb_view_free(m_view);
     m_view = nullptr;
+    setLocating(false);
+    for (const QString &id : m_notices.keys()) { dropNotice(id); Q_EMIT noticeClosed(id); }
     m_gpu = false;
     m_gpuImage = {};   // (The view's, gone with it.)
     m_frame = QImage();
@@ -590,6 +597,36 @@ void KwebView::askToLeave(const QJSValue &then)
 void KwebView::answerPermission(const QString &id, bool granted)
 {
     if (m_view) kweb_view_answer_permission(m_view, id.toULongLong(), granted);
+}
+
+void KwebView::noticeIs(const QString &id, int what)
+{
+    if (what != 0) dropNotice(id);
+    if (m_view) kweb_view_notice_is(m_view, id.toULongLong(), what);
+}
+
+void KwebView::dropNotice(const QString &id)
+{
+    const QString icon = m_notices.take(id);
+    if (!icon.isEmpty()) QFile::remove(icon);
+}
+
+void KwebView::setLocating(bool on)
+{
+    if (on == m_locating) return;
+    m_locating = on;
+    Q_EMIT locatingChanged();
+}
+
+// A notification's icon as a file, which is what the desktop takes ("": none). (Not in the
+// Flatpak: the desktop doesn't see its files.)
+static QString noticeIconFile(const QImage &icon, const QString &id)
+{
+    const QString folder = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (icon.isNull() || folder.isEmpty() || QFile::exists(QStringLiteral("/.flatpak-info"))) return {};
+    const QString file = QStringLiteral("%1/kite-notice-%2-%3.png").arg(folder).arg(QCoreApplication::applicationPid()).arg(id);
+    const bool saved = (icon.width() > 128 || icon.height() > 128 ? icon.scaled(128, 128, Qt::KeepAspectRatio, Qt::SmoothTransformation) : icon).save(file, "PNG");
+    return saved ? file : QString();
 }
 
 void KwebView::pointerHeld()
@@ -1002,6 +1039,30 @@ void KwebView::pump()
             if (m_failedUrl.isEmpty()) m_failedUrl = m_url.toString();
         } else if (t == QLatin1String("permission")) {
             Q_EMIT permissionAsked(e.value(QLatin1String("id")).toString(), e.value(QLatin1String("what")).toString());
+        } else if (t == QLatin1String("locating")) {
+            setLocating(e.value(QLatin1String("on")).toBool());
+        } else if (t == QLatin1String("noPlace")) {
+            Q_EMIT noPlace(e.value(QLatin1String("why")).toInt());
+        } else if (t == QLatin1String("notice")) {
+            const QString id = e.value(QLatin1String("id")).toString();
+            QString icon;
+            if (e.value(QLatin1String("icon")).toBool()) {
+                quint32 w = 0, h = 0;
+                const KiteBuf pixels = kweb_view_notice_icon(m_view, id.toULongLong(), &w, &h);
+                icon = noticeIconFile(imageOf(pixels, w, h, QImage::Format_RGBA8888), id);
+            }
+            m_notices.insert(id, icon);
+            if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::noticeShown)))
+                Q_EMIT noticeShown(id, e.value(QLatin1String("origin")).toString(), e.value(QLatin1String("title")).toString(), e.value(QLatin1String("body")).toString(), icon,
+                                   e.value(QLatin1String("stays")).toBool());
+            else
+                noticeIs(id, 2);
+        } else if (t == QLatin1String("noticeClosed")) {
+            const QString id = e.value(QLatin1String("id")).toString();
+            dropNotice(id);
+            Q_EMIT noticeClosed(id);
+        } else if (t == QLatin1String("bringUp")) {
+            Q_EMIT broughtUp();
         } else if (t == QLatin1String("screenOn")) {
             Q_EMIT screenOnChanged(e.value(QLatin1String("on")).toBool());
         } else if (t == QLatin1String("pointer")) {

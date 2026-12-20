@@ -28,6 +28,7 @@ pub mod history;
 pub mod instance;
 pub mod kwallet;
 pub mod kwin;
+pub mod location;
 pub mod midi;
 pub mod net;
 pub mod parental;
