@@ -1603,7 +1603,13 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
     Connections end with their page.
   - Tried with Firefox and Chromium, both ways, sound, pictures and data (`kwebt/rtcpair.py`
     in a network of the test's own: `target/kite-test/ownnet.sh`).
-  - Not there: echo cancellation and noise suppression; sending what a canvas or Web Audio
+  - *A microphone's sound* goes through GStreamer's `webrtcdsp` (Google's audio processing):
+    echoes of what calls play are taken out (one probe for the program, `kweb-capture/src/
+    echo.rs`), noise too, and the loudness is kept even, as the page asks
+    (`echoCancellation`, `noiseSuppression`, `autoGainControl`, all on unless it says no, as
+    in Firefox). Made-up devices are not worked on. `kwebt/rtc.py` measures it on a sound server
+    of the test's own: an echo at −17 dB is gone with the canceller (under −90 dB).
+  - Not there: sending what a canvas or Web Audio
     makes (`captureStream()`); DTMF; encoded transforms; receiving several layers at once
     (the first that comes is taken); AV1.
 

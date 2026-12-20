@@ -34975,11 +34975,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediadevices.rs b/servo-script/dom/media/mediadevices.rs
 --- a/servo-script/dom/media/mediadevices.rs
 +++ b/servo-script/dom/media/mediadevices.rs
-@@ -5,156 +5,543 @@
+@@ -5,156 +5,557 @@
  use dom_struct::dom_struct;
  use js::context::JSContext;
  use js::realm::CurrentRealm;
-+use kweb_capture::{Device, Kind, Range, Track, Trouble, Wish};
++use kweb_capture::{Device, Kind, Processing, Range, Track, Trouble, Wish};
 +use rustc_hash::FxHashMap;
 +use script_bindings::cell::DomRefCell;
  use script_bindings::reflector::reflect_dom_object;
@@ -35000,8 +35000,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +};
 +use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
  use crate::dom::bindings::codegen::UnionTypes::{
-     BooleanOrMediaTrackConstraints, ClampedUnsignedLongOrConstrainULongRange as ConstrainULong,
+-    BooleanOrMediaTrackConstraints, ClampedUnsignedLongOrConstrainULongRange as ConstrainULong,
 -    DoubleOrConstrainDoubleRange as ConstrainDouble,
++    BooleanOrConstrainBooleanParameters, BooleanOrMediaTrackConstraints,
++    ClampedUnsignedLongOrConstrainULongRange as ConstrainULong,
 +    DoubleOrConstrainDoubleRange as ConstrainDouble, StringOrStringSequence,
 +    StringOrStringSequenceOrConstrainDOMStringParameters as ConstrainDOMString,
  };
@@ -35554,6 +35556,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                max: range.parent.max.map(|value| *value),
 +                ideal: range.ideal.map(|value| *value),
 +            },
++        },
++    };
++    // (On unless the page says no.)
++    let wanted = |value: &Option<BooleanOrConstrainBooleanParameters>| match value {
++        None => true,
++        Some(BooleanOrConstrainBooleanParameters::Boolean(on)) => *on,
++        Some(BooleanOrConstrainBooleanParameters::ConstrainBooleanParameters(it)) => {
++            it.exact.or(it.ideal).unwrap_or(true)
          },
 +    };
 +    let (exactly, ideally) = names(it.deviceId.as_ref());
@@ -35566,6 +35576,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            height: whole(&it.height),
 +            frame_rate: number(&it.frameRate),
 +            sample_rate: whole(&it.sampleRate),
++            processing: Processing {
++                echo: wanted(&it.echoCancellation),
++                noise: wanted(&it.noiseSuppression),
++                gain: wanted(&it.autoGainControl),
++            },
 +        },
 +        exactly,
 +        ideally,
@@ -36591,7 +36606,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl MediaStreamTrackMethods<crate::DomTypeHolder> for MediaStreamTrack {
-@@ -65,11 +211,149 @@
+@@ -65,11 +211,153 @@
  
      /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-id>
      fn Id(&self) -> DOMString {
@@ -36692,6 +36707,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        } else {
 +            capabilities.sampleRate = to(settings.sample_rate);
 +            capabilities.channelCount = to(settings.channels);
++            if captured.track.is_of_device() {
++                capabilities.echoCancellation = Some(vec![true, false]);
++                capabilities.autoGainControl = Some(vec![true, false]);
++                capabilities.noiseSuppression = Some(vec![true, false]);
++            }
 +        }
 +        capabilities.deviceId = Some(page_name_of(&self.global(), &settings.device).into());
 +        capabilities.groupId = Some(DOMString::new());
@@ -36720,10 +36740,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        } else {
 +            settings.sampleRate = Some(it.sample_rate);
 +            settings.channelCount = Some(it.channels);
-+            // (The sound is as the system gives it.)
-+            settings.echoCancellation = Some(false);
-+            settings.autoGainControl = Some(false);
-+            settings.noiseSuppression = Some(false);
++            settings.echoCancellation = Some(it.processing.echo);
++            settings.autoGainControl = Some(it.processing.gain);
++            settings.noiseSuppression = Some(it.processing.noise);
 +        }
 +        settings.deviceId = Some(page_name_of(&self.global(), &it.device).into());
 +        settings.groupId = Some(DOMString::new());

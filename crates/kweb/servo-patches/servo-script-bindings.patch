@@ -5043,7 +5043,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaDevices.webidl b/servo-script-bindings/webidls/MediaDevices.webidl
 --- a/servo-script-bindings/webidls/MediaDevices.webidl
 +++ b/servo-script-bindings/webidls/MediaDevices.webidl
-@@ -4,23 +4,55 @@
+@@ -4,23 +4,61 @@
  
  // https://w3c.github.io/mediacapture-main/#dom-mediadevices
  
@@ -5077,6 +5077,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +             boolean sampleRate = true;
 +             boolean deviceId = true;
 +             boolean facingMode = true;
++             boolean echoCancellation = true;
++             boolean autoGainControl = true;
++             boolean noiseSuppression = true;
 +};
 +
 +dictionary MediaTrackSettings {
@@ -5099,13 +5102,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +             DoubleRange frameRate;
 +             ULongRange sampleRate;
 +             ULongRange channelCount;
++             sequence<boolean> echoCancellation;
++             sequence<boolean> autoGainControl;
++             sequence<boolean> noiseSuppression;
 +             DOMString deviceId;
 +             DOMString groupId;
 +};
  
  dictionary MediaStreamConstraints {
          (boolean or MediaTrackConstraints) video = false;
-@@ -47,15 +79,15 @@
+@@ -47,15 +85,15 @@
               [Clamp] unsigned long ideal;
  };
  
@@ -5130,7 +5136,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  dictionary MediaTrackConstraints : MediaTrackConstraintSet {
               sequence<MediaTrackConstraintSet> advanced;
-@@ -63,24 +95,24 @@
+@@ -63,24 +101,24 @@
  
  typedef ([Clamp] unsigned long or ConstrainULongRange) ConstrainULong;
  typedef (double or ConstrainDoubleRange) ConstrainDouble;

@@ -6,6 +6,8 @@
 //! `KWEB_TEST_CAPTURE` puts made-up devices in the place of the real ones, for tests: none is
 //! ever opened then. ("none": there are none; "busy": they can't be opened.)
 
+mod echo;
+pub use echo::Echo;
 mod modes;
 
 pub use modes::Range;
@@ -47,6 +49,27 @@ pub struct Wish {
     pub height: Range,
     pub frame_rate: Range,
     pub sample_rate: Range,
+    /// What is done to the sound, as the page would have it.
+    pub processing: Processing,
+}
+
+/// What is done to a microphone's sound: echoes of what is played taken out, noise taken out,
+/// and the loudness kept even. All on unless a page says otherwise, as in Firefox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Processing {
+    pub echo: bool,
+    pub noise: bool,
+    pub gain: bool,
+}
+
+impl Default for Processing {
+    fn default() -> Self {
+        Self { echo: true, noise: true, gain: true }
+    }
+}
+
+impl Processing {
+    pub const NONE: Self = Self { echo: false, noise: false, gain: false };
 }
 
 /// What it got.
@@ -59,6 +82,8 @@ pub struct Settings {
     pub frame_rate: f64,
     pub sample_rate: u32,
     pub channels: u32,
+    /// What is done to the sound (a microphone's).
+    pub processing: Processing,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -181,7 +206,7 @@ fn watch(on: bool) {
             // (Not on the sound server's thread, which is held meanwhile.)
             std::thread::spawn(move || {
                 if let Some(gone) = gone {
-                    let open: Vec<_> = lock(&OPEN).iter().flatten().filter(|((_, id), _)| *id == gone).filter_map(|(_, source)| source.upgrade()).collect();
+                    let open: Vec<_> = lock(&OPEN).iter().flatten().filter(|((_, id, _), _)| *id == gone).filter_map(|(_, source)| source.upgrade()).collect();
                     open.iter().for_each(|source| source.gone());
                 }
                 let curious: Vec<_> = lock(&CURIOUS).iter().map(|(_, tell)| tell.clone()).collect();
@@ -363,7 +388,7 @@ impl Feed {
 }
 
 struct Source {
-    key: (Kind, String),
+    key: (Kind, String, Processing),
     /// None once it is closed.
     pipeline: Mutex<Option<gst::Pipeline>>,
     /// (None: a `Feed` says with each picture what it is like.)
@@ -372,10 +397,12 @@ struct Source {
     listeners: Arc<Listeners>,
     tracks: Mutex<Vec<Weak<TrackInner>>>,
     closed: AtomicBool,
+    /// (The echo canceller's probe, for as long as it is open.)
+    _echo: Option<echo::Listening>,
 }
 
 /// The devices that are open, by kind and name.
-type Open = HashMap<(Kind, String), Weak<Source>>;
+type Open = HashMap<(Kind, String, Processing), Weak<Source>>;
 static OPEN: Mutex<Option<Open>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -383,7 +410,11 @@ impl Source {
     fn open(kind: Kind, wish: &Wish) -> Result<Arc<Self>, Trouble> {
         gst::init().map_err(|e| Trouble::Unreadable(e.to_string()))?;
         let (device, elements, mode) = if let Some(test) = test() { Self::test_elements(kind, wish, &test)? } else { Self::elements(kind, wish)? };
-        let key = (kind, device.id.clone());
+        // (Made-up devices are not worked on, as in Firefox: their steady tone would be taken for
+        // noise. They say what was asked for.)
+        let worked_on = kind == Kind::Microphone && has_processing() && test().is_none();
+        let processing = if worked_on { wish.processing } else { Processing::NONE };
+        let key = (kind, device.id.clone(), processing);
         // (Held until it is open: two who want the same device at once get the same.)
         let mut open = lock(&OPEN);
         let open = open.get_or_insert_with(HashMap::new);
@@ -396,6 +427,33 @@ impl Source {
         let mut chain = elements;
         for name in modes::converters(kind, &mode) {
             chain.push(gst::ElementFactory::make(name).build().map_err(|e| unreadable(&e))?);
+        }
+        // (The canceller hears what is played by the probe: that is there before it starts.)
+        let echo = (processing != Processing::NONE).then(echo::listen).flatten();
+        if processing != Processing::NONE {
+            let caps = gst::Caps::builder("audio/x-raw")
+                .field("format", "S16LE")
+                .field("layout", "interleaved")
+                .field("rate", 48000i32)
+                .field("channels", 1i32)
+                .build();
+            let dsp = gst::ElementFactory::make("webrtcdsp")
+                .property("probe", echo::PROBE)
+                .property("echo-cancel", processing.echo && echo.is_some())
+                .property("noise-suppression", processing.noise)
+                .property("gain-control", processing.gain)
+                .property("high-pass-filter", processing.noise)
+                .property("delay-agnostic", true)
+                .property("extended-filter", true);
+            let made = [
+                gst::ElementFactory::make("capsfilter").property("caps", caps),
+                dsp,
+                gst::ElementFactory::make("audioconvert"),
+                gst::ElementFactory::make("audioresample"),
+            ];
+            for element in made {
+                chain.push(element.build().map_err(|e| unreadable(&e))?);
+            }
         }
         chain.push(sink.clone().upcast());
         pipeline.add_many(&chain).map_err(|e| unreadable(&e))?;
@@ -449,8 +507,10 @@ impl Source {
             Ok(Err(why)) => return Err(close(why)),
             Err(RecvTimeoutError::Timeout) => return Err(close("it does not answer".into())),
         };
-        let settings = modes::settings(&device, &caps);
+        let mut settings = modes::settings(&device, &caps);
+        settings.processing = if kind == Kind::Microphone { wish.processing } else { Processing::NONE };
         let source = Arc::new(Source {
+            _echo: echo,
             key: key.clone(),
             pipeline: Mutex::new(Some(pipeline)),
             caps: Some(caps),
@@ -620,6 +680,12 @@ impl Drop for TrackInner {
 pub struct Track(Arc<TrackInner>);
 
 /// Opens a device. (It takes a while: not for a page's thread.)
+/// Whether the sound can be worked on at all (GStreamer's `webrtcdsp` is there).
+fn has_processing() -> bool {
+    static HAS: OnceLock<bool> = OnceLock::new();
+    *HAS.get_or_init(|| ["webrtcdsp", "webrtcechoprobe", "audiomixer"].iter().all(|name| gst::ElementFactory::find(name).is_some()))
+}
+
 pub fn open(kind: Kind, wish: &Wish) -> Result<Track, Trouble> {
     Source::open(kind, wish).map(Track::of)
 }
@@ -643,7 +709,8 @@ impl Track {
         };
         let listeners: Arc<Listeners> = Arc::default();
         let source = Arc::new(Source {
-            key: (kind, settings.device.clone()),
+            _echo: None,
+            key: (kind, settings.device.clone(), Processing::NONE),
             pipeline: Mutex::new(None),
             caps: None,
             settings: Mutex::new(settings),

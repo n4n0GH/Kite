@@ -303,6 +303,9 @@ impl Packer {
             _ => payloader,
         })?);
         let sink = AppSink::builder().sync(false).max_buffers(0).build();
+        // (Not to wait for a first packet before it plays: a paused pipeline is given one piece of
+        // sound, 10 ms of a microphone's, and the encoder wants 20 before it gives anything.)
+        sink.set_property("async", false);
         chain.push(sink.clone().upcast());
         pipeline.add_many(&chain).map_err(|e| e.to_string())?;
         gst::Element::link_many(&chain).map_err(|e| e.to_string())?;
@@ -644,6 +647,8 @@ impl Unpacker {
         let shape = Arc::new(Shape::default());
         let seen = shape.clone();
         let warned = AtomicBool::new(false);
+        // (What the other side says is what the echo canceller of this side's microphone takes out.)
+        let echo = (codec.kind == Kind::Audio).then(kweb_capture::Echo::new);
         sink.set_callbacks(
             AppSinkCallbacks::builder()
                 .new_sample(move |sink| {
@@ -656,6 +661,9 @@ impl Unpacker {
                     }
                     seen.count.fetch_add(1, Ordering::Relaxed);
                     feed.push(&sample);
+                    if let Some(echo) = &echo {
+                        echo.push(&sample);
+                    }
                     Ok(gst::FlowSuccess::Ok)
                 })
                 .build(),
