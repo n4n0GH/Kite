@@ -1228,6 +1228,32 @@ pub fn set_languages(languages: Option<(Vec<String>, String)>) {
     net_traits::site_rules::set_languages(languages);
 }
 
+/// How kweb looks up names: `None` (as it starts), by the system; else by DNS over HTTPS
+/// at `server` (`https://…`, an RFC 8484 template too), `secure` with no other way, else
+/// with the system's when the server fails or knows no such name. `localhost` stays the
+/// computer's, `.local` names the system's. Can be called at any time, for connections made
+/// from then on (not through a proxy, which looks names up itself).
+pub fn set_dns_over_https(server: Option<String>, secure: bool) {
+    let mode = if secure { net_traits::site_rules::DnsOverHttps::Secure } else { net_traits::site_rules::DnsOverHttps::Auto };
+    net_traits::site_rules::set_dns_over_https(server.filter(|s| !s.is_empty()).map(|server| (mode, server)));
+}
+
+/// The sites whose pages get fingerprint protection, each host with the seed of the changes
+/// to its readings (canvas and WebGL pictures, sound read back, a generic graphics card,
+/// processor count and screen area): keep a seed for a site through a session, so that a page
+/// reading twice sees the same. The host must be the document's own (`www.` included). Can be
+/// called at any time.
+pub fn set_fingerprint_sites(sites: std::collections::HashMap<String, u32>) {
+    net_traits::site_rules::set_fingerprint_sites(sites);
+}
+
+/// Whether pages may keep data in `localStorage` (on as it starts): off, it is `null` for
+/// them, as in Firefox with storage turned off. Can be called at any time: documents that
+/// have not yet asked for it follow it.
+pub fn set_local_storage(enabled: bool) {
+    net_traits::site_rules::set_local_storage(enabled);
+}
+
 /// Whether pages' own scripts run (on as it starts). Can be called at any time: pages
 /// loaded from then on follow it.
 pub fn set_scripts_enabled(enabled: bool) {

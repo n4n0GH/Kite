@@ -370,6 +370,8 @@ fn engine() -> &'static kweb::Engine {
         safe_search_changed();
         languages_changed();
         kweb::set_scripts_enabled(a.shared.settings().get_bool("web.javascript"));
+        kweb::set_local_storage(a.shared.settings().get_bool("web.localStorage"));
+        dns_changed(&a.shared.settings());
         kweb::set_idle_video_release(a.shared.settings().get_bool("tabs.releaseIdleVideos").then_some(15));
         left_site_release_changed();
         frame_rate_cap_changed();
@@ -1597,6 +1599,13 @@ pub unsafe extern "C" fn kweb_view_evaluate_formatted(h: *mut KwebHandle, script
         // NUL-terminated string C++ keeps for the call.
         unsafe { (*h).view.evaluate_formatted(format, text(&script)) }
     })
+}
+
+/// DNS over HTTPS for kweb's own connections ("privacy.dnsOverHttps", "privacy.dnsServer").
+pub(crate) fn dns_changed(settings: &kite_core::settings::Settings) {
+    let mode = settings.get_str("privacy.dnsOverHttps");
+    let server = matches!(mode.as_str(), "auto" | "secure").then(|| settings.get_str("privacy.dnsServer"));
+    kweb::set_dns_over_https(server, mode == "secure");
 }
 
 /// The scripts kweb runs in pages, as JSON lists of what Kite gives QtWebEngine's

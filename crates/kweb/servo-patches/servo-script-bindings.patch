@@ -8454,7 +8454,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // https://html.spec.whatwg.org/multipage/#dom-sessionstorage
-@@ -180,5 +194,41 @@
+@@ -151,7 +165,8 @@
+ 
+ // https://html.spec.whatwg.org/multipage/#dom-localstorage
+ interface mixin WindowLocalStorage {
+-  [Throws] readonly attribute Storage localStorage;
++  // (kweb) Nullable as in Firefox: null with local storage turned off.
++  [Throws] readonly attribute Storage? localStorage;
+ };
+ Window includes WindowLocalStorage;
+ 
+@@ -180,5 +195,41 @@
  };
  
  partial interface Window {

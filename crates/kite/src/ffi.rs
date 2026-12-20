@@ -1141,6 +1141,11 @@ fn apply_dns_if(always: bool) {
         "secure" => 2,
         _ => 0,
     };
+    // (kweb's own lookups, whatever QtWebEngine is told.)
+    #[cfg(feature = "kweb")]
+    if always {
+        crate::kwebview::dns_changed(&s);
+    }
     if mode == 0 && !always {
         return;
     }

@@ -395,7 +395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_rules.rs b/servo-net-traits/site_rules.rs
 --- a/servo-net-traits/site_rules.rs
 +++ b/servo-net-traits/site_rules.rs
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,221 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -523,6 +523,51 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +
 +pub fn cross_origin_isolation() -> bool {
 +    !ISOLATION_OFF.load(std::sync::atomic::Ordering::Relaxed)
++}
++
++/// DNS over HTTPS (the embedder's): "auto" asks the server first and the system when it
++/// fails, "secure" only the server.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum DnsOverHttps {
++    Auto,
++    Secure,
++}
++
++static DNS_OVER_HTTPS: RwLock<Option<(DnsOverHttps, String)>> = RwLock::new(None);
++
++/// How names are looked up from now on: `None`, by the system; else at the server's address
++/// (`https://…`, an RFC 8484 template too).
++pub fn set_dns_over_https(how: Option<(DnsOverHttps, String)>) {
++    *DNS_OVER_HTTPS.write().unwrap_or_else(|e| e.into_inner()) = how.filter(|(_, server)| server.starts_with("https://"));
++}
++
++pub fn dns_over_https() -> Option<(DnsOverHttps, String)> {
++    DNS_OVER_HTTPS.read().unwrap_or_else(|e| e.into_inner()).clone()
++}
++
++static FINGERPRINT_SITES: LazyLock<RwLock<HashMap<String, u32>>> = LazyLock::new(Default::default);
++
++/// The sites whose pages get fingerprint protection (the embedder's, per site), each host with
++/// the seed of the changes its pages' readings get: the same for the site through a session,
++/// different between sites and sessions. Can be changed at any time.
++pub fn set_fingerprint_sites(sites: HashMap<String, u32>) {
++    *FINGERPRINT_SITES.write().unwrap_or_else(|e| e.into_inner()) = sites;
++}
++
++pub fn fingerprint_seed(host: &str) -> Option<u32> {
++    FINGERPRINT_SITES.read().unwrap_or_else(|e| e.into_inner()).get(host).copied()
++}
++
++static LOCAL_STORAGE_OFF: AtomicBool = AtomicBool::new(false);
++
++/// Whether pages may keep data in `localStorage` (the embedder's "local storage" switch; on
++/// by default): off, `window.localStorage` is `null`, as in Firefox and Chromium with it off.
++pub fn set_local_storage(enabled: bool) {
++    LOCAL_STORAGE_OFF.store(!enabled, Ordering::Relaxed);
++}
++
++pub fn local_storage() -> bool {
++    !LOCAL_STORAGE_OFF.load(Ordering::Relaxed)
 +}
 +
 +static SCRIPTS_OFF: AtomicBool = AtomicBool::new(false);

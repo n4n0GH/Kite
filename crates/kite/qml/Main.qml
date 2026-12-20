@@ -964,6 +964,14 @@ QtObject {
         // Sound playing and typed, unsent text, which keep a tab from being unloaded.
         wanted.push({name: "kite:kwebKeep", worldId: 1, runsOnSubFrames: true, injectionPoint: 0, sourceCode: Browser.kwebKeepScript()})
         for (const s of sites) if (!/^kite:site-(ua|fp):/.test(s.name)) wanted.push(s)
+        // Fingerprint protection is kweb's own, not js/fingerprint.js (whose replaced
+        // functions checks for tampering see): the sites and their seeds.
+        const protectedSites = {}
+        for (const s of sites) if (s.name.startsWith("kite:site-fp:")) {
+            const host = s.name.slice("kite:site-fp:".length)
+            protectedSites[host] = fingerprintSeed(host)
+        }
+        Browser.setKwebFingerprintSites(JSON.stringify(protectedSites))
         // (Only those for kweb: see the plugins' "engines".)
         for (const s of fromPlugins) if (s.engines.includes("kweb")) wanted.push(s)
         Browser.setKwebScripts(JSON.stringify(wanted))

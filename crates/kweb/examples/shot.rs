@@ -98,6 +98,19 @@ fn main() {
     if std::env::var("KWEB_HW_DECODE").is_ok_and(|v| v == "0") {
         kweb::set_hardware_video_decoding(false);
     }
+    // Local storage off; fingerprint protection for "host:seed,…"; DNS over HTTPS,
+    // "auto:https://…" or "secure:https://…".
+    if std::env::var("KWEB_LOCAL_STORAGE").is_ok_and(|v| v == "0") {
+        kweb::set_local_storage(false);
+    }
+    if let Ok(list) = std::env::var("KWEB_FINGERPRINT") {
+        let sites = list.split(',').filter_map(|s| s.rsplit_once(':')).filter_map(|(h, seed)| Some((h.to_owned(), seed.parse().ok()?))).collect();
+        kweb::set_fingerprint_sites(sites);
+    }
+    if let Ok(how) = std::env::var("KWEB_DOH") {
+        let (mode, server) = how.split_once(':').unwrap_or(("auto", &how));
+        kweb::set_dns_over_https(Some(server.to_owned()), mode == "secure");
+    }
     // (KWEB_DNT=1: Do Not Track and Global Privacy Control said, as Kite says them by
     // default.)
     if std::env::var_os("KWEB_DNT").is_some() {

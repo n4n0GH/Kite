@@ -69,6 +69,9 @@ pub mod qobject {
         #[cxx_name = "setKwebPrivacySignals"]
         fn set_kweb_privacy_signals(self: &Browser, do_not_track: bool, global_privacy_control: bool);
         #[qinvokable]
+        #[cxx_name = "setKwebFingerprintSites"]
+        fn set_kweb_fingerprint_sites(self: &Browser, sites: &QString);
+        #[qinvokable]
         #[cxx_name = "profileName"]
         fn profile_name(self: &Browser) -> QString;
         #[qinvokable]
@@ -1234,6 +1237,8 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         #[cfg(feature = "kweb")]
         "web.javascript" => kweb::set_scripts_enabled(v.as_bool().unwrap_or(true)),
         #[cfg(feature = "kweb")]
+        "web.localStorage" => kweb::set_local_storage(v.as_bool().unwrap_or(true)),
+        #[cfg(feature = "kweb")]
         "tabs.releaseIdleVideos" => kweb::set_idle_video_release(v.as_bool().unwrap_or(true).then_some(15)),
         #[cfg(feature = "kweb")]
         "engine.kwebReleaseLeftSites" | "engine.kwebLeftSiteSeconds" => crate::kwebview::left_site_release_changed(),
@@ -1372,6 +1377,17 @@ impl qobject::Browser {
     fn set_kweb_privacy_signals(&self, do_not_track: bool, global_privacy_control: bool) {
         #[cfg(feature = "kweb")]
         kweb::set_privacy_signals(do_not_track, global_privacy_control);
+    }
+    /// The sites with fingerprint protection in kweb's pages, a JSON object of host → seed
+    /// (Main.qml fingerprintSeed): built into kweb, not js/fingerprint.js, whose replaced
+    /// functions checks for tampering see.
+    #[allow(unused_variables)]
+    fn set_kweb_fingerprint_sites(&self, sites: &QString) {
+        #[cfg(feature = "kweb")]
+        {
+            let sites: std::collections::HashMap<String, u32> = serde_json::from_str(&sites.to_string()).unwrap_or_default();
+            kweb::set_fingerprint_sites(sites);
+        }
     }
     fn profile_name(&self) -> QString {
         q(&app().shared.profile.name)

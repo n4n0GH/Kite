@@ -142,7 +142,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/connector.rs b/servo-net/connector.rs
 --- a/servo-net/connector.rs
 +++ b/servo-net/connector.rs
-@@ -366,18 +366,156 @@
+@@ -44,12 +44,13 @@
+ 
+ #[derive(Clone)]
+ pub struct ServoHttpConnector {
+-    inner: HyperHttpConnector,
++    inner: HyperHttpConnector<crate::dns::KwebResolver>,
+ }
+ 
+ impl ServoHttpConnector {
+     fn new() -> ServoHttpConnector {
+-        let mut inner = HyperHttpConnector::new();
++        // (kweb) Names looked up as the settings say: DNS over HTTPS (`crate::dns`).
++        let mut inner = HyperHttpConnector::new_with_resolver(crate::dns::KwebResolver);
+         inner.enforce_http(false);
+         inner.set_happy_eyeballs_timeout(None);
+         inner.set_connect_timeout(Some(Duration::from_secs(pref!(network_connection_timeout))));
+@@ -366,18 +367,156 @@
      ca_certificates: CACertificates<'static>,
      ignore_certificate_errors: bool,
      override_manager: CertificateErrorOverrideManager,
@@ -303,7 +319,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  #[derive(Clone)]
-@@ -445,6 +583,8 @@
+@@ -392,6 +531,11 @@
+     }
+ }
+ 
++/// (kweb) The one rustls is given (DNS over HTTPS, `crate::dns`).
++pub(crate) fn crypto_provider() -> Arc<CryptoProvider> {
++    CRYPTO_PROVIDER_CACHE.clone()
++}
++
+ static CRYPTO_PROVIDER_CACHE: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
+     CryptoProvider::get_default()
+         .cloned()
+@@ -445,6 +589,8 @@
      main_verifier: Arc<dyn ServerCertVerifier>,
      ignore_certificate_errors: bool,
      override_manager: CertificateErrorOverrideManager,
@@ -312,7 +340,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  impl CertificateVerificationOverrideVerifier {
-@@ -452,6 +592,7 @@
+@@ -452,6 +598,7 @@
          ca_certficates: CACertificates<'static>,
          ignore_certificate_errors: bool,
          override_manager: CertificateErrorOverrideManager,
@@ -320,7 +348,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      ) -> Self {
          // From <https://github.com/rustls/rustls-platform-verifier/blob/main/README.md>:
          // > Some manual setup is required, outside of cargo, to use this crate on
-@@ -505,6 +646,7 @@
+@@ -505,6 +652,7 @@
              main_verifier,
              ignore_certificate_errors,
              override_manager,
@@ -328,7 +356,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
      }
  }
-@@ -531,6 +673,9 @@
+@@ -531,6 +679,9 @@
      }
  
      fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
@@ -338,7 +366,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          self.main_verifier.supported_verify_schemes()
      }
  
-@@ -549,7 +694,10 @@
+@@ -549,7 +700,10 @@
              ocsp_response,
              now,
          ) {
@@ -350,7 +378,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Err(error) => error,
          };
  
-@@ -558,6 +706,16 @@
+@@ -558,6 +712,16 @@
              return Ok(rustls::client::danger::ServerCertVerified::assertion());
          }
  
@@ -367,7 +395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // If there's an override for this certificate, just accept it.
          for cert_with_exception in &*self.override_manager.0.lock().overrides {
              if *end_entity == *cert_with_exception {
-@@ -585,7 +743,22 @@
+@@ -585,7 +749,22 @@
  
  impl std::fmt::Display for ConnectionError {
      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -391,7 +419,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  }
  
-@@ -636,6 +809,20 @@
+@@ -636,6 +815,20 @@
  
      fn call(&mut self, req: Destination) -> Self::Future {
          match self.matcher.intercept(&req) {
@@ -412,7 +440,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Some(intercept) => {
                  let mut tunnel = Tunnel::new(intercept.uri().clone(), self.client.clone());
                  let final_tunnel = if let Some(auth) = intercept.basic_auth() {
-@@ -658,7 +845,11 @@
+@@ -658,7 +851,11 @@
  
  pub type ServoClient = Client<InstrumentedConnector<ProxyConnector>, BoxedBody>;
  
@@ -425,7 +453,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let connector = hyper_rustls::HttpsConnectorBuilder::new()
          .with_tls_config(tls_config)
          .https_or_http()
-@@ -666,8 +857,20 @@
+@@ -666,8 +863,20 @@
          .enable_http2()
          .wrap_connector(ProxyConnector::new());
  
@@ -799,6 +827,277 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Clears the disk cache.
      /// Should only be called in sync context and will panic.
      #[servo_tracing::instrument(skip(self))]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/dns.rs b/servo-net/dns.rs
+--- a/servo-net/dns.rs
++++ b/servo-net/dns.rs
+@@ -0,0 +1,267 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Looking up names: the system's resolver, or DNS over HTTPS (RFC 8484) when the
++//! embedder asks for it (`net_traits::site_rules::set_dns_over_https`; Kite's "DNS over HTTPS"
++//! setting, as QtWebEngine's pages have it). "Auto" asks the server first and the system when the
++//! server fails or knows no such name (as Firefox's "first" mode, so names only the home network
++//! knows, such as a router's, still work); "secure" asks only the server. `localhost` stays the
++//! computer's own, and `.local` names are the system's (mDNS), in both.
++
++use std::collections::HashMap;
++use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
++use std::sync::{Arc, LazyLock};
++use std::task::{Context, Poll};
++use std::time::{Duration, Instant};
++
++use futures::future::BoxFuture;
++use http_body_util::{BodyExt, Full};
++use hyper::body::Bytes;
++use hyper_util::client::legacy::Client;
++use hyper_util::client::legacy::connect::HttpConnector;
++use hyper_util::client::legacy::connect::dns::{GaiResolver, Name};
++use net_traits::site_rules::{self, DnsOverHttps};
++use parking_lot::Mutex;
++use tower::Service;
++
++type BoxError = Box<dyn std::error::Error + Send + Sync>;
++
++/// The resolver of kweb's connections.
++#[derive(Clone, Default)]
++pub struct KwebResolver;
++
++impl Service<Name> for KwebResolver {
++    type Response = std::vec::IntoIter<SocketAddr>;
++    type Error = BoxError;
++    type Future = BoxFuture<'static, Result<Self::Response, BoxError>>;
++
++    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), BoxError>> {
++        Poll::Ready(Ok(()))
++    }
++
++    fn call(&mut self, name: Name) -> Self::Future {
++        Box::pin(async move {
++            let addresses = lookup(name.as_str()).await?;
++            Ok(addresses.into_iter().map(|ip| SocketAddr::new(ip, 0)).collect::<Vec<_>>().into_iter())
++        })
++    }
++}
++
++/// The addresses of `host`, as the settings say to look them up.
++pub async fn lookup(host: &str) -> Result<Vec<IpAddr>, BoxError> {
++    let host = host.trim_end_matches('.').to_ascii_lowercase();
++    if let Ok(ip) = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>() {
++        return Ok(vec![ip]);
++    }
++    if host == "localhost" || host.ends_with(".localhost") {
++        return Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V6(Ipv6Addr::LOCALHOST)]);
++    }
++    let over_https = site_rules::dns_over_https();
++    let Some((mode, server)) = over_https.filter(|_| !host.ends_with(".local")) else {
++        return system(&host).await;
++    };
++    match over_https_lookup(&server, &host).await {
++        Ok(addresses) if !addresses.is_empty() => Ok(addresses),
++        result => {
++            let trouble = result.err().map_or_else(|| "no such name".to_owned(), |e| e.to_string());
++            if mode == DnsOverHttps::Secure {
++                log::warn!("DNS over HTTPS: {host}: {trouble}");
++                return Err(format!("{host}: {trouble} (DNS over HTTPS)").into());
++            }
++            log::debug!("DNS over HTTPS: {host}: {trouble}; the system's resolver instead");
++            system(&host).await
++        },
++    }
++}
++
++async fn system(host: &str) -> Result<Vec<IpAddr>, BoxError> {
++    let name: Name = host.parse()?;
++    let found = GaiResolver::new().call(name).await?;
++    Ok(found.map(|address| address.ip()).collect())
++}
++
++/// What was found, until its records' time to live ends (at least half a minute, at most an hour).
++static FOUND: LazyLock<Mutex<HashMap<(String, String), (Vec<IpAddr>, Instant)>>> = LazyLock::new(Default::default);
++
++type DohClient = Client<hyper_rustls::HttpsConnector<HttpConnector>, Full<Bytes>>;
++static CLIENT: LazyLock<Option<DohClient>> = LazyLock::new(|| {
++    // (Its own name is the system's to look up.)
++    let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = match test_roots() {
++        Some(roots) => Arc::new(
++            rustls_platform_verifier::Verifier::new_with_extra_roots(roots, crate::connector::crypto_provider()).ok()?,
++        ),
++        None => Arc::new(rustls_platform_verifier::Verifier::new(crate::connector::crypto_provider()).ok()?),
++    };
++    let tls = rustls::ClientConfig::builder_with_provider(crate::connector::crypto_provider())
++        .with_safe_default_protocol_versions()
++        .ok()?
++        .dangerous()
++        .with_custom_certificate_verifier(verifier)
++        .with_no_client_auth();
++    let mut http = HttpConnector::new();
++    http.enforce_http(false);
++    http.set_connect_timeout(Some(Duration::from_secs(5)));
++    let connector = hyper_rustls::HttpsConnectorBuilder::new()
++        .with_tls_config(tls)
++        .https_only()
++        .enable_http1()
++        .enable_http2()
++        .wrap_connector(http);
++    Some(
++        Client::builder(hyper_util::rt::TokioExecutor::new())
++            .timer(hyper_util::rt::TokioTimer::new())
++            .pool_timer(hyper_util::rt::TokioTimer::new())
++            .build(connector),
++    )
++});
++
++/// (Tests: `KWEB_TEST_DOH_CA`, a PEM file of certificates the server may be signed by, besides
++/// the system's.)
++fn test_roots() -> Option<Vec<rustls_pki_types::CertificateDer<'static>>> {
++    use rustls_pki_types::pem::PemObject;
++    let pem = std::fs::read(std::env::var_os("KWEB_TEST_DOH_CA")?).ok()?;
++    Some(rustls_pki_types::CertificateDer::pem_slice_iter(&pem).filter_map(Result::ok).collect())
++}
++
++/// The server's answers for both kinds of address: IPv4's first (connections are tried in
++/// turn, and IPv4 works wherever there is a connection).
++async fn over_https_lookup(server: &str, host: &str) -> Result<Vec<IpAddr>, BoxError> {
++    // (RFC 8484 templates: "https://dns.example/dns-query{?dns}".)
++    let server = server.split('{').next().unwrap_or(server).to_owned();
++    let key = (server.clone(), host.to_owned());
++    if let Some((found, until)) = FOUND.lock().get(&key) {
++        if *until > Instant::now() {
++            return Ok(found.clone());
++        }
++    }
++    let (four, six) = futures::future::join(ask(&server, host, A), ask(&server, host, AAAA)).await;
++    let (four, six) = match (four, six) {
++        (Err(e), Err(_)) => return Err(e),
++        (four, six) => (four.unwrap_or_default(), six.unwrap_or_default()),
++    };
++    let lives = four.1.min(six.1).clamp(30, 3600);
++    let found: Vec<IpAddr> = four.0.into_iter().chain(six.0).collect();
++    if !found.is_empty() {
++        let mut kept = FOUND.lock();
++        if kept.len() > 2000 {
++            kept.retain(|_, (_, until)| *until > Instant::now());
++        }
++        kept.insert(key, (found.clone(), Instant::now() + Duration::from_secs(lives as u64)));
++    }
++    Ok(found)
++}
++
++const A: u16 = 1;
++const AAAA: u16 = 28;
++
++async fn ask(server: &str, host: &str, kind: u16) -> Result<(Vec<IpAddr>, u32), BoxError> {
++    let client = CLIENT.as_ref().ok_or("no TLS for DNS over HTTPS")?;
++    let request = hyper::Request::post(server)
++        .header(http::header::CONTENT_TYPE, "application/dns-message")
++        .header(http::header::ACCEPT, "application/dns-message")
++        .body(Full::new(Bytes::from(question(host, kind)?)))?;
++    let answer = tokio::time::timeout(Duration::from_secs(5), async {
++        let response = client.request(request).await?;
++        if !response.status().is_success() {
++            return Err(BoxError::from(format!("the server answered {}", response.status())));
++        }
++        let body = response.into_body().collect().await?.to_bytes();
++        Ok::<_, BoxError>(body)
++    })
++    .await
++    .map_err(|_| "the server did not answer in 5 s")??;
++    answers(&answer, kind)
++}
++
++/// A DNS question for `host`'s records of `kind` (id 0, as RFC 8484 asks, recursion desired).
++fn question(host: &str, kind: u16) -> Result<Vec<u8>, BoxError> {
++    let mut message = vec![0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
++    for label in host.split('.') {
++        if label.is_empty() || label.len() > 63 {
++            return Err(format!("not a name: {host}").into());
++        }
++        message.push(label.len() as u8);
++        message.extend_from_slice(label.as_bytes());
++    }
++    message.push(0);
++    message.extend_from_slice(&kind.to_be_bytes());
++    message.extend_from_slice(&1u16.to_be_bytes());
++    Ok(message)
++}
++
++/// The addresses of `kind` in an answer, and the shortest time to live among them. A name
++/// that does not exist has none.
++fn answers(message: &[u8], kind: u16) -> Result<(Vec<IpAddr>, u32), BoxError> {
++    let short = || BoxError::from("a short answer");
++    let u16_at = |at: usize| message.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]])).ok_or_else(short);
++    if message.len() < 12 {
++        return Err(short());
++    }
++    match u16_at(2)? & 0xf {
++        0 | 3 => {},
++        code => return Err(format!("the server could not answer (code {code})").into()),
++    }
++    let (questions, records) = (u16_at(4)?, u16_at(6)?);
++    let skip_name = |mut at: usize| -> Result<usize, BoxError> {
++        loop {
++            let length = *message.get(at).ok_or_else(short)?;
++            match length {
++                0 => return Ok(at + 1),
++                l if l & 0xc0 == 0xc0 => return Ok(at + 2),
++                l => at += 1 + l as usize,
++            }
++        }
++    };
++    let mut at = 12;
++    for _ in 0..questions {
++        at = skip_name(at)? + 4;
++    }
++    let (mut found, mut lives) = (Vec::new(), u32::MAX);
++    for _ in 0..records {
++        at = skip_name(at)?;
++        let (what, length) = (u16_at(at)?, u16_at(at + 8)? as usize);
++        let ttl = message.get(at + 4..at + 8).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]])).ok_or_else(short)?;
++        let data = message.get(at + 10..at + 10 + length).ok_or_else(short)?;
++        match (what, length) {
++            (A, 4) if kind == A => found.push(IpAddr::V4(Ipv4Addr::new(data[0], data[1], data[2], data[3]))),
++            (AAAA, 16) if kind == AAAA => {
++                let bytes: [u8; 16] = data.try_into().map_err(|_| short())?;
++                found.push(IpAddr::V6(Ipv6Addr::from(bytes)));
++            },
++            _ => {},
++        }
++        if what == kind {
++            lives = lives.min(ttl);
++        }
++        at += 10 + length;
++    }
++    Ok((found, lives))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn question_and_answer() {
++        let q = question("example.com", A).unwrap();
++        assert_eq!(&q[12..], b"\x07example\x03com\x00\x00\x01\x00\x01");
++        // An answer with a CNAME, then an A record, by name pointers.
++        let mut a = vec![0, 0, 0x81, 0x80, 0, 1, 0, 2, 0, 0, 0, 0];
++        a.extend_from_slice(&q[12..]);
++        a.extend_from_slice(&[0xc0, 12, 0, 5, 0, 1, 0, 0, 1, 0, 0, 6, 3, b'w', b'w', b'w', 0xc0, 12]);
++        a.extend_from_slice(&[0xc0, 29, 0, 1, 0, 1, 0, 0, 0, 90, 0, 4, 93, 184, 216, 34]);
++        assert_eq!(answers(&a, A).unwrap(), (vec!["93.184.216.34".parse().unwrap()], 90));
++        assert_eq!(answers(&a, AAAA).unwrap().0, Vec::<IpAddr>::new());
++        // No such name.
++        let mut none = a[..29].to_vec();
++        none[3] = 0x83;
++        none[7] = 0;
++        assert_eq!(answers(&none, A).unwrap().0, Vec::<IpAddr>::new());
++        // Refused.
++        let mut refused = none.clone();
++        refused[3] = 0x85;
++        assert!(answers(&refused, A).is_err());
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/embedder.rs b/servo-net/embedder.rs
 --- a/servo-net/embedder.rs
 +++ b/servo-net/embedder.rs
@@ -2932,7 +3231,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/lib.rs b/servo-net/lib.rs
 --- a/servo-net/lib.rs
 +++ b/servo-net/lib.rs
-@@ -5,6 +5,7 @@
+@@ -5,10 +5,12 @@
  #![deny(unsafe_code)]
  
  pub mod async_runtime;
@@ -2940,7 +3239,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  pub mod connector;
  pub mod cookie;
  pub mod cookie_storage;
-@@ -18,11 +19,15 @@
+ mod decoder;
++pub mod dns;
+ mod devtools;
+ mod disk_cache;
+ pub mod embedder;
+@@ -18,11 +20,15 @@
  pub mod http_cache;
  pub mod http_loader;
  pub mod image_cache;
@@ -4046,3 +4350,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          override_manager,
          embedder_proxy: fc.unwrap_or_else(|| create_generic_embedder_proxy()),
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/websocket_loader.rs b/servo-net/websocket_loader.rs
+--- a/servo-net/websocket_loader.rs
++++ b/servo-net/websocket_loader.rs
+@@ -329,7 +329,14 @@
+         .port_or_known_default()
+         .ok_or_else(|| Error::Url(UrlError::UnableToConnect("Unknown port".into())))?;
+ 
+-    let try_socket = TcpStream::connect((&*domain.to_string(), port)).await;
++    // (kweb) The name looked up as the settings say (DNS over HTTPS, `crate::dns`).
++    let try_socket = match crate::dns::lookup(&domain.to_string()).await {
++        Ok(addresses) => {
++            let addresses: Vec<std::net::SocketAddr> = addresses.into_iter().map(|ip| (ip, port).into()).collect();
++            TcpStream::connect(&addresses[..]).await
++        },
++        Err(e) => Err(std::io::Error::other(e.to_string())),
++    };
+     let socket = try_socket.map_err(Error::Io)?;
+     let connector = TlsConnector::from(Arc::new(tls_config));
+ 
