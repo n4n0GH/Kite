@@ -322,12 +322,14 @@ pub fn load_action(
         }
     }
     if !has_space && looks_like_host(text) {
-        let scheme = if text.starts_with("localhost") || text.split(['/', ':']).next().map(|h| h.parse::<std::net::IpAddr>().is_ok()).unwrap_or(false) {
-            "http"
-        } else {
-            "https"
-        };
-        if let Ok(u) = url::Url::parse(&format!("{scheme}://{text}")) {
+        if let Ok(mut u) = url::Url::parse(&format!("https://{text}")) {
+            // (What is in the house rarely has a certificate: `nas.local` and `fritz.box` only
+            // got an error, or a warning. Unless the port is one for HTTPS.)
+            let port = text.split(['/', '?', '#']).next().and_then(|host| host.rsplit_once(':')).and_then(|(_, port)| port.parse::<u16>().ok());
+            let address = matches!(u.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)));
+            if (address || u.host_str().is_some_and(crate::privacy::is_local_host)) && !matches!(port, Some(443 | 8006 | 8443 | 9443)) {
+                let _ = u.set_scheme("http");
+            }
             return LoadAction::Url(u.to_string());
         }
     }
@@ -474,6 +476,12 @@ mod tests {
         assert_eq!(act("kde.org"), LoadAction::Url("https://kde.org/".into()));
         assert_eq!(act("localhost:8080/x"), LoadAction::Url("http://localhost:8080/x".into()));
         assert_eq!(act("192.168.1.1"), LoadAction::Url("http://192.168.1.1/".into()));
+        assert_eq!(act("93.184.216.34"), LoadAction::Url("http://93.184.216.34/".into()));
+        assert_eq!(act("fritz.box"), LoadAction::Url("http://fritz.box/".into()));
+        assert_eq!(act("nas.local:5000/photos"), LoadAction::Url("http://nas.local:5000/photos".into()));
+        assert_eq!(act("server.lan:8443"), LoadAction::Url("https://server.lan:8443/".into()));
+        assert_eq!(act("192.168.1.1:443"), LoadAction::Url("https://192.168.1.1/".into()));
+        assert_eq!(act("localhost.example.com"), LoadAction::Url("https://localhost.example.com/".into()));
         assert_eq!(act("https://a.b/c?d"), LoadAction::Url("https://a.b/c?d".into()));
         assert_eq!(act("kite:start"), LoadAction::Url("kite:start".into()));
         assert_eq!(act("kde"), LoadAction::Url("https://kde.org/".into()));

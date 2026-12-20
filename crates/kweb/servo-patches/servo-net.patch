@@ -930,6 +930,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      HOST_TABLE
          .lock()
          .as_ref()
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/hsts.rs b/servo-net/hsts.rs
+--- a/servo-net/hsts.rs
++++ b/servo-net/hsts.rs
+@@ -242,6 +242,16 @@
+             return;
+         }
+ 
++        // (kweb) Not from a server whose certificate is not in order: the user has accepted it,
++        // and could not the next time (a router's new one).
++        // <https://datatracker.ietf.org/doc/html/rfc6797#section-8.1>
++        if url
++            .host_str()
++            .is_some_and(crate::certificates::was_passed_over)
++        {
++            return;
++        }
++
+         if let Some(header) = headers.typed_get::<StrictTransportSecurity>() &&
+             let Some(host) = url.domain()
+         {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/http_cache.rs b/servo-net/http_cache.rs
 --- a/servo-net/http_cache.rs
 +++ b/servo-net/http_cache.rs

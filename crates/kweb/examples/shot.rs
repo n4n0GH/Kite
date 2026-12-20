@@ -295,7 +295,8 @@ fn main() {
                 kweb::Event::LoadFailed { url, certificate, reason } => {
                     println!("{at:>6} ms  failed   {url} {certificate:?} {reason}");
                     if let Some(bad) = certificate.filter(|bad| bad.overridable && std::env::var_os("KWEB_ACCEPT_CERTIFICATES").is_some()) {
-                        let host = url.split('/').nth(2).unwrap_or("").rsplit_once(':').map_or("", |(host, _)| host);
+                        let place = url.split('/').nth(2).unwrap_or("");
+                        let host = place.rsplit_once(':').filter(|(_, port)| port.parse::<u16>().is_ok()).map_or(place, |(host, _)| host);
                         kweb::accept_certificate(host, &bad.fingerprint);
                         view.load(&url);
                     }

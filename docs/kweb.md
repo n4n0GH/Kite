@@ -1069,7 +1069,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   - the proxy (HTTP, and SOCKS5, which Servo lacked);
   - clearing cookies, site data and the cache (Settings, on quitting, a site's own, "until
     Kite closes");
-  - HTTPS-only, with Kite's page offering http when the upgrade fails;
+  - HTTPS-only, with Kite's page offering http when the upgrade fails (local names and
+    addresses, and the names routers give themselves and their network, `fritz.box`, are left on
+    http, and go there when typed: `is_local_host` in kite-core's `privacy.rs`);
   - removing tracking parameters, and Safe Browsing's warning;
   - the content blocker's stand-ins;
   - the cookie policy and sites' cookie rules (third parties judged by the tab's

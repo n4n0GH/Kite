@@ -76,6 +76,16 @@ pub fn strip_tracking_params(url: &str) -> Option<String> {
     Some(u.into())
 }
 
+/// Names that home networks' routers give to themselves and to what is connected to them
+/// (`fritz.box`, `printer.fritz.box`), some of them under endings the Internet has as well:
+/// what is there has no certificate, or one it made itself.
+fn is_home_device(host: &str) -> bool {
+    const NETWORKS: &[&str] =
+        &["fritz.box", "fritz.nas", "fritz.repeater", "speedport.ip", "easy.box", "o2.box", "vodafone.box", "home", "localdomain", "intranet"];
+    const ROUTERS: &[&str] = &["routerlogin.net", "tplinkwifi.net", "router.asus.com"];
+    ROUTERS.contains(&host) || NETWORKS.iter().any(|network| host.strip_suffix(network).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
+}
+
 /// Hosts HTTPS-only leaves alone: local names and addresses, which rarely
 /// have certificates.
 pub fn is_local_host(host: &str) -> bool {
@@ -87,6 +97,7 @@ pub fn is_local_host(host: &str) -> bool {
         || host.ends_with(".internal")
         || host.ends_with(".home.arpa")
         || !host.contains('.') && !host.contains(':')
+        || is_home_device(&host)
     {
         return true;
     }
@@ -140,8 +151,15 @@ mod tests {
             "http://nas.local/",
             "http://[::1]/",
             "http://10.0.0.5:3000/",
+            "http://fritz.box/",
+            "http://Printer.fritz.box:631/",
+            "http://speedport.ip/",
+            "http://nas.home/",
         ] {
             assert_eq!(https_upgrade(local), None, "{local}");
+        }
+        for other in ["http://notfritz.box/", "http://fritz.box.example.com/", "http://www.box/", "http://sub.routerlogin.net/"] {
+            assert!(https_upgrade(other).is_some(), "{other}");
         }
     }
 }
