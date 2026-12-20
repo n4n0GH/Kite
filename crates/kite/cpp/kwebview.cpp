@@ -45,6 +45,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 extern "C" {
 struct KiteBuf { unsigned char *ptr; size_t len; size_t cap; };
@@ -82,6 +83,7 @@ void kweb_view_answer_menu(KwebHandle *view, quint64 id, int action);
 void kweb_view_answer_select(KwebHandle *view, quint64 id, const quint32 *options, size_t count, int keep);
 void kweb_view_answer_files(KwebHandle *view, quint64 id, const char *paths);
 void kweb_view_answer_pick(KwebHandle *view, quint64 id, const char *value);
+quint64 kweb_view_ask_to_leave(KwebHandle *view, int how);
 void kweb_view_answer_sign_in(KwebHandle *view, quint64 id, const char *name, const char *password);
 void kweb_view_compose(KwebHandle *view, const char *text, quint32 caret, quint32 target_start, quint32 target_end);
 void kweb_view_commit_text(KwebHandle *view, const char *text);
@@ -350,6 +352,10 @@ KwebView::KwebView(QQuickItem *parent) : QQuickItem(parent)
     m_wheelTimer.setInterval(10);
     m_wheelTimer.setTimerType(Qt::PreciseTimer);
     connect(&m_wheelTimer, &QTimer::timeout, this, &KwebView::wheelStep);
+    // (A page whose script is busy with something else is left without its say.)
+    m_leaveTimer.setSingleShot(true);
+    m_leaveTimer.setInterval(800);
+    connect(&m_leaveTimer, &QTimer::timeout, this, [this] { if (m_leaveAsk && m_leaveDialog.isEmpty()) leaveAnswered(true); });
     setFlag(ItemIsFocusScope, false);
     setAcceptedMouseButtons(Qt::AllButtons);
     setAcceptHoverEvents(true);
@@ -475,6 +481,7 @@ void KwebView::start()
     kweb_view_set(m_view, 0, hasActiveFocus());
     kweb_view_set(m_view, 3, m_smoothScrolling);
     if (m_watchNetwork) kweb_view_watch_network(m_view, 1);
+    if (m_audioMuted) kweb_view_set(m_view, 4, 1);
 }
 
 // The page is on its way to an address whose server has not answered yet (or, with an
@@ -513,9 +520,54 @@ void KwebView::setUrl(const QUrl &url)
         start();
         return;
     }
+    // (Another place in the same page is not left for.)
+    if (asksServer(url, m_url) || url.scheme() != m_url.scheme()) mayLeave(0, [this, url] { load(url); });
+    else load(url);
+}
+
+void KwebView::load(const QUrl &url)
+{
     m_crashPage = false;
     kweb_view_load(m_view, url.toString(QUrl::FullyEncoded).toUtf8().constData());
     if (asksServer(url, m_url)) setNavigating(url);
+}
+
+// ---- leaving a page that asks first ("Leave this page?") ----
+
+void KwebView::mayLeave(int how, std::function<void()> go, std::function<void()> stay)
+{
+    if (!m_view || !m_asksToLeave || m_crashed) { go(); return; }
+    if (m_leaveStay) m_leaveStay();
+    m_leaveGo = std::move(go);
+    m_leaveStay = std::move(stay);
+    // (Asked already: its answer is for this wish too.)
+    if (m_leaveAsk) return;
+    m_leaveAsk = kweb_view_ask_to_leave(m_view, how);
+    m_leaveTimer.start();
+}
+
+void KwebView::leaveAnswered(bool may)
+{
+    m_leaveAsk = 0;
+    m_leaveDialog.clear();
+    m_leaveTimer.stop();
+    const auto then = may ? std::exchange(m_leaveGo, {}) : std::exchange(m_leaveStay, {});
+    m_leaveGo = {};
+    m_leaveStay = {};
+    if (then) then();
+}
+
+void KwebView::askToLeave(const QJSValue &then)
+{
+    mayLeave(0, [then]() mutable { then.call({true}); }, [then]() mutable { then.call({false}); });
+}
+
+void KwebView::setAudioMuted(bool muted)
+{
+    if (muted == m_audioMuted) return;
+    m_audioMuted = muted;
+    if (m_view) kweb_view_set(m_view, 4, muted);
+    Q_EMIT audioMutedChanged();
 }
 
 void KwebView::setZoomFactor(qreal zoom)
@@ -559,8 +611,14 @@ QVariantMap KwebView::networkContent(const QString &id)
 
 // (What asks for another page: a failed load not yet told is no longer of interest,
 // and the wait for the new one starts.)
-void KwebView::goBack() { m_crashPage = false; m_failedUrl.clear(); m_askedAt.start(); if (m_view) kweb_view_do(m_view, 1); }
-void KwebView::goForward() { m_crashPage = false; m_failedUrl.clear(); m_askedAt.start(); if (m_view) kweb_view_do(m_view, 2); }
+void KwebView::goBack()
+{
+    mayLeave(1, [this] { m_crashPage = false; m_failedUrl.clear(); m_askedAt.start(); if (m_view) kweb_view_do(m_view, 1); });
+}
+void KwebView::goForward()
+{
+    mayLeave(2, [this] { m_crashPage = false; m_failedUrl.clear(); m_askedAt.start(); if (m_view) kweb_view_do(m_view, 2); });
+}
 void KwebView::reload()
 {
     // A crashed page is loaded anew by its address. The engine's reload starts from the
@@ -928,8 +986,15 @@ void KwebView::pump()
             setTextField(e);
         } else if (t == QLatin1String("dialog")) {
             // (Nobody to ask: no. The page stands still until it is answered.)
+            // ("Leave this page?" is for the user to answer, however long that takes; with
+            // nobody to ask the page is left.)
+            const bool leave = e.value(QLatin1String("kind")).toString() == QLatin1String("leave");
+            if (leave && m_leaveAsk) m_leaveDialog = e.value(QLatin1String("id")).toString();
             if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::dialogRequested))) Q_EMIT dialogRequested(e.toVariantMap());
-            else answerDialog(e.value(QLatin1String("id")).toString(), false, QString(), false);
+            else answerDialog(e.value(QLatin1String("id")).toString(), leave, QString(), false);
+        } else if (t == QLatin1String("asksToLeave")) {
+            const bool asks = e.value(QLatin1String("on")).toBool();
+            if (asks != m_asksToLeave) { m_asksToLeave = asks; Q_EMIT asksToLeaveChanged(); }
         } else if (t == QLatin1String("clipboardRead")) {
             // (Nobody to ask: refused.)
             const QString id = e.value(QLatin1String("id")).toString();
@@ -942,7 +1007,12 @@ void KwebView::pump()
         } else if (t == QLatin1String("controlClosed")) {
             Q_EMIT controlClosed(e.value(QLatin1String("id")).toString());
         } else if (t == QLatin1String("evaluated")) {
-            QJSValue callback = m_callbacks.take(e.value(QLatin1String("id")).toString().toULongLong());
+            const quint64 id = e.value(QLatin1String("id")).toString().toULongLong();
+            if (m_leaveAsk && id == m_leaveAsk) {
+                leaveAnswered(e.value(QLatin1String("value")).toString() != QLatin1String("false"));
+                continue;
+            }
+            QJSValue callback = m_callbacks.take(id);
             if (!callback.isCallable()) continue;
             QJSEngine *js = qjsEngine(this);
             QJSValue result;
@@ -958,6 +1028,7 @@ void KwebView::pump()
             if (!m_crashed) { m_crashed = true; Q_EMIT crashedChanged(); }
             setTextField({});
             m_crashPage = true;
+            if (m_leaveAsk) leaveAnswered(true);
             const bool wasLoading = loading();
             m_loading = false;
             if (!m_navigatingUrl.isEmpty()) { m_navigatingUrl = QUrl(); Q_EMIT navigatingUrlChanged(); }

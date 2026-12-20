@@ -128,6 +128,49 @@ fn until(view: &mut Watched, script: &str, want: &str) {
     }
 }
 
+/// A page that asks before it is left (`beforeunload`), once something was done in it.
+fn leaving(view: &mut Watched, base: &str) {
+    view.view.load(&format!("{base}/coloured"));
+    loaded(view, "a page to leave");
+    view.view.evaluate("addEventListener('beforeunload', e => e.preventDefault())");
+    view.wait_for(30, "word that it asks", |e| matches!(e, kweb::Event::AsksToLeave(true)));
+    let may = |view: &mut Watched, id: u64| {
+        let mut may = None;
+        view.wait_for(30, "its answer", |e| match e {
+            kweb::Event::Evaluated { id: got, result } if *got == id => {
+                may = Some(result.clone());
+                true
+            }
+            _ => false,
+        });
+        may.unwrap()
+    };
+    let id = view.view.ask_to_leave(kweb::Leaving::For);
+    assert_eq!(may(view, id), Ok("true".into()), "nothing was done in it");
+    evaluate(view, "addEventListener('keydown', () => window.pressed = true)").unwrap();
+    for down in [true, false] {
+        view.view.key(kweb::KeyInput {
+            down,
+            key: kweb::keys::Key::Character("a".into()),
+            code: kweb::keys::Code::KeyA,
+            location: kweb::keys::Location::Standard,
+            modifiers: kweb::keys::Modifiers::empty(),
+            repeat: false,
+        });
+    }
+    until(view, "window.pressed", "true");
+    for stays in [true, false] {
+        let id = view.view.ask_to_leave(kweb::Leaving::For);
+        let asked = dialog(view);
+        assert_eq!(asked.kind, kweb::DialogKind::Leave);
+        view.view.answer_dialog(asked.id, !stays, String::new(), false);
+        assert_eq!(may(view, id), Ok((!stays).to_string()));
+    }
+    view.view.load(&format!("{base}/again"));
+    view.wait_for(30, "another page, which does not ask", |e| matches!(e, kweb::Event::AsksToLeave(false)));
+    loaded(view, "that page");
+}
+
 /// What an input method does: in a text field, and in editable content.
 fn composed_text(view: &mut Watched) {
     for (field, read) in [("<input id=f value='ab'>", "f.value"), ("<div id=f contenteditable>ab</div>", "f.textContent")] {
@@ -334,6 +377,7 @@ fn views_scripts_and_foreign_objects() {
 
     dialogs(view, &base);
     composed_text(view);
+    leaving(view, &base);
 
     // An SVG picture's <foreignObject>, drawn on a canvas: the HTML in it is painted, what
     // is around it stays transparent, the SVG's own shapes are there too.

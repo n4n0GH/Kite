@@ -367,7 +367,15 @@ Item {
         function onNetworkReadyChanged() { if (wt.heldUrl !== "" && wt.app.networkReady) wt.load(wt.heldUrl) }
     }
 
+    // (kweb's page asks before it is left, for an address QtWebEngine shows as well; kweb's
+    // own view sees to the others.)
+    property bool _mayLeave: false
     function load(u) {
+        const page = kwebLoader.item
+        if (page && page.asksToLeave && !_mayLeave && !kwebShows(u)) {
+            page.askToLeave(ok => { if (!ok) return; _mayLeave = true; load(u); _mayLeave = false })
+            return
+        }
         redirectHops = 0
         pendingUrl = ""
         if (!app.networkReady && /^(https?|wss?):/i.test(u)) { heldUrl = u; return }
@@ -378,7 +386,7 @@ Item {
         // (Reader view's page too, and Kite's start page and an empty page outside private
         // windows: kweb serves them, kwebview.rs kite_page. A new tab then doesn't start
         // QtWebEngine.)
-        if (wantsKweb && kwebAllowed && (/^https?:/i.test(u) || u.startsWith("kite:reader?") || kwebShowsOwnPage(u))) { showWithKweb(u); return }
+        if (kwebShows(u)) { showWithKweb(u); return }
         leaveKweb()
         // (Its profile made first, QtWebEngine started with it if it wasn't: made from
         // within the view's binding, that binding would change what it reads.)
@@ -409,6 +417,7 @@ Item {
         else kwebLoader.setSource("KwebPage.qml", {wt: wt, url: u})
     }
     function leaveKweb() { if (kwebLoader.item) kwebLoader.setSource("") }
+    function kwebShows(u) { return wantsKweb && kwebAllowed && (/^https?:/i.test(u) || u.startsWith("kite:reader?") || kwebShowsOwnPage(u)) }
     function kwebShowsOwnPage(u) {
         return !window.privateMode && (u === "about:blank" || /^kite:(start|newtab|home|speeddial)([?#]|$)/i.test(u))
     }
@@ -594,6 +603,9 @@ Item {
         else focusPage()
     }
     property bool openedByPage: false
+    // "Mute Tab": of the tab, whichever engine shows it.
+    property bool soundMuted: false
+    onSoundMutedChanged: { window.setTabProperty(tabId, "muted", soundMuted); sendUpdate({mutedInfo: {muted: soundMuted}}) }
     // Redirects in a row (extensions could keep sending a page back and forth).
     property int redirectHops: 0
     // Load what it's waiting to load, now that it's being looked at.
@@ -704,7 +716,7 @@ Item {
             highlighted: window.currentTab === wt, pinned: pinned, url: url, title: title,
             favIconUrl: web.icon.toString().startsWith("image://favicon/") ? web.icon.toString().substring(16) : "",
             status: status, incognito: window.privateMode, audible: web.recentlyAudible, discarded: unloaded,
-            mutedInfo: {muted: web.audioMuted}, width: web.width, height: web.height, lastAccessed: lastAccessed,
+            mutedInfo: {muted: soundMuted}, width: web.width, height: web.height, lastAccessed: lastAccessed,
             openerTabId: openerTabId >= 0 ? openerTabId : undefined, hidden: false, isArticle: readerAvailable, isInReaderMode: isReader,
             cookieStoreId: window.privateMode ? "firefox-private" : container ? "firefox-container-" + container : "firefox-default",
         }
@@ -1143,7 +1155,8 @@ Item {
                     if (s.startsWith("image://favicon/") && !wt.window.privateMode && /^https?:/.test(url.toString())) Browser.saveFavicon(url.toString(), s, web.objectName)
                 }
                 onRecentlyAudibleChanged: () => { wt.window.setTabProperty(wt.tabId, "audible", web.recentlyAudible); wt.sendUpdate({audible: web.recentlyAudible}) }
-                onAudioMutedChanged: () => { wt.window.setTabProperty(wt.tabId, "muted", web.audioMuted); wt.sendUpdate({mutedInfo: {muted: web.audioMuted}}) }
+                audioMuted: wt.soundMuted
+                onAudioMutedChanged: () => wt.soundMuted = web.audioMuted
 
                 onLoadingChanged: info => {
                     const u = info.url.toString()

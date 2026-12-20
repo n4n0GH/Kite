@@ -1556,7 +1556,7 @@ walk through `WebTab.qml`):
 | Kite uses | In kweb |
 |---|---|
 | `alert`/`confirm`/`prompt` | Done (2026-12-20, work.txt: "they are dismissed unseen"). A dialog of Kite's over the page (`KwebDialog.qml`), with the page's host over what it says; the rest of the window goes on, and a tab behind shows its dialog once looked at. The page's script stands still until it is answered. Going elsewhere, Back, Stop, Reload and closing the tab answer it no and end the script, so a page cannot hold a tab with a row of them; from a page's second dialog on there is "Don't let this page show more dialogs", until the page has gone. As in other browsers, a frame of another site's and a page that is being left (`beforeunload`, `pagehide`, `unload`) ask nothing: `confirm` is false at once. Test `kwebt/pagedialog.py`. |
-| "Leave this page?" (`beforeunload`) | Not asked: a page is left at once, with what was typed into it. Servo asks the embedder where a link or a script leads away (kweb lets it), not for an address typed, Back, Reload or a closed tab. |
+| "Leave this page?" (`beforeunload`) | Done (2026-12-20, work.txt). A page that has a listener for it, and in which the user has done something, is asked before it is left: by a link or a script and by a reload (Servo asks there), for an address typed, Back and Forward (not where the step stays in the page), a tab closed (its tab comes to the front), a window closed and Kite quit, one page after the other. The words are Kite's: "What you have done on it may not be saved." A shortcut of Kite's is not "doing something": a modifier key alone does not count. A page whose script is busy with something else for 0.8 s is left without its say. Not asked: a frame of another site's; `history.back()` by a script; a tab that is moved to another window, which loads its page anew. Test `kwebt/leaving.py`. |
 | Context menu entries | Cut, copy, paste, select all, the link and picture addresses, opening in tabs and windows, searching for the selection work. Block Element too, and on a video or sound: Play / Pause, Loop, Show Controls, its address. Undo, saving a link or picture and copying a picture do not. Servo says that text is selected somewhere in the page, not whether the click was on it. |
 | Downloads | Done (below). Not paused: the response keeps coming. One that broke off is fetched again, the rest alone where the server allows. |
 | Save Page | Done (below): complete, HTML only, MHTML. |
@@ -1566,7 +1566,7 @@ walk through `WebTab.qml`):
 | Certificate warnings | Done (2026-12-20, work.txt): Kite's warning, as for QtWebEngine's pages, with what is wrong in plain words. Going on holds for that certificate (by its SHA-256) of that host, until Kite ends or for good; the exceptions in Settings → Privacy → Certificate Exceptions hold in both engines (`kweb::set_certificate_exceptions`, asked on the network's threads about certificates that are not in order alone). No going on where the server has said it is only to be reached with a certificate in order (HSTS), or the issuer has taken it back. What a page loads from such a server fails without a word, as in other browsers, unless it was accepted. The lock in the address bar does not say "secure" of a page reached this way. Servo's error page had a button of its own that accepted a certificate for every host: gone. Test `kwebt/certwarn.py`. |
 | HTTP sign-in (a server that asks for a name and a password itself) | Done (2026-12-20, work.txt): Kite's dialog, with the logins it keeps, for pages and frames; Basic and Digest (MD5 and SHA-256, which routers and cameras ask for; servo-net `signin.rs`), and what an address names (`https://user:password@…`). It is sent along to that origin until Kite ends, and is written nowhere but in Kite's password store, if asked to remember. Not: Negotiate and NTLM, and a proxy that asks (its login belongs in its address). What scripts load is not asked for, only signed in to once the page was. Test `kwebt/signin.py`. |
 | Permission prompts, notifications, protocol handlers | Servo asks; kweb doesn't pass it on yet. |
-| Sound and video, the rest | No protected media (EME): nothing that needs Widevine plays. No picture-in-picture, no tab muting or "playing" mark in the tab bar, no media keys. A page's sound goes to the system's default output. Not tried: live streams, 1080p and above, other video sites. |
+| Sound and video, the rest | No protected media (EME): nothing that needs Widevine plays. No picture-in-picture. "Mute Tab" works (2026-12-20, work.txt): apart from what a page mutes itself, for files, media sources and Web Audio, and for the pages that come after in the tab (`kwebt/tabmute.py`); the tab's "playing" mark knows of media elements, not of Web Audio. A page's sound goes to the system's default output. Not tried: live streams, 1080p and above, other video sites. |
 | Private windows, containers | One set of cookies and storage per engine. Needs an engine (or a Servo) per profile. |
 | Chromium's developer tools, a debugger | A kweb tab has tools of Kite's own instead (below), without a script debugger or profiler. Servo also speaks Firefox's remote protocol; that is not switched on. |
 | Stop, load progress | Servo cannot stop a load and reports stages, not a fraction. |
@@ -1684,6 +1684,15 @@ That is why extensions in kweb pages have a switch of their own,
 "In kweb, let extensions run their scripts in pages" (`engine.kwebExtensions`, on by
 default as kweb itself is opt-in), and why passwords and form fill are not brought to
 kweb through a world.
+
+**A page's own policy is not for them** (2026-12-20). A page can forbid inline styles and
+plain text as markup (`Content-Security-Policy`, Trusted Types; GitHub does). kweb held the
+worlds' scripts to that as well, so on such a page a site's own CSS (Site Settings), what the
+content blocker hides and the extensions' style sheets took no effect. A `<style>`, a style
+attribute or markup that a world's script puts in is let through now, as in other browsers
+(`worlds::called_from_a_world`: whose script called); the page is held to its policy as
+before, also where a world's script calls one of its functions. What a world's script has
+the page load (a picture, a frame) still goes by the page's policy. Test `kwebt/worldcsp.py`.
 
 **In Kite** (`Main.installKwebScripts`, `KwebPage.qml`):
 

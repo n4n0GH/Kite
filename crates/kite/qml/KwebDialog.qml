@@ -4,13 +4,13 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
 // A message or a question of a page that kweb shows (KwebView.dialogRequested): `alert`,
-// `confirm` and `prompt`. The page's script stands still until it is answered, so this lies
+// `confirm` and `prompt`, and whether to leave a page that asks first (`beforeunload`). The page's script stands still until it is answered, so this lies
 // over the page and takes what is meant for it; the rest of the window goes on as ever.
 // What it says is the page's own text, so the page's name stands over it. `answered` says
 // what became of it, once.
 FocusScope {
     id: root
-    // {id, kind ("alert", "confirm", "prompt"), origin, message, value, again}
+    // {id, kind ("alert", "confirm", "prompt", "leave"), origin, message, value, again}
     required property var request
     signal answered(bool accepted, string text, bool noMore)
 
@@ -18,7 +18,10 @@ FocusScope {
     // The page's name as its address has it, with a port of its own ("example.org",
     // "localhost:8000"); none for a page that has no address to speak of.
     readonly property string site: (/^https?:\/\/(.+)$/.exec(request.origin) || ["", ""])[1]
-    readonly property string title: site ? site + " says" : "This page says"
+    // (Kite's own words: a page has none for it.)
+    readonly property bool leaves: request.kind === "leave"
+    readonly property string title: leaves ? "Leave This Page?" : site ? site + " says" : "This page says"
+    readonly property string words: leaves ? "What you have done on it may not be saved." : request.message
 
     function takeFocus() {
         if (asksText) { field.forceActiveFocus(); field.selectAll() }
@@ -38,7 +41,7 @@ FocusScope {
     Kirigami.Theme.inherit: false
     Accessible.role: Accessible.Dialog
     Accessible.name: title
-    Accessible.description: request.message
+    Accessible.description: words
 
     // (Not for a key still held from what made the page ask.)
     Keys.onReturnPressed: event => { if (!event.isAutoRepeat) answer(!cancelFocused) }
@@ -95,7 +98,7 @@ FocusScope {
             }
             QQC2.ScrollView {
                 id: scroller
-                visible: root.request.message !== ""
+                visible: root.words !== ""
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 // A long message scrolls; in a low page all of it gives way to the buttons.
@@ -107,7 +110,7 @@ FocusScope {
                     width: scroller.availableWidth
                     wrapMode: Text.Wrap
                     textFormat: Text.PlainText
-                    text: root.request.message
+                    text: root.words
                 }
             }
             QQC2.TextField {
@@ -132,6 +135,10 @@ FocusScope {
                 standardButtons: root.request.kind === "alert" ? QQC2.DialogButtonBox.Ok : QQC2.DialogButtonBox.Ok | QQC2.DialogButtonBox.Cancel
                 onAccepted: root.answer(true)
                 onRejected: root.answer(false)
+                Component.onCompleted: if (root.leaves) {
+                    standardButton(QQC2.DialogButtonBox.Ok).text = "Leave"
+                    standardButton(QQC2.DialogButtonBox.Cancel).text = "Stay"
+                }
             }
         }
     }

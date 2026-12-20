@@ -96,7 +96,9 @@ KwebView {
     onTypedTextChanged: if (wt) wt.formDirty = typedText
 
     // ---- what a WebEngineView has and kweb doesn't yet ----
-    property bool audioMuted: false
+    // (As it was while the tab was shown by the other engine, or before it was unloaded.)
+    audioMuted: wt.soundMuted
+    onAudioMutedChanged: if (wt) wt.soundMuted = audioMuted
     // (For what is fetched beside the page, such as Page Info's media: Kite's own profile.)
     // (Null until QtWebEngine is started: Main.qml saveMedia makes it then.)
     readonly property var profile: wt.app.profile
@@ -520,7 +522,9 @@ KwebView {
         closeDialog()
         hideTooltip()
         const dialog = dialogComponent.createObject(page, {request: request})
-        if (!dialog) { answerDialog(request.id, false, "", false); return }
+        if (!dialog) { answerDialog(request.id, request.kind === "leave", "", false); return }
+        // (A tab that is closed from behind another: its question is for now.)
+        if (request.kind === "leave" && !wt.shownInPane) wt.activate()
         // The keys go to it where they would go to the page: not while something is
         // being typed elsewhere (as PostScreen.qml's).
         const f = wt.window.activeFocusItem
@@ -791,7 +795,8 @@ KwebView {
         }
         wt.window.openTab("", {kwebAdopt: token, container: wt.container, background: !wt.shownInPane || (userLink && !inFront && !newWindow && !wt.app.setting("tabs.switchToNewTabFromLink")), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true})
     }
-    onWindowCloseRequested: wt.close()
+    // (window.close(): the page has had its say.)
+    onWindowCloseRequested: wt.window.closeTab(wt.window.indexOfTab(wt.tabId), false, true)
     // A page load Kite sends to a page of its own (a warning about a dangerous site): the
     // tab shows it, with QtWebEngine as Kite's pages are.
     onDiverted: url => Qt.callLater(() => wt.load(url))

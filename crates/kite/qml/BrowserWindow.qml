@@ -616,6 +616,11 @@ QQC2.ApplicationWindow {
             close.accepted = false
             return
         }
+        // (One of several windows: its pages that ask before they are left.)
+        if (!app.quitting && app.askPages([bw], () => bw.close())) {
+            close.accepted = false
+            return
+        }
         for (let i = count - 1; i >= 0; --i) {
             const t = tabById(tabModel.get(i).tabId)
             if (t) Extensions.browserEvent("tabRemoved", JSON.stringify({tabId: t.tabId, windowId: windowId, windowClosing: true}))
@@ -850,10 +855,17 @@ QQC2.ApplicationWindow {
         return t
     }
 
-    // (`moved`: it goes on in another window, and isn't one of the closed tabs.)
-    function closeTab(index, moved) {
+    // (`moved`: it goes on in another window, and isn't one of the closed tabs. `asked`: its
+    // page may be left, see below.)
+    function closeTab(index, moved, asked) {
         if (index < 0 || index >= tabModel.count) return
         const t = tabAt(index)
+        // A page that asks before it is left, as something typed into it would be lost.
+        if (t && !moved && !asked && t.view.asksToLeave) {
+            const tabId = t.tabId
+            t.view.askToLeave(ok => { if (ok) closeTab(indexOfTab(tabId), false, true) })
+            return
+        }
         if (t && !privateMode && !moved) Browser.pushClosedTab(JSON.stringify(t.saveState()))
         const id = tabModel.get(index).tabId
         const pane = tabModel.get(index).pane

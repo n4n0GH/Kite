@@ -19,6 +19,7 @@
 #include <QTimer>
 #include <QUrl>
 #include <QtQml/qqmlregistration.h>
+#include <functional>
 
 struct KwebHandle;
 
@@ -47,6 +48,9 @@ class KwebView : public QQuickItem
     // of a new one. Set before the item is complete.
     Q_PROPERTY(QString adopt READ adopt WRITE setAdopt)
     Q_PROPERTY(bool crashed READ crashed NOTIFY crashedChanged)
+    // "Mute Tab": whatever its pages do with their own players, and for the pages to come.
+    Q_PROPERTY(bool audioMuted READ audioMuted WRITE setAudioMuted NOTIFY audioMutedChanged)
+    Q_PROPERTY(bool asksToLeave READ asksToLeave NOTIFY asksToLeaveChanged)
     // Why, in the engine's words (what the page's thread said as it ended, and where).
     Q_PROPERTY(QString crashReason READ crashReason NOTIFY crashedChanged)
     // Whether a notch of the mouse wheel moves the page in an eased glide instead of one
@@ -109,7 +113,14 @@ public:
     void setAdopt(const QString &token) { m_adopt = token; }
     bool crashed() const { return m_crashed; }
     QString crashReason() const { return m_crashReason; }
+    bool audioMuted() const { return m_audioMuted; }
+    void setAudioMuted(bool muted);
+    bool asksToLeave() const { return m_asksToLeave; }
 
+    // The page wants to be asked before it is left (asksToLeave): the callback gets true once
+    // it may go, after a dialog if it has one to show, or false if the user stays. A page that
+    // doesn't answer is not waited for. (url, goBack and goForward ask on their own.)
+    Q_INVOKABLE void askToLeave(const QJSValue &then);
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
     Q_INVOKABLE void reload();
@@ -189,6 +200,8 @@ Q_SIGNALS:
     void iconChanged();
     void darkChanged();
     void crashedChanged();
+    void audioMutedChanged();
+    void asksToLeaveChanged();
     void loadStarted(const QUrl &url);
     void loadFinished(const QUrl &url);
     void linkHovered(const QUrl &hoveredUrl);
@@ -304,6 +317,17 @@ private:
     void finishComposing();
     void typeKey(int key, const QString &text);
     QString m_fieldId;
+    // The page is asked whether it may be left (kweb_view_ask_to_leave): `go` once it may. A
+    // newer wish takes the place of the one that waits.
+    void mayLeave(int how, std::function<void()> go, std::function<void()> stay = {});
+    void leaveAnswered(bool may);
+    void load(const QUrl &url);
+    bool m_audioMuted = false;
+    bool m_asksToLeave = false;
+    quint64 m_leaveAsk = 0;      // (The question on its way; 0: none.)
+    QString m_leaveDialog;       // Its dialog, while that is up.
+    QTimer m_leaveTimer;
+    std::function<void()> m_leaveGo, m_leaveStay;
     Qt::InputMethodHints m_fieldHints = Qt::ImhNone;
     QRectF m_caret;
     bool m_composing = false;

@@ -843,7 +843,9 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                         kweb::DialogKind::Alert => "alert",
                         kweb::DialogKind::Confirm => "confirm",
                         kweb::DialogKind::Prompt => "prompt",
+                        kweb::DialogKind::Leave => "leave",
                     }, "origin": d.origin, "message": d.message, "value": d.value, "again": d.again}),
+                    kweb::Event::AsksToLeave(on) => json!({"t": "asksToLeave", "on": on}),
                     kweb::Event::SignIn(s) => json!({"t": "signin", "id": s.id.to_string(), "url": s.url, "realm": s.realm, "refused": s.refused}),
                     kweb::Event::TextField(None) => json!({"t": "field", "on": false}),
                     kweb::Event::TextField(Some(f)) => json!({"t": "field", "on": true, "id": f.id.to_string(), "kind": match f.kind {
@@ -1035,7 +1037,7 @@ pub unsafe extern "C" fn kweb_view_set_screen(h: *mut KwebHandle, screen: *const
 }
 
 /// 0 focused, 1 visible, 2 dark, 3 smooth scrolling (of every view: whether a scroll
-/// that a page asks to be smooth is).
+/// that a page asks to be smooth is), 4 muted.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_int) {
     crate::ffi::guard("kweb_view_set", || {
@@ -1047,6 +1049,7 @@ pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_in
                 1 => view.set_visible(on != 0),
                 2 => view.set_dark(on != 0),
                 3 => kweb::set_smooth_scrolling(on != 0),
+                4 => view.set_muted(on != 0),
                 _ => {}
             }
         }
@@ -1195,6 +1198,22 @@ fn certificate_words(reason: &str) -> &str {
     } else {
         reason
     }
+}
+
+/// Asks the page whether it may be left: 0 closed or for another page, 1 by a step back, 2
+/// by one forward. The answer is an "evaluated" event with the number given back.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_ask_to_leave(h: *mut KwebHandle, how: c_int) -> u64 {
+    crate::ffi::guard("kweb_view_ask_to_leave", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe {
+            (*h).view.ask_to_leave(match how {
+                1 => kweb::Leaving::Back,
+                2 => kweb::Leaving::Forward,
+                _ => kweb::Leaving::For,
+            })
+        }
+    })
 }
 
 /// The name and password for a server that asks for them; a null name: none.

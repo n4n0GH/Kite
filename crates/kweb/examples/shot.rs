@@ -153,6 +153,7 @@ fn main() {
     let mut downloads: Vec<u64> = Vec::new();
     let mut frames = 0;
     let mut sign_ins = 0;
+    let mut leaving = None;
     loop {
         let _ = rx.recv_timeout(Duration::from_millis(50));
         while input.last().is_some_and(|(at, _, _, _)| *at <= started.elapsed().as_millis()) {
@@ -215,6 +216,12 @@ fn main() {
                 // "compose 2,0,3 text": the part from 0 to 3 being converted; "compose 0":
                 // taken back; "commit - text": it has become that; "finish": the input
                 // method is gone. "type - text": keys.)
+                // ("mute" and "unmute": the tab's sound; "leave", "leaveback", "leaveforward": may
+                // the page be left? its answer comes as a script's.)
+                "mute" | "unmute" => view.set_muted(what == "mute"),
+                "leave" => leaving = Some(view.ask_to_leave(kweb::Leaving::For)),
+                "leaveback" => leaving = Some(view.ask_to_leave(kweb::Leaving::Back)),
+                "leaveforward" => leaving = Some(view.ask_to_leave(kweb::Leaving::Forward)),
                 "compose" => view.compose(words.clone(), point.0 as u32, (n.len() == 3).then(|| (n[1] as u32, n[2] as u32))),
                 "commit" => view.commit_text(words.clone()),
                 "finish" => view.finish_composing(),
@@ -363,6 +370,8 @@ fn main() {
                     }
                 }
                 kweb::Event::Evaluated { id, .. } if Some(id) == first_id => {}
+                kweb::Event::Evaluated { id, result } if Some(id) == leaving => println!("{at:>6} ms  may leave {result:?}"),
+                kweb::Event::AsksToLeave(asks) => println!("{at:>6} ms  asks to leave: {asks}"),
                 kweb::Event::Evaluated { result, .. } => {
                     if answered && then_asked {
                         then_answered = true;

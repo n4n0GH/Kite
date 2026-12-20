@@ -750,6 +750,9 @@ QtObject {
     // Settings has changes not applied: asked about in `win` (the window being
     // closed; else the active one), and `then` once answered. True if it asks.
     function askBeforeQuit(then, win) {
+        // Pages that ask before they are left come first; what follows asks with them done.
+        if (askPages(windows, () => { if (!askBeforeQuit(then, win)) then() })) return true
+        then = ((go, asked) => () => { const was = _pagesMayGo; _pagesMayGo = asked; go(); _pagesMayGo = was })(then, _pagesMayGo)
         // Downloads under way, which closing stops ("downloads.askOnQuit"): asked first.
         const coming = Object.keys(activeDownloads).length
         const w0 = win || activeWindow
@@ -764,6 +767,31 @@ QtObject {
         else { prefs.show(); prefs.raise(); prefs.requestActivate() }
         return true
     }
+    // Pages with something typed into them that would be lost ("beforeunload"): each is asked
+    // in its tab, one after the other, and `then` carries on once all may go. Whether any is
+    // asked. (kweb's: QtWebEngine's are closed without.)
+    function askPages(list, then) {
+        if (_pagesMayGo) return false
+        const asking = []
+        for (const w of list)
+            for (let i = 0; i < w.count; i++) {
+                const t = w.tabById(w.tabs.get(i).tabId)
+                if (t && t.view && t.view.asksToLeave) asking.push({w: w, id: t.tabId})
+            }
+        if (asking.length === 0) return false
+        const next = () => {
+            const at = asking.shift()
+            if (!at) { _pagesMayGo = true; then(); _pagesMayGo = false; return }
+            // (It may have been closed meanwhile.)
+            const t = windows.includes(at.w) ? at.w.tabById(at.id) : null
+            if (!t || !t.view.asksToLeave) next()
+            else t.view.askToLeave(ok => { if (ok) next() })
+        }
+        next()
+        return true
+    }
+    // The pages have been asked, for the closing that follows at once.
+    property bool _pagesMayGo: false
     // The user said closing may stop the downloads, for the closing that follows at once.
     property bool _downloadsMayStop: false
     function quit(sessionSaved) {

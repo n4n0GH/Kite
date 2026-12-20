@@ -253,6 +253,11 @@ pub enum Event {
     /// stands still until it is answered with [`View::answer_dialog`], which whoever
     /// takes a view's events has to do, whatever becomes of it.
     Dialog(DialogRequest),
+    /// The page has come to want to be asked before it is left, or a page has taken its place
+    /// that doesn't (yet): while it does, the browser asks with [`View::ask_to_leave`] before
+    /// it loads another page in the view, goes back or forward, or closes it. (Links,
+    /// scripts and a reload ask without that, by a dialog, [`DialogKind::Leave`].)
+    AsksToLeave(bool),
     /// A server asks for a name and a password itself (HTTP authentication), for a page or a
     /// frame, which waits for [`View::answer_sign_in`].
     SignIn(SignInRequest),
@@ -399,6 +404,19 @@ pub enum DialogKind {
     Confirm,
     /// A question for some text (`prompt`).
     Prompt,
+    /// The page is being left, and says that what was done in it would be lost
+    /// (`beforeunload`): accepted, it goes. It has no words of its own for it.
+    Leave,
+}
+
+/// What the user is about to do to a page ([`View::ask_to_leave`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Leaving {
+    /// Close it, or load another in its place.
+    For,
+    /// A step in the history, which may stay within the page.
+    Back,
+    Forward,
 }
 
 /// A page's dialog ([`Event::Dialog`]). What it says is the page's, for which it must not
@@ -819,6 +837,7 @@ pub(crate) enum ViewCmd {
     },
     CommitText(String),
     AnswerSignIn(u64, Option<(String, String)>),
+    Mute(bool),
     FinishComposing,
     AnswerDialog {
         id: u64,
@@ -1548,6 +1567,21 @@ impl View {
     /// until the engine ends; or None, and the server's own page for strangers is shown.
     pub fn answer_sign_in(&self, id: u64, login: Option<(String, String)>) {
         self.send(ViewCmd::AnswerSignIn(id, login))
+    }
+    /// Whether the page may be left; the answer, `true` or `false`, comes as
+    /// [`Event::Evaluated`] with the number this gives back, after a dialog if the page has
+    /// one to show. (Not at all if its script never ends: not to be waited for for long.)
+    pub fn ask_to_leave(&self, leaving: Leaving) -> u64 {
+        self.evaluate(match leaving {
+            Leaving::For => script::leaving::MAY_LEAVE,
+            Leaving::Back => script::leaving::MAY_GO_BACK,
+            Leaving::Forward => script::leaving::MAY_GO_FORWARD,
+        })
+    }
+    /// The view's sound is off, or on again, whatever its pages do; for the pages to come as
+    /// well.
+    pub fn set_muted(&self, muted: bool) {
+        self.send(ViewCmd::Mute(muted))
     }
     /// What an input method composes in the page's field is `text` now (empty: it was taken
     /// back), with the caret at `caret` in it and `target` the part being converted, in
