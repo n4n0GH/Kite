@@ -274,7 +274,86 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
      pub(crate) pipeline_id: PipelineId,
      pub(crate) constellation_proxy: ConstellationProxy,
      pub(crate) response_sent: bool,
-@@ -983,6 +985,10 @@
+@@ -721,6 +723,16 @@
+ }
+ 
+ impl SimpleDialog {
++    /// (kweb) The origin of the document that asks, as it is written out; "null" for an
++    /// opaque one.
++    pub fn origin(&self) -> &str {
++        match self {
++            SimpleDialog::Alert(alert_dialog) => &alert_dialog.origin,
++            SimpleDialog::Confirm(confirm_dialog) => &confirm_dialog.origin,
++            SimpleDialog::Prompt(prompt_dialog) => &prompt_dialog.origin,
++        }
++    }
++
+     fn id(&self) -> EmbedderControlId {
+         match self {
+             SimpleDialog::Alert(alert_dialog) => alert_dialog.id,
+@@ -735,31 +747,37 @@
+         match simple_dialog_request {
+             SimpleDialogRequest::Alert {
+                 id,
++                origin,
+                 message,
+                 response_sender,
+             } => Self::Alert(AlertDialog {
+                 id,
++                origin,
+                 message,
+                 response_sender,
+                 response_sent: false,
+             }),
+             SimpleDialogRequest::Confirm {
+                 id,
++                origin,
+                 message,
+                 response_sender,
+             } => Self::Confirm(ConfirmDialog {
+                 id,
++                origin,
+                 message,
+                 response_sender,
+                 response_sent: false,
+             }),
+             SimpleDialogRequest::Prompt {
+                 id,
++                origin,
+                 message,
+                 default,
+                 response_sender,
+             } => Self::Prompt(PromptDialog {
+                 id,
++                origin,
+                 message,
+                 current_value: default,
+                 response_sender,
+@@ -775,6 +793,7 @@
+ /// Pressing "Ok" always causes the DOM API to return `undefined`.
+ pub struct AlertDialog {
+     id: EmbedderControlId,
++    origin: String,
+     message: String,
+     response_sender: GenericSender<AlertResponse>,
+     response_sent: bool,
+@@ -807,6 +826,7 @@
+ /// "Cancel" will send `false`.
+ pub struct ConfirmDialog {
+     id: EmbedderControlId,
++    origin: String,
+     message: String,
+     response_sender: GenericSender<ConfirmResponse>,
+     response_sent: bool,
+@@ -849,6 +869,7 @@
+ /// [`Self::set_current_value`].
+ pub struct PromptDialog {
+     id: EmbedderControlId,
++    origin: String,
+     message: String,
+     current_value: String,
+     response_sender: GenericSender<PromptResponse>,
+@@ -983,6 +1004,10 @@
      /// Whether or not to allow a [`WebView`] to load a URL in its main frame or one of its
      /// nested `<iframe>`s. [`NavigationRequest`]s are accepted by default.
      fn request_navigation(&self, _webview: WebView, _navigation_request: NavigationRequest) {}

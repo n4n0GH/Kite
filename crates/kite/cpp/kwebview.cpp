@@ -79,6 +79,7 @@ void kweb_view_answer_menu(KwebHandle *view, quint64 id, int action);
 void kweb_view_answer_select(KwebHandle *view, quint64 id, const quint32 *options, size_t count, int keep);
 void kweb_view_answer_files(KwebHandle *view, quint64 id, const char *paths);
 void kweb_view_answer_pick(KwebHandle *view, quint64 id, const char *value);
+void kweb_view_answer_dialog(KwebHandle *view, quint64 id, int accepted, const char *text, int no_more);
 void kweb_set_accent(const char *color);
 void kweb_set_date_formats(const char *date, const char *time, const char *months, const char *am, const char *pm, const char *week);
 void kweb_view_answer_clipboard_read(KwebHandle *view, quint64 id, int allowed);
@@ -603,6 +604,12 @@ void KwebView::answerPick(const QString &id, const QString &value, bool picked)
     kweb_view_answer_pick(m_view, id.toULongLong(), picked ? text.constData() : nullptr);
 }
 
+void KwebView::answerDialog(const QString &id, bool accepted, const QString &text, bool noMore)
+{
+    if (!m_view) return;
+    kweb_view_answer_dialog(m_view, id.toULongLong(), accepted ? 1 : 0, text.toUtf8().constData(), noMore ? 1 : 0);
+}
+
 void KwebView::answerClipboardRead(const QString &id, bool allowed)
 {
     if (!m_view) return;
@@ -898,6 +905,10 @@ void KwebView::pump()
                 if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::selectRequested))) Q_EMIT selectRequested(request);
                 else answerSelect(id, QVariant());
             }
+        } else if (t == QLatin1String("dialog")) {
+            // (Nobody to ask: no. The page stands still until it is answered.)
+            if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::dialogRequested))) Q_EMIT dialogRequested(e.toVariantMap());
+            else answerDialog(e.value(QLatin1String("id")).toString(), false, QString(), false);
         } else if (t == QLatin1String("clipboardRead")) {
             // (Nobody to ask: refused.)
             const QString id = e.value(QLatin1String("id")).toString();

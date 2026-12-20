@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use servo::{
     ClipboardAction, ConsoleLogLevel, ContextMenuAction, ContextMenuElementInformationFlags, CreateNewWebViewRequest, Cursor, DeviceIntRect, DevicePoint,
     EmbedderControl, EmbedderControlId, EventLoopWaker, InputEvent, JSValue, KeyboardEvent, LoadStatus, MouseButton, MouseButtonAction, MouseButtonEvent,
     MouseLeftViewportEvent, MouseMoveEvent, NavigationRequest, Opts, PixelFormat, PrefValue, Preferences, RenderingContext, SelectElementOptionOrOptgroup,
-    Servo, ServoBuilder, SoftwareRenderingContext, StorageType, Theme, TouchEvent, TouchEventType, TouchId, TouchPointerType, WebResourceLoad,
+    Servo, ServoBuilder, SimpleDialog, SoftwareRenderingContext, StorageType, Theme, TouchEvent, TouchEventType, TouchId, TouchPointerType, WebResourceLoad,
     WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent, WheelMode,
 };
 use url::Url;
@@ -442,6 +443,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     // The pages go first, then Servo, and only then what they painted on:
                     // Servo still uses the surfaces while it winds down.
                     let pages: Vec<Page> = core.pages.borrow_mut().drain().map(|(_, page)| page).collect();
+                    for page in &pages {
+                        dismiss_dialogs(&page.webview, &page.controls, &page.shared);
+                    }
                     let surfaces: Vec<_> = pages.into_iter().map(|page| page.context).collect();
                     servo.spin_event_loop();
                     drop(servo);
@@ -523,6 +527,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                 Cmd::View(id, ViewCmd::Close) => {
                     let closed = core.pages.borrow_mut().remove(&id);
                     if let Some(page) = closed {
+                        // (Its script may stand in a dialog, or be caught in a loop of them:
+                        // its thread, which other pages may be on, would never end.)
+                        dismiss_dialogs(&page.webview, &page.controls, &page.shared);
+                        script::refuse_dialogs(page.webview.id(), false);
                         watch_network(page.webview.id(), None);
                         servo::view_places::forget(page.webview.id());
                         // The last private view: what private browsing kept goes with it.
@@ -660,8 +668,41 @@ fn new_context(width: u32, height: u32, painting: Painting) -> Option<(Rc<dyn Re
 /// end its script.
 const BUSY_FOR_STOP: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// The longest text of a page's dialog that is handed on, in characters (Chromium cuts
+/// them too): a page can say as much as it likes, and a window would have to lay it out.
+const DIALOG_TEXT: usize = 10_000;
+
+/// Closes the dialogs the view's page waits in (there is one, if any), as if the user had
+/// said no, and has what is shown for them closed.
+fn close_dialogs(controls: &Controls, shared: &Shared) {
+    let open: Vec<_> = controls.borrow_mut().extract_if(|_, control| matches!(control, EmbedderControl::SimpleDialog(_))).collect();
+    for (id, _) in &open {
+        shared.push(Event::ControlClosed(*id));
+    }
+    // (Dropped, they answer the page.)
+}
+
+/// The page is being left, stopped or loaded again by the user: if its script waits in a
+/// dialog, the dialog is closed and the script ended, which might else go on to the next
+/// dialog, and the next, with its thread hearing nothing of what the user asked for. (The
+/// same where the user would have no more dialogs: the script may go round without them.)
+fn dismiss_dialogs(webview: &WebView, controls: &Controls, shared: &Shared) {
+    let open = controls.borrow().values().any(|control| matches!(control, EmbedderControl::SimpleDialog(_)));
+    if open || script::dialogs_refused(webview.id()) {
+        script::stop_busy_script(webview.id(), if open { std::time::Duration::ZERO } else { BUSY_FOR_STOP });
+        close_dialogs(controls, shared);
+    }
+}
+
 fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &Arc<Shared>, controls: &Controls, cmd: ViewCmd) {
     let at = |x: f32, y: f32| DevicePoint::new(x, y).into();
+    if matches!(cmd, ViewCmd::Load(_) | ViewCmd::Reload | ViewCmd::Stop | ViewCmd::GoBack | ViewCmd::GoForward) {
+        dismiss_dialogs(webview, controls, shared);
+        // (Servo tells nothing as a page that is loaded again or was kept for Back begins.)
+        if !matches!(cmd, ViewCmd::Stop) {
+            shared.dialog_shown.store(false, Ordering::Relaxed);
+        }
+    }
     match cmd {
         ViewCmd::Load(url) => match Url::parse(&url) {
             Ok(url) => {
@@ -880,6 +921,23 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                 if color.is_some() {
                     picker.select(color);
                     picker.submit();
+                }
+            }
+        }
+        ViewCmd::AnswerDialog { id, accepted, text, no_more } => {
+            let control = controls.borrow_mut().remove(&id);
+            if let Some(EmbedderControl::SimpleDialog(dialog)) = control {
+                // (Said before the page goes on, which may be to its next one.)
+                if no_more {
+                    script::refuse_dialogs(webview.id(), true);
+                }
+                match dialog {
+                    SimpleDialog::Prompt(mut prompt) if accepted => {
+                        prompt.set_current_value(&text);
+                        prompt.confirm();
+                    }
+                    dialog if accepted => dialog.confirm(),
+                    dialog => dialog.dismiss(),
                 }
             }
         }
@@ -1133,6 +1191,13 @@ impl WebViewDelegate for Delegate {
         // (What Kite shows as loading follows these and the navigations below: a tab
         // that never stops loading, work.txt 2026-12-15.)
         nav_trace(format_args!("load state for Kite: {status:?}"));
+        // A new page: a dialog of the one before is not to stand over it (a frame of
+        // another site, on a thread of its own, may have sent the page elsewhere). (Told
+        // by the page's own thread, before anything its scripts ask for.)
+        if status == LoadStatus::Started {
+            close_dialogs(&self.controls, &self.shared);
+            self.shared.dialog_shown.store(false, Ordering::Relaxed);
+        }
         self.shared.push(Event::Load(match status {
             LoadStatus::Started => Load::Started,
             LoadStatus::HeadParsed => Load::Showing,
@@ -1432,9 +1497,29 @@ impl WebViewDelegate for Delegate {
                     height: rect.height(),
                 })
             }
-            // Dialogs and input methods are not shown yet.
-            // Dropping one answers it with its default (a dismissed dialog, no file), so a
-            // page is never left waiting.
+            EmbedderControl::SimpleDialog(dialog) => {
+                // (Dropped, the dialog answers no: a view that paints a picture's
+                // `<foreignObject>` has nobody to ask.)
+                if self.foreign {
+                    return;
+                }
+                let cut = |text: &str| text.chars().take(DIALOG_TEXT).collect::<String>();
+                let (kind, value) = match dialog {
+                    SimpleDialog::Alert(_) => (crate::DialogKind::Alert, String::new()),
+                    SimpleDialog::Confirm(_) => (crate::DialogKind::Confirm, String::new()),
+                    SimpleDialog::Prompt(prompt) => (crate::DialogKind::Prompt, cut(prompt.current_value())),
+                };
+                Event::Dialog(crate::DialogRequest {
+                    id,
+                    kind,
+                    origin: dialog.origin().to_owned(),
+                    message: cut(dialog.message()),
+                    value,
+                    again: self.shared.dialog_shown.swap(true, Ordering::Relaxed),
+                })
+            }
+            // Input methods are not told of yet.
+            // Dropping one answers it with its default, so a page is never left waiting.
             other => {
                 log::debug!("kweb: a control was asked for and dismissed: {:?}", other.id());
                 return;
@@ -1445,6 +1530,7 @@ impl WebViewDelegate for Delegate {
             match &event {
                 Event::ContextMenu(_) => "a context menu",
                 Event::Files(_) => "files",
+                Event::Dialog(_) => "a dialog",
                 _ => "a list",
             }
         );

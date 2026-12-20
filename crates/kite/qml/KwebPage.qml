@@ -511,6 +511,46 @@ KwebView {
         }
     }
 
+    // ---- the page's dialogs (alert, confirm, prompt) ----
+    // Over the page and nothing else of the window (KwebDialog.qml): the tab can be left,
+    // closed or sent elsewhere meanwhile, and a tab behind shows its dialog once looked at.
+    property var _dialog: null
+    readonly property bool dialogOpen: _dialog !== null
+    onDialogRequested: request => {
+        closeDialog()
+        hideTooltip()
+        const dialog = dialogComponent.createObject(page, {request: request})
+        if (!dialog) { answerDialog(request.id, false, "", false); return }
+        // The keys go to it where they would go to the page: not while something is
+        // being typed elsewhere (as PostScreen.qml's).
+        const f = wt.window.activeFocusItem
+        const typing = f && f !== page && (f.cursorPosition !== undefined || f.editable === true)
+        _dialog = dialog
+        if (activeFocus || (wt.window.currentTab === wt && wt.window.active && !typing)) dialog.takeFocus()
+    }
+    // (The keyboard given to the page while its dialog waits, as when the tab is gone back
+    // to: the dialog's.)
+    onActiveFocusChanged: if (activeFocus && _dialog) _dialog.takeFocus()
+    function closeDialog() {
+        const dialog = _dialog
+        if (!dialog) return
+        const focused = dialog.activeFocus
+        _dialog = null
+        dialog.visible = false
+        dialog.destroy()
+        if (focused) page.forceActiveFocus()
+    }
+    Component {
+        id: dialogComponent
+        KwebDialog {
+            onAnswered: (accepted, text, noMore) => {
+                const id = request.id
+                page.closeDialog()
+                page.answerDialog(id, accepted, text, noMore)
+            }
+        }
+    }
+
     // ---- file inputs ----
     // Kite's dialog for a page's file input (PageFileDialog.qml, as for QtWebEngine's
     // pages), given a request of the shape QtWebEngine's has.
@@ -530,6 +570,7 @@ KwebView {
     }
     onControlClosed: id => {
         if (_menu && _menu.id === id) { _menu = null; wt.pageContextMenu().close() }
+        if (_dialog && _dialog.request.id === id) closeDialog()
         if (_select && _select.request.id === id) { _select.answered = true; _select.close() }
         if (_pick && (_pick.requestId === id || (_pick.request && _pick.request.id === id))) { _pick.answered = true; _pick.close(); _pick = null }
     }

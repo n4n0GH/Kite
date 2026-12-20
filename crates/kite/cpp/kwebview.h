@@ -162,6 +162,9 @@ public:
     // The files picked for a file input (fileDialogRequested): a list of paths. Not a
     // list: none were.
     Q_INVOKABLE void answerFiles(const QString &id, const QVariant &paths);
+    // What became of a page's dialog (dialogRequested): whether it was accepted, with the
+    // text of a prompt; `noMore`: the page's further dialogs are answered no unseen.
+    Q_INVOKABLE void answerDialog(const QString &id, bool accepted, const QString &text, bool noMore);
     // Whether the user lets the page read the clipboard (clipboardReadRequested).
     Q_INVOKABLE void answerClipboardRead(const QString &id, bool allowed);
     // Closes a view a page opened (newViewRequested) that isn't going to be shown.
@@ -218,7 +221,12 @@ Q_SIGNALS:
     // The page asks to read the clipboard (navigator.clipboard.readText, after the user
     // did something). To be answered with answerClipboardRead.
     void clipboardReadRequested(const QString &id);
-    // The page took back the menu or list with this id.
+    // The page shows a message or asks something (alert, confirm, prompt) and stands still
+    // until it is answered with answerDialog: {id, kind ("alert", "confirm", "prompt"),
+    // origin, message, value (a prompt's text to begin with), again (it has shown one
+    // before)}.
+    void dialogRequested(const QVariantMap &request);
+    // The page took back the menu, list or dialog with this id.
     void controlClosed(const QString &id);
     void fullScreenRequested(bool on);
     // (Where: the script's address, line and column; an empty address where unknown.)

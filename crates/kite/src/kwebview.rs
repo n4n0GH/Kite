@@ -828,6 +828,11 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                             kweb::PickKind::DateTimeLocal => "datetime-local", kweb::PickKind::Month => "month", kweb::PickKind::Week => "week" },
                         "value": p.value, "min": p.min, "max": p.max, "step": p.step}),
                     kweb::Event::ClipboardRead(id) => json!({"t": "clipboardRead", "id": id.to_string()}),
+                    kweb::Event::Dialog(d) => json!({"t": "dialog", "id": d.id.to_string(), "kind": match d.kind {
+                        kweb::DialogKind::Alert => "alert",
+                        kweb::DialogKind::Confirm => "confirm",
+                        kweb::DialogKind::Prompt => "prompt",
+                    }, "origin": d.origin, "message": d.message, "value": d.value, "again": d.again}),
                     kweb::Event::ControlClosed(id) => json!({"t": "controlClosed", "id": id.to_string()}),
                     kweb::Event::Evaluated { id, result } => match result {
                         Ok(value) => json!({"t": "evaluated", "id": id.to_string(), "value": value}),
@@ -1148,6 +1153,20 @@ pub unsafe extern "C" fn kweb_view_answer_files(h: *mut KwebHandle, id: u64, pat
             let paths = if paths.is_null() { "" } else { std::ffi::CStr::from_ptr(paths).to_str().unwrap_or("") };
             let paths = serde_json::from_str::<Vec<String>>(paths).ok().map(|paths| paths.into_iter().map(std::path::PathBuf::from).collect());
             (*h).view.answer_files(id, paths)
+        }
+    })
+}
+
+/// What became of a page's dialog: `accepted` not 0 for OK, with the text of a `prompt`
+/// (null: none); `no_more` not 0 when the page is to show no more of them.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_answer_dialog(h: *mut KwebHandle, id: u64, accepted: c_int, text: *const c_char, no_more: c_int) {
+    crate::ffi::guard("kweb_view_answer_dialog", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `text` is null or a
+        // NUL-terminated string C++ keeps for the call.
+        unsafe {
+            let text = if text.is_null() { String::new() } else { std::ffi::CStr::from_ptr(text).to_string_lossy().into_owned() };
+            (*h).view.answer_dialog(id, accepted != 0, text, no_more != 0)
         }
     })
 }

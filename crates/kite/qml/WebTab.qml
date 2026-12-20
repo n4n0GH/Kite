@@ -544,6 +544,8 @@ Item {
         if (wakeLockHeld) return "keeping the screen on"
         if (view.loading) return "loading"
         if (formDirty) return "unsent form input"
+        // (kweb's: it would be answered no, unseen.)
+        if (view.dialogOpen) return "a question of the page's"
         if (devTools.active && !devToolsClosing) return "developer tools open"
         if (pinned && wt.app.setting("tabs.unloadKeepPinned")) return "pinned"
         if (url === "" || url.startsWith("kite:") || url === "about:blank" || isReader) return "browser page"

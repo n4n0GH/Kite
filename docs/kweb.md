@@ -1555,7 +1555,8 @@ walk through `WebTab.qml`):
 
 | Kite uses | In kweb |
 |---|---|
-| `alert`/`confirm`/`prompt` | Servo asks for them; kweb dismisses them (`show_embedder_control` in `engine.rs`). To be shown with Kite's own dialogs, as the context menu, drop-down lists, the file dialog and the pickers of colour, date and time inputs are. |
+| `alert`/`confirm`/`prompt` | Done (2026-12-20, work.txt: "they are dismissed unseen"). A dialog of Kite's over the page (`KwebDialog.qml`), with the page's host over what it says; the rest of the window goes on, and a tab behind shows its dialog once looked at. The page's script stands still until it is answered. Going elsewhere, Back, Stop, Reload and closing the tab answer it no and end the script, so a page cannot hold a tab with a row of them; from a page's second dialog on there is "Don't let this page show more dialogs", until the page has gone. As in other browsers, a frame of another site's and a page that is being left (`beforeunload`, `pagehide`, `unload`) ask nothing: `confirm` is false at once. Test `kwebt/pagedialog.py`. |
+| "Leave this page?" (`beforeunload`) | Not asked: a page is left at once, with what was typed into it. Servo asks the embedder where a link or a script leads away (kweb lets it), not for an address typed, Back, Reload or a closed tab. |
 | Context menu entries | Cut, copy, paste, select all, the link and picture addresses, opening in tabs and windows, searching for the selection work. Block Element too, and on a video or sound: Play / Pause, Loop, Show Controls, its address. Undo, saving a link or picture and copying a picture do not. Servo says that text is selected somewhere in the page, not whether the click was on it. |
 | Downloads | Done (below). Not paused: the response keeps coming. One that broke off is fetched again, the rest alone where the server allows. |
 | Save Page | Done (below): complete, HTML only, MHTML. |

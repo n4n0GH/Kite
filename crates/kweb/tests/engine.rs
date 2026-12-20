@@ -4,7 +4,7 @@
 //!
 //! There is one engine in a process, so this is one test that goes through its parts in
 //! turn: a view loads, reports and paints; scripts answer; a view is resized and loads
-//! again; an SVG picture's `<foreignObject>` (foreign.rs) is painted onto a canvas, and
+//! again; a page's dialogs are told, answered, and closed when their page goes; an SVG picture's `<foreignObject>` (foreign.rs) is painted onto a canvas, and
 //! nothing in it runs or loads anything.
 
 use std::collections::BTreeSet;
@@ -83,6 +83,78 @@ fn evaluate(view: &mut Watched, script: &str) -> Result<String, String> {
         _ => false,
     });
     answer.unwrap()
+}
+
+/// The next dialog of the view's page.
+fn dialog(view: &mut Watched) -> kweb::DialogRequest {
+    let mut asked = None;
+    view.wait_for(30, "a dialog", |e| {
+        if let kweb::Event::Dialog(d) = e {
+            asked = Some(d.clone());
+        }
+        asked.is_some()
+    });
+    asked.unwrap()
+}
+
+/// What a script that asks one thing evaluates to, answered so.
+fn answered(view: &mut Watched, script: &str, accepted: bool, text: &str, no_more: bool) -> (kweb::DialogRequest, Result<String, String>) {
+    let id = view.view.evaluate(script);
+    let asked = dialog(view);
+    view.view.answer_dialog(asked.id, accepted, text.into(), no_more);
+    let mut answer = None;
+    view.wait_for(30, "the script to go on", |e| match e {
+        kweb::Event::Evaluated { id: got, result } if *got == id => {
+            answer = Some(result.clone());
+            true
+        }
+        _ => false,
+    });
+    (asked, answer.unwrap())
+}
+
+/// `alert`, `confirm` and `prompt` (the view shows a page of the server at `base`).
+fn dialogs(view: &mut Watched, base: &str) {
+    let (asked, answer) = answered(view, "String(alert('one\\ntwo'))", true, "", false);
+    assert_eq!((asked.kind, asked.message.as_str(), asked.origin.as_str(), asked.again), (kweb::DialogKind::Alert, "one\ntwo", base, false));
+    assert_eq!(answer, Ok("\"undefined\"".into()));
+    let (asked, answer) = answered(view, "confirm('sure?')", true, "", false);
+    assert_eq!((asked.kind, asked.again), (kweb::DialogKind::Confirm, true));
+    assert_eq!(answer, Ok("true".into()));
+    assert_eq!(answered(view, "confirm('sure?')", false, "", false).1, Ok("false".into()));
+    let (asked, answer) = answered(view, "prompt('who?', 'nobody')", true, "Ada", false);
+    assert_eq!((asked.kind, asked.value.as_str()), (kweb::DialogKind::Prompt, "nobody"));
+    assert_eq!(answer, Ok("\"Ada\"".into()));
+    assert_eq!(answered(view, "prompt('who?', 'nobody')", false, "Ada", false).1, Ok("null".into()));
+
+    // No more of them: the next is answered no, and nobody is asked.
+    assert_eq!(answered(view, "confirm('sure?')", true, "", true).1, Ok("true".into()));
+    assert_eq!(evaluate(view, "confirm('sure?')"), Ok("false".into()));
+
+    // Loaded again, it may ask again; and where it asks without end and is to have no more
+    // of them, it can be left.
+    view.view.reload();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!answered(view, "confirm('once more?')", true, "", false).0.again, "a page loaded again has shown none yet");
+    view.view.evaluate("while (true) alert('endless')");
+    let open = dialog(view);
+    view.view.answer_dialog(open.id, true, String::new(), true);
+    std::thread::sleep(Duration::from_millis(800));
+
+    // The page left for another of the same server, on the same thread, while it goes from
+    // one dialog to the next: what is shown closes, the other page comes, and may ask.
+    view.view.load(&format!("{base}/coloured"));
+    loaded(view, "the page again");
+    view.view.evaluate("while (true) alert('endless')");
+    let open = dialog(view);
+    view.view.answer_dialog(open.id, true, String::new(), false);
+    let open = dialog(view);
+    assert!(open.again);
+    view.view.load(&format!("{base}/again"));
+    view.wait_for(30, "the dialog closed", |e| matches!(e, kweb::Event::ControlClosed(id) if *id == open.id));
+    loaded(view, "the page after the endless dialogs");
+    assert_eq!(evaluate(view, "document.title"), Ok("\"again 42\"".into()));
+    assert!(!answered(view, "confirm('new?')", true, "", false).0.again, "a new page has shown none yet");
 }
 
 /// A picture of the view's of `width` × `height` that `good` takes, as the view paints
@@ -198,6 +270,8 @@ fn views_scripts_and_foreign_objects() {
     loaded(view, "the second page");
     assert_eq!(evaluate(view, "document.title"), Ok("\"again 42\"".into()));
 
+    dialogs(view, &base);
+
     // An SVG picture's <foreignObject>, drawn on a canvas: the HTML in it is painted, what
     // is around it stays transparent, the SVG's own shapes are there too.
     view.view.load(&format!("{base}/foreign"));
@@ -234,6 +308,9 @@ fn views_scripts_and_foreign_objects() {
         assert!(asked.contains(page), "{page} was asked for: {asked:?}");
     }
 
+    // A view closed while its page goes from one dialog to the next: the page ends.
+    watched.view.evaluate("while (true) alert('endless')");
+    dialog(&mut watched);
     drop(watched);
     assert!(engine.shutdown(), "the engine winds down");
 }

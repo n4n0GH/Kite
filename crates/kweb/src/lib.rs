@@ -249,8 +249,12 @@ pub enum Event {
     /// user did something): the user is to be asked, as Firefox does with its "Paste"
     /// button. To be answered with [`View::answer_clipboard_read`].
     ClipboardRead(u64),
-    /// The page took back a menu or list it asked for (it went elsewhere, say): what is
-    /// shown for it should close. No answer is wanted any more.
+    /// The page shows a message or asks something (`alert`, `confirm`, `prompt`), and
+    /// stands still until it is answered with [`View::answer_dialog`], which whoever
+    /// takes a view's events has to do, whatever becomes of it.
+    Dialog(DialogRequest),
+    /// The page took back a menu, list or dialog it asked for (it went elsewhere, say): what
+    /// is shown for it should close. No answer is wanted any more.
     ControlClosed(u64),
     /// A colour, date or time input wants its picker: to be answered with
     /// [`View::answer_pick`].
@@ -377,6 +381,33 @@ pub struct SelectRequest {
     pub rows: Vec<SelectRow>,
     /// Several options can be chosen at once.
     pub multiple: bool,
+}
+
+/// What a page's dialog is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DialogKind {
+    /// A message (`alert`).
+    Alert,
+    /// A question to say yes or no to (`confirm`).
+    Confirm,
+    /// A question for some text (`prompt`).
+    Prompt,
+}
+
+/// A page's dialog ([`Event::Dialog`]). What it says is the page's, for which it must not
+/// be mistaken: the browser shows it as the page's, with the origin.
+#[derive(Clone, Debug)]
+pub struct DialogRequest {
+    pub id: u64,
+    pub kind: DialogKind,
+    /// The origin of the page ("https://example.org"); "null" where it has none to speak of.
+    pub origin: String,
+    /// What it says, in lines; cut where a page says more than anyone would read.
+    pub message: String,
+    /// The text a `prompt` begins with.
+    pub value: String,
+    /// The page has shown a dialog before: the browser may offer to have no more of them.
+    pub again: bool,
 }
 
 /// What an input's picker picks.
@@ -524,6 +555,8 @@ pub(crate) struct Shared {
     pub webview_id: std::sync::OnceLock<servo::WebViewId>,
     /// (kweb) Drags from and over the view.
     pub drags: Mutex<Drags>,
+    /// (kweb) The page has shown a dialog (`Event::Dialog`).
+    pub dialog_shown: std::sync::atomic::AtomicBool,
     pub events: Mutex<VecDeque<Event>>,
     pub frame: Mutex<Option<Frame>>,
     pub favicon: Mutex<Option<Frame>>,
@@ -570,6 +603,7 @@ impl Shared {
         Arc::new(Self {
             webview_id: std::sync::OnceLock::new(),
             drags: Mutex::new(Drags::default()),
+            dialog_shown: std::sync::atomic::AtomicBool::new(false),
             events: Mutex::new(VecDeque::new()),
             frame: Mutex::new(None),
             favicon: Mutex::new(None),
@@ -697,6 +731,12 @@ pub(crate) enum ViewCmd {
     AnswerSelect(u64, Option<Vec<usize>>),
     AnswerFiles(u64, Option<Vec<std::path::PathBuf>>),
     AnswerPick(u64, Option<String>),
+    AnswerDialog {
+        id: u64,
+        accepted: bool,
+        text: String,
+        no_more: bool,
+    },
     AnswerClipboardRead(u64, bool),
     WatchNetwork(bool),
     Close,
@@ -1408,6 +1448,12 @@ impl View {
     /// closed without any.
     pub fn answer_files(&self, id: u64, paths: Option<Vec<std::path::PathBuf>>) {
         self.send(ViewCmd::AnswerFiles(id, paths))
+    }
+    /// What became of a page's dialog ([`Event::Dialog`]): whether it was accepted ("OK";
+    /// an `alert` has nothing else), with the text of a `prompt`. `no_more`: the page's
+    /// further dialogs are answered no unseen, until it has gone.
+    pub fn answer_dialog(&self, id: u64, accepted: bool, text: String, no_more: bool) {
+        self.send(ViewCmd::AnswerDialog { id, accepted, text, no_more })
     }
     /// What was picked for an input ([`Event::Pick`]): a value as the request's are
     /// written (an empty one clears a date or time input), or None when the picker was

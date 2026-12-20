@@ -171,6 +171,7 @@ fn in_a_process_of_its_own() {
         kweb_view_answer_menu(h, u64::MAX, 1);
         kweb_view_answer_files(h, u64::MAX, std::ptr::null());
         kweb_view_answer_pick(h, u64::MAX, std::ptr::null());
+        kweb_view_answer_dialog(h, u64::MAX, 1, std::ptr::null(), 1);
     }
     let (mut received, mut total) = (7i64, 7i64);
     // SAFETY: the out-pointers are written for the call only if the download is known.

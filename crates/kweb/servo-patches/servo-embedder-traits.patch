@@ -39,3 +39,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  }
  
  /// Request to present an IME to the user when an editable element is focused. If `type` is
+@@ -189,20 +206,26 @@
+ }
+ 
+ /// Request from Servo to the embedder with the details of the simple dialog to be displayed.
++///
++/// (kweb) `origin`: the origin of the document that asks, as it is written out ("https://example.org",
++/// "null" for an opaque one), for the dialog to say who speaks.
+ #[derive(Deserialize, Serialize)]
+ pub enum SimpleDialogRequest {
+     Alert {
+         id: EmbedderControlId,
++        origin: String,
+         message: String,
+         response_sender: GenericSender<AlertResponse>,
+     },
+     Confirm {
+         id: EmbedderControlId,
++        origin: String,
+         message: String,
+         response_sender: GenericSender<ConfirmResponse>,
+     },
+     Prompt {
+         id: EmbedderControlId,
++        origin: String,
+         message: String,
+         default: String,
+         response_sender: GenericSender<PromptResponse>,

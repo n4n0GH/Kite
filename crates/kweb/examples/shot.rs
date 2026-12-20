@@ -257,6 +257,16 @@ fn main() {
                         last = Some(frame);
                     }
                 }
+                // (KWEB_DIALOGS: what a page's dialogs are answered, "no" without it: "ok",
+                // "ok:text" for what a prompt is given, "none" to leave them open.)
+                kweb::Event::Dialog(d) => {
+                    println!("{at:>6} ms  dialog   {:?} of {} {:?} {:?}{}", d.kind, d.origin, d.message, d.value, if d.again { " (again)" } else { "" });
+                    let answer = std::env::var("KWEB_DIALOGS").unwrap_or_default();
+                    if answer != "none" {
+                        let text = answer.strip_prefix("ok:").map_or(d.value, str::to_owned);
+                        view.answer_dialog(d.id, answer.starts_with("ok"), text, false);
+                    }
+                }
                 kweb::Event::Url(url) => println!("{at:>6} ms  url      {url}"),
                 kweb::Event::Title(title) => println!("{at:>6} ms  title    {title}"),
                 kweb::Event::Cursor(cursor) => println!("{at:>6} ms  cursor   {cursor}"),
