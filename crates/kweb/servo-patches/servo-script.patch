@@ -1,3 +1,176 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/capture.rs b/servo-script/capture.rs
+--- a/servo-script/capture.rs
++++ b/servo-script/capture.rs
+@@ -0,0 +1,169 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The camera and the microphone (`dom/media/mediadevices.rs`): the question to the
++//! user, which pages have them, and taking them away. The devices are `kweb_capture`'s.
++
++use std::sync::{Mutex, MutexGuard, OnceLock};
++
++use kweb_capture::{Kind, Track, Watch};
++use servo_base::id::{PipelineId, WebViewId};
++
++/// What the embedder is told.
++pub enum Word {
++    /// The page would like these, and `answer` is waited for.
++    Ask {
++        id: u64,
++        camera: bool,
++        microphone: bool,
++    },
++    /// The page has these now.
++    Has { camera: bool, microphone: bool },
++}
++
++pub type CaptureSink = Box<dyn Fn(WebViewId, Word) + Send + Sync>;
++static SINK: OnceLock<CaptureSink> = OnceLock::new();
++
++/// Who hears of it (once). Without one no page gets any.
++pub fn set_capture_sink(sink: CaptureSink) {
++    let _ = SINK.set(sink);
++}
++
++fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
++    what.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++type Answer = Box<dyn FnOnce(bool) + Send>;
++static ASKED: Mutex<Vec<(u64, PipelineId, Answer)>> = Mutex::new(Vec::new());
++static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
++
++pub(crate) fn ask(
++    webview: WebViewId,
++    document: PipelineId,
++    camera: bool,
++    microphone: bool,
++    answer: Answer,
++) {
++    let Some(sink) = SINK.get() else {
++        return answer(false);
++    };
++    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++    lock(&ASKED).push((id, document, answer));
++    sink(
++        webview,
++        Word::Ask {
++            id,
++            camera,
++            microphone,
++        },
++    );
++}
++
++/// The user's answer to `Word::Ask`.
++pub fn answer(id: u64, yes: bool) {
++    let mut asked = lock(&ASKED);
++    let Some(at) = asked.iter().position(|(asked, ..)| *asked == id) else {
++        return;
++    };
++    let (_, _, answer) = asked.swap_remove(at);
++    drop(asked);
++    answer(yes)
++}
++
++struct Live {
++    webview: WebViewId,
++    document: PipelineId,
++    track: Track,
++}
++static LIVE: Mutex<Vec<Live>> = Mutex::new(Vec::new());
++static TOLD: Mutex<Vec<(WebViewId, (bool, bool))>> = Mutex::new(Vec::new());
++
++pub(crate) fn note(webview: WebViewId, document: PipelineId, track: Track) {
++    lock(&LIVE).push(Live {
++        webview,
++        document,
++        track,
++    });
++    look(webview);
++}
++
++/// Says if what a view's pages have is not what was said last.
++pub(crate) fn look(webview: WebViewId) {
++    // (What ends with its last holder does so without the lock.)
++    let over: Vec<Live> = {
++        let mut live = lock(&LIVE);
++        let (over, on) = std::mem::take(&mut *live)
++            .into_iter()
++            .partition(|one| one.track.ended());
++        *live = on;
++        over
++    };
++    drop(over);
++    let has = |kind| {
++        lock(&LIVE)
++            .iter()
++            .any(|one| one.webview == webview && one.track.kind() == kind)
++    };
++    let now = (has(Kind::Camera), has(Kind::Microphone));
++    {
++        let mut told = lock(&TOLD);
++        let before = told
++            .iter()
++            .position(|(view, _)| *view == webview)
++            .map(|at| told.swap_remove(at).1)
++            .unwrap_or_default();
++        if now != (false, false) {
++            told.push((webview, now));
++        }
++        if before == now {
++            return;
++        }
++    }
++    if let Some(sink) = SINK.get() {
++        sink(
++            webview,
++            Word::Has {
++                camera: now.0,
++                microphone: now.1,
++            },
++        );
++    }
++}
++
++static WATCHES: Mutex<Vec<(PipelineId, Watch)>> = Mutex::new(Vec::new());
++
++/// The document hears of it when a device is plugged in or out.
++pub(crate) fn watch(document: PipelineId, tell: impl FnOnce() -> Box<dyn Fn() + Send>) {
++    let mut watches = lock(&WATCHES);
++    if !watches.iter().any(|(watches, _)| *watches == document) {
++        watches.push((document, kweb_capture::on_change(tell())));
++    }
++}
++
++fn take_away(which: impl Fn(&Live) -> bool) {
++    let taken: Vec<(WebViewId, Track)> = lock(&LIVE)
++        .iter()
++        .filter(|one| which(one))
++        .map(|one| (one.webview, one.track.clone()))
++        .collect();
++    for (_, track) in &taken {
++        track.take_away();
++    }
++    for (webview, track) in taken {
++        drop(track);
++        look(webview);
++    }
++}
++
++/// The user has had enough: the view's pages hear that their tracks have ended.
++pub fn stop_view(webview: WebViewId) {
++    take_away(|one| one.webview == webview);
++}
++
++/// The document is gone, or at rest: nothing is to be seen or heard for it.
++pub(crate) fn gone(document: PipelineId) {
++    lock(&ASKED).retain(|(_, asked, _)| *asked != document);
++    lock(&WATCHES).retain(|(watches, _)| *watches != document);
++    take_away(|one| one.document == document);
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/Cargo.toml b/servo-script/Cargo.toml
 --- a/servo-script/Cargo.toml
 +++ b/servo-script/Cargo.toml
@@ -21,7 +194,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [dependencies.keyboard-types]
  version = "0.8.3"
  features = [
-@@ -443,6 +449,9 @@
+@@ -443,12 +449,18 @@
  [dependencies.unicode-script]
  version = "0.5"
  
@@ -31,6 +204,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [dependencies.url]
  version = "2.5"
  
+ [dependencies.urlpattern]
+ version = "0.3"
+ 
++[dependencies.kweb-capture]
++path = "../../../crates/kweb-capture"
++
+ [dependencies.uuid]
+ version = "1.23.3"
+ features = [
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/css/stylesheet_loader.rs b/servo-script/css/stylesheet_loader.rs
 --- a/servo-script/css/stylesheet_loader.rs
 +++ b/servo-script/css/stylesheet_loader.rs
@@ -16791,7 +16973,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn browsing_context(&self) -> Option<DomRoot<WindowProxy>> {
          if self.has_browsing_context {
              self.window.undiscarded_window_proxy()
-@@ -1175,7 +1360,12 @@
+@@ -1175,7 +1360,13 @@
          if activity != DocumentActivity::FullyActive {
              if !self.window_detached() {
                  self.window().suspend(cx);
@@ -16801,10 +16983,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                }
              }
 +            crate::notices::gone(pipeline_id);
++            crate::capture::gone(pipeline_id);
              media.suspend(&client_context_id);
              return;
          }
-@@ -1187,8 +1377,20 @@
+@@ -1187,8 +1378,20 @@
          self.title_changed();
          self.notify_embedder_favicon();
          self.dirty_all_nodes(cx.no_gc());
@@ -16825,7 +17008,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.ready_state.get() != DocumentReadyState::Complete {
              return;
-@@ -1211,7 +1413,8 @@
+@@ -1211,7 +1414,8 @@
                  // Step 4.6.2 Set document's page showing flag to true.
                  document.page_showing.set(true);
                  // Step 4.6.3 Update the visibility state of document to "visible".
@@ -16835,7 +17018,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 4.6.4 Fire a page transition event named pageshow at document's relevant
                  // global object with true.
                  let event = PageTransitionEvent::new(
-@@ -1268,7 +1471,27 @@
+@@ -1268,7 +1472,27 @@
      }
  
      pub(crate) fn set_url(&self, url: ServoUrl) {
@@ -16863,7 +17046,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn about_base_url(&self) -> Option<ServoUrl> {
-@@ -1286,9 +1509,12 @@
+@@ -1286,9 +1510,12 @@
          if document_url.as_str() == "about:srcdoc" {
              // Step 1.1: Assert: document's about base URL is non-null.
              // Step 1.2: Return document's about base URL.
@@ -16879,7 +17062,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2: If document's URL matches about:blank and document's about base URL is
-@@ -1383,6 +1609,8 @@
+@@ -1383,6 +1610,8 @@
              .next();
          self.target_base_element
              .set(new_target_base_element.as_deref());
@@ -16888,7 +17071,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn quirks_mode(&self) -> QuirksMode {
-@@ -1392,7 +1620,13 @@
+@@ -1392,7 +1621,13 @@
      pub(crate) fn set_quirks_mode(&self, new_mode: QuirksMode) {
          let old_mode = self.quirks_mode.replace(new_mode);
  
@@ -16903,7 +17086,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.window.layout_mut().set_quirks_mode(new_mode);
          }
      }
-@@ -1418,25 +1652,25 @@
+@@ -1418,25 +1653,25 @@
      }
  
      /// Remove any existing association between the provided id and any elements in this document.
@@ -16936,7 +17119,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn register_form_id_listener<T: ?Sized + FormControl>(
-@@ -1622,6 +1856,10 @@
+@@ -1622,6 +1857,10 @@
                  LoadStatus::Started,
              ));
              self.send_to_embedder(EmbedderMsg::Status(webview_id, None));
@@ -16947,7 +17130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.ready_state.set(DocumentReadyState::Loading);
-@@ -1677,6 +1915,8 @@
+@@ -1677,6 +1916,8 @@
      pub(crate) fn scripting_enabled(&self) -> bool {
          // Scripting is enabled for a node node if node's node document's browsing context is non-null,
          // and scripting is enabled for node's relevant settings object.
@@ -16956,7 +17139,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.has_browsing_context() &&
          // Either settings's global object is not a Window object,
          // or settings's global object's associated Document's active sandboxing flag
-@@ -1789,31 +2029,30 @@
+@@ -1789,31 +2030,30 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -17007,7 +17190,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2: For each item (target, type) in doc’s pending scroll events, in
-@@ -1823,16 +2062,29 @@
+@@ -1823,16 +2063,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -17045,7 +17228,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1843,6 +2095,32 @@
+@@ -1843,6 +2096,32 @@
          // Note: This is done above.
      }
  
@@ -17078,7 +17261,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
      ///
      /// > Whenever a viewport gets scrolled (whether in response to user interaction or
-@@ -1886,9 +2164,112 @@
+@@ -1886,9 +2165,112 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
@@ -17191,7 +17374,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
      pub(crate) fn node_from_nodes_and_strings(
          &self,
-@@ -2376,27 +2757,35 @@
+@@ -2376,27 +2758,35 @@
              self.salvageable.set(false);
          }
          let mut can_unload = true;
@@ -17233,7 +17416,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  can_unload = document.check_if_unloading_is_cancelled(cx, true);
                  if !document.salvageable() {
                      self.salvageable.set(false);
-@@ -2577,6 +2966,15 @@
+@@ -2577,6 +2967,15 @@
                  );
                  load_event.set_trusted(true);
                  debug!("About to dispatch load for {:?}", document.url());
@@ -17249,7 +17432,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  window.dispatch_event_with_target_override(cx, &load_event);
  
                  // Step 9.6. Invoke WebDriver BiDi load complete with the Document's browsing context,
-@@ -2618,6 +3016,13 @@
+@@ -2618,6 +3017,13 @@
                  if let Some(fragment) = document.url().fragment() {
                      document.scroll_to_the_fragment(cx, fragment);
                  }
@@ -17263,7 +17446,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }));
  
          // Step 9.
-@@ -2832,7 +3237,11 @@
+@@ -2832,7 +3238,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -17275,7 +17458,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,16 +3799,27 @@
+@@ -3390,16 +3800,27 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -17305,7 +17488,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.current_rendering_epoch
-@@ -3428,8 +3848,65 @@
+@@ -3428,8 +3849,65 @@
              );
          }
  
@@ -17373,7 +17556,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -3517,6 +3994,12 @@
+@@ -3517,6 +3995,12 @@
          cx: &mut JSContext,
          depth: &ResizeObservationDepth,
      ) -> bool {
@@ -17386,7 +17569,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // As the interior of the loop can trigger garbage collection, we must clone the resize observers
          // before iterating them.
          let mut has_active_resize_observations = false;
-@@ -3605,7 +4088,7 @@
+@@ -3605,7 +4089,7 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#allowed-to-use>
@@ -17395,7 +17578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. If document's browsing context is null, then return false.
          if !self.has_browsing_context {
              return false;
-@@ -3619,9 +4102,22 @@
+@@ -3619,9 +4103,24 @@
          // Step 3. If the result of running is feature enabled in document for origin on
          // feature, document, and document's origin is "Enabled", then return true.
          // Step 4. Return false.
@@ -17408,8 +17591,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // it, an ad's.
 +        let window = self.window();
 +        match feature {
-+            PermissionName::Geolocation => {
-+                window.container_allows_geolocation(self.origin().immutable())
++            PermissionName::Geolocation |
++            PermissionName::Camera |
++            PermissionName::Microphone => {
++                window.container_allows(feature, self.origin().immutable())
 +            },
 +            // (Never in a frame of another site, as in other browsers.)
 +            PermissionName::Notifications => {
@@ -17420,7 +17605,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Add an [`IntersectionObserver`] to the [`Document`], to be processed in the [`Document`]'s event loop.
-@@ -3657,12 +4153,77 @@
+@@ -3657,12 +4156,77 @@
          self.window()
              .reflow_for_non_flushing_update_the_rendering_queries(cx);
  
@@ -17498,7 +17683,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Step 2.1-2.2 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
      fn update_single_intersection_observer_steps(
          &self,
-@@ -4087,6 +4648,16 @@
+@@ -4087,6 +4651,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -17515,7 +17700,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4252,6 +4823,7 @@
+@@ -4252,6 +4826,7 @@
              document_or_shadow_root: DocumentOrShadowRoot::new(window),
              window: Dom::from_ref(window),
              has_browsing_context,
@@ -17523,7 +17708,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              implementation: Default::default(),
              content_type,
              last_modified,
-@@ -4275,6 +4847,7 @@
+@@ -4275,6 +4850,7 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -17531,7 +17716,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              anchors: Default::default(),
              applets: Default::default(),
              iframes: IFrameCollection::new(),
-@@ -4313,17 +4886,27 @@
+@@ -4313,17 +4889,27 @@
              ignore_opens_during_unload_counter: Default::default(),
              spurious_animation_frames: Cell::new(0),
              fullscreen_element: MutNullableDom::new(None),
@@ -17559,7 +17744,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              completely_loaded: Cell::new(false),
              script_and_layout_blockers: Cell::new(0),
              delayed_tasks: Default::default(),
-@@ -4350,6 +4933,7 @@
+@@ -4350,6 +4936,7 @@
              has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
              intersection_observer_task_queued: Cell::new(false),
              intersection_observers: Default::default(),
@@ -17567,7 +17752,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              highlighted_dom_node: Default::default(),
              lcp_candidates: DomRefCell::new(Default::default()),
              paint_timing_info: Cell::new(PaintTimingInfo::now()),
-@@ -4357,6 +4941,7 @@
+@@ -4357,6 +4944,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -17575,7 +17760,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4951,8 @@
+@@ -4366,6 +4954,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -17584,7 +17769,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +4973,9 @@
+@@ -4386,6 +4976,9 @@
              )),
              image_cache,
              history: Default::default(),
@@ -17594,7 +17779,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4582,6 +5172,44 @@
+@@ -4582,6 +5175,44 @@
          image_cache: StdArc<dyn ImageCache>,
      ) -> DomRoot<Document> {
          let timeline = DocumentTimeline::new(cx, window);
@@ -17639,7 +17824,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document = reflect_dom_object_with_proto(
              cx,
              Box::new(Document::new_inherited(
-@@ -4633,6 +5261,16 @@
+@@ -4633,6 +5264,16 @@
          self.resource_fetch_timing.borrow()
      }
  
@@ -17656,7 +17841,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn navigation_timing(&self) -> Rc<NavigationTiming> {
          self.navigation_timing.clone()
      }
-@@ -4665,6 +5303,43 @@
+@@ -4665,6 +5306,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -17700,7 +17885,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4807,6 +5482,25 @@
+@@ -4807,6 +5485,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -17726,7 +17911,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5519,10 @@
+@@ -4825,6 +5522,10 @@
              return;
          }
  
@@ -17737,7 +17922,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5046,15 +5744,10 @@
+@@ -5046,15 +5747,10 @@
          debug_assert!(cssom_stylesheet.is_constructed());
  
          let sheet = cssom_stylesheet.style_stylesheet().clone();
@@ -17757,7 +17942,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.has_browsing_context() {
              self.add_stylesheet_to_stylist(
-@@ -5152,6 +5845,14 @@
+@@ -5152,6 +5848,14 @@
              .current_time_in_seconds()
      }
  
@@ -17772,7 +17957,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5916,9 @@
+@@ -5215,6 +5919,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -17782,7 +17967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5326,6 +6030,26 @@
+@@ -5326,6 +6033,26 @@
          *self.declarative_refresh.borrow_mut() = Some(refresh);
      }
  
@@ -17809,7 +17994,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#visibility-state>
      fn update_visibility_state(
          &self,
-@@ -5380,6 +6104,13 @@
+@@ -5380,6 +6107,13 @@
                  });
          }
  
@@ -17823,7 +18008,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7 Fire an event named visibilitychange at document, with its bubbles attribute initialized to true.
          self.upcast::<EventTarget>()
              .fire_bubbling_event(cx, atom!("visibilitychange"));
-@@ -5490,6 +6221,149 @@
+@@ -5490,6 +6224,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -17973,7 +18158,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -5505,6 +6379,44 @@
+@@ -5505,6 +6382,44 @@
          self.favicon.borrow().clone()
      }
  
@@ -18018,7 +18203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fullscreen_element(&self) -> Option<DomRoot<Element>> {
          self.fullscreen_element.get()
      }
-@@ -6045,9 +6957,11 @@
+@@ -6045,9 +6960,11 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -18032,7 +18217,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )));
          }
  
-@@ -6682,6 +7596,12 @@
+@@ -6682,6 +7599,12 @@
          })
      }
  
@@ -18045,7 +18230,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -6791,6 +7711,10 @@
+@@ -6791,6 +7714,10 @@
          }
  
          let url = self.url();
@@ -18056,7 +18241,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (tx, rx) =
              profile_generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let _ = self
-@@ -6815,6 +7739,9 @@
+@@ -6815,6 +7742,9 @@
          if !cookie.is_valid_for_cookie() {
              return Ok(());
          }
@@ -18066,7 +18251,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let cookies = if let Some(cookie) = Cookie::parse(cookie.to_string()).ok().map(Serde) {
              vec![cookie]
-@@ -6840,6 +7767,33 @@
+@@ -6840,6 +7770,33 @@
          self.set_body_attribute(cx, &local_name!("bgcolor"), value)
      }
  
@@ -18100,7 +18285,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-fgcolor>
      fn FgColor(&self) -> DOMString {
          self.get_body_attribute(&local_name!("text"))
-@@ -7019,6 +7973,39 @@
+@@ -7019,6 +7976,39 @@
          )
      }
  
@@ -18140,7 +18325,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7270,6 +8257,20 @@
+@@ -7270,6 +8260,20 @@
          _show_ui: bool,
          value: TrustedHTMLOrString,
      ) -> Fallible<bool> {
@@ -18161,7 +18346,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if command_id == "insertHTML" {
              TrustedHTML::get_trusted_type_compliant_string(
                  cx,
-@@ -7291,12 +8292,20 @@
+@@ -7291,12 +8295,20 @@
  
      /// <https://w3c.github.io/editing/docs/execCommand/#querycommandenabled()>
      fn QueryCommandEnabled(&self, cx: &mut JSContext, command_id: DOMString) -> bool {
@@ -18182,7 +18367,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // > When the queryCommandSupported(command) method on the Document interface is invoked,
          // the user agent must return true if command is supported and available
          // within the current script on the current site, and false otherwise.
-@@ -7328,6 +8337,64 @@
+@@ -7328,6 +8340,64 @@
          SetOnfullscreenchange
      );
  
@@ -18247,7 +18432,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreenenabled>
      fn FullscreenEnabled(&self) -> bool {
          self.get_allow_fullscreen()
-@@ -7469,6 +8536,60 @@
+@@ -7469,6 +8539,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -18308,7 +18493,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  fn update_with_current_instant(marker: &Cell<Option<CrossProcessInstant>>) {
-@@ -7677,3 +8798,15 @@
+@@ -7677,3 +8801,15 @@
          None
      }
  }
@@ -26103,7 +26288,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::codegen::Bindings::HTMLIFrameElementBinding::HTMLIFrameElementMethods;
  use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
  use crate::dom::bindings::codegen::UnionTypes::TrustedHTMLOrString;
-@@ -111,6 +115,11 @@
+@@ -46,6 +50,7 @@
+ use crate::dom::node::{BindContext, Node, NodeDamage, NodeTraits, UnbindContext};
+ use crate::dom::performance::performanceresourcetiming::InitiatorType;
+ use crate::dom::trustedtypes::trustedhtml::TrustedHTML;
++use crate::dom::window::FRAME_FEATURES;
+ use crate::dom::windowproxy::WindowProxy;
+ use crate::event_loop::document_loader::{LoadBlocker, LoadType};
+ use crate::event_loop::script_thread::{ScriptThread, with_script_thread};
+@@ -111,6 +116,11 @@
      /// on the initial creation of the iframe contents. If the iframe
      /// itself changes the `window.name`, that takes precedence.
      frozen_name: DomRefCell<Option<String>>,
@@ -26115,7 +26308,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HTMLIFrameElement {
-@@ -147,6 +156,92 @@
+@@ -147,6 +157,96 @@
          Some(url)
      }
  
@@ -26160,12 +26353,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        })
 +    }
 +
-+    /// (kweb) Whose documents may ask for the user's place in this frame: those `allow` names,
++    /// (kweb) Whose documents may ask for such a feature in this frame: those `allow` names,
 +    /// or else this document's own origin's; nobody's if it may not itself.
 +    /// <https://w3c.github.io/webappsec-permissions-policy/#algo-process-policy-attributes>
-+    fn geolocation_allowed(&self) -> Option<Vec<ImmutableOrigin>> {
++    fn feature_allowed(
++        &self,
++        word: &str,
++        feature: PermissionName,
++    ) -> Option<Vec<ImmutableOrigin>> {
 +        let document = self.owner_document();
-+        if !document.allowed_to_use_feature(PermissionName::Geolocation) {
++        if !document.allowed_to_use_feature(feature) {
 +            return Some(Vec::new());
 +        }
 +        let own = document.origin().immutable().clone();
@@ -26175,7 +26372,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .to_string();
 +        let mut named = allow.split(';').filter_map(|directive| {
 +            let mut words = directive.split_ascii_whitespace();
-+            (words.next() == Some("geolocation")).then(|| words.collect::<Vec<_>>())
++            (words.next() == Some(word)).then(|| words.collect::<Vec<_>>())
 +        });
 +        let Some(list) = named.next() else {
 +            return Some(vec![own]);
@@ -26208,18 +26405,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn navigate_or_reload_child_browsing_context(
          &self,
          cx: &mut JSContext,
-@@ -175,6 +270,10 @@
+@@ -175,6 +275,11 @@
          target_snapshot_params: TargetSnapshotParams,
      ) {
          let document = self.owner_document();
 +        // (kweb) Whether the document this loads may use full screen.
 +        load_data.kweb_fullscreen_allowed = self.allows_fullscreen(&load_data.url);
-+        load_data.kweb_geolocation_allowed = self.geolocation_allowed();
++        load_data.kweb_features_allowed =
++            FRAME_FEATURES.map(|(word, feature)| self.feature_allowed(word, feature));
 +        load_data.kweb_page_origin = document.window().page_origin();
  
          {
              let load_blocker = &self.load_blocker;
-@@ -429,7 +528,11 @@
+@@ -429,7 +534,11 @@
              // Step 1.1. Set element's current navigation was lazy loaded boolean to false.
              self.current_navigation_was_lazy_loaded.set(false);
              // Step 1.2. If the will lazy load element steps given element return true, then:
@@ -26232,7 +26430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 1.2.1. Set element's lazy load resumption steps to the rest of this algorithm
                  // starting with the step labeled navigate to the srcdoc resource.
                  self.lazy_load_resumption_steps
-@@ -674,9 +777,16 @@
+@@ -674,9 +783,16 @@
              lazy_load_resumption_steps: Default::default(),
              pending_navigation: Default::default(),
              frozen_name: Default::default(),
@@ -26249,7 +26447,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn new(
          cx: &mut JSContext,
          local_name: LocalName,
-@@ -827,6 +937,29 @@
+@@ -827,6 +943,29 @@
          if let Some(child_document) = self.GetContentDocument() {
              child_document.set_iframe_load_in_progress(false);
          }
@@ -26279,11 +26477,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Parse the `sandbox` attribute value given the [`Attr`]. This sets the `sandboxing_flag_set`
-@@ -947,6 +1080,16 @@
+@@ -947,6 +1086,18 @@
  }
  
  impl HTMLIFrameElementMethods<crate::DomTypeHolder> for HTMLIFrameElement {
 +    // (kweb) Attributes the standard has this element reflect.
++    make_getter!(Allow, "allow");
++    make_setter!(SetAllow, "allow");
 +    make_getter!(Align, "align");
 +    make_setter!(SetAlign, "align");
 +    make_getter!(Scrolling, "scrolling");
@@ -26296,7 +26496,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-iframe-src
      make_url_getter!(Src, "src");
  
-@@ -1017,6 +1160,17 @@
+@@ -1017,6 +1168,17 @@
              .and_then(|id| self.script_window_proxies.find_window_proxy(id))
      }
  
@@ -34755,6 +34955,643 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        promise
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediadevices.rs b/servo-script/dom/media/mediadevices.rs
+--- a/servo-script/dom/media/mediadevices.rs
++++ b/servo-script/dom/media/mediadevices.rs
+@@ -5,156 +5,540 @@
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
+ use js::realm::CurrentRealm;
++use kweb_capture::{Device, Kind, Range, Track, Trouble, Wish};
++use rustc_hash::FxHashMap;
++use script_bindings::cell::DomRefCell;
+ use script_bindings::reflector::reflect_dom_object;
+-use servo_media::ServoMedia;
+-use servo_media::streams::MediaStreamType;
+-use servo_media::streams::capture::{Constrain, ConstrainRange, MediaTrackConstraintSet};
++use std::cell::Cell;
+ 
+-use crate::conversions::Convert;
++use crate::dom::bindings::codegen::Bindings::MediaDeviceInfoBinding::MediaDeviceKind;
+ use crate::dom::bindings::codegen::Bindings::MediaDevicesBinding::{
+-    MediaDevicesMethods, MediaStreamConstraints,
++    MediaDevicesMethods, MediaStreamConstraints, MediaTrackConstraints,
++    MediaTrackSupportedConstraints,
+ };
++use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::{
++    PermissionName, PermissionState,
++};
++use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+ use crate::dom::bindings::codegen::UnionTypes::{
+     BooleanOrMediaTrackConstraints, ClampedUnsignedLongOrConstrainULongRange as ConstrainULong,
+-    DoubleOrConstrainDoubleRange as ConstrainDouble,
++    DoubleOrConstrainDoubleRange as ConstrainDouble, StringOrStringSequence,
++    StringOrStringSequenceOrConstrainDOMStringParameters as ConstrainDOMString,
+ };
++use crate::dom::bindings::error::Error;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
+ use crate::dom::eventtarget::EventTarget;
+ use crate::dom::globalscope::GlobalScope;
+ use crate::dom::media::mediadeviceinfo::MediaDeviceInfo;
+ use crate::dom::media::mediastream::MediaStream;
+ use crate::dom::media::mediastreamtrack::MediaStreamTrack;
++use crate::dom::media::overconstrainederror::OverconstrainedError;
++use crate::dom::permissions::descriptor_permission_state;
+ use crate::dom::promise::{Promise, RootedPromise};
+ 
++/// (kweb) One of the two a page asks for, as far as it can be said without the devices.
++struct Wanted {
++    kind: Kind,
++    wish: Wish,
++    /// Devices by the names the page has for them: one of these, and rather one of those.
++    exactly: Vec<String>,
++    ideally: Vec<String>,
++    /// It insists on a camera that looks one way.
++    facing: bool,
++}
++
++/// Why a page gets none.
++enum Refusal {
++    NotAllowed(&'static str),
++    NotFound,
++    NotReadable(String),
++    Unfit(String),
++}
++
++impl From<Trouble> for Refusal {
++    fn from(trouble: Trouble) -> Self {
++        match trouble {
++            Trouble::NoDevice => Refusal::NotFound,
++            Trouble::Unfit(what) => Refusal::Unfit(what.to_owned()),
++            Trouble::Unreadable(why) => Refusal::NotReadable(why),
++        }
++    }
++}
++
++const BOTH: [(Kind, PermissionName); 2] = [
++    (Kind::Camera, PermissionName::Camera),
++    (Kind::Microphone, PermissionName::Microphone),
++];
++
++/// A page's name for a device: its own, that another site can't put with its.
++#[derive(Clone)]
++struct Namer {
++    origin: String,
++    private: bool,
++}
++
++impl Namer {
++    fn of(global: &GlobalScope) -> Self {
++        Self {
++            origin: global.origin().immutable().ascii_serialization().into(),
++            private: global
++                .webview_id()
++                .is_some_and(net_traits::site_rules::is_private_webview),
++        }
++    }
++    fn name(&self, device: &str) -> String {
++        kweb_capture::page_name(&self.origin, self.private, device)
++    }
++}
++
++pub(crate) fn page_name_of(global: &GlobalScope, device: &str) -> String {
++    Namer::of(global).name(device)
++}
++
++/// What was asked for, for `getConstraints()`.
++struct Asked {
++    camera: MediaTrackConstraints,
++    microphone: MediaTrackConstraints,
++}
++
++/// <https://w3c.github.io/mediacapture-main/#mediadevices>
++///
++/// (kweb) Servo opened the first device there was, without a word to the user, on the page's
++/// thread.
+ #[dom_struct]
+ pub(crate) struct MediaDevices {
+     eventtarget: EventTarget,
++    #[no_trace]
++    #[ignore_malloc_size_of = "Few and small"]
++    asked: DomRefCell<FxHashMap<u32, Asked>>,
++    next: Cell<u32>,
+ }
+ 
+ impl MediaDevices {
+     pub(crate) fn new_inherited() -> MediaDevices {
+         MediaDevices {
+             eventtarget: EventTarget::new_inherited(),
++            asked: Default::default(),
++            next: Cell::new(0),
+         }
+     }
+ 
+     pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<MediaDevices> {
+         reflect_dom_object(cx, Box::new(MediaDevices::new_inherited()), global)
+     }
++
++    fn allowed(&self, kind: Kind) -> PermissionState {
++        let name = BOTH[(kind == Kind::Microphone) as usize].1;
++        descriptor_permission_state(name, Some(&self.global()))
++    }
++
++    /// Does `work` on a thread of its own, then `then` with its outcome on this one. (Devices
++    /// take their time.)
++    fn aside<T: Send + 'static>(
++        &self,
++        promise: TrustedPromise,
++        work: impl FnOnce() -> T + Send + 'static,
++        then: impl FnOnce(&Self, &mut JSContext, TrustedPromise, T) + Send + 'static,
++    ) {
++        let this = Trusted::new(self);
++        let task_source = self
++            .global()
++            .task_manager()
++            .media_element_task_source()
++            .to_sendable();
++        let _ = std::thread::Builder::new()
++            .name("capture".into())
++            .spawn(move || {
++                let outcome = work();
++                task_source.queue(task!(capture_done: move |cx| {
++                    then(&this.root(), cx, promise, outcome);
++                }));
++            });
++    }
++
++    fn refuse(&self, cx: &mut JSContext, promise: &RootedPromise, refusal: Refusal) {
++        let error = match refusal {
++            Refusal::NotAllowed(why) => Error::NotAllowed(Some(why.into())),
++            Refusal::NotFound => Error::NotFound(Some("There is no such device".into())),
++            Refusal::NotReadable(why) => {
++                Error::NotReadable(Some(format!("The device can't be used: {why}")))
++            },
++            Refusal::Unfit(constraint) => {
++                let global = self.global();
++                let error = OverconstrainedError::new(
++                    cx,
++                    global.as_window(),
++                    None,
++                    constraint.into(),
++                    DOMString::from_static("No device is as it is asked for"),
++                );
++                return promise.reject_native(cx, &error);
++            },
++        };
++        promise.reject_error(cx, error);
++    }
++
++    /// The devices are known, and those for the page chosen: now the user.
++    fn chosen(
++        &self,
++        cx: &mut JSContext,
++        promise: TrustedPromise,
++        asked: u32,
++        wishes: Result<Vec<(Kind, Wish)>, Refusal>,
++    ) {
++        let wishes = match wishes {
++            Ok(wishes) => wishes,
++            Err(refusal) => {
++                self.asked.borrow_mut().remove(&asked);
++                let promise = promise.root(cx);
++                return self.refuse(cx, &promise, refusal);
++            },
++        };
++        let is_asked_for = |kind| wishes.iter().any(|(wished, _)| *wished == kind);
++        let states = BOTH.map(|(kind, _)| is_asked_for(kind).then(|| self.allowed(kind)));
++        if states.contains(&Some(PermissionState::Denied)) {
++            return self.answered(cx, promise, asked, wishes, [false; 2], false);
++        }
++        let open = states.map(|state| state == Some(PermissionState::Prompt));
++        if open == [false; 2] {
++            return self.answered(cx, promise, asked, wishes, [false; 2], true);
++        }
++        let global = self.global();
++        let Some(webview) = global.webview_id() else {
++            return self.answered(cx, promise, asked, wishes, [false; 2], false);
++        };
++        let this = Trusted::new(self);
++        let task_source = global
++            .task_manager()
++            .media_element_task_source()
++            .to_sendable();
++        crate::capture::ask(
++            webview,
++            global.pipeline_id(),
++            open[0],
++            open[1],
++            Box::new(move |yes| {
++                task_source.queue(task!(capture_answered: move |cx| {
++                    this.root().answered(cx, promise, asked, wishes, open, yes);
++                }));
++            }),
++        );
++    }
++
++    /// The user has answered, about those that are `new`. (It holds until the page is gone.)
++    fn answered(
++        &self,
++        cx: &mut JSContext,
++        promise: TrustedPromise,
++        asked: u32,
++        wishes: Vec<(Kind, Wish)>,
++        new: [bool; 2],
++        yes: bool,
++    ) {
++        for (at, (_, name)) in BOTH.into_iter().enumerate() {
++            if new[at] {
++                let state = if yes {
++                    PermissionState::Granted
++                } else {
++                    PermissionState::Denied
++                };
++                self.global()
++                    .permission_state_invocation_results()
++                    .borrow_mut()
++                    .insert(name, state);
++            }
++        }
++        if !yes {
++            self.asked.borrow_mut().remove(&asked);
++            let promise = promise.root(cx);
++            return self.refuse(cx, &promise, Refusal::NotAllowed("The user said no"));
++        }
++        self.aside(
++            promise,
++            move || {
++                wishes
++                    .iter()
++                    .map(|(kind, wish)| kweb_capture::open(*kind, wish))
++                    .collect::<Result<Vec<Track>, Trouble>>()
++            },
++            move |this, cx, promise, tracks| this.opened(cx, promise, asked, tracks),
++        );
++    }
++
++    fn opened(
++        &self,
++        cx: &mut JSContext,
++        promise: TrustedPromise,
++        asked: u32,
++        tracks: Result<Vec<Track>, Trouble>,
++    ) {
++        let promise = promise.root(cx);
++        let asked = self.asked.borrow_mut().remove(&asked);
++        let tracks = match tracks {
++            Ok(tracks) => tracks,
++            Err(trouble) => return self.refuse(cx, &promise, trouble.into()),
++        };
++        let global = self.global();
++        // (Left in the meantime: the devices are let go of with the tracks.)
++        if !global.as_window().Document().is_fully_active() {
++            return;
++        }
++        crate::capture::watch(global.pipeline_id(), || {
++            let this = Trusted::new(self);
++            let task_source = global
++                .task_manager()
++                .media_element_task_source()
++                .to_sendable();
++            Box::new(move || {
++                let this = this.clone();
++                task_source.queue(task!(devices_changed: move |cx| {
++                    this.root().upcast::<EventTarget>().fire_event(cx, atom!("devicechange"));
++                }));
++            })
++        });
++        let stream = MediaStream::new(cx, &global);
++        for track in tracks {
++            let constraints = asked
++                .as_ref()
++                .map(|asked| match track.kind() {
++                    Kind::Camera => asked.camera.clone(),
++                    Kind::Microphone => asked.microphone.clone(),
++                })
++                .unwrap_or_else(MediaTrackConstraints::empty);
++            let track = MediaStreamTrack::of_device(cx, &global, track, constraints);
++            stream.add_track(&track);
++        }
++        promise.resolve_native(cx, &stream);
++    }
+ }
+ 
+ impl MediaDevicesMethods<crate::DomTypeHolder> for MediaDevices {
++    // <https://w3c.github.io/mediacapture-main/#dom-mediadevices-ondevicechange>
++    event_handler!(devicechange, GetOndevicechange, SetOndevicechange);
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediadevices-getsupportedconstraints>
++    fn GetSupportedConstraints(&self) -> MediaTrackSupportedConstraints {
++        MediaTrackSupportedConstraints::empty()
++    }
++
+     /// <https://w3c.github.io/mediacapture-main/#dom-mediadevices-getusermedia>
+     fn GetUserMedia(
+         &self,
+         cx: &mut CurrentRealm,
+         constraints: &MediaStreamConstraints,
+     ) -> RootedPromise {
+-        let p = Promise::new_in_realm(cx);
+-        let media = ServoMedia::get();
+-        let stream = MediaStream::new(cx, &self.global());
+-        if let Some(constraints) = convert_constraints(&constraints.audio) &&
+-            let Some(audio) = media.create_audioinput_stream(constraints)
++        let promise = Promise::new_in_realm(cx);
++        let mut wanted = Vec::new();
++        for ((kind, _), constraints) in BOTH.into_iter().zip([&constraints.video, &constraints.audio])
+         {
+-            let track = MediaStreamTrack::new(cx, &self.global(), audio, MediaStreamType::Audio);
+-            stream.add_track(&track);
++            match constraints {
++                BooleanOrMediaTrackConstraints::Boolean(false) => {},
++                BooleanOrMediaTrackConstraints::Boolean(true) => {
++                    wanted.push(wanted_of(kind, &MediaTrackConstraints::empty()))
++                },
++                BooleanOrMediaTrackConstraints::MediaTrackConstraints(constraints) => {
++                    wanted.push(wanted_of(kind, constraints))
++                },
++            }
+         }
+-        if let Some(constraints) = convert_constraints(&constraints.video) &&
+-            let Some(video) = media.create_videoinput_stream(constraints)
+-        {
+-            let track = MediaStreamTrack::new(cx, &self.global(), video, MediaStreamType::Video);
+-            stream.add_track(&track);
++        if wanted.is_empty() {
++            promise.reject_error(
++                cx,
++                Error::Type(c"Neither audio nor video is asked for".to_owned()),
++            );
++            return promise;
++        }
++        let document = self.global().as_window().Document();
++        if !document.is_fully_active() {
++            promise.reject_error(cx, Error::InvalidState(None));
++            return promise;
++        }
++        for (kind, name) in BOTH {
++            if wanted.iter().any(|wanted| wanted.kind == kind) &&
++                !document.allowed_to_use_feature(name)
++            {
++                let refusal = Refusal::NotAllowed("The page does not let this frame have it");
++                self.refuse(cx, &promise, refusal);
++                return promise;
++            }
+         }
+ 
+-        p.resolve_native(cx, &stream);
+-        p
++        let asked = self.next.get();
++        self.next.set(asked.wrapping_add(1));
++        let kept = |constraints: &BooleanOrMediaTrackConstraints| match constraints {
++            BooleanOrMediaTrackConstraints::MediaTrackConstraints(constraints) => {
++                constraints.clone()
++            },
++            _ => MediaTrackConstraints::empty(),
++        };
++        self.asked.borrow_mut().insert(
++            asked,
++            Asked {
++                camera: kept(&constraints.video),
++                microphone: kept(&constraints.audio),
++            },
++        );
++        let namer = Namer::of(&self.global());
++        self.aside(
++            TrustedPromise::from(&promise),
++            move || choose(&kweb_capture::devices(), wanted, &namer),
++            move |this, cx, promise, wishes| this.chosen(cx, promise, asked, wishes),
++        );
++        promise
+     }
+ 
+     /// <https://w3c.github.io/mediacapture-main/#dom-mediadevices-enumeratedevices>
+     fn EnumerateDevices(&self, cx: &mut JSContext) -> RootedPromise {
+-        // Step 1.
+-        let mut realm = CurrentRealm::assert(cx);
+-        let p = Promise::new_in_realm(&mut realm);
+-
+-        // Step 2.
+-        // XXX These steps should be run in parallel.
+-        // XXX Steps 2.1 - 2.4
+-
+-        // Step 2.5
+-        let media = ServoMedia::get();
+-        let device_monitor = media.get_device_monitor();
+-        let result_list = device_monitor
+-            .enumerate_devices()
+-            .map(|devices| {
+-                devices
+-                    .iter()
+-                    .map(|device| {
+-                        // XXX The media backend has no way to group devices yet.
+-                        MediaDeviceInfo::new(
+-                            cx,
+-                            &self.global(),
+-                            &device.device_id,
+-                            device.kind.convert(),
+-                            &device.label,
+-                            "",
+-                        )
+-                    })
+-                    .collect::<Vec<_>>()
+-            })
+-            .unwrap_or_default();
+-
+-        p.resolve_native(cx, &result_list);
+-
+-        // Step 3.
+-        p
++        let promise = Promise::new(cx, &self.global());
++        let namer = Namer::of(&self.global());
++        self.aside(
++            TrustedPromise::from(&promise),
++            move || {
++                let devices = kweb_capture::devices();
++                let named = devices.iter().map(|device| namer.name(&device.id)).collect();
++                (devices, named)
++            },
++            |this, cx, promise, (devices, names): (Vec<Device>, Vec<String>)| {
++                let mut list = Vec::new();
++                for (kind, dom_kind) in [
++                    (Kind::Microphone, MediaDeviceKind::Audioinput),
++                    (Kind::Camera, MediaDeviceKind::Videoinput),
++                ] {
++                    let known = this.allowed(kind) == PermissionState::Granted;
++                    let mut devices: Vec<_> = devices
++                        .iter()
++                        .zip(&names)
++                        .filter(|(device, _)| device.kind == kind)
++                        .collect();
++                    devices.sort_by_key(|(device, _)| !device.is_default);
++                    // (What they are called tells much of a person: only that there is one is
++                    // said to a page that may not have them.)
++                    let devices = if known { &devices[..] } else { &devices[..devices.len().min(1)] };
++                    for (device, name) in devices {
++                        let (name, label) = if known {
++                            (name.as_str(), device.label.as_str())
++                        } else {
++                            ("", "")
++                        };
++                        let global = this.global();
++                        list.push(MediaDeviceInfo::new(cx, &global, name, dom_kind, label, ""));
++                    }
++                }
++                promise.root(cx).resolve_native(cx, &list);
++            },
++        );
++        promise
+     }
+ }
+ 
+-fn convert_constraints(js: &BooleanOrMediaTrackConstraints) -> Option<MediaTrackConstraintSet> {
+-    match js {
+-        BooleanOrMediaTrackConstraints::Boolean(false) => None,
+-        BooleanOrMediaTrackConstraints::Boolean(true) => Some(Default::default()),
+-        BooleanOrMediaTrackConstraints::MediaTrackConstraints(c) => Some(MediaTrackConstraintSet {
+-            height: c.parent.height.as_ref().and_then(convert_culong),
+-            width: c.parent.width.as_ref().and_then(convert_culong),
+-            aspect: c.parent.aspectRatio.as_ref().and_then(convert_cdouble),
+-            frame_rate: c.parent.frameRate.as_ref().and_then(convert_cdouble),
+-            sample_rate: c.parent.sampleRate.as_ref().and_then(convert_culong),
+-        }),
++/// The devices for a page: of each kind the one it names, or the system's choice.
++fn choose(
++    devices: &[Device],
++    wanted: Vec<Wanted>,
++    namer: &Namer,
++) -> Result<Vec<(Kind, Wish)>, Refusal> {
++    let mut chosen = Vec::new();
++    for mut wanted in wanted {
++        let of_kind: Vec<_> = devices
++            .iter()
++            .filter(|device| device.kind == wanted.kind)
++            .map(|device| (device, namer.name(&device.id)))
++            .collect();
++        if of_kind.is_empty() {
++            return Err(Refusal::NotFound);
++        }
++        if wanted.facing {
++            return Err(Refusal::Unfit("facingMode".into()));
++        }
++        let named = |names: &[String]| {
++            of_kind
++                .iter()
++                .find(|(device, name)| {
++                    names.contains(name) || device.is_default && names.iter().any(|n| n == "default")
++                })
++                .map(|(device, _)| device.id.clone())
++        };
++        if !wanted.exactly.is_empty() {
++            let device = named(&wanted.exactly).ok_or(Refusal::Unfit("deviceId".into()))?;
++            wanted.wish.device = Some(device);
++        } else {
++            wanted.wish.device = named(&wanted.ideally);
++        }
++        chosen.push((wanted.kind, wanted.wish));
+     }
++    Ok(chosen)
+ }
+ 
+-fn convert_culong(js: &ConstrainULong) -> Option<Constrain<u32>> {
+-    match js {
+-        ConstrainULong::ClampedUnsignedLong(val) => Some(Constrain::Value(*val)),
+-        ConstrainULong::ConstrainULongRange(range) => {
+-            if range.parent.min.is_some() || range.parent.max.is_some() {
+-                Some(Constrain::Range(ConstrainRange {
+-                    min: range.parent.min,
+-                    max: range.parent.max,
+-                    ideal: range.ideal,
+-                }))
+-            } else {
+-                range.exact.map(Constrain::Value)
+-            }
++fn wanted_of(kind: Kind, constraints: &MediaTrackConstraints) -> Wanted {
++    let it = &constraints.parent;
++    let whole = |value: &Option<ConstrainULong>| match value {
++        None => Range::default(),
++        // (A number alone is a wish.)
++        Some(ConstrainULong::ClampedUnsignedLong(value)) => Range::ideally(*value as f64),
++        Some(ConstrainULong::ConstrainULongRange(range)) => match range.exact {
++            Some(exact) => Range::exactly(exact as f64),
++            None => Range {
++                min: range.parent.min.map(f64::from),
++                max: range.parent.max.map(f64::from),
++                ideal: range.ideal.map(f64::from),
++            },
++        },
++    };
++    let number = |value: &Option<ConstrainDouble>| match value {
++        None => Range::default(),
++        Some(ConstrainDouble::Double(value)) => Range::ideally(**value),
++        Some(ConstrainDouble::ConstrainDoubleRange(range)) => match range.exact {
++            Some(exact) => Range::exactly(*exact),
++            None => Range {
++                min: range.parent.min.map(|value| *value),
++                max: range.parent.max.map(|value| *value),
++                ideal: range.ideal.map(|value| *value),
++            },
+         },
++    };
++    let (exactly, ideally) = names(it.deviceId.as_ref());
++    let (facing, _) = names(it.facingMode.as_ref());
++    Wanted {
++        kind,
++        wish: Wish {
++            device: None,
++            width: whole(&it.width),
++            height: whole(&it.height),
++            frame_rate: number(&it.frameRate),
++            sample_rate: whole(&it.sampleRate),
++        },
++        exactly,
++        ideally,
++        facing: kind == Kind::Camera && !facing.is_empty(),
+     }
+ }
+ 
+-fn convert_cdouble(js: &ConstrainDouble) -> Option<Constrain<f64>> {
+-    match js {
+-        ConstrainDouble::Double(val) => Some(Constrain::Value(**val)),
+-        ConstrainDouble::ConstrainDoubleRange(range) => {
+-            if range.parent.min.is_some() || range.parent.max.is_some() {
+-                Some(Constrain::Range(ConstrainRange {
+-                    min: range.parent.min.map(|x| *x),
+-                    max: range.parent.max.map(|x| *x),
+-                    ideal: range.ideal.map(|x| *x),
+-                }))
+-            } else {
+-                range.exact.map(|exact| Constrain::Value(*exact))
+-            }
++/// What it must be one of, and what it had better be.
++fn names(value: Option<&ConstrainDOMString>) -> (Vec<String>, Vec<String>) {
++    let list = |value: &StringOrStringSequence| -> Vec<String> {
++        match value {
++            StringOrStringSequence::String(one) => vec![one.to_string()],
++            StringOrStringSequence::StringSequence(some) => {
++                some.iter().map(|one| one.to_string()).collect()
++            },
++        }
++    };
++    let (mut exactly, mut ideally) = match value {
++        None => Default::default(),
++        Some(ConstrainDOMString::String(one)) => (Vec::new(), vec![one.to_string()]),
++        Some(ConstrainDOMString::StringSequence(some)) => {
++            (Vec::new(), some.iter().map(|one| one.to_string()).collect())
+         },
+-    }
++        Some(ConstrainDOMString::ConstrainDOMStringParameters(it)) => (
++            it.exact.as_ref().map(list).unwrap_or_default(),
++            it.ideal.as_ref().map(list).unwrap_or_default(),
++        ),
++    };
++    exactly.retain(|name| !name.is_empty());
++    ideally.retain(|name| !name.is_empty());
++    (exactly, ideally)
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediametadata.rs b/servo-script/dom/media/mediametadata.rs
 --- a/servo-script/dom/media/mediametadata.rs
 +++ b/servo-script/dom/media/mediametadata.rs
@@ -35406,6 +36243,394 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    // <https://w3c.github.io/media-source/#dom-mediasource-onsourceclose>
 +    event_handler!(sourceclose, GetOnsourceclose, SetOnsourceclose);
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediastream.rs b/servo-script/dom/media/mediastream.rs
+--- a/servo-script/dom/media/mediastream.rs
++++ b/servo-script/dom/media/mediastream.rs
+@@ -10,6 +10,7 @@
+ use servo_media::streams::registry::MediaStreamId;
+ 
+ use crate::dom::bindings::codegen::Bindings::MediaStreamBinding::MediaStreamMethods;
++use crate::dom::bindings::codegen::Bindings::MediaStreamTrackBinding::MediaStreamTrackMethods;
+ use crate::dom::bindings::error::Fallible;
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+@@ -22,6 +23,8 @@
+ #[dom_struct]
+ pub(crate) struct MediaStream {
+     eventtarget: EventTarget,
++    #[no_trace]
++    id: MediaStreamId,
+     tracks: DomRefCell<Vec<Dom<MediaStreamTrack>>>,
+ }
+ 
+@@ -29,6 +32,7 @@
+     pub(crate) fn new_inherited() -> MediaStream {
+         MediaStream {
+             eventtarget: EventTarget::new_inherited(),
++            id: MediaStreamId::new(),
+             tracks: DomRefCell::new(vec![]),
+         }
+     }
+@@ -105,6 +109,21 @@
+         Ok(new)
+     }
+ 
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastream-id>
++    fn Id(&self) -> DOMString {
++        self.id.id().to_string().into()
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastream-active>
++    fn Active(&self) -> bool {
++        self.tracks.borrow().iter().any(|track| !track.has_ended())
++    }
++
++    // <https://w3c.github.io/mediacapture-main/#dom-mediastream-onaddtrack>
++    event_handler!(addtrack, GetOnaddtrack, SetOnaddtrack);
++    // <https://w3c.github.io/mediacapture-main/#dom-mediastream-onremovetrack>
++    event_handler!(removetrack, GetOnremovetrack, SetOnremovetrack);
++
+     /// <https://w3c.github.io/mediacapture-main/#dom-mediastream-gettracks>
+     fn GetTracks(&self) -> Vec<DomRoot<MediaStreamTrack>> {
+         self.tracks
+@@ -160,7 +179,12 @@
+ 
+     /// <https://w3c.github.io/mediacapture-main/#dom-mediastream-clone>
+     fn Clone(&self, cx: &mut js::context::JSContext) -> DomRoot<MediaStream> {
+-        self.clone_with_proto(cx, None)
++        let new = MediaStream::new(cx, &self.global());
++        for track in self.GetTracks() {
++            let track = track.Clone(cx);
++            new.add_track(&track);
++        }
++        new
+     }
+ }
+ 
+@@ -170,6 +194,7 @@
+         cx: &mut js::context::JSContext,
+         proto: Option<HandleObject>,
+     ) -> DomRoot<MediaStream> {
++        // (kweb) Of the tracks `new MediaStream(stream)` has the same, and `clone()` has others.
+         let new = MediaStream::new_with_proto(cx, &self.global(), proto);
+         for track in &*self.tracks.borrow() {
+             new.add_track(track)
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediastreamtrack.rs b/servo-script/dom/media/mediastreamtrack.rs
+--- a/servo-script/dom/media/mediastreamtrack.rs
++++ b/servo-script/dom/media/mediastreamtrack.rs
+@@ -2,17 +2,45 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use std::cell::Cell;
++
+ use dom_struct::dom_struct;
++use js::context::JSContext;
++use kweb_capture::{Kind, Track};
++use script_bindings::cell::DomRefCell;
+ use script_bindings::reflector::reflect_dom_object;
+ use servo_media::streams::MediaStreamType;
+ use servo_media::streams::registry::MediaStreamId;
+ 
+-use crate::dom::bindings::codegen::Bindings::MediaStreamTrackBinding::MediaStreamTrackMethods;
++use crate::dom::bindings::codegen::Bindings::MediaDevicesBinding::{
++    DoubleRange, MediaTrackCapabilities, MediaTrackConstraints, MediaTrackSettings, ULongRange,
++};
++use crate::dom::bindings::codegen::Bindings::MediaStreamTrackBinding::{
++    MediaStreamTrackMethods, MediaStreamTrackState,
++};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::refcounted::Trusted;
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::eventtarget::EventTarget;
+ use crate::dom::globalscope::GlobalScope;
++use crate::dom::media::mediadevices::page_name_of;
++use crate::dom::promise::{Promise, RootedPromise};
++
++/// (kweb) What a camera or a microphone gives, under the number the track goes by with those
++/// that play it (`kweb_capture::track_named`). Let go of with the track.
++struct Captured {
++    id: MediaStreamId,
++    track: Track,
++}
++
++impl Drop for Captured {
++    fn drop(&mut self) {
++        kweb_capture::forget_track(self.id.id().as_u128());
++    }
++}
+ 
+ #[dom_struct]
+ pub(crate) struct MediaStreamTrack {
+@@ -21,30 +49,103 @@
+     id: MediaStreamId,
+     #[no_trace]
+     ty: MediaStreamType,
++    /// (kweb) None for one that is not of a device (a canvas's, Web Audio's).
++    #[no_trace]
++    #[ignore_malloc_size_of = "The device's"]
++    captured: Option<Captured>,
++    enabled: Cell<bool>,
++    ended: Cell<bool>,
++    #[ignore_malloc_size_of = "Small"]
++    constraints: DomRefCell<MediaTrackConstraints>,
+ }
+ 
+ impl MediaStreamTrack {
+-    pub(crate) fn new_inherited(id: MediaStreamId, ty: MediaStreamType) -> MediaStreamTrack {
++    fn new_inherited(
++        id: MediaStreamId,
++        ty: MediaStreamType,
++        captured: Option<Captured>,
++        constraints: MediaTrackConstraints,
++    ) -> MediaStreamTrack {
+         MediaStreamTrack {
+             eventtarget: EventTarget::new_inherited(),
+             id,
+             ty,
++            enabled: Cell::new(captured.as_ref().is_none_or(|it| it.track.enabled())),
++            ended: Cell::new(captured.as_ref().is_some_and(|it| it.track.ended())),
++            captured,
++            constraints: DomRefCell::new(constraints),
+         }
+     }
+ 
+     pub(crate) fn new(
+-        cx: &mut js::context::JSContext,
++        cx: &mut JSContext,
+         global: &GlobalScope,
+         id: MediaStreamId,
+         ty: MediaStreamType,
+     ) -> DomRoot<MediaStreamTrack> {
+         reflect_dom_object(
+             cx,
+-            Box::new(MediaStreamTrack::new_inherited(id, ty)),
++            Box::new(MediaStreamTrack::new_inherited(
++                id,
++                ty,
++                None,
++                MediaTrackConstraints::empty(),
++            )),
+             global,
+         )
+     }
+ 
++    /// (kweb) One of a camera or a microphone.
++    pub(crate) fn of_device(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        track: Track,
++        constraints: MediaTrackConstraints,
++    ) -> DomRoot<MediaStreamTrack> {
++        let id = MediaStreamId::new();
++        kweb_capture::name_track(id.id().as_u128(), track.clone());
++        let ty = match track.kind() {
++            Kind::Camera => MediaStreamType::Video,
++            Kind::Microphone => MediaStreamType::Audio,
++        };
++        let captured = Captured {
++            id,
++            track: track.clone(),
++        };
++        let this = reflect_dom_object(
++            cx,
++            Box::new(MediaStreamTrack::new_inherited(
++                id,
++                ty,
++                Some(captured),
++                constraints,
++            )),
++            global,
++        );
++        let webview = global.webview_id();
++        let trusted = Trusted::new(&*this);
++        let task_source = global
++            .task_manager()
++            .media_element_task_source()
++            .to_sendable();
++        track.on_end(Box::new(move || {
++            let this = trusted.clone();
++            task_source.queue(task!(track_ended: move |cx| {
++                let this = this.root();
++                if !this.ended.replace(true) {
++                    this.upcast::<EventTarget>().fire_event(cx, atom!("ended"));
++                }
++            }));
++            if let Some(webview) = webview {
++                crate::capture::look(webview);
++            }
++        }));
++        if let (Some(webview), false) = (webview, track.ended()) {
++            crate::capture::note(webview, global.pipeline_id(), track);
++        }
++        this
++    }
++
+     pub(crate) fn id(&self) -> MediaStreamId {
+         self.id
+     }
+@@ -52,6 +153,10 @@
+     pub(crate) fn ty(&self) -> MediaStreamType {
+         self.ty
+     }
++
++    pub(crate) fn has_ended(&self) -> bool {
++        self.ended.get()
++    }
+ }
+ 
+ impl MediaStreamTrackMethods<crate::DomTypeHolder> for MediaStreamTrack {
+@@ -68,8 +173,145 @@
+         self.id.id().to_string().into()
+     }
+ 
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-label>
++    fn Label(&self) -> DOMString {
++        self.captured
++            .as_ref()
++            .map(|it| it.track.settings().label.into())
++            .unwrap_or_default()
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-enabled>
++    fn Enabled(&self) -> bool {
++        self.enabled.get()
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-enabled>
++    fn SetEnabled(&self, enabled: bool) {
++        self.enabled.set(enabled);
++        if let Some(captured) = &self.captured {
++            captured.track.set_enabled(enabled);
++        }
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-muted>
++    fn Muted(&self) -> bool {
++        false
++    }
++
++    // <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-onmute>
++    event_handler!(mute, GetOnmute, SetOnmute);
++    // <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-onunmute>
++    event_handler!(unmute, GetOnunmute, SetOnunmute);
++    // <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-onended>
++    event_handler!(ended, GetOnended, SetOnended);
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-readystate>
++    fn ReadyState(&self) -> MediaStreamTrackState {
++        if self.ended.get() {
++            MediaStreamTrackState::Ended
++        } else {
++            MediaStreamTrackState::Live
++        }
++    }
++
+     /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-clone>
+-    fn Clone(&self, cx: &mut js::context::JSContext) -> DomRoot<MediaStreamTrack> {
+-        MediaStreamTrack::new(cx, &self.global(), self.id, self.ty)
++    fn Clone(&self, cx: &mut JSContext) -> DomRoot<MediaStreamTrack> {
++        match &self.captured {
++            Some(captured) => MediaStreamTrack::of_device(
++                cx,
++                &self.global(),
++                captured.track.another(),
++                self.constraints.borrow().clone(),
++            ),
++            None => MediaStreamTrack::new(cx, &self.global(), self.id, self.ty),
++        }
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-stop>
++    fn Stop(&self) {
++        if self.ended.replace(true) {
++            return;
++        }
++        if let Some(captured) = &self.captured {
++            captured.track.stop();
++            if let Some(webview) = self.global().webview_id() {
++                crate::capture::look(webview);
++            }
++        }
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-getcapabilities>
++    fn GetCapabilities(&self) -> MediaTrackCapabilities {
++        let mut capabilities = MediaTrackCapabilities::empty();
++        let Some(captured) = &self.captured else {
++            return capabilities;
++        };
++        let settings = captured.track.settings();
++        let to = |max: u32| {
++            let mut range = ULongRange::empty();
++            (range.min, range.max) = (Some(1), Some(max));
++            Some(range)
++        };
++        if self.ty == MediaStreamType::Video {
++            capabilities.width = to(settings.width);
++            capabilities.height = to(settings.height);
++            let mut range = DoubleRange::empty();
++            range.min = Some(Finite::wrap(0.));
++            range.max = Some(Finite::wrap(settings.frame_rate));
++            capabilities.frameRate = Some(range);
++        } else {
++            capabilities.sampleRate = to(settings.sample_rate);
++            capabilities.channelCount = to(settings.channels);
++        }
++        capabilities.deviceId = Some(page_name_of(&self.global(), &settings.device).into());
++        capabilities.groupId = Some(DOMString::new());
++        capabilities
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-getconstraints>
++    fn GetConstraints(&self) -> MediaTrackConstraints {
++        self.constraints.borrow().clone()
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-getsettings>
++    fn GetSettings(&self) -> MediaTrackSettings {
++        let mut settings = MediaTrackSettings::empty();
++        let Some(captured) = &self.captured else {
++            return settings;
++        };
++        let it = captured.track.settings();
++        if self.ty == MediaStreamType::Video {
++            settings.width = Some(it.width);
++            settings.height = Some(it.height);
++            settings.aspectRatio = Some(Finite::wrap(
++                it.width as f64 / it.height.max(1) as f64,
++            ));
++            settings.frameRate = Some(Finite::wrap(it.frame_rate));
++        } else {
++            settings.sampleRate = Some(it.sample_rate);
++            settings.channelCount = Some(it.channels);
++            // (The sound is as the system gives it.)
++            settings.echoCancellation = Some(false);
++            settings.autoGainControl = Some(false);
++            settings.noiseSuppression = Some(false);
++        }
++        settings.deviceId = Some(page_name_of(&self.global(), &it.device).into());
++        settings.groupId = Some(DOMString::new());
++        settings
++    }
++
++    /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-applyconstraints>
++    ///
++    /// (A device stays as it was opened: they are taken note of.)
++    fn ApplyConstraints(
++        &self,
++        cx: &mut JSContext,
++        constraints: &MediaTrackConstraints,
++    ) -> RootedPromise {
++        let promise = Promise::new(cx, &self.global());
++        *self.constraints.borrow_mut() = constraints.clone();
++        promise.resolve_native(cx, &());
++        promise
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mod.rs b/servo-script/dom/media/mod.rs
 --- a/servo-script/dom/media/mod.rs
 +++ b/servo-script/dom/media/mod.rs
@@ -35417,7 +36642,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod mediadevices;
  pub(crate) mod mediaerror;
  pub(crate) mod mediafragmentparser;
-@@ -11,7 +12,10 @@
+@@ -11,7 +12,11 @@
  pub(crate) mod mediaquerylist;
  pub(crate) mod mediaquerylistevent;
  pub(crate) mod mediasession;
@@ -35428,6 +36653,74 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub(crate) mod sourcebufferlist;
  pub(crate) mod videotrack;
  pub(crate) mod videotracklist;
++pub(crate) mod overconstrainederror;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/overconstrainederror.rs b/servo-script/dom/media/overconstrainederror.rs
+--- a/servo-script/dom/media/overconstrainederror.rs
++++ b/servo-script/dom/media/overconstrainederror.rs
+@@ -0,0 +1,63 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::domstring::TracedDOMString;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++
++use crate::dom::bindings::codegen::Bindings::OverconstrainedErrorBinding::OverconstrainedErrorMethods;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::domexception::DOMException;
++use crate::dom::window::Window;
++
++/// <https://w3c.github.io/mediacapture-main/#overconstrainederror-interface>
++#[dom_struct]
++pub(crate) struct OverconstrainedError {
++    exception: DOMException,
++    constraint: TracedDOMString,
++}
++
++impl OverconstrainedError {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        constraint: DOMString,
++        message: DOMString,
++    ) -> DomRoot<OverconstrainedError> {
++        let error = reflect_dom_object_with_proto(
++            cx,
++            Box::new(OverconstrainedError {
++                exception: DOMException::new_inherited(
++                    message,
++                    DOMString::from_static("OverconstrainedError"),
++                ),
++                constraint: constraint.traced(),
++            }),
++            window,
++            proto,
++        );
++        error.exception.note_origin(cx);
++        error
++    }
++}
++
++impl OverconstrainedErrorMethods<crate::DomTypeHolder> for OverconstrainedError {
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        constraint: DOMString,
++        message: DOMString,
++    ) -> DomRoot<OverconstrainedError> {
++        OverconstrainedError::new(cx, window, proto, constraint, message)
++    }
++
++    fn Constraint(&self) -> DOMString {
++        self.constraint.clone().root()
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/sourcebufferlist.rs b/servo-script/dom/media/sourcebufferlist.rs
 --- a/servo-script/dom/media/sourcebufferlist.rs
 +++ b/servo-script/dom/media/sourcebufferlist.rs
@@ -61850,7 +63143,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use style::error_reporting::{ContextualParseError, ParseErrorReporter};
  use style::properties::PropertyId;
  use style::properties::style_structs::Font;
-@@ -137,11 +138,13 @@
+@@ -112,6 +113,7 @@
+ 
+ use crate::dom::StatelessWorkletThreadPool;
+ use crate::dom::bindings::callback::RootedCallback;
++use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::PermissionName;
+ use crate::dom::bindings::codegen::Bindings::AnimationFrameProviderBinding::FrameRequestCallback;
+ use crate::dom::bindings::codegen::Bindings::DocumentBinding::{
+     DocumentMethods, DocumentReadyState, NamedPropertyValue,
+@@ -137,11 +139,13 @@
  use crate::dom::bindings::inheritance::{Castable, ElementTypeId, HTMLElementTypeId, NodeTypeId};
  use crate::dom::bindings::num::Finite;
  use crate::dom::bindings::refcounted::Trusted;
@@ -61864,7 +63165,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::utils::GlobalStaticData;
  use crate::dom::bindings::weakref::DOMTracker;
  #[cfg(feature = "bluetooth")]
-@@ -290,6 +293,35 @@
+@@ -290,6 +294,42 @@
      destination: LayoutImageDestination,
  }
  
@@ -61897,10 +63198,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    element: Option<Trusted<Element>>,
 +}
 +
++/// (kweb) What a frame element gives its documents, by its words in `allow`.
++pub(crate) const FRAME_FEATURES: [(&str, PermissionName); 3] = [
++    ("geolocation", PermissionName::Geolocation),
++    ("camera", PermissionName::Camera),
++    ("microphone", PermissionName::Microphone),
++];
++
  #[dom_struct]
  pub(crate) struct Window {
      globalscope: GlobalScope,
-@@ -304,6 +336,10 @@
+@@ -304,6 +344,10 @@
      #[no_trace]
      #[conditional_malloc_size_of]
      webview_state: Rc<WebViewState>,
@@ -61911,7 +63219,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      script_chan: Sender<MainThreadScriptMsg>,
      #[no_trace]
      #[ignore_malloc_size_of = "TODO: Add MallocSizeOf support to layout"]
-@@ -357,6 +393,16 @@
+@@ -357,6 +401,16 @@
      #[no_trace]
      parent_info: Option<PipelineId>,
  
@@ -61928,17 +63236,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Global static data related to the DOM.
      dom_static: GlobalStaticData,
  
-@@ -382,6 +428,25 @@
+@@ -382,6 +436,26 @@
      #[no_trace]
      layout_blocker: Cell<LayoutBlocker>,
  
 +    /// (kweb) Whether this window's container lets its documents use full screen
 +    /// (`LoadData::kweb_fullscreen_allowed`); a top-level window's always does.
 +    kweb_fullscreen_allowed: Cell<bool>,
-+    /// (kweb) Whose documents may ask for the user's place in this window's container
-+    /// (`LoadData::kweb_geolocation_allowed`).
++    /// (kweb) Whose documents may ask for what is in `FRAME_FEATURES` in this window's
++    /// container (`LoadData::kweb_features_allowed`).
 +    #[no_trace]
-+    kweb_geolocation_allowed: DomRefCell<Option<Vec<ImmutableOrigin>>>,
++    #[ignore_malloc_size_of = "Small"]
++    kweb_features_allowed: DomRefCell<[Option<Vec<ImmutableOrigin>>; 3]>,
 +    /// (kweb) For a frame, the origin of the page it is in (`LoadData::kweb_page_origin`).
 +    #[no_trace]
 +    kweb_page_origin: DomRefCell<Option<ImmutableOrigin>>,
@@ -61954,7 +63263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A channel to notify webdriver if there is a navigation
      #[no_trace]
      webdriver_load_status_sender: RefCell<Option<GenericSender<WebDriverLoadStatus>>>,
-@@ -412,6 +477,88 @@
+@@ -412,6 +486,88 @@
      /// layout, they also add an etry to [`Self::pending_layout_images`].
      #[no_trace]
      pending_image_callbacks: DomRefCell<FxHashMap<PendingImageId, Vec<PendingImageCallback>>>,
@@ -62043,7 +63352,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      /// All of the elements that have an outstanding image request that was
      /// initiated by layout during a reflow. They are stored in the [`ScriptThread`]
-@@ -428,6 +575,19 @@
+@@ -428,6 +584,19 @@
          HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
      >,
  
@@ -62063,7 +63372,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -440,6 +600,18 @@
+@@ -440,6 +609,18 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -62082,7 +63391,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -453,6 +625,16 @@
+@@ -453,6 +634,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -62099,7 +63408,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -462,6 +644,11 @@
+@@ -462,6 +653,11 @@
      /// no longer active or when the `WebView` that contains them is hidden.
      throttled: Cell<bool>,
  
@@ -62111,7 +63420,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A shared marker for the validity of any cached layout values. A value of true
      /// indicates that any such values remain valid; any new layout that invalidates
      /// those values will cause the marker to be set to false.
-@@ -492,6 +679,29 @@
+@@ -492,6 +688,29 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -62141,7 +63450,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +734,11 @@
+@@ -524,6 +743,11 @@
  }
  
  impl Window {
@@ -62153,7 +63462,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -533,6 +748,11 @@
+@@ -533,6 +757,11 @@
          self.webview_state.id
      }
  
@@ -62165,7 +63474,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -571,6 +791,10 @@
+@@ -571,6 +800,10 @@
          self.stop_geolocation_watches();
          self.as_global_scope()
              .remove_web_messaging_and_dedicated_workers_infra();
@@ -62176,7 +63485,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.current_state.set(WindowState::Zombie);
          self.as_global_scope()
              .task_manager()
-@@ -594,6 +818,34 @@
+@@ -594,6 +827,34 @@
          }
      }
  
@@ -62211,7 +63520,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The `Geolocation` object of this `Window`'s `Navigator`.
      pub(crate) fn maybe_geolocation(&self) -> Option<DomRoot<Geolocation>> {
          self.navigator.get()?.maybe_geolocation()
-@@ -818,6 +1070,14 @@
+@@ -818,6 +1079,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -62226,7 +63535,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +1090,30 @@
+@@ -830,6 +1099,30 @@
          nodes.remove();
      }
  
@@ -62257,7 +63566,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1147,23 @@
+@@ -863,6 +1156,23 @@
          &self.paint_api
      }
  
@@ -62281,7 +63590,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -904,6 +1205,11 @@
+@@ -904,6 +1214,11 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#nav-stop>
@@ -62293,7 +63602,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn stop_loading(&self, cx: &mut JSContext) {
          // 1. Let document be navigable's active document.
          let document = self.Document();
-@@ -981,19 +1287,34 @@
+@@ -981,19 +1296,34 @@
          // Step 2: If window's relevant settings object's origin and window's relevant settings
          // object's top-level origin are not same origin-domain, then return true.
          //
@@ -62334,7 +63643,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5: Return false.
          false
-@@ -1018,6 +1339,33 @@
+@@ -1018,6 +1348,33 @@
          &self.close_watcher_manager
      }
  
@@ -62368,7 +63677,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn perform_a_microtask_checkpoint(&self, cx: &mut JSContext) {
          self.script_thread().perform_a_microtask_checkpoint(cx);
      }
-@@ -1274,23 +1622,14 @@
+@@ -1274,23 +1631,14 @@
          // Step 6: If userPromptHandler is "none", then:
          //  1. Show message to the user, treating U+000A LF as a line break.
          //  2. Optionally, pause while waiting for the user to acknowledge the message.
@@ -62395,7 +63704,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1330,6 +1669,7 @@
+@@ -1330,6 +1678,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Confirm {
              id: self.Document().embedder_controls().next_control_id(),
@@ -62403,7 +63712,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1381,6 +1721,7 @@
+@@ -1381,6 +1730,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Prompt {
              id: self.Document().embedder_controls().next_control_id(),
@@ -62411,7 +63720,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              default: String::from(default),
              response_sender: sender,
-@@ -1579,6 +1920,11 @@
+@@ -1579,6 +1929,11 @@
          self.Document().history(cx)
      }
  
@@ -62423,7 +63732,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1692,7 +2038,15 @@
+@@ -1692,7 +2047,15 @@
              return None;
          }
          // Step 7.
@@ -62440,7 +63749,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1880,6 +2234,11 @@
+@@ -1880,6 +2243,11 @@
      // https://html.spec.whatwg.org/multipage/#windoweventhandlers
      window_event_handlers!();
  
@@ -62452,7 +63761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://developer.mozilla.org/en-US/docs/Web/API/Window/screen>
      fn Screen(&self, cx: &mut JSContext) -> DomRoot<Screen> {
          self.screen.or_init(|| Screen::new(cx, self))
-@@ -1897,6 +2256,188 @@
+@@ -1897,6 +2265,188 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -62641,7 +63950,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2574,61 @@
+@@ -2033,10 +2583,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -62703,7 +64012,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2636,14 @@
+@@ -2044,6 +2645,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -62718,7 +64027,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2781,10 @@
+@@ -2181,7 +2790,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -62730,7 +64039,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2250,6 +2853,15 @@
+@@ -2250,6 +2862,15 @@
          self.client_window().min.x
      }
  
@@ -62746,7 +64055,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +2979,19 @@
+@@ -2367,6 +2988,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -62766,7 +64075,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2534,6 +3159,29 @@
+@@ -2534,6 +3168,29 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -62796,7 +64105,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +3279,493 @@
+@@ -2631,11 +3288,493 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -63292,7 +64601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3791,8 @@
+@@ -2661,6 +3800,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -63301,7 +64610,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2800,7 +3932,7 @@
+@@ -2800,7 +3941,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -63310,7 +64619,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +3959,7 @@
+@@ -2827,6 +3968,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -63318,7 +64627,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2840,6 +3973,9 @@
+@@ -2840,6 +3982,9 @@
              highlighted_dom_node: document.highlighted_dom_node().map(|node| node.to_opaque()),
              frame_focused: self.webview_state().has_system_focus.get() &&
                  document.focus_handler().has_focus(),
@@ -63328,7 +64637,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2848,7 +3984,27 @@
+@@ -2848,7 +3993,27 @@
              accessibility,
          };
  
@@ -63357,7 +64666,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +4019,35 @@
+@@ -2863,11 +4028,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -63395,7 +64704,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +4068,51 @@
+@@ -2888,6 +4077,51 @@
  
          document.update_animations_post_reflow();
  
@@ -63447,7 +64756,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +4292,28 @@
+@@ -3067,6 +4301,28 @@
          );
      }
  
@@ -63476,7 +64785,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4371,26 @@
+@@ -3124,14 +4380,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -63504,7 +64813,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4421,41 @@
+@@ -3162,6 +4430,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -63546,7 +64855,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4546,9 @@
+@@ -3252,6 +4555,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -63556,7 +64865,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3389,6 +4686,12 @@
+@@ -3389,6 +4695,12 @@
          self.layout().hit_test(flags, point)
      }
  
@@ -63569,7 +64878,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn query_effective_overflow(&self, node: &Node) -> Option<AxesOverflow> {
          self.layout_reflow_deprecated(QueryMsg::EffectiveOverflow);
          self.query_effective_overflow_without_reflow(node)
-@@ -3663,6 +4966,77 @@
+@@ -3663,6 +4975,84 @@
          self.parent_info.is_none()
      }
  
@@ -63578,17 +64887,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.is_top_level() || self.kweb_fullscreen_allowed.get()
 +    }
 +
-+    /// (kweb) Whether a document of this origin may ask for the user's place here.
-+    pub(crate) fn container_allows_geolocation(&self, origin: &ImmutableOrigin) -> bool {
++    /// (kweb) Whether a document of this origin may ask for the user's place, the camera or the
++    /// microphone here.
++    pub(crate) fn container_allows(
++        &self,
++        feature: PermissionName,
++        origin: &ImmutableOrigin,
++    ) -> bool {
++        let Some(at) = FRAME_FEATURES.iter().position(|(_, name)| *name == feature) else {
++            return true;
++        };
 +        self.is_top_level() ||
-+            self.kweb_geolocation_allowed
-+                .borrow()
++            self.kweb_features_allowed.borrow()[at]
 +                .as_ref()
 +                .is_none_or(|origins| origins.contains(origin))
 +    }
 +
-+    pub(crate) fn geolocation_allowed(&self) -> Option<Vec<ImmutableOrigin>> {
-+        self.kweb_geolocation_allowed.borrow().clone()
++    pub(crate) fn features_allowed(&self) -> [Option<Vec<ImmutableOrigin>>; 3] {
++        self.kweb_features_allowed.borrow().clone()
 +    }
 +
 +    /// (kweb) The origin of the page this window is of, or of the one it is in. (Not known:
@@ -63604,8 +64920,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        *self.kweb_page_origin.borrow_mut() = origin;
 +    }
 +
-+    pub(crate) fn set_geolocation_allowed(&self, origins: Option<Vec<ImmutableOrigin>>) {
-+        *self.kweb_geolocation_allowed.borrow_mut() = origins;
++    pub(crate) fn set_features_allowed(&self, origins: [Option<Vec<ImmutableOrigin>>; 3]) {
++        *self.kweb_features_allowed.borrow_mut() = origins;
 +    }
 +
 +    /// (kweb) What the load of this window's document said of its container.
@@ -63647,7 +64963,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +5152,28 @@
+@@ -3778,6 +5168,28 @@
          self.throttled.get()
      }
  
@@ -63676,7 +64992,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3794,6 +5190,11 @@
+@@ -3794,6 +5206,11 @@
          self.navigation_start.get()
      }
  
@@ -63688,7 +65004,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3859,14 +5260,26 @@
+@@ -3859,14 +5276,26 @@
  
          if !changed_web_fonts.added_font_faces.is_empty() {
              fonts.switch_to_loading(cx);
@@ -63720,7 +65036,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
-@@ -3924,10 +5337,8 @@
+@@ -3924,10 +5353,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -63731,7 +65047,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +5400,114 @@
+@@ -3989,14 +5416,114 @@
              }
          }
  
@@ -63851,7 +65167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(unsafe_code)]
      fn handle_accessibility_actions(
          &self,
-@@ -4150,8 +5661,14 @@
+@@ -4150,8 +5677,14 @@
              script_chan: control_chan,
          };
  
@@ -63866,7 +65182,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5703,7 @@
+@@ -4186,6 +5719,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -63874,18 +65190,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4196,6 +5714,10 @@
+@@ -4196,6 +5730,10 @@
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
              layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
 +            kweb_fullscreen_allowed: Cell::new(true),
-+            kweb_geolocation_allowed: Default::default(),
++            kweb_features_allowed: Default::default(),
 +            kweb_page_origin: Default::default(),
 +            kweb_visible_in_top_level: Cell::new(None),
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4211,8 +5733,33 @@
+@@ -4211,8 +5749,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -63919,7 +65235,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5768,20 @@
+@@ -4221,11 +5784,20 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -63940,7 +65256,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5791,13 @@
+@@ -4235,6 +5807,13 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -63954,7 +65270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +6070,43 @@
+@@ -4507,6 +6086,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -63998,7 +65314,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HasOrigin for Window {
-@@ -4514,3 +6114,70 @@
+@@ -4514,3 +6130,70 @@
          Window::origin(self)
      }
  }
@@ -68308,7 +69624,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(document) = document {
              // We should never have a pipeline that's still an incomplete load, but also has a Document.
              debug_assert!(
-@@ -3269,11 +3726,32 @@
+@@ -3269,11 +3726,33 @@
                  parser.abort(cx, AbortReason::PipelineExited);
              }
  
@@ -68319,6 +69635,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            crate::wakelocks::set(webview_id, pipeline_id, 0);
 +            crate::pointer_lock::let_go(pipeline_id);
 +            crate::notices::gone(pipeline_id);
++            crate::capture::gone(pipeline_id);
 +            if !document.window_detached() &&
 +                let Some(locks) = document.window().locks_if_any()
 +            {
@@ -68341,7 +69658,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Clear any active animations and unroot all of the associated DOM objects.
              debug!("{pipeline_id}: Clearing animations");
              document.animation_manager().clear();
-@@ -3326,9 +3804,89 @@
+@@ -3326,9 +3805,89 @@
          // or that have been dropped on other threads.
          LivePromiseReferences::expensive_prune_dropped_promises();
  
@@ -68431,13 +69748,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handles a request to exit the script thread and shut down layout.
      fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
          debug!("Exiting script thread.");
-@@ -3605,6 +4163,18 @@
+@@ -3605,6 +4164,18 @@
                  )
              },
          };
 +        // (kweb) Whether its container lets it use full screen.
 +        window.set_container_allows_fullscreen(incomplete.load_data.kweb_fullscreen_allowed);
-+        window.set_geolocation_allowed(incomplete.load_data.kweb_geolocation_allowed.clone());
++        window.set_features_allowed(incomplete.load_data.kweb_features_allowed.clone());
 +        window.set_page_origin(incomplete.load_data.kweb_page_origin.clone());
 +        // (kweb) What of it shows, if its parent in another thread said so already.
 +        if let Some(shown) = self
@@ -68450,7 +69767,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          #[cfg(feature = "devtools")]
          if self.senders.devtools_server_sender.is_some() {
              self.debugger_global.fire_add_debuggee(
-@@ -3615,6 +4185,13 @@
+@@ -3615,6 +4186,13 @@
              );
          }
  
@@ -68464,7 +69781,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut realm = enter_auto_realm(cx, &*window);
          let cx = &mut realm;
  
-@@ -3638,6 +4215,14 @@
+@@ -3638,6 +4216,14 @@
              Some(final_url.clone()),
          );
  
@@ -68479,7 +69796,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +4241,12 @@
+@@ -3656,6 +4242,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -68492,7 +69809,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -3702,6 +4293,20 @@
+@@ -3702,6 +4294,20 @@
              image_cache,
          );
  
@@ -68513,7 +69830,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 8. Let loadTimingInfo be a new document load timing info with its
          //   navigation start time set to navigationParams's response's timing
          //   info's start time.
-@@ -3873,6 +4478,9 @@
+@@ -3873,6 +4479,9 @@
  
          if incomplete.throttled {
              window.set_throttled(true);
@@ -68523,7 +69840,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          document
-@@ -4149,14 +4757,19 @@
+@@ -4149,14 +4758,19 @@
              self.start_synchronous_page_load(cx, incomplete, source_origin);
              return;
          }
@@ -68545,7 +69862,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              incomplete.webview_id(),
              incomplete.pipeline_id,
              incomplete.load_data.url.clone(),
-@@ -4165,6 +4778,10 @@
+@@ -4165,6 +4779,10 @@
              incomplete.target_snapshot_params,
              source_origin,
          );
@@ -68556,7 +69873,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.incomplete_parser_contexts
              .0
              .borrow_mut()
-@@ -4192,6 +4809,18 @@
+@@ -4192,6 +4810,18 @@
              return;
          };
  
@@ -68575,7 +69892,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match message {
              FetchResponseMsg::ProcessResponse(_request_id, metadata) => {
                  self.handle_fetch_metadata(cx, pipeline_id, metadata)
-@@ -4210,6 +4839,37 @@
+@@ -4210,6 +4840,37 @@
          }
      }
  
@@ -68613,7 +69930,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_fetch_metadata(
          &self,
          cx: &mut JSContext,
-@@ -4231,6 +4891,10 @@
+@@ -4231,6 +4892,10 @@
          if let Some(&mut (_, ref mut ctxt)) = parser {
              ctxt.process_response(self, cx, fetch_metadata);
          }
@@ -68624,7 +69941,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_fetch_chunk(&self, cx: &mut JSContext, pipeline_id: PipelineId, chunk: Bytes) {
-@@ -4616,18 +5280,89 @@
+@@ -4616,18 +5281,89 @@
              return;
          };
  
@@ -68721,7 +70038,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4805,3 +5540,114 @@
+@@ -4805,3 +5541,114 @@
      // TODO
      Some(browsing_context)
  }
@@ -69904,7 +71221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs
-@@ -28,10 +28,25 @@
+@@ -28,10 +28,26 @@
  
  pub(crate) mod conversions;
  mod css;
@@ -69919,6 +71236,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub mod view_sound;
 +pub mod wakelocks;
 +pub mod notices;
++pub mod capture;
 +pub mod site_permissions;
 +mod weblocks;
 +pub mod load_errors;
@@ -69930,7 +71248,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  mod drag;
  mod engine;
  mod event_loop;
-@@ -49,7 +64,23 @@
+@@ -49,7 +65,23 @@
  mod window_named_properties;
  mod xpath;
  
@@ -69954,7 +71272,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
  
-@@ -62,3 +93,15 @@
+@@ -62,3 +94,15 @@
  pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
  pub use crate::engine::handle::JSEngineSetup;
  pub use crate::engine::init::init;
@@ -70120,7 +71438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    // frame element allowed (`LoadData::kweb_fullscreen_allowed`).
 +    if !window.is_top_level() {
 +        load_data.kweb_fullscreen_allowed = window.container_allows_fullscreen();
-+        load_data.kweb_geolocation_allowed = window.geolocation_allowed();
++        load_data.kweb_features_allowed = window.features_allowed();
 +        load_data.kweb_page_origin = window.page_origin();
 +    }
 +    // (kweb) KWEB_NAV_TRACE.

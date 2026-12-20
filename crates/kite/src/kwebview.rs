@@ -311,6 +311,13 @@ fn engine() -> &'static kweb::Engine {
             (kite_core::net::Route::Direct, _) => Some(String::new()),
             _ => None,
         };
+        kweb::set_device_salt(device_salt(&a.shared.profile.root.join("kweb")));
+        if std::path::Path::new("/.flatpak-info").exists() {
+            kweb::set_camera_door(kweb::CameraDoor {
+                present: Box::new(kite_core::camera::present),
+                open: Box::new(|| kite_core::camera::open().map_err(|e| e.to_string())),
+            });
+        }
         let engine = kweb::Engine::start(kweb::Config {
             profile_dir: Some(a.shared.profile.root.join("kweb")),
             user_agent,
@@ -622,12 +629,27 @@ pub struct KwebHandle {
     locating: Mutex<(Option<bool>, bool)>,
 }
 
+/// What pages' names for the camera and the microphone are made with: the profile's own random
+/// bytes, so that a page finds the one it was told of the next time.
+fn device_salt(folder: &std::path::Path) -> [u8; 32] {
+    let file = folder.join("device-salt");
+    if let Some(salt) = std::fs::read(&file).ok().and_then(|bytes| <[u8; 32]>::try_from(bytes).ok()) {
+        return salt;
+    }
+    let mut salt = [0; 32];
+    let random = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut salt));
+    if let Err(e) = random.and_then(|()| std::fs::create_dir_all(folder)).and_then(|()| std::fs::write(&file, salt)) {
+        log::warn!("Pages' names for devices won't last: {e}");
+    }
+    salt
+}
+
 /// For kweb's pages (`kweb::Config::permissions`).
 fn site_permission(page: &str, what: kweb::Permission, private: bool) -> Option<bool> {
     let what = match what {
         kweb::Permission::Location => "geolocation",
         kweb::Permission::Notifications => "notifications",
-        kweb::Permission::KeepScreenOn => return None,
+        _ => return None,
     };
     // (Settings → Privacy: private windows show none.)
     if what == "notifications" && (private || app().private) && !app().shared.settings().get_bool("privacy.privateNotifications") {
@@ -889,6 +911,15 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                         kweb::Permission::KeepScreenOn => "wakeLock",
                         kweb::Permission::Location => "geolocation",
                         kweb::Permission::Notifications => "notifications",
+                        kweb::Permission::Camera => "camera",
+                        kweb::Permission::Microphone => "microphone",
+                        kweb::Permission::CameraAndMicrophone => "cameraAndMicrophone",
+                    }}),
+                    kweb::Event::Capturing { camera, microphone } => json!({"t": "capturing", "what": match (camera, microphone) {
+                        (true, true) => "both",
+                        (true, false) => "camera",
+                        (false, true) => "microphone",
+                        _ => "",
                     }}),
                     kweb::Event::Locating(exact) => {
                         h.locate(exact);
@@ -1220,6 +1251,7 @@ pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_in
                 2 => view.set_dark(on != 0),
                 3 => kweb::set_smooth_scrolling(on != 0),
                 4 => view.set_muted(on != 0),
+                5 => view.stop_capturing(),
                 _ => {}
             }
         }

@@ -384,7 +384,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaDevices': {
-@@ -931,10 +1115,18 @@
+@@ -931,12 +1115,20 @@
      'weakReferenceable': True,
  },
  
@@ -401,8 +401,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +},
 +
  'MediaStreamTrack': {
-     'cx': ['Clone'],
+-    'cx': ['Clone'],
++    'cx': ['Clone', 'ApplyConstraints'],
  },
+ 
+ 'MediaStream': {
 @@ -977,19 +1169,72 @@
  
  'Navigator': {
@@ -611,6 +614,72 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
+@@ -1681,6 +1984,38 @@
+     'derives': ['Clone', 'Copy'],
+ },
+ 
++'ConstrainBooleanParameters': {
++    'derives': ['Clone'],
++},
++
++'ConstrainDOMStringParameters': {
++    'derives': ['Clone'],
++},
++
++'ConstrainDoubleRange': {
++    'derives': ['Clone'],
++},
++
++'ConstrainULongRange': {
++    'derives': ['Clone'],
++},
++
++'DoubleRange': {
++    'derives': ['Clone'],
++},
++
++'ULongRange': {
++    'derives': ['Clone'],
++},
++
++'MediaTrackConstraintSet': {
++    'derives': ['Clone'],
++},
++
++'MediaTrackConstraints': {
++    'derives': ['Clone'],
++},
++
+ 'CSPViolationReportBody': {
+     'derives': ['Clone', 'MallocSizeOf'],
+ },
+@@ -1807,6 +2142,26 @@
+ }
+ 
+ Unions = {
++'StringOrStringSequence': {
++    'derives': ['Clone'],
++},
++
++'DoubleOrConstrainDoubleRange': {
++    'derives': ['Clone'],
++},
++
++'BooleanOrConstrainBooleanParameters': {
++    'derives': ['Clone'],
++},
++
++'ClampedUnsignedLongOrConstrainULongRange': {
++    'derives': ['Clone'],
++},
++
++'StringOrStringSequenceOrConstrainDOMStringParameters': {
++    'derives': ['Clone'],
++},
++
+ 'ByteStringSequenceSequenceOrByteStringByteStringRecord': {
+     'derives': ['Clone']
+ },
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/codegen.py b/servo-script-bindings/codegen/codegen.py
 --- a/servo-script-bindings/codegen/codegen.py
 +++ b/servo-script-bindings/codegen/codegen.py
@@ -3918,7 +3987,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLIFrameElement.webidl b/servo-script-bindings/webidls/HTMLIFrameElement.webidl
 --- a/servo-script-bindings/webidls/HTMLIFrameElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLIFrameElement.webidl
-@@ -19,24 +19,26 @@
+@@ -11,7 +11,8 @@
+   [CEReactions, SetterThrows] attribute (TrustedHTML or DOMString) srcdoc;
+   [CEReactions] attribute DOMString name;
+   [SameObject, PutForwards=value] readonly attribute DOMTokenList sandbox;
+-  // [CEReactions, Reflect] attribute DOMString allow;
++  // (kweb) reflected, as the standard has it
++  [CEReactions] attribute DOMString allow;
+   [CEReactions] attribute boolean allowFullscreen;
+   [CEReactions] attribute DOMString width;
+   [CEReactions] attribute DOMString height;
+@@ -19,24 +20,26 @@
    [CEReactions] attribute DOMString loading;
    readonly attribute Document? contentDocument;
    readonly attribute WindowProxy? contentWindow;
@@ -4875,6 +4954,144 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +dictionary MediaCapabilitiesEncodingInfo : MediaCapabilitiesInfo {
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaDeviceInfo.webidl b/servo-script-bindings/webidls/MediaDeviceInfo.webidl
+--- a/servo-script-bindings/webidls/MediaDeviceInfo.webidl
++++ b/servo-script-bindings/webidls/MediaDeviceInfo.webidl
+@@ -5,7 +5,7 @@
+  // https://w3c.github.io/mediacapture-main/#device-info
+ 
+ [Exposed=Window,
+-SecureContext, Pref="dom_webrtc_enabled"]
++SecureContext]
+ interface MediaDeviceInfo {
+   readonly attribute DOMString deviceId;
+   readonly attribute MediaDeviceKind kind;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaDevices.webidl b/servo-script-bindings/webidls/MediaDevices.webidl
+--- a/servo-script-bindings/webidls/MediaDevices.webidl
++++ b/servo-script-bindings/webidls/MediaDevices.webidl
+@@ -4,23 +4,55 @@
+ 
+ // https://w3c.github.io/mediacapture-main/#dom-mediadevices
+ 
+-[Exposed=Window,
+-SecureContext, Pref="dom_webrtc_enabled"]
++// (kweb) Without RTCPeerConnection's switch: the camera and the microphone are there for more.
++[Exposed=Window, SecureContext]
+ interface MediaDevices : EventTarget {
+-    //                attribute EventHandler ondevicechange;
++                    attribute EventHandler ondevicechange;
+     Promise<sequence<MediaDeviceInfo>> enumerateDevices();
+ };
+ 
+ partial interface Navigator {
+-    // [SameObject, SecureContext]
+-    [Pref="dom_webrtc_enabled"] readonly        attribute MediaDevices mediaDevices;
++    [SameObject, SecureContext] readonly        attribute MediaDevices mediaDevices;
+ };
+ 
+ partial interface MediaDevices {
+-    // MediaTrackSupportedConstraints getSupportedConstraints();
++    MediaTrackSupportedConstraints getSupportedConstraints();
+     Promise<MediaStream> getUserMedia(optional MediaStreamConstraints constraints = {});
+ };
+ 
++// (Those that are heeded.)
++dictionary MediaTrackSupportedConstraints {
++             boolean width = true;
++             boolean height = true;
++             boolean frameRate = true;
++             boolean sampleRate = true;
++             boolean deviceId = true;
++             boolean facingMode = true;
++};
++
++dictionary MediaTrackSettings {
++             unsigned long width;
++             unsigned long height;
++             double aspectRatio;
++             double frameRate;
++             unsigned long sampleRate;
++             unsigned long channelCount;
++             boolean echoCancellation;
++             boolean autoGainControl;
++             boolean noiseSuppression;
++             DOMString deviceId;
++             DOMString groupId;
++};
++
++dictionary MediaTrackCapabilities {
++             ULongRange width;
++             ULongRange height;
++             DoubleRange frameRate;
++             ULongRange sampleRate;
++             ULongRange channelCount;
++             DOMString deviceId;
++             DOMString groupId;
++};
+ 
+ dictionary MediaStreamConstraints {
+         (boolean or MediaTrackConstraints) video = false;
+@@ -47,15 +79,15 @@
+              [Clamp] unsigned long ideal;
+ };
+ 
+-// dictionary ConstrainBooleanParameters {
+-//              boolean exact;
+-//              boolean ideal;
+-// };
+-
+-// dictionary ConstrainDOMStringParameters {
+-//              (DOMString or sequence<DOMString>) exact;
+-//              (DOMString or sequence<DOMString>) ideal;
+-// };
++dictionary ConstrainBooleanParameters {
++             boolean exact;
++             boolean ideal;
++};
++
++dictionary ConstrainDOMStringParameters {
++             (DOMString or sequence<DOMString>) exact;
++             (DOMString or sequence<DOMString>) ideal;
++};
+ 
+ dictionary MediaTrackConstraints : MediaTrackConstraintSet {
+              sequence<MediaTrackConstraintSet> advanced;
+@@ -63,24 +95,24 @@
+ 
+ typedef ([Clamp] unsigned long or ConstrainULongRange) ConstrainULong;
+ typedef (double or ConstrainDoubleRange) ConstrainDouble;
+-// typedef (boolean or ConstrainBooleanParameters) ConstrainBoolean;
+-// typedef (DOMString or sequence<DOMString> or ConstrainDOMStringParameters) ConstrainDOMString;
++typedef (boolean or ConstrainBooleanParameters) ConstrainBoolean;
++typedef (DOMString or sequence<DOMString> or ConstrainDOMStringParameters) ConstrainDOMString;
+ 
+ dictionary MediaTrackConstraintSet {
+              ConstrainULong width;
+              ConstrainULong height;
+              ConstrainDouble aspectRatio;
+              ConstrainDouble frameRate;
+-             // ConstrainDOMString facingMode;
++             ConstrainDOMString facingMode;
+              // ConstrainDOMString resizeMode;
+              // ConstrainDouble volume;
+              ConstrainULong sampleRate;
+-             // ConstrainULong sampleSize;
+-             // ConstrainBoolean echoCancellation;
+-             // ConstrainBoolean autoGainControl;
+-             // ConstrainBoolean noiseSuppression;
+-             // ConstrainDouble latency;
+-             // ConstrainULong channelCount;
+-             // ConstrainDOMString deviceId;
+-             // ConstrainDOMString groupId;
++             ConstrainULong sampleSize;
++             ConstrainBoolean echoCancellation;
++             ConstrainBoolean autoGainControl;
++             ConstrainBoolean noiseSuppression;
++             ConstrainDouble latency;
++             ConstrainULong channelCount;
++             ConstrainDOMString deviceId;
++             ConstrainDOMString groupId;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaMetadata.webidl b/servo-script-bindings/webidls/MediaMetadata.webidl
 --- a/servo-script-bindings/webidls/MediaMetadata.webidl
 +++ b/servo-script-bindings/webidls/MediaMetadata.webidl
@@ -4931,6 +5148,67 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] undefined clearLiveSeekableRange();
 +  static boolean isTypeSupported(DOMString type);
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaStreamTrack.webidl b/servo-script-bindings/webidls/MediaStreamTrack.webidl
+--- a/servo-script-bindings/webidls/MediaStreamTrack.webidl
++++ b/servo-script-bindings/webidls/MediaStreamTrack.webidl
+@@ -8,17 +8,22 @@
+ interface MediaStreamTrack : EventTarget {
+     readonly        attribute DOMString kind;
+     readonly        attribute DOMString id;
+-    // readonly        attribute DOMString label;
+-    //                 attribute boolean enabled;
+-    // readonly        attribute boolean muted;
+-    //                 attribute EventHandler onmute;
+-    //                 attribute EventHandler onunmute;
+-    // readonly        attribute MediaStreamTrackState readyState;
+-    //                 attribute EventHandler onended;
++    readonly        attribute DOMString label;
++                    attribute boolean enabled;
++    readonly        attribute boolean muted;
++                    attribute EventHandler onmute;
++                    attribute EventHandler onunmute;
++    readonly        attribute MediaStreamTrackState readyState;
++                    attribute EventHandler onended;
+     MediaStreamTrack clone();
+-    // void stop();
+-    // MediaTrackCapabilities getCapabilities();
+-    // MediaTrackConstraints getConstraints();
+-    // MediaTrackSettings getSettings();
+-    // Promise<void> applyConstraints(optional MediaTrackConstraints constraints);
++    undefined stop();
++    MediaTrackCapabilities getCapabilities();
++    MediaTrackConstraints getConstraints();
++    MediaTrackSettings getSettings();
++    Promise<undefined> applyConstraints(optional MediaTrackConstraints constraints = {});
++};
++
++enum MediaStreamTrackState {
++  "live",
++  "ended"
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaStream.webidl b/servo-script-bindings/webidls/MediaStream.webidl
+--- a/servo-script-bindings/webidls/MediaStream.webidl
++++ b/servo-script-bindings/webidls/MediaStream.webidl
+@@ -9,7 +9,7 @@
+     [Throws] constructor();
+     [Throws] constructor(MediaStream stream);
+     [Throws] constructor(sequence<MediaStreamTrack> tracks);
+-    // readonly        attribute DOMString id;
++    readonly        attribute DOMString id;
+     sequence<MediaStreamTrack> getAudioTracks();
+     sequence<MediaStreamTrack> getVideoTracks();
+     sequence<MediaStreamTrack> getTracks();
+@@ -17,7 +17,7 @@
+     undefined addTrack(MediaStreamTrack track);
+     undefined removeTrack(MediaStreamTrack track);
+     MediaStream clone();
+-    // readonly        attribute boolean active;
+-    //                 attribute EventHandler onaddtrack;
+-    //                 attribute EventHandler onremovetrack;
++    readonly        attribute boolean active;
++                    attribute EventHandler onaddtrack;
++                    attribute EventHandler onremovetrack;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MouseEvent.webidl b/servo-script-bindings/webidls/MouseEvent.webidl
 --- a/servo-script-bindings/webidls/MouseEvent.webidl
 +++ b/servo-script-bindings/webidls/MouseEvent.webidl
@@ -5272,6 +5550,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  interface Origin {
    constructor();
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OverconstrainedError.webidl b/servo-script-bindings/webidls/OverconstrainedError.webidl
+--- a/servo-script-bindings/webidls/OverconstrainedError.webidl
++++ b/servo-script-bindings/webidls/OverconstrainedError.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/mediacapture-main/#overconstrainederror-interface
++
++[Exposed=Window]
++interface OverconstrainedError : DOMException {
++    constructor(DOMString constraint, optional DOMString message = "");
++    readonly attribute DOMString constraint;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PageRevealEvent.webidl b/servo-script-bindings/webidls/PageRevealEvent.webidl
 --- a/servo-script-bindings/webidls/PageRevealEvent.webidl
 +++ b/servo-script-bindings/webidls/PageRevealEvent.webidl

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Kite's checks, as CI runs them (.github/workflows/ci.yml): the layout of Kite's Rust
-# code (rustfmt.toml; `cargo fmt -p kite -p kite-core -p kweb -p kweb-mse` mends it), the
+# code (rustfmt.toml; `cargo fmt -p kite -p kite-core -p kweb -p kweb-mse -p kweb-capture` mends it), the
 # Rust tests of the whole workspace, that the kite binary starts, the JavaScript tests,
 # and, where cargo-audit is installed, Cargo.lock against RustSec's advisories. From the repository's root, after
 # crates/kweb/servo-patches/prepare.sh:

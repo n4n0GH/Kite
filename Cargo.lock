@@ -4562,6 +4562,7 @@ dependencies = [
  "glow",
  "http",
  "image",
+ "kweb-capture",
  "libc",
  "log",
  "mime_guess",
@@ -4577,6 +4578,17 @@ dependencies = [
  "stylo_static_prefs",
  "surfman",
  "url",
+]
+
+[[package]]
+name = "kweb-capture"
+version = "1.1.8"
+dependencies = [
+ "gstreamer",
+ "gstreamer-app",
+ "gstreamer-audio",
+ "gstreamer-video",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -7763,6 +7775,7 @@ dependencies = [
  "gstreamer-sys",
  "gstreamer-video",
  "gstreamer-webrtc",
+ "kweb-capture",
  "kweb-mse",
  "log",
  "servo-base",
@@ -8209,6 +8222,7 @@ dependencies = [
  "itertools 0.15.0",
  "keyboard-types",
  "kurbo",
+ "kweb-capture",
  "libc",
  "log",
  "malloc_size_of_derive",

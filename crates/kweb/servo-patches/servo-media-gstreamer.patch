@@ -20,16 +20,163 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          self.pipeline
              .add_many([&appsrc, &resample, &convert, &sink])
              .map_err(|error| AudioSinkError::Backend(error.to_string()))?;
+@@ -248,6 +251,8 @@
+ 
+ impl Drop for GStreamerAudioSink {
+     fn drop(&mut self) {
+-        let _ = self.stop();
++        // (kweb) It was paused only: each context that a page had closed left a thread, its
++        // pipeline and the connection to the sound server.
++        let _ = self.pipeline.set_state(gstreamer::State::Null);
+     }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/audio_stream_reader.rs b/servo-media-gstreamer/audio_stream_reader.rs
+--- a/servo-media-gstreamer/audio_stream_reader.rs
++++ b/servo-media-gstreamer/audio_stream_reader.rs
+@@ -2,6 +2,8 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use std::cell::{Cell, RefCell};
++use std::collections::VecDeque;
+ use std::sync::mpsc::{Receiver, channel};
+ 
+ use byte_slice_cast::*;
+@@ -14,6 +16,120 @@
+ 
+ use crate::media_stream::GStreamerMediaStream;
+ 
++/// (kweb) Sound of a microphone's for Web Audio. Never waited for: the audio thread computes
++/// all a page plays, and stood still when nothing came (a track that was stopped).
++pub struct CapturedAudioReader {
++    pipeline: gstreamer::Pipeline,
++    rx: Receiver<Block>,
++    /// Enough has come to go on with when one is late.
++    running: Cell<bool>,
++    waiting: RefCell<VecDeque<Block>>,
++    _listener: kweb_capture::Listener,
++}
++
++/// How many blocks are there before the first is given out, and the most that are kept: what is
++/// more is late by then (the two clocks don't run alike).
++const BLOCKS_AHEAD: usize = 8;
++const BLOCKS_KEPT: usize = 40;
++
++impl CapturedAudioReader {
++    pub fn new(track: &kweb_capture::Track, sample_rate: f32) -> Result<Self, String> {
++        let (source, listener) = track.listen();
++        let (tx, rx) = channel();
++        let pipeline = gstreamer::Pipeline::new();
++        let make = |name: &str| {
++            gstreamer::ElementFactory::make(name)
++                .build()
++                .map_err(|error| format!("{name}: {error:?}"))
++        };
++        let split = make("audiobuffersplit")?;
++        split.set_property(
++            "output-buffer-duration",
++            Fraction::new(FRAMES_PER_BLOCK_USIZE as i32, sample_rate as i32),
++        );
++        let caps = |layout| {
++            gstreamer_audio::AudioCapsBuilder::new()
++                .layout(layout)
++                .format(AUDIO_FORMAT_F32)
++                .rate(sample_rate as i32)
++                .build()
++        };
++        let at_rate = make("capsfilter")?;
++        at_rate.set_property("caps", caps(gstreamer_audio::AudioLayout::Interleaved));
++        let sink = gstreamer_app::AppSink::builder()
++            .caps(&caps(gstreamer_audio::AudioLayout::NonInterleaved))
++            .sync(false)
++            .build();
++        sink.set_callbacks(
++            gstreamer_app::AppSinkCallbacks::builder()
++                .new_sample(move |sink| {
++                    let sample = sink.pull_sample().map_err(|_| gstreamer::FlowError::Eos)?;
++                    let buffer = sample.buffer().ok_or(gstreamer::FlowError::Error)?;
++                    let map = buffer
++                        .map_readable()
++                        .map_err(|_| gstreamer::FlowError::Error)?;
++                    let samples = map
++                        .as_slice_of::<f32>()
++                        .map_err(|_| gstreamer::FlowError::Error)?;
++                    // (The last one may be short.)
++                    if !samples.is_empty() && samples.len().is_multiple_of(FRAMES_PER_BLOCK_USIZE) {
++                        tx.send(Block::for_vec(samples.into()))
++                            .map_err(|_| gstreamer::FlowError::Eos)?;
++                    }
++                    Ok(gstreamer::FlowSuccess::Ok)
++                })
++                .build(),
++        );
++        let elements = [
++            source.upcast(),
++            make("audioconvert")?,
++            make("audioresample")?,
++            at_rate,
++            split,
++            make("audioconvert")?,
++            sink.upcast(),
++        ];
++        pipeline.add_many(&elements).map_err(|e| e.to_string())?;
++        gstreamer::Element::link_many(&elements).map_err(|e| e.to_string())?;
++        Ok(Self {
++            pipeline,
++            rx,
++            running: Cell::new(false),
++            waiting: RefCell::default(),
++            _listener: listener,
++        })
++    }
++}
++
++impl AudioStreamReader for CapturedAudioReader {
++    fn pull(&self) -> Block {
++        let mut waiting = self.waiting.borrow_mut();
++        waiting.extend(self.rx.try_iter());
++        while waiting.len() > BLOCKS_KEPT {
++            waiting.pop_front();
++        }
++        if !self.running.get() && waiting.len() < BLOCKS_AHEAD {
++            return Block::default();
++        }
++        self.running.set(!waiting.is_empty());
++        waiting.pop_front().unwrap_or_default()
++    }
++
++    fn start(&self) {
++        let _ = self.pipeline.set_state(gstreamer::State::Playing);
++    }
++
++    fn stop(&self) {
++        let _ = self.pipeline.set_state(gstreamer::State::Null);
++    }
++}
++
++impl Drop for CapturedAudioReader {
++    fn drop(&mut self) {
++        self.stop();
++    }
++}
++
+ pub struct GStreamerAudioStreamReader {
+     rx: Receiver<Block>,
+     pipeline: gstreamer::Pipeline,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/Cargo.toml b/servo-media-gstreamer/Cargo.toml
 --- a/servo-media-gstreamer/Cargo.toml
 +++ b/servo-media-gstreamer/Cargo.toml
-@@ -78,6 +78,10 @@
+@@ -78,6 +78,14 @@
  version = "0.25"
  features = ["v1_18"]
  
 +# (kweb) Media Source Extensions: GStreamer's Media Source library, as kweb builds it.
 +[dependencies.kweb-mse]
 +path = "../../../crates/kweb-mse"
++
++# (kweb) The camera and the microphone.
++[dependencies.kweb-capture]
++path = "../../../crates/kweb-capture"
 +
  [dependencies.log]
  version = "0.4.32"
@@ -69,7 +216,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
  
          // This is a workaround for a race condition in GStreamer. Real fix is
-@@ -388,3 +396,43 @@
+@@ -341,6 +349,12 @@
+         id: MediaStreamId,
+         sample_rate: f32,
+     ) -> Result<Box<dyn AudioStreamReader + Send>, AudioSinkError> {
++        // (kweb) A microphone's.
++        if let Some(track) = kweb_capture::track_named(id.id().as_u128()) {
++            let reader = audio_stream_reader::CapturedAudioReader::new(&track, sample_rate)
++                .map_err(AudioSinkError::Backend)?;
++            return Ok(Box::new(reader));
++        }
+         let reader = audio_stream_reader::GStreamerAudioStreamReader::new(id, sample_rate)
+             .map_err(AudioSinkError::Backend)?;
+         Ok(Box::new(reader))
+@@ -388,3 +402,43 @@
          }
      }
  }
@@ -113,6 +273,119 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        feature.set_rank(if on { original } else { gstreamer::Rank::NONE });
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/media_stream_source.rs b/servo-media-gstreamer/media_stream_source.rs
+--- a/servo-media-gstreamer/media_stream_source.rs
++++ b/servo-media-gstreamer/media_stream_source.rs
+@@ -40,7 +40,30 @@
+         .expect("Could not create video src pad template")
+     });
+ 
++    /// (kweb) What comes of a camera or a microphone comes as it is.
++    static RAW_AUDIO_PAD_TEMPLATE: LazyLock<gstreamer::PadTemplate> = LazyLock::new(|| {
++        gstreamer::PadTemplate::new(
++            "raw_audio_src",
++            gstreamer::PadDirection::Src,
++            gstreamer::PadPresence::Sometimes,
++            &gstreamer::Caps::new_empty_simple("audio/x-raw"),
++        )
++        .expect("Could not create audio src pad template")
++    });
++
++    static RAW_VIDEO_PAD_TEMPLATE: LazyLock<gstreamer::PadTemplate> = LazyLock::new(|| {
++        gstreamer::PadTemplate::new(
++            "raw_video_src",
++            gstreamer::PadDirection::Src,
++            gstreamer::PadPresence::Sometimes,
++            &gstreamer::Caps::new_empty_simple("video/x-raw"),
++        )
++        .expect("Could not create video src pad template")
++    });
++
+     pub struct ServoMediaStreamSrc {
++        /// (kweb) Its ears at the devices.
++        listeners: Mutex<Vec<kweb_capture::Listener>>,
+         cat: gstreamer::DebugCategory,
+         audio_proxysrc: gstreamer::Element,
+         audio_srcpad: gstreamer::GhostPad,
+@@ -52,6 +75,44 @@
+     }
+ 
+     impl ServoMediaStreamSrc {
++        /// (kweb) A track of a camera's or a microphone's. It went through an encoder and a
++        /// decoder, as if it came by the network, and one device was for one listener.
++        pub fn set_captured(
++            &self,
++            track: &kweb_capture::Track,
++            src: &gstreamer::Element,
++            only_stream: bool,
++        ) -> Result<(), PlayerError> {
++            let (template, seen) = match track.kind() {
++                kweb_capture::Kind::Microphone => (&RAW_AUDIO_PAD_TEMPLATE, &self.has_audio_stream),
++                kweb_capture::Kind::Camera => (&RAW_VIDEO_PAD_TEMPLATE, &self.has_video_stream),
++            };
++            // (One of each kind, as before.)
++            if !seen.swap(true, Ordering::Relaxed) {
++                let (source, listener) = track.listen();
++                let failed = |_| PlayerError::SetStreamFailed;
++                let bin = src
++                    .downcast_ref::<gstreamer::Bin>()
++                    .ok_or(PlayerError::SetStreamFailed)?;
++                bin.add(&source).map_err(failed)?;
++                let target = source
++                    .static_pad("src")
++                    .ok_or(PlayerError::SetStreamFailed)?;
++                let pad = gstreamer::GhostPad::builder_from_template_with_target(template, &target)
++                    .map_err(failed)?
++                    .build();
++                pad.set_active(true).map_err(failed)?;
++                src.add_pad(&pad).map_err(failed)?;
++                src.set_element_flags(gstreamer::ElementFlags::SOURCE);
++                source.sync_state_with_parent().map_err(failed)?;
++                self.listeners.lock().unwrap().push(listener);
++            }
++            if only_stream {
++                src.no_more_pads();
++            }
++            Ok(())
++        }
++
+         pub fn set_stream(
+             &self,
+             stream: &mut GStreamerMediaStream,
+@@ -202,6 +263,7 @@
+             );
+ 
+             Self {
++                listeners: Mutex::default(),
+                 cat: gstreamer::DebugCategory::new(
+                     "servomediastreamsrc",
+                     gstreamer::DebugColorFlags::empty(),
+@@ -276,6 +338,8 @@
+                 vec![
+                     AUDIO_SRC_PAD_TEMPLATE.clone(),
+                     VIDEO_SRC_PAD_TEMPLATE.clone(),
++                    RAW_AUDIO_PAD_TEMPLATE.clone(),
++                    RAW_VIDEO_PAD_TEMPLATE.clone(),
+                 ]
+             });
+ 
+@@ -322,6 +386,16 @@
+ unsafe impl Sync for ServoMediaStreamSrc {}
+ 
+ impl ServoMediaStreamSrc {
++    /// (kweb)
++    pub fn set_captured(
++        &self,
++        track: &kweb_capture::Track,
++        only_stream: bool,
++    ) -> Result<(), PlayerError> {
++        self.imp()
++            .set_captured(track, self.upcast_ref::<gstreamer::Element>(), only_stream)
++    }
++
+     pub fn set_stream(
+         &self,
+         stream: &mut GStreamerMediaStream,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/player.rs b/servo-media-gstreamer/player.rs
 --- a/servo-media-gstreamer/player.rs
 +++ b/servo-media-gstreamer/player.rs
@@ -1021,7 +1294,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let mut buffered_ranges = vec![];
  
          let Some(duration) = self
-@@ -454,6 +1222,8 @@
+@@ -364,7 +1132,11 @@
+             return Err(PlayerError::SetStreamFailed);
+         };
+ 
+-        let stream = get_stream(stream).expect("Media streams registry does not contain such ID");
++        // (kweb) A camera's or a microphone's.
++        if let Some(track) = kweb_capture::track_named(stream.id().as_u128()) {
++            return source.set_captured(&track, only_stream);
++        }
++        let stream = get_stream(stream).ok_or(PlayerError::SetStreamFailed)?;
+         let mut stream = stream.lock().unwrap();
+         let Some(stream) = stream.as_mut_any().downcast_mut::<GStreamerMediaStream>() else {
+             return Err(PlayerError::SetStreamFailed);
+@@ -454,6 +1226,8 @@
      /// Whether to enable download buffering. This is only enabled heuristically for some media,
      /// because it causes issues in certain situations. See <https://github.com/servo/servo/issues/23241>.
      download_buffering_enabled: AtomicBool,
@@ -1030,7 +1316,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  impl GStreamerPlayer {
-@@ -486,6 +1256,12 @@
+@@ -486,6 +1260,12 @@
              stream_type,
              render: Arc::new(Mutex::new(GStreamerRender::new(gl_context))),
              download_buffering_enabled: AtomicBool::new(false),
@@ -1043,7 +1329,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
      }
  
-@@ -511,6 +1287,7 @@
+@@ -511,6 +1291,7 @@
  
          // FIXME(#282): The progressive downloading breaks playback on Windows and Android.
          if !cfg!(any(target_os = "windows", target_os = "android")) &&
@@ -1051,7 +1337,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              self.download_buffering_enabled.load(Ordering::Relaxed)
          {
              // Set player to perform progressive downloading. This will make the
-@@ -541,12 +1318,47 @@
+@@ -541,12 +1322,47 @@
              pipeline.set_property_from_value("flags", &flags);
          }
  
@@ -1101,7 +1387,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          player
              .set_config(config)
              .map_err(|e| PlayerError::Backend(e.to_string()))?;
-@@ -603,6 +1415,35 @@
+@@ -603,6 +1419,35 @@
              );
          }
  
@@ -1137,7 +1423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let video_sink = self.render.lock().unwrap().setup_video_sink(&pipeline)?;
  
          // There's a known bug in gstreamer that may cause a wrong transition
-@@ -627,6 +1468,12 @@
+@@ -627,6 +1472,12 @@
                  })?;
                  "servosrc://".to_value()
              },
@@ -1150,7 +1436,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          };
          player.set_property("uri", &uri);
  
-@@ -640,25 +1487,79 @@
+@@ -640,25 +1491,79 @@
              signal_adapter: signal_adapter.clone(),
              source: None,
              video_sink,
@@ -1230,7 +1516,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let _ = notify!(observer, PlayerEvent::EndOfStream);
          });
  
-@@ -668,11 +1569,43 @@
+@@ -668,11 +1573,43 @@
              let _ = notify!(observer, PlayerEvent::Error(error.to_string()));
          });
  
@@ -1276,7 +1562,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
              let state = match play_state {
                  gstreamer_play::PlayState::Buffering => Some(PlaybackState::Buffering),
-@@ -688,31 +1621,70 @@
+@@ -688,31 +1625,70 @@
  
          let observer = self.observer.clone();
          // Handle `position-update` signal.
@@ -1349,7 +1635,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
              // TODO: Workaround to generate expected `paused` state change event.
              // <https://github.com/servo/servo/issues/40740>
-@@ -745,9 +1717,12 @@
+@@ -745,9 +1721,12 @@
          });
  
          // Handle `duration-changed` signal.
@@ -1363,7 +1649,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let duration = duration.map(|duration| {
                  time::Duration::new(
                      duration.seconds(),
-@@ -756,6 +1731,9 @@
+@@ -756,6 +1735,9 @@
              });
  
              let mut inner = inner_clone.lock().unwrap();
@@ -1373,7 +1659,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              if let Some(ref mut metadata) = inner.last_metadata &&
                  metadata.duration != duration
              {
-@@ -779,6 +1757,10 @@
+@@ -779,6 +1761,10 @@
                  let weak_video_renderer = Arc::downgrade(&video_renderer);
  
                  move |sample: gstreamer::Sample| {
@@ -1384,7 +1670,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                      let Some(frame) = render.lock().unwrap().get_frame_from_sample(sample) else {
                          return Err(gstreamer::FlowError::Error);
                      };
-@@ -822,7 +1804,7 @@
+@@ -822,7 +1808,7 @@
          };
  
          let (receiver, error_handler_id) = {
@@ -1393,7 +1679,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let inner = inner.lock().unwrap();
              let pipeline = inner.player.pipeline();
  
-@@ -832,11 +1814,57 @@
+@@ -832,11 +1818,57 @@
              let sender_clone = sender.clone();
              let is_ready_clone = self.is_ready.clone();
              let observer = self.observer.clone();
@@ -1451,7 +1737,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                      StreamType::Seekable => {
                          let servosrc = source
                              .dynamic_cast::<ServoSrc>()
-@@ -855,6 +1883,8 @@
+@@ -855,6 +1887,8 @@
                          let servosrc_ = servosrc.clone();
                          let enough_data_ = inner.enough_data.clone();
                          let enough_data__ = inner.enough_data.clone();
@@ -1460,7 +1746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                          let seek_channel = Arc::new(Mutex::new(SeekChannel::new()));
                          servosrc.set_callbacks(
                              gstreamer_app::AppSrcCallbacks::builder()
-@@ -869,6 +1899,24 @@
+@@ -869,6 +1903,24 @@
                                      });
  
                                      enough_data_.store(false, Ordering::Relaxed);
@@ -1485,7 +1771,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                                      let _ = notify!(observer_, PlayerEvent::NeedData);
                                  })
                                  .enough_data(move |_| {
-@@ -999,8 +2047,38 @@
+@@ -999,8 +2051,38 @@
      inner_player_proxy!(seek, time, f64);
      inner_player_proxy!(set_volume, volume, f64);
      inner_player_proxy_getter!(volume, f64, DEFAULT_VOLUME);
@@ -1526,7 +1812,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      inner_player_proxy!(set_stream, stream, &MediaStreamId, only_stream, bool);
      inner_player_proxy!(set_audio_track, stream_index, i32, enabled, bool);
      inner_player_proxy!(set_video_track, stream_index, i32, enabled, bool);
-@@ -1019,6 +2097,140 @@
+@@ -1019,6 +2101,140 @@
      fn render_use_gl(&self) -> bool {
          self.render.lock().unwrap().is_gl()
      }
@@ -1667,7 +1953,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  impl MediaInstance for GStreamerPlayer {
-@@ -1027,7 +2239,14 @@
+@@ -1027,7 +2243,14 @@
      }
  
      fn mute(&self, val: bool) -> Result<(), MediaInstanceError> {
@@ -1683,7 +1969,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      fn suspend(&self) -> Result<(), MediaInstanceError> {
-@@ -1046,6 +2265,18 @@
+@@ -1046,6 +2269,18 @@
  impl Drop for GStreamerPlayer {
      fn drop(&mut self) {
          let _ = self.stop();

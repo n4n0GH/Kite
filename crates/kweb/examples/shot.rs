@@ -342,6 +342,7 @@ fn main() {
                 kweb::Event::Message { world, top, url, level, text, .. } => {
                     println!("{at:>6} ms  world {world} ({}, {url})  {level}: {text}", if top { "top" } else { "frame" })
                 }
+                kweb::Event::Capturing { camera, microphone } => println!("{at:>6} ms  has      camera {camera}, microphone {microphone}"),
                 kweb::Event::Crashed(reason) => println!("{at:>6} ms  crashed  {reason}"),
                 kweb::Event::PaintingLost(reason) => println!("{at:>6} ms  painting lost  {reason}"),
                 kweb::Event::EngineEnded(reason) => println!("{at:>6} ms  engine ended  {reason}"),

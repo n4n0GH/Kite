@@ -819,6 +819,7 @@ KwebView {
     onPermissionAsked: (id, what) => {
         if (what === "wakeLock") wt.requestWakeLock(granted => page.answerPermission(id, granted))
         else if (what === "geolocation" || what === "notifications") wt.requestSiteAnswer(what, granted => page.answerPermission(id, granted))
+        else if (what === "camera" || what === "microphone" || what === "cameraAndMicrophone") wt.requestCapture(what, granted => page.answerPermission(id, granted))
         else answerPermission(id, false)
     }
     onScreenOnChanged: on => wt.setWakeLock(on)

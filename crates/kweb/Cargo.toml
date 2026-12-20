@@ -45,6 +45,7 @@ servo-media-gstreamer = { version = "0.8.0", optional = true }
 # (For what the network says of a request, for developer tools: its `kweb_observer`.)
 servo-net = "0.8.0"
 servo-base = "0.8.0"
+kweb-capture = { path = "../kweb-capture" }
 # (Servo's cookie type, for cookies handed in: set_cookies.)
 cookie = "0.18"
 http = "1"

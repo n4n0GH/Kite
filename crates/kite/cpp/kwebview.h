@@ -40,6 +40,8 @@ class KwebView : public QQuickItem
     Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY canGoBackChanged)
     // The page is being told where the user is, or waits for that.
     Q_PROPERTY(bool locating READ locating NOTIFY locatingChanged)
+    // What the page has open: "camera", "microphone", "both", "" for none.
+    Q_PROPERTY(QString capturing READ capturing NOTIFY capturingChanged)
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY canGoForwardChanged)
     Q_PROPERTY(qreal zoomFactor READ zoomFactor WRITE setZoomFactor NOTIFY zoomFactorChanged)
     // The page's icon as a data: address, or empty.
@@ -94,6 +96,7 @@ public:
     QUrl navigatingUrl() const { return m_navigatingUrl; }
     bool canGoBack() const { return m_canGoBack; }
     bool locating() const { return m_locating; }
+    QString capturing() const { return m_capturing; }
     bool canGoForward() const { return m_canGoForward; }
     qreal zoomFactor() const { return m_zoom; }
     void setZoomFactor(qreal zoom);
@@ -162,6 +165,8 @@ public:
     // What became of a notification of noticeShown: 0 it was clicked, 1 it is gone, 2 it was not
     // shown.
     Q_INVOKABLE void noticeIs(const QString &id, int what);
+    // Closes the camera and the microphone.
+    Q_INVOKABLE void stopCapturing();
     // For pointerWished: the pointer is held for the page now; it isn't, or no longer; how
     // far the mouse went meanwhile, in the page's pixels.
     Q_INVOKABLE void pointerHeld();
@@ -225,6 +230,7 @@ Q_SIGNALS:
     void permissionAsked(const QString &id, const QString &what);
     void screenOnChanged(bool on);
     void locatingChanged();
+    void capturingChanged();
     // The page was let know where the user is, and the system can't say: 1 its location
     // service refused Kite, 2 there is none.
     void noPlace(int why);
@@ -381,6 +387,8 @@ private:
     int m_progress = 0;
     bool m_canGoBack = false;
     bool m_locating = false;
+    QString m_capturing;
+    void setCapturing(const QString &what);
     void setLocating(bool on);
     // Notifications that are shown, with the files of their icons.
     QHash<QString, QString> m_notices;

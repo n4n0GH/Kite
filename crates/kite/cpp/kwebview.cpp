@@ -527,6 +527,7 @@ void KwebView::letGo()
     kweb_view_free(m_view);
     m_view = nullptr;
     setLocating(false);
+    setCapturing({});
     for (const QString &id : m_notices.keys()) { dropNotice(id); Q_EMIT noticeClosed(id); }
     m_gpu = false;
     m_gpuImage = {};   // (The view's, gone with it.)
@@ -609,6 +610,18 @@ void KwebView::dropNotice(const QString &id)
 {
     const QString icon = m_notices.take(id);
     if (!icon.isEmpty()) QFile::remove(icon);
+}
+
+void KwebView::setCapturing(const QString &what)
+{
+    if (what == m_capturing) return;
+    m_capturing = what;
+    Q_EMIT capturingChanged();
+}
+
+void KwebView::stopCapturing()
+{
+    if (m_view) kweb_view_set(m_view, 5, 1);
 }
 
 void KwebView::setLocating(bool on)
@@ -1039,6 +1052,8 @@ void KwebView::pump()
             if (m_failedUrl.isEmpty()) m_failedUrl = m_url.toString();
         } else if (t == QLatin1String("permission")) {
             Q_EMIT permissionAsked(e.value(QLatin1String("id")).toString(), e.value(QLatin1String("what")).toString());
+        } else if (t == QLatin1String("capturing")) {
+            setCapturing(e.value(QLatin1String("what")).toString());
         } else if (t == QLatin1String("locating")) {
             setLocating(e.value(QLatin1String("on")).toBool());
         } else if (t == QLatin1String("noPlace")) {

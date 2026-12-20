@@ -64,6 +64,7 @@ which these are: what can go upstream is a report of each fault with a test page
 | `crates/kweb/examples/shot.rs` | Renders an address to a PNG without Kite, and can run a script in the page and print what it gives: `cargo run -p kweb --example shot -- <url> <file.png> [width height [script [wait-ms]]]` |
 | `crates/kweb/servo-patches/` | kweb's changes to Servo's own crates, and the scripts that apply them |
 | `crates/kweb-mse/` | Media Source Extensions' machinery: GStreamer's Media Source library with kweb's fixes, built in (see "Sound and video" below) |
+| `crates/kweb-capture/` | The camera and the microphone: which there are, opening one, and what it gives for all who want it at once, by GStreamer |
 | `crates/kite/src/kwebview.rs` | kweb for C++: one engine for the process, views as handles, events as JSON, Qt's keys turned into the web's. Hooks up Kite's content blocker and the clipboard. |
 | `crates/kite/cpp/kwebview.h`, `.cpp` | `KwebView`, the Qt Quick item: shows the newest picture, sends pointer, wheel and keys. Its properties and methods carry `WebEngineView`'s names. |
 | `crates/kite/qml/KwebPage.qml` | A tab's page while kweb shows it: tells the tab what the page does, and answers "not yet" for what kweb lacks. |
@@ -1550,6 +1551,35 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
     (`registration.showNotification()`): they need service workers that run.
 
   `kwebt/asks.py` (and `asks.py private`), with `mock_desk.py` in the desktop's place.
+- **Camera and microphone** (2026-12-20; `crates/kweb-capture`, `capture.rs` and
+  `dom/media/mediadevices.rs` in servo-script). `getUserMedia()`, `enumerateDevices()` and all
+  a track has: its name, `enabled`, `stop()`, `clone()`, settings, `ended`. Servo's own opened
+  the first device there was without a word to the user, and was off here.
+  - *The question* is in the bar over the page, one for both if a page asks for both. The
+    answer holds for that page only, until it is left or loaded anew: nothing is kept, as with
+    QtWebEngine's. Until then a page hears that there is a camera or a microphone, not which.
+    Its names for them (`deviceId`) are its site's own (a hash with `device-salt` of the
+    profile's kweb folder; another one in private windows).
+  - *In use*: a red sign at the tab, and one in the address bar with "Stop Using …", which the
+    page hears as `ended`. Leaving the page, closing the tab, or its crash lets go of them; a
+    page kept for Back doesn't have them any more.
+  - *One device, one opening*: all tracks of it get the same pictures and sound, each in its
+    own time (`Ear`). It is closed with the last one. A video that is paused gets one picture,
+    so `loadedmetadata` comes for pages that wait for it before they call `play()`.
+  - *Pulled out*: the track ends. (A sound server would go on with another microphone.)
+    `devicechange` comes while something is open.
+  - *Frames* of another site need `allow="camera; microphone"`. `iframe.allow` set by a script
+    did nothing before: Servo had no such property; that was so for the place, too.
+  - *Where from*: the sound server (Pulse, which PipeWire answers for), Video4Linux; PipeWire
+    for cameras only it knows. In the Flatpak cameras come by the desktop's portal
+    (`kite-core/src/camera.rs`), which asks once itself. **Not tried yet**: a real camera, and
+    the portal.
+  - Not there: echo cancellation, noise suppression and gain (the settings say so);
+    `applyConstraints()` takes note only; choosing among several devices in the question (the
+    system's choice is used, unless the page names one); `getDisplayMedia()`; calls (WebRTC).
+
+  `kwebt/capture.py` with made-up devices (`KWEB_TEST_CAPTURE=1`, also `none`, `busy`), and a
+  microphone on a sound server of its own (`ownsound.sh`): it never opens the real ones.
 - **One page's fault is one tab's.** On pokebonk.com (2026-12-20) WebRender gave up on a box
   that clips a layer turned in space, where the layer holds shapes it draws in tiles: the
   clip is asked for relative to the layer, which lies in it and not the other way around.

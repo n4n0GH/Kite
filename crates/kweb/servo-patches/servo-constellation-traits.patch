@@ -1,7 +1,7 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/from_script_message.rs b/servo-constellation-traits/from_script_message.rs
 --- a/servo-constellation-traits/from_script_message.rs
 +++ b/servo-constellation-traits/from_script_message.rs
-@@ -179,6 +179,20 @@
+@@ -179,6 +179,21 @@
  
      /// If this request is for the initial about:blank document.
      pub is_initial_about_blank: bool,
@@ -12,27 +12,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    /// it is told; it was never allowed before.
 +    /// <https://html.spec.whatwg.org/multipage/#allowed-to-use>
 +    pub kweb_fullscreen_allowed: bool,
-+    /// (kweb) The origins whose documents may ask for the user's place in this container, as
-+    /// its frame element has them (`allow` naming `geolocation`); None: any. The document
-+    /// compares its own, whatever the load was sent on to.
-+    pub kweb_geolocation_allowed: Option<Vec<ImmutableOrigin>>,
++    /// (kweb) The origins whose documents may ask for the user's place, the camera and the
++    /// microphone in this container, as its frame element has them (`allow` naming
++    /// `geolocation`, `camera`, `microphone`); None: any. The document compares its own,
++    /// whatever the load was sent on to.
++    pub kweb_features_allowed: [Option<Vec<ImmutableOrigin>>; 3],
 +    /// (kweb) For a frame's document, the origin of the page it is in: that of the top-level
 +    /// document, which another site's thread cannot reach.
 +    pub kweb_page_origin: Option<ImmutableOrigin>,
  }
  
  impl LoadData {
-@@ -219,6 +233,9 @@
+@@ -219,6 +234,9 @@
              creation_sandboxing_flag_set,
              container_document_encoding: None,
              is_initial_about_blank: false,
 +            kweb_fullscreen_allowed: true,
-+            kweb_geolocation_allowed: None,
++            kweb_features_allowed: [None, None, None],
 +            kweb_page_origin: None,
          }
      }
  
-@@ -811,6 +828,21 @@
+@@ -811,6 +829,21 @@
      ReplaceHistoryState(HistoryStateId, ServoUrl),
      /// Gets the length of the joint session history from the constellation.
      JointSessionHistoryLength(GenericSender<u32>),
@@ -54,7 +55,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Notification that this iframe should be removed.
      /// Returns a list of pipelines which were closed.
      RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
-@@ -920,3 +952,16 @@
+@@ -920,3 +953,16 @@
      /// [`BrowsingContextId`] as the starting point and in the given direction.
      Sequential(SequentialFocusDirection, Option<BrowsingContextId>),
  }

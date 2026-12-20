@@ -820,7 +820,7 @@ QQC2.ApplicationWindow {
             }
         }
         insertingTab = true
-        tabModel.insert(idx, {tabId: id, title: opts.title || "New Tab", url: url || "", icon: "", loading: false, pinned: !!opts.pinned, audible: false, muted: false, unloaded: false, container: container, pane: pane, group: group,
+        tabModel.insert(idx, {tabId: id, title: opts.title || "New Tab", url: url || "", icon: "", loading: false, pinned: !!opts.pinned, audible: false, muted: false, capturing: "", unloaded: false, container: container, pane: pane, group: group,
                               treeParent: treeParent, treeCollapsed: !!opts.treeCollapsed, treeDepth: 0, treeCount: 0, treeHidden: false})
         insertingTab = false
         if (group && tabGroups[group] && tabGroups[group].collapsed) updateGroup(group, {collapsed: false})

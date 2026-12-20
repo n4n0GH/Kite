@@ -65,6 +65,9 @@ pub(crate) fn spawn(config: Config) -> Sender<Cmd> {
     tx
 }
 
+/// In the numbers of questions about the camera and the microphone.
+const CAPTURE_QUESTIONS: u64 = 1 << 62;
+
 /// A notification's icon, as the browser takes it.
 fn icon_of(image: &pixels::RasterImage) -> Option<Frame> {
     if image.frames.is_empty() || !matches!(image.format, pixels::PixelFormat::BGRA8 | pixels::PixelFormat::RGBA8) {
@@ -329,6 +332,22 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         if let Some(shared) = crate::downloads::view(id) {
             shared.push(Event::KeepsScreenOn(on));
         }
+    }));
+    script::capture::set_capture_sink(Box::new(|id, word| {
+        use script::capture::Word;
+        let Some(shared) = crate::downloads::view(id) else { return };
+        shared.push(match word {
+            Word::Ask { id, camera, microphone } => Event::Permission {
+                // (Told apart from Servo's own questions, whose answers go another way.)
+                id: CAPTURE_QUESTIONS | id,
+                what: match (camera, microphone) {
+                    (true, true) => crate::Permission::CameraAndMicrophone,
+                    (true, false) => crate::Permission::Camera,
+                    _ => crate::Permission::Microphone,
+                },
+            },
+            Word::Has { camera, microphone } => Event::Capturing { camera, microphone },
+        });
     }));
     script::notices::set_notice_sink(Box::new(|word| {
         use script::notices::Word;
@@ -1153,6 +1172,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
             let event = KeyboardEvent::new_without_event(state, key.key, key.code, key.location, key.modifiers, key.repeat, false);
             webview.notify_input_event(InputEvent::Keyboard(event));
         }
+        ViewCmd::AnswerPermission(id, granted) if id & CAPTURE_QUESTIONS != 0 => script::capture::answer(id & !CAPTURE_QUESTIONS, granted),
         ViewCmd::AnswerPermission(id, granted) => {
             let waiting = waits.borrow_mut().remove(&id);
             if let (Some(Waiting::Permission(request)), true) = (waiting, granted) {
@@ -1591,6 +1611,7 @@ impl WebViewDelegate for Delegate {
     fn notify_crashed(&self, webview: WebView, reason: String, _backtrace: Option<String>) {
         // (The page can't say any more that it has no use for these.)
         script::notices::view_gone(webview.id());
+        script::capture::stop_view(webview.id());
         crate::locating::forget(webview.id());
         self.shared.push(Event::Locating(None));
         self.shared.push(Event::Crashed(reason));

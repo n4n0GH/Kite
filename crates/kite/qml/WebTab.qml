@@ -1742,6 +1742,9 @@ Item {
         if (type === "wakeLock") return "keep your screen on"
         if (type === "geolocation") return "know your location"
         if (type === "notifications") return "show notifications"
+        if (type === "camera") return "use your camera"
+        if (type === "microphone") return "use your microphone"
+        if (type === "cameraAndMicrophone") return "use your camera and microphone"
         if (String(type).startsWith("protocolHandler:")) return "open all " + String(type).slice(16).replace(/[^a-z0-9+.-]/gi, "") + ": links, from any site"
         if (type === "midi") return "use your MIDI devices"
         if (type === "midiSysex") return "fully control your MIDI devices, which can change their settings and firmware (SysEx)"
@@ -1849,6 +1852,21 @@ Item {
         entry.permission = {permissionType: what, grant: () => settle(true), deny: () => settle(false)}
         pendingPermissions = pendingPermissions.concat([entry])
     }
+
+    // The camera and the microphone, for a page of kweb's: asked about for each page anew, and
+    // not kept, as QtWebEngine's are.
+    function requestCapture(what, answer) {
+        const open = pendingPermissions.find(p => p.siteAnswer === what)
+        if (open) { open.answers.push(answer); return }
+        if (pendingPermissions.length >= 4) { answer(false); return }
+        const answers = [answer], settle = granted => answers.forEach(a => a(granted))
+        pendingPermissions = pendingPermissions.concat([{origin: promptOrigin(originOf(pageUrl())), siteAnswer: what, answers,
+            permission: {permissionType: what, grant: () => settle(true), deny: () => settle(false)}}])
+    }
+    // What the page has open now ("camera", "microphone", "both", "").
+    readonly property string capturing: shownByKweb && view.capturing ? view.capturing : ""
+    onCapturingChanged: window.setTabProperty(tabId, "capturing", capturing)
+    readonly property string capturingText: ({camera: "the camera", microphone: "the microphone", both: "the camera and the microphone"})[capturing] || ""
 
     // Screen Wake Lock (crates/kite/src/js/wakelock.js): prompt in the
     // permission bar, remember the answer per site for the session, keep the

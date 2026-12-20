@@ -77,6 +77,11 @@ pub enum Permission {
     Location,
     /// To show notifications ([`Event::Notice`]).
     Notifications,
+    /// The camera, the microphone, or both: for as long as the page is there
+    /// ([`Event::Capturing`]).
+    Camera,
+    Microphone,
+    CameraAndMicrophone,
 }
 
 /// Whether the user has answered a site before ([`Config::permissions`]).
@@ -354,6 +359,11 @@ pub enum Event {
     Locating(Option<bool>),
     /// It could not be told, for what `place_teller` was given.
     NoPlace,
+    /// What the view's pages have open now. ([`View::stop_capturing`] takes it away.)
+    Capturing {
+        camera: bool,
+        microphone: bool,
+    },
     /// The page shows a notification: [`View::notice_clicked`], [`View::notice_closed`].
     Notice(Notice),
     /// It takes one away.
@@ -1044,6 +1054,19 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 pub(crate) fn next_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
+
+/// What names pages have for the camera and the microphone are made with: 32 random bytes of
+/// the profile's, the same each time. Once, before the engine is started.
+pub fn set_device_salt(salt: [u8; 32]) {
+    kweb_capture::set_salt(salt);
+}
+
+/// How a camera is reached where its device can't be, in a sandbox ([`kweb_capture::CameraDoor`]).
+/// Once.
+pub fn set_camera_door(door: CameraDoor) {
+    kweb_capture::set_camera_door(door);
+}
+pub use kweb_capture::CameraDoor;
 
 /// Counts an address as visited: links to it are painted as visited links (`:visited`).
 /// The engine does this itself for every page it loads; this is for what the browser
@@ -1737,6 +1760,12 @@ impl View {
     /// The user's answer to [`Event::Permission`].
     pub fn answer_permission(&self, id: u64, granted: bool) {
         self.send(ViewCmd::AnswerPermission(id, granted))
+    }
+    /// The camera and the microphone are closed; the page hears that its tracks have ended.
+    pub fn stop_capturing(&self) {
+        if let Some(id) = self.shared.webview_id.get() {
+            script::capture::stop_view(*id);
+        }
     }
     /// Where the user is, or why that can't be told ([`Event::Locating`]); from any thread.
     pub fn place_teller(&self) -> impl Fn(Result<Whereabouts, String>) + Send + Sync + 'static {

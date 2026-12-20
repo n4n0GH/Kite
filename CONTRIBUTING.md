@@ -43,7 +43,7 @@ a small test page.
 ## Style
 
 - Rust: rustfmt's layout, with Kite's line length (`rustfmt.toml`). Run
-  `cargo fmt -p kite -p kite-core -p kweb -p kweb-mse` before committing; not `--all`,
+  `cargo fmt -p kite -p kite-core -p kweb -p kweb-mse -p kweb-capture` before committing; not `--all`,
   which would format the Servo crates in `third_party/servo` too. CI checks it.
   Every `unsafe` block has a `// SAFETY:` comment saying why it holds (the crates warn
   about one without, `clippy::undocumented_unsafe_blocks`).

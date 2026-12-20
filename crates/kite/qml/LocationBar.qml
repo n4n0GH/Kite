@@ -230,6 +230,26 @@ QQC2.TextField {
                 + " (" + field.win.app.shortcutKeys("pip.toggle").map(k => Browser.keySequenceDisplay(k)).join(", ") + ")"
             QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
         }
+        // The camera or the microphone is open for the page: for as long as that is so.
+        KiteToolButton {
+            id: capturingButton
+            Layout.preferredHeight: trailing.height; Layout.preferredWidth: trailing.height
+            padding: 2
+            visible: !!field.tab && field.tab.capturing !== ""
+            icon.name: field.tab && field.tab.capturing === "microphone" ? "audio-input-microphone" : "camera-web"
+            iconTint: Kirigami.Theme.negativeTextColor
+            onClicked: capturingMenu.popup(capturingButton, 0, capturingButton.height)
+            QQC2.ToolTip.text: field.tab ? "This page is using " + field.tab.capturingText : ""
+            QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+            QQC2.Menu {
+                id: capturingMenu
+                QQC2.MenuItem {
+                    text: field.tab ? "Stop Using " + field.tab.capturingText.replace(/\b(c|m)/g, l => l.toUpperCase()) : ""
+                    icon.name: "media-playback-stop"
+                    onTriggered: field.tab.view.stopCapturing()
+                }
+            }
+        }
         KiteToolButton {
             id: keyButton
             Layout.preferredHeight: trailing.height; Layout.preferredWidth: trailing.height

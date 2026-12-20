@@ -13,6 +13,7 @@ pub mod adblock;
 pub mod backup;
 pub mod bookmarks;
 pub mod browser_import;
+pub mod camera;
 pub mod certs;
 pub mod certview;
 pub mod config;

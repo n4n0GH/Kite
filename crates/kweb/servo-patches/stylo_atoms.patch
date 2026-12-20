@@ -1,15 +1,60 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_atoms/static_atoms.txt b/stylo_atoms/static_atoms.txt
 --- a/stylo_atoms/static_atoms.txt
 +++ b/stylo_atoms/static_atoms.txt
-@@ -43,6 +43,7 @@
+@@ -25,6 +25,7 @@
+ any-pointer
+ aspect-ratio
+ audio
++autocorrect
+ beforeinput
+ beforetoggle
+ beforeunload
+@@ -43,6 +44,8 @@
  close
  closing
  color
++color-gamut
 +color-index
  command
  complete
  compositionend
-@@ -112,6 +113,7 @@
+@@ -55,11 +58,18 @@
+ datachannel
+ date
+ datetime-local
++device-aspect-ratio
+ device-height
+ device-pixel-ratio
+ device-width
++devicechange
++devicemotion
++deviceorientation
++deviceorientationabsolute
+ dir
++display-mode
+ durationchange
++dynamic-range
+ email
+ embed
+ emptied
+@@ -73,6 +83,8 @@
+ file
+ fill
+ fill-opacity
++finish
++forced-colors
+ foreignObject
+ formdata
+ frame
+@@ -81,6 +93,7 @@
+ fullscreenerror
+ g
+ gattserverdisconnected
++grid
+ hairline
+ hashchange
+ height
+@@ -112,12 +125,14 @@
  message
  messageerror
  meter
@@ -17,37 +62,71 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  monospace
  month
  mousedown
-@@ -128,6 +130,7 @@
+ mousemove
+ mouseover
+ mouseup
++mute
+ negotiationneeded
+ none
+ normal
+@@ -127,16 +142,23 @@
+ open
  orientation
  outside
++overflow-block
++overflow-inline
  pagehide
 +pagereveal
  pageshow
  password
  pause
-@@ -217,3 +220,25 @@
- webkitTransitionRun
- week
- width
-+finish
-+remove
-+prefers-reduced-motion
-+prefers-contrast
-+forced-colors
-+display-mode
-+color-gamut
-+dynamic-range
-+video-dynamic-range
-+scripting
-+update
-+overflow-block
-+overflow-inline
-+grid
-+device-aspect-ratio
-+transform-3d
-+autocorrect
+ play
+ playing
+ pointer
 +pointerlockchange
 +pointerlockerror
-+deviceorientation
-+deviceorientationabsolute
-+devicemotion
+ popstate
+ postershown
+ prefers-color-scheme
++prefers-contrast
++prefers-reduced-motion
+ print
+ progress
+ radio
+@@ -146,6 +168,7 @@
+ referrer
+ reftest-wait
+ rejectionhandled
++remove
+ removetrack
+ reset
+ resize
+@@ -160,6 +183,7 @@
+ sans-serif
+ scan
+ screen
++scripting
+ scroll-position
+ scrollbar-inline-size
+ search
+@@ -194,6 +218,7 @@
+ timeupdate
+ toggle
+ track
++transform-3d
+ transitioncancel
+ transitionend
+ transitionrun
+@@ -202,9 +227,12 @@
+ uncapturederror
+ unhandledrejection
+ unload
++unmute
++update
+ url
+ use
+ video
++video-dynamic-range
+ visibilitychange
+ volumechange
+ waiting

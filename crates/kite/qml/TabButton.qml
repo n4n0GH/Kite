@@ -17,6 +17,8 @@ Item {
     required property bool pinned
     required property bool audible
     required property bool muted
+    // The camera or the microphone is open for its page (WebTab.capturing).
+    required property string capturing
     required property bool unloaded
     // Container tab id ("privacy.containers"), and its name and colour.
     required property string container
@@ -295,6 +297,15 @@ Item {
             }
             // How many tabs a collapsed tree holds.
             QQC2.Label { visible: root.treeCollapsed && root.treeCount > 0; text: root.treeCount; opacity: 0.6; font: Kirigami.Theme.smallFont }
+            Kirigami.Icon {
+                visible: root.capturing !== ""
+                source: root.capturing === "microphone" ? "audio-input-microphone" : "camera-web"
+                isMask: true
+                color: Kirigami.Theme.negativeTextColor
+                Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                Layout.preferredHeight: Layout.preferredWidth
+                Accessible.name: root.capturing === "microphone" ? "Uses the microphone" : root.capturing === "camera" ? "Uses the camera" : "Uses the camera and the microphone"
+            }
             KiteToolButton {
                 visible: root.audible || root.muted
                 icon.name: root.muted ? "audio-volume-muted" : "audio-volume-high"
