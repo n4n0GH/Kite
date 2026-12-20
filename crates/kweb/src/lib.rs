@@ -359,6 +359,8 @@ pub enum Event {
     Locating(Option<bool>),
     /// It could not be told, for what `place_teller` was given.
     NoPlace,
+    /// A question of [`Event::Permission`]'s is no longer open: its page is gone.
+    PermissionWithdrawn(u64),
     /// What the view's pages have open now. ([`View::stop_capturing`] takes it away.)
     Capturing {
         camera: bool,
@@ -1180,6 +1182,16 @@ pub fn set_frame_rate_cap(hz: Option<f64>) {
 /// at any time, from any thread; holds from the next change of page.
 pub fn set_left_site_release(after_secs: Option<u64>) {
     servo::set_left_site_grace(after_secs.map(std::time::Duration::from_secs));
+}
+
+/// Whether pages can connect to another browser directly (WebRTC: calls, files sent from one
+/// to the other), and whether the other side then gets a name in place of this computer's
+/// address in its own network. Such connections go past a proxy, as in other browsers. Off
+/// unless said otherwise. Can be called at any time, from any thread; holds for pages loaded,
+/// and connections made, from then on.
+pub fn set_web_rtc(on: bool, hides_addresses: bool) {
+    script::rtc::set_on(on);
+    script::rtc::set_hides_addresses(hides_addresses);
 }
 
 /// Whether a page that asks to be cross-origin isolated is (by sending

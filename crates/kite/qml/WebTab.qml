@@ -1854,14 +1854,23 @@ Item {
     }
 
     // The camera and the microphone, for a page of kweb's: asked about for each page anew, and
-    // not kept, as QtWebEngine's are.
-    function requestCapture(what, answer) {
-        const open = pendingPermissions.find(p => p.siteAnswer === what)
-        if (open) { open.answers.push(answer); return }
+    // not kept, as QtWebEngine's are. The engine says when a question is no longer open
+    // (`withdrawCapture`): it may come before the news that its page is loading.
+    function requestCapture(id, what, answer) {
+        const open = pendingPermissions.find(p => p.capture === what)
+        if (open) { open.answers.push(answer); open.ids.push(id); return }
         if (pendingPermissions.length >= 4) { answer(false); return }
         const answers = [answer], settle = granted => answers.forEach(a => a(granted))
-        pendingPermissions = pendingPermissions.concat([{origin: promptOrigin(originOf(pageUrl())), siteAnswer: what, answers,
+        pendingPermissions = pendingPermissions.concat([{origin: promptOrigin(originOf(pageUrl())), capture: what, ids: [id], answers,
             permission: {permissionType: what, grant: () => settle(true), deny: () => settle(false)}}])
+    }
+    function withdrawCapture(id) {
+        const open = pendingPermissions.find(p => p.capture && p.ids.includes(id))
+        if (!open) return
+        const at = open.ids.indexOf(id)
+        open.ids.splice(at, 1)
+        open.answers.splice(at, 1)
+        if (open.ids.length === 0) pendingPermissions = pendingPermissions.filter(p => p !== open)
     }
     // What the page has open now ("camera", "microphone", "both", "").
     readonly property string capturing: shownByKweb && view.capturing ? view.capturing : ""

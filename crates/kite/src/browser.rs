@@ -1242,6 +1242,7 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         #[cfg(feature = "kweb")]
         "engine.kwebHardwareVideo" => kweb::set_hardware_video_decoding(v.as_bool().unwrap_or(true)),
         "engine.kwebCrossOriginIsolation" => crate::kwebview::cross_origin_isolation_changed(),
+        "privacy.webrtc" | "privacy.webrtcPublicOnly" => crate::kwebview::web_rtc_changed(),
         // ("web.userAgent" counts in kweb from the next start, and so for this as well.)
         k if k.starts_with("privacy.") || k == "engine.kwebOwnNameOnYouTube" => a.privacy.apply(k, v),
         _ => {}

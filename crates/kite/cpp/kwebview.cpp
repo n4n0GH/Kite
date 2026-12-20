@@ -1052,6 +1052,8 @@ void KwebView::pump()
             if (m_failedUrl.isEmpty()) m_failedUrl = m_url.toString();
         } else if (t == QLatin1String("permission")) {
             Q_EMIT permissionAsked(e.value(QLatin1String("id")).toString(), e.value(QLatin1String("what")).toString());
+        } else if (t == QLatin1String("permissionWithdrawn")) {
+            Q_EMIT permissionWithdrawn(e.value(QLatin1String("id")).toString());
         } else if (t == QLatin1String("capturing")) {
             setCapturing(e.value(QLatin1String("what")).toString());
         } else if (t == QLatin1String("locating")) {

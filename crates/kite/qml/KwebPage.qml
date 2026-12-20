@@ -819,9 +819,10 @@ KwebView {
     onPermissionAsked: (id, what) => {
         if (what === "wakeLock") wt.requestWakeLock(granted => page.answerPermission(id, granted))
         else if (what === "geolocation" || what === "notifications") wt.requestSiteAnswer(what, granted => page.answerPermission(id, granted))
-        else if (what === "camera" || what === "microphone" || what === "cameraAndMicrophone") wt.requestCapture(what, granted => page.answerPermission(id, granted))
+        else if (what === "camera" || what === "microphone" || what === "cameraAndMicrophone") wt.requestCapture(id, what, granted => page.answerPermission(id, granted))
         else answerPermission(id, false)
     }
+    onPermissionWithdrawn: id => wt.withdrawCapture(id)
     onScreenOnChanged: on => wt.setWakeLock(on)
     onNoPlace: why => wt.window.toast(why === 1 ? "The system's location service has refused Kite. It decides by the system's own settings." : "This system has no location service (GeoClue), so the site can't be told where you are.", "mark-location", 8000)
     // Notifications of the page, as the desktop shows them: by their number, until they are gone.

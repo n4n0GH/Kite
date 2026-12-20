@@ -37,6 +37,8 @@ fn main() {
     let mut then_answered = then_script.is_none();
 
     // (KWEB_ACID3_RULES=1: with the older rules Acid3 tests, see `Config::acid3_rules`.)
+    // (KWEB_RTC=open: the other side of a call sees this computer's address.)
+    kweb::set_web_rtc(true, std::env::var("KWEB_RTC").as_deref() != Ok("open"));
     let engine = kweb::Engine::start(kweb::Config {
         acid3_rules: std::env::var_os("KWEB_ACID3_RULES").is_some(),
         // (KWEB_GPU=1: painted on the graphics card, read back; else in software.)

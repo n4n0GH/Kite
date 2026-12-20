@@ -529,7 +529,49 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1128,6 +1401,7 @@
+@@ -1100,14 +1373,38 @@
+     'cx': ['CreateFromJson', 'Clone', 'Error', 'Redirect', 'Text', 'Blob', 'FormData', 'Json', 'ArrayBuffer', 'Bytes', 'Headers', 'TextStream'],
+ },
+ 
++'RTCDtlsTransport': {
++    'cx': ['IceTransport'],
++},
++
+ 'RTCPeerConnection': {
+-    'realm': ['AddIceCandidate', 'CreateAnswer', 'CreateOffer', 'SetLocalDescription', 'SetRemoteDescription'],
+-    'cx': ['AddTransceiver', 'Close', 'CreateDataChannel',],
++    'cx': [
++        'AddIceCandidate', 'AddStream', 'AddTrack', 'AddTransceiver', 'Close', 'CreateAnswer', 'CreateDataChannel',
++        'CreateOffer', 'GenerateCertificate', 'GetCurrentLocalDescription', 'GetCurrentRemoteDescription',
++        'GetLocalDescription', 'GetPendingLocalDescription', 'GetPendingRemoteDescription', 'GetRemoteDescription',
++        'GetSctp', 'GetStats', 'RemoveTrack', 'RestartIce', 'SetLocalDescription', 'SetRemoteDescription',
++    ],
+     'weakReferenceable': True,
+ },
+ 
++'RTCRtpReceiver': {
++    'cx': ['GetStats', 'GetTransport'],
++},
++
+ 'RTCRtpSender': {
+-    'cx': ['SetParameters'],
++    'cx': ['GetStats', 'GetTransport', 'ReplaceTrack', 'SetParameters', 'SetStreams'],
++},
++
++'RTCRtpTransceiver': {
++    'cx': ['SetDirection', 'Stop'],
++},
++
++'RTCSctpTransport': {
++    'cx': ['Transport'],
++},
++
++'RTCTrackEvent': {
++    'cx': ['Streams'],
+ },
+ 
+ 'Sanitizer': {
+@@ -1128,6 +1425,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -537,7 +579,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1204,8 +1478,12 @@
+@@ -1204,8 +1502,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -551,7 +593,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1370,7 +1648,18 @@
+@@ -1370,7 +1672,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -570,7 +612,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1458,6 +1747,7 @@
+@@ -1458,6 +1771,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -578,7 +620,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1762,7 @@
+@@ -1472,6 +1786,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -586,7 +628,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1498,6 +1789,18 @@
+@@ -1498,6 +1813,18 @@
          'TrustedTypes',
          'WebdriverException',
          'IndexedDB',
@@ -605,7 +647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1521,7 +1824,7 @@
+@@ -1521,7 +1848,7 @@
  },
  
  'WorkerNavigator': {
@@ -614,7 +656,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
-@@ -1681,6 +1984,38 @@
+@@ -1681,6 +2008,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -653,7 +695,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CSPViolationReportBody': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -1807,6 +2142,26 @@
+@@ -1807,6 +2166,26 @@
  }
  
  Unions = {
@@ -828,7 +870,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          else:
              assert argument.optional
-@@ -3353,6 +3421,13 @@
+@@ -3079,6 +3147,9 @@
+                 valuetype = fixupInterfaceTypeReferences(
+                     getRetvalDeclarationForType(iterableDecl.valueType, descriptor).define()
+                 )
++                # (kweb) `any`, as RTCStatsReport has it.
++                if valuetype == "JSVal":
++                    valuetype = "js::jsval::JSVal"
+                 traits += [f"crate::like::Maplike<Key={keytype}, Value={valuetype}>"]
+             if iterableDecl.isSetlike():
+                 keytype = fixupInterfaceTypeReferences(
+@@ -3353,6 +3424,13 @@
              assert isinstance(func, list) and len(func) == 1
              conditions.append(f"D::{func[0]}(cx, aObj)")
  
@@ -842,7 +894,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          secure = iface.getExtendedAttribute("SecureContext")
          if secure:
              conditions.append("""
-@@ -3828,17 +3903,34 @@
+@@ -3828,17 +3906,34 @@
                """
          interface = self.descriptor.interface
          for m in interface.members:
@@ -878,7 +930,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                             global.handle()));
                      if is_satisfied {
                        rooted!(&in(cx) let mut temp = UndefinedValue());
-@@ -3850,7 +3942,8 @@
+@@ -3850,7 +3945,8 @@
                        }
                      }
                      """,
@@ -888,7 +940,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ret += 'true\n'
          return CGGeneric(ret)
  
-@@ -3981,6 +4074,18 @@
+@@ -3981,6 +4077,18 @@
                      rooted!(&in(cx) let mut prototype = ptr::null_mut::<JSObject>());
                      prototype.set(create_interface::<D>(cx, init, global, cache));
                      """)]
@@ -907,7 +959,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.descriptor.hasNamedPropertiesObject():
                   assert not self.haveUnscopables
  
-@@ -4478,9 +4583,13 @@
+@@ -4478,9 +4586,13 @@
          self.arguments = arguments
          self.argCount = len(arguments)
          cgThings: list[CGThing] = []
@@ -922,7 +974,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                           i in range(argConversionStartsAt, self.argCount)])
  
          errorResult = None
-@@ -4519,7 +4628,7 @@
+@@ -4519,7 +4631,7 @@
          return "argc"
  
      def getArguments(self) -> list[tuple[IDLArgument | FakeArgument, str]]:
@@ -931,7 +983,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      def isFallible(self) -> bool:
          return 'infallible' not in self.extendedAttributes
-@@ -5784,7 +5893,7 @@
+@@ -5784,7 +5896,7 @@
              Err(_) => Err(()),
              Ok((None, search)) => {{
                  Ok(ConversionResult::Failure(
@@ -940,7 +992,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ))
              }}
              Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
-@@ -9525,6 +9634,22 @@
+@@ -9525,6 +9637,22 @@
      return "_".join(m.group(0).upper() for m in re.finditer("[A-Z][a-z]*", s))
  
  
@@ -963,7 +1015,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  def process_arg(expr: str, arg: IDLArgument | FakeArgument) -> str:
      if arg.type.isGeckoInterface() and not arg.type.unroll().inner.isCallback():
          if arg.variadic or arg.type.isSequence():
-@@ -9779,12 +9904,12 @@
+@@ -9779,12 +9907,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
@@ -1062,6 +1114,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub fn throw_constructor_without_new(cx: &mut JSContext, name: &str) {
      debug_assert!(!JS_IsExceptionPending(cx));
      let mut error = name.as_bytes().to_vec();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/import.rs b/servo-script-bindings/import.rs
+--- a/servo-script-bindings/import.rs
++++ b/servo-script-bindings/import.rs
+@@ -99,7 +99,8 @@
+         CallbackInit, InitType, InterfaceInit, NamespaceInit, call_default_constructor,
+         create_callback_interface_objects, create_interface, create_namespace_interface_objects,
+     };
+-    #[cfg(feature = "testbinding")]
++    /// (kweb) For `MediaStream... streams`.
++    #[allow(unused_imports)]
+     pub(crate) use crate::conversions::native_from_handlevalue;
+     pub(crate) use crate::conversions::{
+         StringificationBehavior, is_array_like, jsid_to_string, native_from_object_static,
+@@ -122,7 +123,7 @@
+     pub(crate) use crate::mem::malloc_size_of_including_raw_self;
+     pub(crate) use crate::namespace::NamespaceObjectClass;
+     pub(crate) use crate::proxyhandler::{get_expando_object, set_property_descriptor};
+-    #[cfg(feature = "testbinding")]
++    #[allow(unused_imports)]
+     pub(crate) use crate::root::{Dom, DomSlice};
+     pub(crate) use crate::root::{MaybeUnreflectedDom, Root};
+     pub(crate) use crate::utils::{
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/interface.rs b/servo-script-bindings/interface.rs
 --- a/servo-script-bindings/interface.rs
 +++ b/servo-script-bindings/interface.rs
@@ -5863,6 +5937,615 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [NewObject] static Response error();
    [NewObject, Throws] static Response redirect(USVString url, optional unsigned short status = 302);
    [NewObject, Throws, BinaryName="createFromJson"] static Response json(any data, optional ResponseInit init = {});
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCCertificate.webidl b/servo-script-bindings/webidls/RTCCertificate.webidl
+--- a/servo-script-bindings/webidls/RTCCertificate.webidl
++++ b/servo-script-bindings/webidls/RTCCertificate.webidl
+@@ -0,0 +1,16 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/webrtc-pc/#rtccertificate-interface
++
++[Exposed=Window, Pref="dom_webrtc_enabled"]
++interface RTCCertificate {
++    readonly attribute unsigned long long expires;
++    sequence<RTCDtlsFingerprint> getFingerprints();
++};
++
++dictionary RTCDtlsFingerprint {
++    DOMString algorithm;
++    DOMString value;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCDataChannel.webidl b/servo-script-bindings/webidls/RTCDataChannel.webidl
+--- a/servo-script-bindings/webidls/RTCDataChannel.webidl
++++ b/servo-script-bindings/webidls/RTCDataChannel.webidl
+@@ -14,8 +14,8 @@
+   readonly attribute boolean negotiated;
+   readonly attribute unsigned short? id;
+   readonly attribute RTCDataChannelState readyState;
+-  //readonly attribute unsigned long bufferedAmount;
+-  //attribute unsigned long bufferedAmountLowThreshold;
++  readonly attribute unsigned long bufferedAmount;
++  attribute unsigned long bufferedAmountLowThreshold;
+   attribute EventHandler onopen;
+   attribute EventHandler onbufferedamountlow;
+   attribute EventHandler onerror;
+@@ -33,11 +33,11 @@
+ // https://www.w3.org/TR/webrtc/#dom-rtcdatachannelinit
+ dictionary RTCDataChannelInit {
+   boolean ordered = true;
+-  unsigned short maxPacketLifeTime;
+-  unsigned short maxRetransmits;
++  [EnforceRange] unsigned short maxPacketLifeTime;
++  [EnforceRange] unsigned short maxRetransmits;
+   USVString protocol = "";
+   boolean negotiated = false;
+-  unsigned short id;
++  [EnforceRange] unsigned short id;
+ };
+ 
+ // https://www.w3.org/TR/webrtc/#dom-rtcdatachannelstate
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCDtlsTransport.webidl b/servo-script-bindings/webidls/RTCDtlsTransport.webidl
+--- a/servo-script-bindings/webidls/RTCDtlsTransport.webidl
++++ b/servo-script-bindings/webidls/RTCDtlsTransport.webidl
+@@ -0,0 +1,21 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/webrtc-pc/#rtcdtlstransport-interface
++
++[Exposed=Window, Pref="dom_webrtc_enabled"]
++interface RTCDtlsTransport : EventTarget {
++    [SameObject] readonly attribute RTCIceTransport iceTransport;
++    readonly attribute RTCDtlsTransportState state;
++    attribute EventHandler onstatechange;
++    attribute EventHandler onerror;
++};
++
++enum RTCDtlsTransportState {
++    "new",
++    "connecting",
++    "connected",
++    "closed",
++    "failed"
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCIceCandidate.webidl b/servo-script-bindings/webidls/RTCIceCandidate.webidl
+--- a/servo-script-bindings/webidls/RTCIceCandidate.webidl
++++ b/servo-script-bindings/webidls/RTCIceCandidate.webidl
+@@ -4,24 +4,23 @@
+ 
+ // https://w3c.github.io/webrtc-pc/#rtcicecandidate-interface
+ 
+-
+ [Exposed=Window, Pref="dom_webrtc_enabled"]
+ interface RTCIceCandidate {
+     [Throws] constructor(optional RTCIceCandidateInit candidateInitDict = {});
+-    readonly attribute DOMString               candidate;
+-    readonly attribute DOMString?              sdpMid;
+-    readonly attribute unsigned short?         sdpMLineIndex;
+-    // readonly attribute DOMString?              foundation;
+-    // readonly attribute RTCIceComponent?        component;
+-    // readonly attribute unsigned long?          priority;
+-    // readonly attribute DOMString?              address;
+-    // readonly attribute RTCIceProtocol?         protocol;
+-    // readonly attribute unsigned short?         port;
+-    // readonly attribute RTCIceCandidateType?    type;
+-    // readonly attribute RTCIceTcpCandidateType? tcpType;
+-    // readonly attribute DOMString?              relatedAddress;
+-    // readonly attribute unsigned short?         relatedPort;
+-    readonly attribute DOMString?              usernameFragment;
++    readonly attribute DOMString candidate;
++    readonly attribute DOMString? sdpMid;
++    readonly attribute unsigned short? sdpMLineIndex;
++    readonly attribute DOMString? foundation;
++    readonly attribute RTCIceComponent? component;
++    readonly attribute unsigned long? priority;
++    readonly attribute DOMString? address;
++    readonly attribute RTCIceProtocol? protocol;
++    readonly attribute unsigned short? port;
++    readonly attribute RTCIceCandidateType? type;
++    readonly attribute RTCIceTcpCandidateType? tcpType;
++    readonly attribute DOMString? relatedAddress;
++    readonly attribute unsigned short? relatedPort;
++    readonly attribute DOMString? usernameFragment;
+     RTCIceCandidateInit toJSON();
+ };
+ 
+@@ -29,5 +28,10 @@
+     DOMString       candidate = "";
+     DOMString?      sdpMid = null;
+     unsigned short? sdpMLineIndex = null;
+-    DOMString       usernameFragment;
++    DOMString?      usernameFragment = null;
+ };
++
++enum RTCIceComponent { "rtp", "rtcp" };
++enum RTCIceProtocol { "udp", "tcp" };
++enum RTCIceCandidateType { "host", "srflx", "prflx", "relay" };
++enum RTCIceTcpCandidateType { "active", "passive", "so" };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCIceTransport.webidl b/servo-script-bindings/webidls/RTCIceTransport.webidl
+--- a/servo-script-bindings/webidls/RTCIceTransport.webidl
++++ b/servo-script-bindings/webidls/RTCIceTransport.webidl
+@@ -0,0 +1,37 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/webrtc-pc/#rtcicetransport-interface
++
++[Exposed=Window, Pref="dom_webrtc_enabled"]
++interface RTCIceTransport : EventTarget {
++    readonly attribute RTCIceRole role;
++    readonly attribute RTCIceTransportState state;
++    readonly attribute RTCIceGathererState gatheringState;
++    attribute EventHandler onstatechange;
++    attribute EventHandler ongatheringstatechange;
++    attribute EventHandler onselectedcandidatepairchange;
++};
++
++enum RTCIceRole {
++    "unknown",
++    "controlling",
++    "controlled"
++};
++
++enum RTCIceTransportState {
++    "new",
++    "checking",
++    "connected",
++    "completed",
++    "disconnected",
++    "failed",
++    "closed"
++};
++
++enum RTCIceGathererState {
++    "new",
++    "gathering",
++    "complete"
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCPeerConnectionIceErrorEvent.webidl b/servo-script-bindings/webidls/RTCPeerConnectionIceErrorEvent.webidl
+--- a/servo-script-bindings/webidls/RTCPeerConnectionIceErrorEvent.webidl
++++ b/servo-script-bindings/webidls/RTCPeerConnectionIceErrorEvent.webidl
+@@ -0,0 +1,23 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/webrtc-pc/#rtcpeerconnectioniceerrorevent
++
++[Exposed=Window, Pref="dom_webrtc_enabled"]
++interface RTCPeerConnectionIceErrorEvent : Event {
++    [Throws] constructor(DOMString type, RTCPeerConnectionIceErrorEventInit eventInitDict);
++    readonly attribute DOMString? address;
++    readonly attribute unsigned short? port;
++    readonly attribute DOMString url;
++    readonly attribute unsigned short errorCode;
++    readonly attribute USVString errorText;
++};
++
++dictionary RTCPeerConnectionIceErrorEventInit : EventInit {
++    DOMString? address = null;
++    unsigned short? port = null;
++    DOMString url = "";
++    required unsigned short errorCode;
++    USVString errorText = "";
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCPeerConnection.webidl b/servo-script-bindings/webidls/RTCPeerConnection.webidl
+--- a/servo-script-bindings/webidls/RTCPeerConnection.webidl
++++ b/servo-script-bindings/webidls/RTCPeerConnection.webidl
+@@ -4,48 +4,82 @@
+ 
+ // https://w3c.github.io/webrtc-pc/#interface-definition
+ 
++// (kweb) Servo's was a beginning; this is what Firefox has, but for identity providers.
+ [Exposed=Window, Pref="dom_webrtc_enabled"]
+ interface RTCPeerConnection : EventTarget {
+     [Throws] constructor(optional RTCConfiguration configuration = {});
+     Promise<RTCSessionDescriptionInit> createOffer(optional RTCOfferOptions options = {});
+     Promise<RTCSessionDescriptionInit> createAnswer(optional RTCAnswerOptions options = {});
+-    Promise<undefined>                      setLocalDescription(RTCSessionDescriptionInit description);
++    Promise<undefined> setLocalDescription(optional RTCLocalSessionDescriptionInit description = {});
+     readonly attribute RTCSessionDescription? localDescription;
+-    // readonly attribute RTCSessionDescription? currentLocalDescription;
+-    // readonly attribute RTCSessionDescription? pendingLocalDescription;
+-    Promise<undefined>                      setRemoteDescription(RTCSessionDescriptionInit description);
++    readonly attribute RTCSessionDescription? currentLocalDescription;
++    readonly attribute RTCSessionDescription? pendingLocalDescription;
++    Promise<undefined> setRemoteDescription(RTCSessionDescriptionInit description);
+     readonly attribute RTCSessionDescription? remoteDescription;
+-    // readonly attribute RTCSessionDescription? currentRemoteDescription;
+-    // readonly attribute RTCSessionDescription? pendingRemoteDescription;
+-    Promise<undefined>                      addIceCandidate(optional RTCIceCandidateInit candidate = {});
+-    readonly attribute RTCSignalingState      signalingState;
+-    readonly attribute RTCIceGatheringState   iceGatheringState;
+-    readonly attribute RTCIceConnectionState  iceConnectionState;
+-    // readonly attribute RTCPeerConnectionState connectionState;
+-    // readonly attribute boolean?               canTrickleIceCandidates;
+-    // static sequence<RTCIceServer>      getDefaultIceServers();
+-    // RTCConfiguration                   getConfiguration();
+-    // void                               setConfiguration(RTCConfiguration configuration);
+-    undefined                               close();
+-             attribute EventHandler           onnegotiationneeded;
+-             attribute EventHandler           onicecandidate;
+-    //          attribute EventHandler           onicecandidateerror;
+-             attribute EventHandler           onsignalingstatechange;
+-             attribute EventHandler           oniceconnectionstatechange;
+-             attribute EventHandler           onicegatheringstatechange;
+-    //          attribute EventHandler           onconnectionstatechange;
++    readonly attribute RTCSessionDescription? currentRemoteDescription;
++    readonly attribute RTCSessionDescription? pendingRemoteDescription;
++    Promise<undefined> addIceCandidate(optional (RTCIceCandidate or RTCIceCandidateInit) candidate = {});
++    readonly attribute RTCSignalingState signalingState;
++    readonly attribute RTCIceGatheringState iceGatheringState;
++    readonly attribute RTCIceConnectionState iceConnectionState;
++    readonly attribute RTCPeerConnectionState connectionState;
++    readonly attribute boolean? canTrickleIceCandidates;
++    undefined restartIce();
++    RTCConfiguration getConfiguration();
++    [Throws] undefined setConfiguration(optional RTCConfiguration configuration = {});
++    undefined close();
++    attribute EventHandler onnegotiationneeded;
++    attribute EventHandler onicecandidate;
++    attribute EventHandler onicecandidateerror;
++    attribute EventHandler onsignalingstatechange;
++    attribute EventHandler oniceconnectionstatechange;
++    attribute EventHandler onicegatheringstatechange;
++    attribute EventHandler onconnectionstatechange;
++
++    static Promise<RTCCertificate> generateCertificate((object or DOMString) keygenAlgorithm);
++
++    sequence<RTCRtpSender> getSenders();
++    sequence<RTCRtpReceiver> getReceivers();
++    sequence<RTCRtpTransceiver> getTransceivers();
++    [Throws] RTCRtpSender addTrack(MediaStreamTrack track, MediaStream... streams);
++    [Throws] undefined removeTrack(RTCRtpSender sender);
++    [Throws] RTCRtpTransceiver addTransceiver((MediaStreamTrack or DOMString) trackOrKind, optional RTCRtpTransceiverInit init = {});
++    attribute EventHandler ontrack;
++
++    readonly attribute RTCSctpTransport? sctp;
++    [Throws] RTCDataChannel createDataChannel(USVString label, optional RTCDataChannelInit dataChannelDict = {});
++    attribute EventHandler ondatachannel;
++
++    Promise<RTCStatsReport> getStats(optional MediaStreamTrack? selector = null);
++
++    // Not in the standard any more, but in browsers.
++    sequence<MediaStream> getLocalStreams();
++    sequence<MediaStream> getRemoteStreams();
++    [Throws] undefined addStream(MediaStream stream);
++};
+ 
+-    // removed from spec, but still shipped by browsers
+-    undefined addStream (MediaStream stream);
++// (kweb) In place of a type, of all its words: `setLocalDescription()` takes none.
++dictionary RTCLocalSessionDescriptionInit {
++    RTCSdpType type;
++    DOMString  sdp = "";
++};
++
++enum RTCPeerConnectionState {
++    "new",
++    "connecting",
++    "connected",
++    "disconnected",
++    "failed",
++    "closed"
+ };
+ 
+ dictionary RTCConfiguration {
+-    sequence<RTCIceServer>   iceServers;
++    sequence<RTCIceServer>   iceServers = [];
+     RTCIceTransportPolicy    iceTransportPolicy = "all";
+     RTCBundlePolicy          bundlePolicy = "balanced";
+     RTCRtcpMuxPolicy         rtcpMuxPolicy = "require";
+-    DOMString                peerIdentity;
+-    // sequence<RTCCertificate> certificates;
++    DOMString?               peerIdentity = null;
++    sequence<RTCCertificate> certificates = [];
+     [EnforceRange]
+     octet                    iceCandidatePoolSize = 0;
+ };
+@@ -85,6 +119,9 @@
+ 
+ dictionary RTCOfferOptions : RTCOfferAnswerOptions {
+     boolean iceRestart = false;
++    // (Before there were transceivers.)
++    boolean offerToReceiveAudio;
++    boolean offerToReceiveVideo;
+ };
+ 
+ dictionary RTCAnswerOptions : RTCOfferAnswerOptions {
+@@ -114,40 +151,3 @@
+     "have-remote-pranswer",
+     "closed"
+ };
+-
+-dictionary RTCRtpCodingParameters {
+-  DOMString rid;
+-};
+-
+-dictionary RTCRtpEncodingParameters : RTCRtpCodingParameters {
+-  boolean active = true;
+-  unsigned long maxBitrate;
+-  double scaleResolutionDownBy;
+-};
+-
+-dictionary RTCRtpTransceiverInit {
+-  RTCRtpTransceiverDirection direction = "sendrecv";
+-  sequence<MediaStream> streams = [];
+-  sequence<RTCRtpEncodingParameters> sendEncodings = [];
+-};
+-
+-partial interface RTCPeerConnection {
+-    // sequence<RTCRtpSender>      getSenders();
+-    // sequence<RTCRtpReceiver>    getReceivers();
+-    // sequence<RTCRtpTransceiver> getTransceivers();
+-    // RTCRtpSender                addTrack(MediaStreamTrack track,
+-    //                                      MediaStream... streams);
+-    // void                        removeTrack(RTCRtpSender sender);
+-    [Pref="dom_webrtc_transceiver_enabled"]
+-    RTCRtpTransceiver           addTransceiver((MediaStreamTrack or DOMString) trackOrKind,
+-                                               optional RTCRtpTransceiverInit init = {});
+-    attribute EventHandler ontrack;
+-};
+-
+-// https://www.w3.org/TR/webrtc/#rtcpeerconnection-interface-extensions-0
+-partial interface RTCPeerConnection {
+-  // readonly attribute RTCSctpTransport? sctp;
+-  RTCDataChannel createDataChannel(USVString label,
+-                                   optional RTCDataChannelInit dataChannelDict = {});
+-  attribute EventHandler ondatachannel;
+-};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCRtpReceiver.webidl b/servo-script-bindings/webidls/RTCRtpReceiver.webidl
+--- a/servo-script-bindings/webidls/RTCRtpReceiver.webidl
++++ b/servo-script-bindings/webidls/RTCRtpReceiver.webidl
+@@ -0,0 +1,24 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/webrtc-pc/#rtcrtpreceiver-interface
++
++[Exposed=Window, Pref="dom_webrtc_enabled"]
++interface RTCRtpReceiver {
++    readonly attribute MediaStreamTrack track;
++    readonly attribute RTCDtlsTransport? transport;
++    static RTCRtpCapabilities? getCapabilities(DOMString kind);
++    RTCRtpParameters getParameters();
++    sequence<RTCRtpContributingSource> getContributingSources();
++    sequence<RTCRtpContributingSource> getSynchronizationSources();
++    Promise<RTCStatsReport> getStats();
++    attribute DOMHighResTimeStamp? jitterBufferTarget;
++};
++
++dictionary RTCRtpContributingSource {
++    required DOMHighResTimeStamp timestamp;
++    required unsigned long source;
++    double audioLevel;
++    required unsigned long rtpTimestamp;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCRtpSender.webidl b/servo-script-bindings/webidls/RTCRtpSender.webidl
+--- a/servo-script-bindings/webidls/RTCRtpSender.webidl
++++ b/servo-script-bindings/webidls/RTCRtpSender.webidl
+@@ -2,46 +2,77 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-// https://w3c.github.io/webrtc-pc/#dom-rtcrtpsender
++// https://w3c.github.io/webrtc-pc/#rtcrtpsender-interface
++
++[Exposed=Window, Pref="dom_webrtc_enabled"]
++interface RTCRtpSender {
++    readonly attribute MediaStreamTrack? track;
++    readonly attribute RTCDtlsTransport? transport;
++    static RTCRtpCapabilities? getCapabilities(DOMString kind);
++    Promise<undefined> setParameters(RTCRtpSendParameters parameters);
++    RTCRtpSendParameters getParameters();
++    Promise<undefined> replaceTrack(MediaStreamTrack? withTrack);
++    [Throws] undefined setStreams(MediaStream... streams);
++    Promise<RTCStatsReport> getStats();
++};
+ 
+ dictionary RTCRtpHeaderExtensionParameters {
+-  required DOMString uri;
+-  required unsigned short id;
+-  boolean encrypted = false;
++    required DOMString uri;
++    required unsigned short id;
++    boolean encrypted = false;
+ };
+ 
+ dictionary RTCRtcpParameters {
+-  DOMString cname;
+-  boolean reducedSize;
++    DOMString cname;
++    boolean reducedSize;
+ };
+ 
+-dictionary RTCRtpCodecParameters {
+-  required octet payloadType;
+-  required DOMString mimeType;
+-  required unsigned long clockRate;
+-  unsigned short channels;
+-  DOMString sdpFmtpLine;
++dictionary RTCRtpCodec {
++    required DOMString mimeType;
++    required unsigned long clockRate;
++    unsigned short channels;
++    DOMString sdpFmtpLine;
++};
++
++dictionary RTCRtpCodecParameters : RTCRtpCodec {
++    required octet payloadType;
+ };
+ 
+ dictionary RTCRtpParameters {
+-  required sequence<RTCRtpHeaderExtensionParameters> headerExtensions;
+-  required RTCRtcpParameters rtcp;
+-  required sequence<RTCRtpCodecParameters> codecs;
++    required sequence<RTCRtpHeaderExtensionParameters> headerExtensions;
++    required RTCRtcpParameters rtcp;
++    required sequence<RTCRtpCodecParameters> codecs;
++};
++
++dictionary RTCRtpCodingParameters {
++    DOMString rid;
++};
++
++enum RTCPriorityType {
++    "very-low",
++    "low",
++    "medium",
++    "high"
++};
++
++dictionary RTCRtpEncodingParameters : RTCRtpCodingParameters {
++    boolean active = true;
++    RTCPriorityType priority = "low";
++    unsigned long maxBitrate;
++    double maxFramerate;
++    double scaleResolutionDownBy;
+ };
+ 
+ dictionary RTCRtpSendParameters : RTCRtpParameters {
+-  required DOMString transactionId;
+-  required sequence<RTCRtpEncodingParameters> encodings;
++    required DOMString transactionId;
++    required sequence<RTCRtpEncodingParameters> encodings;
+ };
+ 
+-[Exposed=Window, Pref="dom_webrtc_transceiver_enabled"]
+-interface RTCRtpSender {
+-  //readonly attribute MediaStreamTrack? track;
+-  //readonly attribute RTCDtlsTransport? transport;
+-  //static RTCRtpCapabilities? getCapabilities(DOMString kind);
+-  Promise<undefined> setParameters(RTCRtpSendParameters parameters);
+-  RTCRtpSendParameters getParameters();
+-  //Promise<void> replaceTrack(MediaStreamTrack? withTrack);
+-  //void setStreams(MediaStream... streams);
+-  //Promise<RTCStatsReport> getStats();
++dictionary RTCRtpHeaderExtensionCapability {
++    required DOMString uri;
++};
++
++dictionary RTCRtpCapabilities {
++    required sequence<RTCRtpCodec> codecs;
++    required sequence<RTCRtpHeaderExtensionCapability> headerExtensions;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCRtpTransceiver.webidl b/servo-script-bindings/webidls/RTCRtpTransceiver.webidl
+--- a/servo-script-bindings/webidls/RTCRtpTransceiver.webidl
++++ b/servo-script-bindings/webidls/RTCRtpTransceiver.webidl
+@@ -4,21 +4,28 @@
+ 
+ // https://w3c.github.io/webrtc-pc/#rtcrtptransceiver-interface
+ 
+-[Exposed=Window, Pref="dom_webrtc_transceiver_enabled"]
++[Exposed=Window, Pref="dom_webrtc_enabled"]
+ interface RTCRtpTransceiver {
+-  //readonly attribute DOMString? mid;
+-  [SameObject] readonly attribute RTCRtpSender sender;
+-  //[SameObject] readonly attribute RTCRtpReceiver receiver;
+-  attribute RTCRtpTransceiverDirection direction;
+-  //readonly attribute RTCRtpTransceiverDirection? currentDirection;
+-  //void stop();
+-  //void setCodecPreferences(sequence<RTCRtpCodecCapability> codecs);
++    readonly attribute DOMString? mid;
++    [SameObject] readonly attribute RTCRtpSender sender;
++    [SameObject] readonly attribute RTCRtpReceiver receiver;
++    readonly attribute boolean stopped;
++    [SetterThrows] attribute RTCRtpTransceiverDirection direction;
++    readonly attribute RTCRtpTransceiverDirection? currentDirection;
++    [Throws] undefined stop();
++    [Throws] undefined setCodecPreferences(sequence<RTCRtpCodec> codecs);
++};
++
++dictionary RTCRtpTransceiverInit {
++    RTCRtpTransceiverDirection direction = "sendrecv";
++    sequence<MediaStream> streams = [];
++    sequence<RTCRtpEncodingParameters> sendEncodings = [];
+ };
+ 
+ enum RTCRtpTransceiverDirection {
+-  "sendrecv",
+-  "sendonly",
+-  "recvonly",
+-  "inactive",
+-  "stopped"
++    "sendrecv",
++    "sendonly",
++    "recvonly",
++    "inactive",
++    "stopped"
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCSctpTransport.webidl b/servo-script-bindings/webidls/RTCSctpTransport.webidl
+--- a/servo-script-bindings/webidls/RTCSctpTransport.webidl
++++ b/servo-script-bindings/webidls/RTCSctpTransport.webidl
+@@ -0,0 +1,20 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/webrtc-pc/#rtcsctptransport-interface
++
++[Exposed=Window, Pref="dom_webrtc_enabled"]
++interface RTCSctpTransport : EventTarget {
++    [SameObject] readonly attribute RTCDtlsTransport transport;
++    readonly attribute RTCSctpTransportState state;
++    readonly attribute unrestricted double maxMessageSize;
++    readonly attribute unsigned short? maxChannels;
++    attribute EventHandler onstatechange;
++};
++
++enum RTCSctpTransportState {
++    "connecting",
++    "connected",
++    "closed"
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCStatsReport.webidl b/servo-script-bindings/webidls/RTCStatsReport.webidl
+--- a/servo-script-bindings/webidls/RTCStatsReport.webidl
++++ b/servo-script-bindings/webidls/RTCStatsReport.webidl
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/webrtc-pc/#rtcstatsreport-object
++
++[Exposed=Window, Pref="dom_webrtc_enabled"]
++interface RTCStatsReport {
++    readonly maplike<DOMString, any>;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCTrackEvent.webidl b/servo-script-bindings/webidls/RTCTrackEvent.webidl
+--- a/servo-script-bindings/webidls/RTCTrackEvent.webidl
++++ b/servo-script-bindings/webidls/RTCTrackEvent.webidl
+@@ -7,17 +7,16 @@
+ [Exposed=Window, Pref="dom_webrtc_enabled"]
+ interface RTCTrackEvent : Event {
+     [Throws] constructor(DOMString type, RTCTrackEventInit eventInitDict);
+-    // readonly attribute RTCRtpReceiver           receiver;
+-    readonly attribute MediaStreamTrack         track;
+-    // [SameObject]
+-    // readonly attribute FrozenArray<MediaStream> streams;
+-    // readonly attribute RTCRtpTransceiver        transceiver;
++    readonly attribute RTCRtpReceiver receiver;
++    readonly attribute MediaStreamTrack track;
++    readonly attribute /*FrozenArray<MediaStream>*/any streams;
++    readonly attribute RTCRtpTransceiver transceiver;
+ };
+ 
+ // https://www.w3.org/TR/webrtc/#dom-rtctrackeventinit
+ dictionary RTCTrackEventInit : EventInit {
+-    // required RTCRtpReceiver        receiver;
+-    required MediaStreamTrack      track;
+-             // sequence<MediaStream> streams = [];
+-    // required RTCRtpTransceiver     transceiver;
++    required RTCRtpReceiver receiver;
++    required MediaStreamTrack track;
++    sequence<MediaStream> streams = [];
++    required RTCRtpTransceiver transceiver;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ScreenOrientation.webidl b/servo-script-bindings/webidls/ScreenOrientation.webidl
 --- a/servo-script-bindings/webidls/ScreenOrientation.webidl
 +++ b/servo-script-bindings/webidls/ScreenOrientation.webidl

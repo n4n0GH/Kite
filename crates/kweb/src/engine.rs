@@ -169,6 +169,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         ..Default::default()
     };
     let mut preferences = Preferences::default();
+    preferences.dom_webrtc_enabled = script::rtc::is_on();
     // Parts of the web platform Servo has but keeps off until they are finished. Sites
     // of today lean on them (pictures that load when scrolled to, say), so a browser is
     // better off with them on; `Config::enable` adds to these.
@@ -347,6 +348,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                 },
             },
             Word::Has { camera, microphone } => Event::Capturing { camera, microphone },
+            Word::Withdrawn { id } => Event::PermissionWithdrawn(CAPTURE_QUESTIONS | id),
         });
     }));
     script::notices::set_notice_sink(Box::new(|word| {

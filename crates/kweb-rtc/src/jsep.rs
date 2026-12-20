@@ -1,0 +1,1200 @@
+//! What two sides agree on by the descriptions they send each other (JSEP, RFC 9429), as the
+//! WebRTC standard has pages see it. No network and no clock here: what is agreed comes out as a
+//! `Plan` for `transport`.
+
+use crate::codecs::{self, Codec};
+use crate::sdp::{Attributes, Description, Format, Section};
+use crate::{random_hex, random_name, Kind};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Way {
+    Both,
+    Send,
+    Receive,
+    None,
+}
+
+impl Way {
+    pub fn new(sends: bool, receives: bool) -> Self {
+        match (sends, receives) {
+            (true, true) => Self::Both,
+            (true, false) => Self::Send,
+            (false, true) => Self::Receive,
+            _ => Self::None,
+        }
+    }
+    pub fn sends(self) -> bool {
+        matches!(self, Self::Both | Self::Send)
+    }
+    pub fn receives(self) -> bool {
+        matches!(self, Self::Both | Self::Receive)
+    }
+    /// The same from the other side.
+    pub fn turned(self) -> Self {
+        Self::new(self.receives(), self.sends())
+    }
+    pub fn and(self, other: Self) -> Self {
+        Self::new(self.sends() && other.sends(), self.receives() && other.receives())
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Both => "sendrecv",
+            Self::Send => "sendonly",
+            Self::Receive => "recvonly",
+            Self::None => "inactive",
+        }
+    }
+    fn of(name: &str) -> Self {
+        match name {
+            "sendonly" => Self::Send,
+            "recvonly" => Self::Receive,
+            "inactive" => Self::None,
+            _ => Self::Both,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Type {
+    Offer,
+    Provisional,
+    Answer,
+    Rollback,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signaling {
+    Stable,
+    LocalOffer,
+    RemoteOffer,
+    LocalProvisional,
+    RemoteProvisional,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Trouble {
+    /// Not now: the state is another.
+    State(String),
+    Syntax(usize, String),
+    /// It can't be used (says why).
+    Invalid(String),
+}
+
+/// One way of sending a track: its size and what it may take.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Encoding {
+    pub rid: String,
+    pub active: bool,
+    pub max_bitrate: Option<u32>,
+    pub max_framerate: Option<f64>,
+    pub smaller_by: f64,
+    pub ssrc: u32,
+    pub again: u32,
+}
+
+impl Encoding {
+    pub fn new(rid: &str) -> Self {
+        Self { rid: rid.into(), active: true, max_bitrate: None, max_framerate: None, smaller_by: 1., ssrc: ssrc(), again: ssrc() }
+    }
+}
+
+fn ssrc() -> u32 {
+    loop {
+        let ssrc = u32::from_str_radix(&random_hex()[..8], 16).unwrap_or(0);
+        if ssrc > 0xff {
+            return ssrc;
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Transceiver {
+    pub id: u32,
+    pub kind: Kind,
+    pub mid: Option<String>,
+    line: Option<usize>,
+    /// What the page would like, and what is agreed.
+    pub way: Way,
+    pub agreed: Option<Way>,
+    /// What the page was last told of the other side's track.
+    told: Way,
+    /// The page has stopped it; the other side knows that too.
+    pub stopping: bool,
+    pub stopped: bool,
+    /// Made for a track (`addTrack()`): an offer's line of the same kind may take it.
+    by_add_track: bool,
+    by_remote: bool,
+    pub preferred: Vec<Codec>,
+    // What it sends.
+    pub streams: Vec<String>,
+    pub track: String,
+    pub encodings: Vec<Encoding>,
+    // What comes.
+    pub remote_streams: Vec<String>,
+    /// What is used, in the order of preference, with the numbers it has on the wire.
+    pub send: Vec<Codec>,
+    pub receive: Vec<Codec>,
+    pub extensions: Vec<(u8, String)>,
+}
+
+/// What a remote description means for the page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Told {
+    pub id: u32,
+    pub new: bool,
+    /// Something comes now.
+    pub comes: bool,
+    /// The page is told by a `track` event.
+    pub fires: bool,
+    pub streams: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Secret {
+    pub name: String,
+    pub word: String,
+}
+
+impl Secret {
+    fn new() -> Self {
+        Self { name: random_hex()[..8].into(), word: random_hex() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Line {
+    Media {
+        mid: String,
+        kind: Kind,
+        way: Way,
+        /// Those used, by the numbers on the wire.
+        codecs: Vec<Codec>,
+        extensions: Vec<(u8, String)>,
+        sends: Vec<(String, u32, u32)>,
+        comes: Vec<(u32, Option<u32>)>,
+        layers: Vec<String>,
+    },
+    Data {
+        mid: String,
+        largest: u32,
+    },
+    Nothing {
+        mid: String,
+        kind: String,
+    },
+}
+
+/// What is to be done once both sides have said their part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub offered: bool,
+    /// This side begins the encryption.
+    pub begins: bool,
+    pub own: Secret,
+    pub other: Secret,
+    pub other_is_lite: bool,
+    pub fingerprint: String,
+    pub lines: Vec<Line>,
+    /// All this side knows, with the numbers they have now, used here or not.
+    pub known: Vec<Codec>,
+    pub known_extensions: Vec<(u8, String)>,
+}
+
+#[derive(Clone, Debug)]
+struct Slot {
+    mid: String,
+    kind: String,
+    refused: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Given {
+    kind: Type,
+    description: Description,
+    text: String,
+    secret: String,
+}
+
+#[derive(Clone)]
+struct Before {
+    transceivers: Vec<Transceiver>,
+    slots: Vec<Slot>,
+    codecs: Vec<Codec>,
+    extensions: Vec<(Kind, u8, bool, &'static str)>,
+    own: Secret,
+    restart: bool,
+}
+
+pub struct Negotiator {
+    pub state: Signaling,
+    pub transceivers: Vec<Transceiver>,
+    next: u32,
+    slots: Vec<Slot>,
+    current: [Option<Given>; 2],
+    pending: [Option<Given>; 2],
+    codecs: Vec<Codec>,
+    extensions: Vec<(Kind, u8, bool, &'static str)>,
+    own: Secret,
+    restart: bool,
+    fingerprint: String,
+    begins: Option<bool>,
+    offered: Option<bool>,
+    pub wants_data: bool,
+    session: u64,
+    version: u64,
+    cname: String,
+    /// Which transceiver each line of the last offer made is for.
+    meant: Vec<Option<u32>>,
+    last_offer: String,
+    last_answer: String,
+    before: Option<Before>,
+    candidates: Vec<(String, String)>,
+    complete: Vec<String>,
+}
+
+const LOCAL: usize = 0;
+const REMOTE: usize = 1;
+/// What a message through a data channel may hold.
+pub const LARGEST_MESSAGE: u32 = 1_073_741_823;
+const DATA: &str = "application";
+
+impl Negotiator {
+    /// `codecs` are those that this computer can use.
+    pub fn new(codecs: Vec<Codec>, fingerprint: String) -> Self {
+        Self {
+            state: Signaling::Stable,
+            transceivers: Vec::new(),
+            next: 0,
+            slots: Vec::new(),
+            current: [None, None],
+            pending: [None, None],
+            codecs,
+            extensions: codecs::EXTENSIONS.to_vec(),
+            own: Secret::new(),
+            restart: false,
+            fingerprint,
+            begins: None,
+            offered: None,
+            wants_data: false,
+            session: u64::from_str_radix(&random_hex()[..15], 16).unwrap_or(1),
+            version: 0,
+            cname: random_name(),
+            meant: Vec::new(),
+            last_offer: String::new(),
+            last_answer: String::new(),
+            before: None,
+            candidates: Vec::new(),
+            complete: Vec::new(),
+        }
+    }
+
+    pub fn cname(&self) -> &str {
+        &self.cname
+    }
+
+    pub fn own_secret(&self) -> &Secret {
+        &self.own
+    }
+
+    pub fn transceiver(&self, id: u32) -> Option<&Transceiver> {
+        self.transceivers.iter().find(|t| t.id == id)
+    }
+    pub fn transceiver_mut(&mut self, id: u32) -> Option<&mut Transceiver> {
+        self.transceivers.iter_mut().find(|t| t.id == id)
+    }
+
+    pub fn add_transceiver(&mut self, kind: Kind, way: Way, by_add_track: bool) -> u32 {
+        self.next += 1;
+        self.transceivers.push(Transceiver {
+            id: self.next,
+            kind,
+            mid: None,
+            line: None,
+            way,
+            agreed: None,
+            told: Way::None,
+            stopping: false,
+            stopped: false,
+            by_add_track,
+            by_remote: false,
+            preferred: Vec::new(),
+            streams: Vec::new(),
+            track: random_name(),
+            encodings: vec![Encoding::new("")],
+            remote_streams: Vec::new(),
+            send: Vec::new(),
+            receive: Vec::new(),
+            extensions: Vec::new(),
+        });
+        self.next
+    }
+
+    /// One that a new track can take over (`addTrack()`): nothing was ever sent by it.
+    pub fn free_for(&self, kind: Kind, was_used: impl Fn(u32) -> bool) -> Option<u32> {
+        self.transceivers.iter().find(|t| t.kind == kind && !t.stopping && !t.stopped && !was_used(t.id)).map(|t| t.id)
+    }
+
+    /// (A transceiver that came by a remote offer is the page's as well once it uses it.)
+    pub fn is_used_by_page(&mut self, id: u32) {
+        if let Some(t) = self.transceiver_mut(id) {
+            t.by_remote = false;
+            t.by_add_track = true;
+        }
+    }
+
+    pub fn restart_ice(&mut self) {
+        self.restart = true;
+    }
+
+    pub fn remote_is_set(&self) -> bool {
+        self.pending[REMOTE].is_some() || self.current[REMOTE].is_some()
+    }
+
+    /// Whether the other side takes candidates one by one.
+    pub fn can_trickle(&self) -> Option<bool> {
+        let remote = self.pending[REMOTE].as_ref().or(self.current[REMOTE].as_ref())?;
+        let d = &remote.description;
+        let says = |a: &Attributes| a.all("ice-options").any(|v| v.split_ascii_whitespace().any(|w| w == "trickle"));
+        Some(says(&d.attributes) || d.sections.iter().any(|s| says(&s.attributes)))
+    }
+
+    // ---- making descriptions ----
+
+    fn head(&self) -> Description {
+        let mut attributes = Attributes::default();
+        attributes.push("extmap-allow-mixed", "");
+        attributes.push("fingerprint", format!("sha-256 {}", self.fingerprint));
+        Description { origin: format!("mozilla...THIS_IS_SDPARTA-99.0 {} {} IN IP4 0.0.0.0", self.session, self.version), attributes, sections: Vec::new() }
+    }
+
+    fn finish(&self, mut description: Description) -> String {
+        let refused = |s: &&Section| !s.is_refused();
+        let mids: Vec<&str> = description.sections.iter().filter(refused).filter_map(Section::mid).collect();
+        let group = format!("BUNDLE {}", mids.join(" "));
+        if !mids.is_empty() {
+            description.attributes.push("group", group);
+        }
+        description.attributes.push("ice-options", "trickle");
+        description.attributes.push("msid-semantic", "WMS *");
+        description.text()
+    }
+
+    fn refused(kind: &str, mid: &str, formats: Vec<String>) -> Section {
+        let mut attributes = Attributes::default();
+        attributes.push("inactive", "");
+        if !mid.is_empty() {
+            attributes.push("mid", mid);
+        }
+        let protocol = if kind == DATA { "UDP/DTLS/SCTP" } else { "UDP/TLS/RTP/SAVPF" };
+        let formats = if formats.is_empty() { vec!["0".into()] } else { formats };
+        Section { kind: kind.into(), port: 0, protocol: protocol.into(), formats, attributes }
+    }
+
+    fn data(&self, mid: &str, setup: &str, secret: &Secret) -> Section {
+        let mut a = Attributes::default();
+        a.push("sendrecv", "");
+        a.push("ice-pwd", &*secret.word);
+        a.push("ice-ufrag", &*secret.name);
+        a.push("mid", mid);
+        a.push("setup", setup);
+        a.push("sctp-port", "5000");
+        a.push("max-message-size", LARGEST_MESSAGE.to_string());
+        Section { kind: DATA.into(), port: 9, protocol: "UDP/DTLS/SCTP".into(), formats: vec!["webrtc-datachannel".into()], attributes: a }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn media(
+        &self,
+        t: &Transceiver,
+        mid: &str,
+        way: Way,
+        codecs: &[Codec],
+        extensions: &[(u8, bool, String)],
+        feedback: &[(u8, Vec<String>)],
+        setup: &str,
+        secret: &Secret,
+        layers: &[String],
+        again: bool,
+    ) -> Section {
+        let mut a = Attributes::default();
+        let video = t.kind == Kind::Video;
+        a.push(way.name(), "");
+        for (number, receives_only, name) in extensions {
+            a.push("extmap", format!("{number}{} {name}", if *receives_only { "/recvonly" } else { "" }));
+        }
+        let formats: Vec<String> = codecs.iter().flat_map(|c| [Some(c.number), c.again.filter(|_| again)]).flatten().map(|n| n.to_string()).collect();
+        // (In the order Firefox has them: H.264's own come first, and what is sent again for it last.)
+        let (first, rest): (Vec<&Codec>, Vec<&Codec>) = codecs.iter().partition(|c| c.name == "H264");
+        let own = |a: &mut Attributes, c: &Codec| {
+            if !c.parameters.is_empty() {
+                a.push("fmtp", format!("{} {}", c.number, c.parameters));
+            }
+        };
+        let second = |a: &mut Attributes, c: &Codec| {
+            if let Some(number) = c.again.filter(|_| again) {
+                a.push("fmtp", format!("{number} apt={}", c.number));
+            }
+        };
+        first.iter().for_each(|c| own(&mut a, c));
+        for c in rest {
+            own(&mut a, c);
+            second(&mut a, c);
+        }
+        first.iter().for_each(|c| second(&mut a, c));
+        a.push("ice-pwd", &*secret.word);
+        a.push("ice-ufrag", &*secret.name);
+        a.push("mid", mid);
+        if way.sends() {
+            if t.streams.is_empty() {
+                a.push("msid", format!("- {}", t.track));
+            }
+            for stream in &t.streams {
+                a.push("msid", format!("{stream} {}", t.track));
+            }
+            for rid in layers {
+                a.push("rid", format!("{rid} send"));
+            }
+        }
+        for (number, what) in feedback {
+            for what in what {
+                a.push("rtcp-fb", format!("{number} {what}"));
+            }
+        }
+        a.push("rtcp-mux", "");
+        if video {
+            a.push("rtcp-rsize", "");
+        }
+        for c in codecs {
+            let channels = if c.kind == Kind::Audio && !matches!(c.name, "PCMU" | "PCMA") { format!("/{}", c.channels) } else { String::new() };
+            a.push("rtpmap", format!("{} {}/{}{channels}", c.number, c.name, c.clock));
+            if let Some(number) = c.again.filter(|_| again) {
+                a.push("rtpmap", format!("{number} rtx/{}", c.clock));
+            }
+        }
+        a.push("setup", setup);
+        if way.sends() && !layers.is_empty() {
+            a.push("simulcast", format!("send {}", layers.join(";")));
+        }
+        if way.sends() {
+            for e in &t.encodings {
+                a.push("ssrc", format!("{} cname:{}", e.ssrc, self.cname));
+                if video && again {
+                    a.push("ssrc", format!("{} cname:{}", e.again, self.cname));
+                }
+            }
+            for e in t.encodings.iter().filter(|_| video && again) {
+                a.push("ssrc-group", format!("FID {} {}", e.ssrc, e.again));
+            }
+        }
+        Section { kind: t.kind.name().into(), port: 9, protocol: "UDP/TLS/RTP/SAVPF".into(), formats, attributes: a }
+    }
+
+    fn own_codecs(&self, t: &Transceiver) -> Vec<Codec> {
+        let mine = self.codecs.iter().filter(|c| c.kind == t.kind);
+        if t.preferred.is_empty() {
+            return mine.copied().collect();
+        }
+        // (The page's choice, with the numbers they have by now.)
+        t.preferred
+            .iter()
+            .filter_map(|p| mine.clone().find(|c| c.name == p.name && c.parameters == p.parameters && c.channels == p.channels))
+            .copied()
+            .collect()
+    }
+
+    fn own_feedback(codecs: &[Codec]) -> Vec<(u8, Vec<String>)> {
+        let of = |c: &Codec| if c.kind == Kind::Video { codecs::FEEDBACK.map(str::to_owned).to_vec() } else { vec!["transport-cc".to_owned()] };
+        codecs.iter().filter(|c| c.name != "telephone-event").map(|c| (c.number, of(c))).collect()
+    }
+
+    fn new_mid(&self, taken: &[String]) -> String {
+        let is_taken = |mid: &str| {
+            taken.iter().any(|m| m == mid) || self.slots.iter().any(|s| s.mid == mid) || self.transceivers.iter().any(|t| t.mid.as_deref() == Some(mid))
+        };
+        (0u32..).map(|n| n.to_string()).find(|mid| !is_taken(mid)).unwrap_or_default()
+    }
+
+    pub fn create_offer(&mut self, restart: bool) -> String {
+        if (restart || self.restart) && self.current[LOCAL].is_some() && self.state == Signaling::Stable {
+            // (Already others than the last description's, if it is asked for twice.)
+            if self.current[LOCAL].as_ref().is_some_and(|given| given.secret == self.own.name) {
+                self.own = Secret::new();
+            }
+        }
+        let mut description = self.head();
+        let mut meant: Vec<Option<u32>> = Vec::new();
+        let mut mids: Vec<String> = Vec::new();
+        let mut unplaced: Vec<u32> = self.transceivers.iter().filter(|t| t.line.is_none() && !t.stopping && !t.stopped).map(|t| t.id).collect();
+        for (at, slot) in self.slots.iter().enumerate() {
+            let of_line = self.transceivers.iter().find(|t| t.line == Some(at));
+            if slot.kind == DATA && !slot.refused {
+                description.sections.push(self.data(&slot.mid, "actpass", &self.own));
+                meant.push(None);
+                continue;
+            }
+            match of_line {
+                Some(t) if !t.stopping && !t.stopped => {
+                    description.sections.push(self.offer_of(t, &slot.mid));
+                    meant.push(Some(t.id));
+                }
+                // (A line that both sides have given up is for the next that needs one.)
+                _ if slot.refused && !unplaced.is_empty() => {
+                    let id = unplaced.remove(0);
+                    let mid = self.new_mid(&mids);
+                    if let Some(t) = self.transceiver(id) {
+                        description.sections.push(self.offer_of(t, &mid));
+                    }
+                    mids.push(mid);
+                    meant.push(Some(id));
+                }
+                of_line => {
+                    description.sections.push(Self::refused(&slot.kind, &slot.mid, Vec::new()));
+                    meant.push(of_line.map(|t| t.id));
+                }
+            }
+        }
+        for id in unplaced {
+            let mid = self.new_mid(&mids);
+            if let Some(t) = self.transceiver(id) {
+                description.sections.push(self.offer_of(t, &mid));
+            }
+            mids.push(mid);
+            meant.push(Some(id));
+        }
+        if self.wants_data && !self.slots.iter().any(|s| s.kind == DATA && !s.refused) {
+            let mid = self.new_mid(&mids);
+            description.sections.push(self.data(&mid, "actpass", &self.own));
+            meant.push(None);
+        }
+        self.meant = meant;
+        self.last_offer = self.finish(description);
+        self.last_offer.clone()
+    }
+
+    fn offer_of(&self, t: &Transceiver, mid: &str) -> Section {
+        let codecs = self.own_codecs(t);
+        let mut extensions: Vec<(u8, bool, String)> =
+            self.extensions.iter().filter(|(kind, ..)| *kind == t.kind).map(|(_, n, receives, name)| (*n, *receives, (*name).to_owned())).collect();
+        let layers: Vec<String> = t.encodings.iter().map(|e| e.rid.clone()).filter(|rid| !rid.is_empty()).collect();
+        if !layers.is_empty() {
+            let used = |n: u8, all: &[(u8, bool, String)]| all.iter().any(|(m, ..)| *m == n) || self.extensions.iter().any(|(_, m, ..)| *m == n);
+            for name in [codecs::RID, codecs::RID_AGAIN] {
+                let known = t.extensions.iter().find(|(_, n)| n == name).map(|(n, _)| *n);
+                let number = known.or_else(|| (10..15).find(|n| !used(*n, &extensions))).unwrap_or(14);
+                extensions.push((number, false, name.to_owned()));
+            }
+        }
+        self.media(t, mid, t.way, &codecs, &extensions, &Self::own_feedback(&codecs), "actpass", &self.own, &layers, true)
+    }
+
+    pub fn create_answer(&mut self) -> Result<String, Trouble> {
+        let offer = match (&self.pending[REMOTE], self.state) {
+            (Some(offer), Signaling::RemoteOffer | Signaling::LocalProvisional) => offer.description.clone(),
+            _ => return Err(Trouble::State("There is no offer to answer".into())),
+        };
+        let mut description = self.head();
+        description.attributes.0.insert(0, crate::sdp::Attribute { name: "sendrecv".into(), value: String::new() });
+        for (at, theirs) in offer.sections.iter().enumerate() {
+            let mid = self.slots.get(at).map(|s| s.mid.clone()).unwrap_or_default();
+            let setup = match (theirs.attribute(&offer, "setup"), self.begins) {
+                (Some("active"), _) => "passive",
+                (Some("passive"), _) => "active",
+                (_, Some(false)) => "passive",
+                _ => "active",
+            };
+            if theirs.kind == DATA {
+                let is_known = !theirs.is_refused() && theirs.protocol.contains("SCTP");
+                description.sections.push(if is_known { self.data(&mid, setup, &self.own) } else { Self::refused(DATA, &mid, theirs.formats.clone()) });
+                continue;
+            }
+            let t = self.transceivers.iter().find(|t| t.line == Some(at));
+            let refuse = || Self::refused(&theirs.kind, &mid, theirs.formats.iter().take(1).cloned().collect());
+            let Some(t) = t.filter(|t| !theirs.is_refused() && !t.stopping && !t.stopped) else {
+                description.sections.push(refuse());
+                continue;
+            };
+            let formats = theirs.media_formats();
+            let codecs = self.common(t, &formats);
+            if !codecs.iter().any(|c| c.name != "telephone-event") {
+                description.sections.push(refuse());
+                continue;
+            }
+            let way = t.way.and(Way::of(theirs.direction(&offer)).turned());
+            let extensions = self.common_extensions(t.kind, theirs, true).into_iter().map(|(n, name)| (n, false, name)).collect::<Vec<_>>();
+            let mine = |c: &Codec| if c.kind == Kind::Video { &codecs::FEEDBACK[..] } else { &codecs::FEEDBACK[4..] };
+            let feedback: Vec<(u8, Vec<String>)> = codecs
+                .iter()
+                .map(|c| {
+                    let of = formats.iter().find(|f| f.number == c.number).map(|f| f.feedback.clone()).unwrap_or_default();
+                    (c.number, mine(c).iter().filter(|f| of.iter().any(|o| o == *f)).map(|f| (*f).to_owned()).collect())
+                })
+                .collect();
+            let wanted = theirs.layers("recv");
+            let layers: Vec<String> = t.encodings.iter().map(|e| e.rid.clone()).filter(|rid| !rid.is_empty() && wanted.contains(rid)).collect();
+            let mut section = self.media(t, &mid, way, &codecs, &extensions, &feedback, setup, &self.own, &layers, true);
+            if !way.sends() {
+                // (Several layers are taken one at a time: whoever sends them hears which there can be.)
+                let offered = theirs.layers("send");
+                if !offered.is_empty() {
+                    for rid in &offered {
+                        section.attributes.push("rid", format!("{rid} recv"));
+                    }
+                    section.attributes.push("simulcast", format!("recv {}", offered.join(";")));
+                }
+            }
+            description.sections.push(section);
+        }
+        self.last_answer = self.finish(description);
+        Ok(self.last_answer.clone())
+    }
+
+    /// Those both sides know, in the other side's order, or the page's, with its numbers.
+    fn common(&self, t: &Transceiver, formats: &[Format]) -> Vec<Codec> {
+        let mine = self.own_codecs(t);
+        let mut all: Vec<Codec> = Vec::new();
+        for f in formats {
+            let Some(c) = mine.iter().find(|c| c.is(f)) else { continue };
+            if all.iter().any(|known| known.name == c.name && known.parameters == c.parameters) {
+                continue;
+            }
+            let is_again = |a: &&Format| a.name.eq_ignore_ascii_case("rtx") && a.parameter("apt").and_then(|n| n.parse().ok()) == Some(f.number);
+            all.push(Codec { number: f.number, again: formats.iter().find(is_again).map(|a| a.number), ..*c });
+        }
+        if !t.preferred.is_empty() {
+            all.sort_by_key(|c| mine.iter().position(|m| m.name == c.name && m.parameters == c.parameters));
+        }
+        all
+    }
+
+    fn common_extensions(&self, kind: Kind, theirs: &Section, with_layers: bool) -> Vec<(u8, String)> {
+        let known = |name: &str| {
+            self.extensions.iter().any(|(k, _, _, n)| *k == kind && *n == name)
+                || with_layers && kind == Kind::Video && [codecs::RID, codecs::RID_AGAIN].contains(&name)
+        };
+        theirs.extensions().into_iter().filter(|(_, _, name)| known(name)).map(|(n, _, name)| (n, name)).collect()
+    }
+
+    // ---- taking descriptions ----
+
+    /// The text as it is taken for "the one made last" where the page gives none.
+    pub fn implied(&mut self) -> Result<(Type, String), Trouble> {
+        match self.state {
+            Signaling::Stable | Signaling::LocalOffer | Signaling::RemoteProvisional => Ok((Type::Offer, self.create_offer(false))),
+            _ => Ok((Type::Answer, self.create_answer()?)),
+        }
+    }
+
+    pub fn last(&self, kind: Type) -> &str {
+        if kind == Type::Offer {
+            &self.last_offer
+        } else {
+            &self.last_answer
+        }
+    }
+
+    pub fn set_local(&mut self, kind: Type, text: &str) -> Result<Option<Plan>, Trouble> {
+        use Signaling::*;
+        match (kind, self.state) {
+            (Type::Rollback, LocalOffer | LocalProvisional) => {
+                self.roll_back();
+                return Ok(None);
+            }
+            (Type::Offer, Stable | LocalOffer) | (Type::Answer | Type::Provisional, RemoteOffer | LocalProvisional) => {}
+            _ => return Err(Trouble::State(format!("Not in the state {:?}", self.state))),
+        }
+        let description = Description::parse(text).map_err(|e| Trouble::Syntax(e.line, e.what))?;
+        if kind == Type::Offer {
+            if description.sections.len() != self.meant.len() {
+                return Err(Trouble::Invalid("It is not the offer that was made".into()));
+            }
+            self.remember();
+            for (at, section) in description.sections.iter().enumerate() {
+                let slot = Slot { mid: section.mid().unwrap_or_default().into(), kind: section.kind.clone(), refused: section.is_refused() };
+                let meant = self.meant[at];
+                if let Some(old) = self.slots.get(at).filter(|old| old.mid != slot.mid).cloned() {
+                    self.transceivers.iter_mut().filter(|t| t.mid.as_deref() == Some(&old.mid)).for_each(|t| (t.mid, t.line) = (None, None));
+                }
+                if let Some(t) = meant.and_then(|id| self.transceiver_mut(id)) {
+                    (t.mid, t.line) = (Some(slot.mid.clone()), Some(at));
+                }
+                match self.slots.get_mut(at) {
+                    Some(old) => *old = slot,
+                    None => self.slots.push(slot),
+                }
+            }
+            self.pending[LOCAL] = Some(self.given(kind, description, text));
+            self.state = LocalOffer;
+            return Ok(None);
+        }
+        let offer = self.pending[REMOTE].as_ref().map(|o| o.description.clone()).ok_or_else(|| Trouble::State("There is no offer".into()))?;
+        if offer.sections.len() != description.sections.len() {
+            return Err(Trouble::Invalid("It does not answer the offer".into()));
+        }
+        let plan = self.agree(&description, &offer, false)?;
+        let given = self.given(kind, description, text);
+        self.settle(LOCAL, given, kind == Type::Answer);
+        Ok(Some(plan))
+    }
+
+    pub fn set_remote(&mut self, kind: Type, text: &str) -> Result<(Option<Plan>, Vec<Told>), Trouble> {
+        use Signaling::*;
+        match (kind, self.state) {
+            (Type::Rollback, RemoteOffer | RemoteProvisional) => {
+                let told = self.roll_back();
+                return Ok((None, told));
+            }
+            // (An offer while this side's own is out: that one is taken back.)
+            (Type::Offer, Stable | RemoteOffer | LocalOffer) | (Type::Answer | Type::Provisional, LocalOffer | RemoteProvisional) => {}
+            _ => return Err(Trouble::State(format!("Not in the state {:?}", self.state))),
+        }
+        let description = Description::parse(text).map_err(|e| Trouble::Syntax(e.line, e.what))?;
+        self.check(&description)?;
+        if kind == Type::Offer {
+            if self.state == LocalOffer {
+                self.roll_back();
+            }
+            self.check_lines(&description)?;
+            self.remember();
+            self.place(&description);
+            let told = self.tell(&description);
+            let given = self.given(kind, description, text);
+            self.pending[REMOTE] = Some(given);
+            self.state = RemoteOffer;
+            return Ok((None, told));
+        }
+        let offer = self.pending[LOCAL].as_ref().map(|o| o.description.clone()).ok_or_else(|| Trouble::State("There is no offer".into()))?;
+        if offer.sections.len() != description.sections.len() {
+            return Err(Trouble::Invalid("It does not answer the offer: it has another number of lines".into()));
+        }
+        if offer.sections.iter().zip(&description.sections).any(|(a, b)| a.kind != b.kind) {
+            return Err(Trouble::Invalid("It does not answer the offer: its lines are of other kinds".into()));
+        }
+        let plan = self.agree(&offer, &description, true)?;
+        let told = self.tell(&description);
+        let given = self.given(kind, description, text);
+        self.settle(REMOTE, given, kind == Type::Answer);
+        Ok((Some(plan), told))
+    }
+
+    fn given(&self, kind: Type, description: Description, text: &str) -> Given {
+        Given {
+            kind,
+            secret: description.sections.iter().find_map(|s| s.attribute(&description, "ice-ufrag")).unwrap_or_default().to_owned(),
+            description,
+            text: text.to_owned(),
+        }
+    }
+
+    /// What can be said of one of the other side's, whatever is in it.
+    fn check(&self, d: &Description) -> Result<(), Trouble> {
+        let used: Vec<&Section> = d.sections.iter().filter(|s| !s.is_refused()).collect();
+        for s in &used {
+            for (name, what) in [("ice-ufrag", "no ice-ufrag"), ("ice-pwd", "no ice-pwd"), ("fingerprint", "no fingerprint")] {
+                // (With one connection for all, it may be at the first line only.)
+                if s.attribute(d, name).is_none() && !used.iter().any(|other| other.attributes.has(name)) {
+                    return Err(Trouble::Invalid(format!("A line has {what}")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_lines(&self, d: &Description) -> Result<(), Trouble> {
+        if d.sections.len() < self.slots.len() {
+            return Err(Trouble::Invalid("It has fewer lines than the last one".into()));
+        }
+        for (slot, s) in self.slots.iter().zip(&d.sections) {
+            if slot.kind != s.kind && !slot.refused {
+                return Err(Trouble::Invalid("Its lines are in another order than the last one's".into()));
+            }
+        }
+        Ok(())
+    }
+
+    fn remember(&mut self) {
+        if self.before.is_none() {
+            self.before = Some(Before {
+                transceivers: self.transceivers.clone(),
+                slots: self.slots.clone(),
+                codecs: self.codecs.clone(),
+                extensions: self.extensions.clone(),
+                own: self.own.clone(),
+                restart: self.restart,
+            });
+        }
+    }
+
+    /// Back to where both sides last agreed.
+    fn roll_back(&mut self) -> Vec<Told> {
+        let mut told = Vec::new();
+        if let Some(before) = self.before.take() {
+            for t in &mut self.transceivers {
+                match before.transceivers.iter().find(|b| b.id == t.id) {
+                    Some(b) => {
+                        (t.mid, t.line, t.agreed) = (b.mid.clone(), b.line, b.agreed);
+                        (t.send, t.receive, t.extensions) = (b.send.clone(), b.receive.clone(), b.extensions.clone());
+                        if t.told != b.told || t.remote_streams != b.remote_streams {
+                            told.push(Told {
+                                id: t.id,
+                                new: false,
+                                comes: b.told.receives(),
+                                fires: b.told.receives() && !t.told.receives(),
+                                streams: b.remote_streams.clone(),
+                            });
+                        }
+                        (t.told, t.remote_streams) = (b.told, b.remote_streams.clone());
+                    }
+                    None => {
+                        if t.told.receives() {
+                            told.push(Told { id: t.id, new: false, comes: false, fires: false, streams: Vec::new() });
+                        }
+                        (t.mid, t.line, t.told) = (None, None, Way::None);
+                        t.remote_streams.clear();
+                    }
+                }
+            }
+            self.transceivers.retain(|t| !t.by_remote || before.transceivers.iter().any(|b| b.id == t.id));
+            (self.slots, self.codecs, self.extensions) = (before.slots, before.codecs, before.extensions);
+            (self.own, self.restart) = (before.own, before.restart);
+        }
+        self.pending = [None, None];
+        self.state = Signaling::Stable;
+        told
+    }
+
+    /// Finds a transceiver for every line of an offer, or makes one.
+    fn place(&mut self, offer: &Description) {
+        for (at, s) in offer.sections.iter().enumerate() {
+            let mid = s.mid().map(str::to_owned).unwrap_or_else(|| {
+                let known = self.slots.get(at).map(|slot| slot.mid.clone()).filter(|m| !m.is_empty());
+                known.unwrap_or_else(|| self.new_mid(&[]))
+            });
+            let slot = Slot { mid: mid.clone(), kind: s.kind.clone(), refused: s.is_refused() };
+            if self.slots.get(at).is_some_and(|old| old.mid != mid) {
+                self.transceivers.iter_mut().filter(|t| t.line == Some(at)).for_each(|t| (t.mid, t.line) = (None, None));
+            }
+            match self.slots.get_mut(at) {
+                Some(old) => *old = slot,
+                None => self.slots.push(slot),
+            }
+            let kind = match &*s.kind {
+                "audio" => Kind::Audio,
+                "video" => Kind::Video,
+                _ => continue,
+            };
+            let known = self.transceivers.iter().position(|t| t.line == Some(at));
+            let is_free = |t: &Transceiver| t.by_add_track && t.kind == kind && t.line.is_none() && !t.stopping && !t.stopped;
+            let sends = Way::of(s.direction(offer)).receives();
+            let found = known.or_else(|| if sends && !s.is_refused() { self.transceivers.iter().position(is_free) } else { None });
+            let index = match found {
+                Some(index) => index,
+                None => {
+                    let id = self.add_transceiver(kind, Way::Receive, false);
+                    if let Some(t) = self.transceiver_mut(id) {
+                        t.by_remote = true;
+                    }
+                    self.transceivers.len() - 1
+                }
+            };
+            let t = &mut self.transceivers[index];
+            (t.mid, t.line) = (Some(mid), Some(at));
+            if s.is_refused() {
+                (t.stopping, t.stopped, t.agreed) = (true, true, None);
+                continue;
+            }
+            // (The number the one who offers first gives a codec is the one for all that follow.)
+            self.take_numbers(kind, s);
+        }
+        for t in &self.transceivers {
+            debug_assert!(t.line.is_none_or(|line| line < self.slots.len()));
+        }
+    }
+
+    fn take_numbers(&mut self, kind: Kind, s: &Section) {
+        let formats = s.media_formats();
+        for f in &formats {
+            let Some(at) = self.codecs.iter().position(|c| c.kind == kind && c.is(f)) else { continue };
+            let is_again = |a: &&Format| a.name.eq_ignore_ascii_case("rtx") && a.parameter("apt").and_then(|n| n.parse().ok()) == Some(f.number);
+            let again = formats.iter().find(is_again).map(|a| a.number);
+            let (old, old_again) = (self.codecs[at].number, self.codecs[at].again);
+            for (new, old) in [(Some(f.number), Some(old)), (again, old_again)] {
+                let (Some(new), Some(old)) = (new, old) else { continue };
+                // (Whoever has the number now gets the one that is given up.)
+                for c in &mut self.codecs {
+                    if c.number == new {
+                        c.number = old;
+                    } else if c.again == Some(new) {
+                        c.again = Some(old);
+                    }
+                }
+            }
+            self.codecs[at].number = f.number;
+            if again.is_some() {
+                self.codecs[at].again = again;
+            }
+        }
+        for (number, _, name) in s.extensions() {
+            let Some(at) = self.extensions.iter().position(|(k, _, _, n)| *k == kind && *n == name) else { continue };
+            let old = self.extensions[at].1;
+            if old != number {
+                self.extensions.iter_mut().filter(|e| e.1 == number && e.3 != name).for_each(|e| e.1 = old);
+                self.extensions.iter_mut().filter(|e| e.3 == name).for_each(|e| e.1 = number);
+            }
+        }
+    }
+
+    /// What the page hears of the other side's tracks.
+    fn tell(&mut self, d: &Description) -> Vec<Told> {
+        let mut told = Vec::new();
+        for (at, s) in d.sections.iter().enumerate() {
+            let Some(t) = self.transceivers.iter_mut().find(|t| t.line == Some(at)) else { continue };
+            let comes = !s.is_refused() && Way::of(s.direction(d)).sends() && !t.stopped;
+            let streams = if comes { s.stream_names().map(|(streams, _)| streams).unwrap_or_default() } else { Vec::new() };
+            let fires = comes && !t.told.receives();
+            if fires || comes != t.told.receives() || streams != t.remote_streams {
+                told.push(Told { id: t.id, new: t.by_remote && t.agreed.is_none() && fires, comes, fires, streams: streams.clone() });
+            }
+            t.told = Way::new(false, comes);
+            t.remote_streams = streams;
+        }
+        told
+    }
+
+    /// Both sides have said what they want: what comes of it.
+    fn agree(&mut self, mine: &Description, theirs: &Description, offered: bool) -> Result<Plan, Trouble> {
+        let mut lines = Vec::new();
+        let answer = if offered { theirs } else { mine };
+        let bundle = answer.bundle();
+        let mut first: Option<(&Section, &Section)> = None;
+        for (at, (own, other)) in mine.sections.iter().zip(&theirs.sections).enumerate() {
+            let mid = self.slots.get(at).map(|s| s.mid.clone()).unwrap_or_default();
+            let refused = own.is_refused() || other.is_refused();
+            // (Each line with a connection of its own isn't done: all go by the first.)
+            let apart = !refused && first.is_some() && !bundle.contains(&&*mid);
+            if let Some(slot) = self.slots.get_mut(at) {
+                slot.refused = refused;
+            }
+            if !refused && !apart && first.is_none() {
+                first = Some((own, other));
+            }
+            if own.kind == DATA {
+                let largest = match other.attributes.get("max-message-size").and_then(|v| v.parse::<u64>().ok()) {
+                    None => 65536,
+                    Some(0) => u32::MAX,
+                    Some(n) => n.min(u32::MAX as u64) as u32,
+                };
+                lines.push(if refused || apart { Line::Nothing { mid, kind: DATA.into() } } else { Line::Data { mid, largest } });
+                continue;
+            }
+            let nothing = Line::Nothing { mid: mid.clone(), kind: own.kind.clone() };
+            let Some(index) = self.transceivers.iter().position(|t| t.line == Some(at)) else {
+                lines.push(nothing);
+                continue;
+            };
+            if refused || apart {
+                let t = &mut self.transceivers[index];
+                (t.stopping, t.stopped, t.agreed) = (true, true, None);
+                lines.push(nothing);
+                continue;
+            }
+            let (own_way, other_way) = (Way::of(own.direction(mine)), Way::of(other.direction(theirs)));
+            let way = own_way.and(other_way.turned());
+            let theirs_formats = other.media_formats();
+            let mut send = self.common(&self.transceivers[index], &theirs_formats);
+            // (Only what is in both, as the page may have taken some out of this side's.)
+            let own_formats = own.media_formats();
+            send.retain(|c| own_formats.iter().any(|f| c.is(f)));
+            if send.is_empty() {
+                return Err(Trouble::Invalid(format!("Nothing that both sides know for the line {mid}")));
+            }
+            let mut receive: Vec<Codec> = send.clone();
+            for c in &mut receive {
+                if let Some(f) = own_formats.iter().find(|f| c.is(f)) {
+                    c.number = f.number;
+                }
+            }
+            let offered_names: Vec<String> = own.extensions().into_iter().map(|(_, _, name)| name).collect();
+            let mut extensions = self.common_extensions(self.transceivers[index].kind, other, true);
+            extensions.retain(|(_, name)| offered_names.contains(name));
+            let wanted = other.layers("recv");
+            let t = &mut self.transceivers[index];
+            if t.encodings.iter().any(|e| !e.rid.is_empty()) {
+                // (What the other side doesn't take isn't sent; one that knows nothing of layers gets one.)
+                if wanted.is_empty() {
+                    t.encodings.truncate(1);
+                    t.encodings[0].rid.clear();
+                } else {
+                    t.encodings.retain(|e| wanted.contains(&e.rid));
+                }
+            }
+            t.agreed = Some(way);
+            (t.send, t.receive, t.extensions) = (send.clone(), receive, extensions.clone());
+            let sends = if way.sends() { t.encodings.iter().map(|e| (e.rid.clone(), e.ssrc, e.again)).collect() } else { Vec::new() };
+            let comes = if way.receives() { other.sources() } else { Vec::new() };
+            lines.push(Line::Media {
+                mid,
+                kind: t.kind,
+                way,
+                codecs: send,
+                extensions,
+                sends,
+                comes,
+                layers: if way.receives() { other.layers("send") } else { Vec::new() },
+            });
+        }
+        let (own, other) =
+            first.or_else(|| Some((mine.sections.first()?, theirs.sections.first()?))).ok_or_else(|| Trouble::Invalid("There is nothing in it".into()))?;
+        // (What all have in common may be at any of the lines.)
+        let shared = |name: &str| other.attribute(theirs, name).or_else(|| theirs.sections.iter().find_map(|s| s.attributes.get(name))).map(str::to_owned);
+        let begins = match (offered, own.attribute(mine, "setup"), other.attribute(theirs, "setup")) {
+            (true, _, Some("passive")) => true,
+            (true, ..) => false,
+            (false, Some("passive"), _) => false,
+            (false, ..) => true,
+        };
+        self.begins = Some(begins);
+        self.offered = Some(offered);
+        let fingerprints: Vec<&str> = other
+            .attributes
+            .all("fingerprint")
+            .chain(theirs.attributes.all("fingerprint"))
+            .chain(theirs.sections.iter().flat_map(|s| s.attributes.all("fingerprint")))
+            .collect();
+        let fingerprint = fingerprints.iter().find(|f| f.to_ascii_lowercase().starts_with("sha-256 ")).or(fingerprints.first()).map(|f| (*f).to_owned());
+        let nothing_used = first.is_none();
+        Ok(Plan {
+            offered,
+            begins,
+            own: self.own.clone(),
+            other: Secret { name: shared("ice-ufrag").unwrap_or_default(), word: shared("ice-pwd").unwrap_or_default() },
+            other_is_lite: theirs.attributes.has("ice-lite"),
+            fingerprint: fingerprint.filter(|_| !nothing_used).unwrap_or_default(),
+            lines,
+            known: self.codecs.clone(),
+            known_extensions: self.extensions.iter().map(|(_, n, _, name)| (*n, (*name).to_owned())).collect(),
+        })
+    }
+
+    fn settle(&mut self, side: usize, answer: Given, done: bool) {
+        if done {
+            let offer = self.pending[1 - side].take();
+            self.current[side] = Some(answer);
+            self.current[1 - side] = offer;
+            self.pending = [None, None];
+            self.before = None;
+            self.state = Signaling::Stable;
+            self.version += 1;
+            self.restart = false;
+            // (Those that both sides know to be stopped are no more.)
+            self.transceivers.iter_mut().filter(|t| t.stopping && t.line.is_some_and(|at| self.slots[at].refused)).for_each(|t| t.stopped = true);
+        } else {
+            self.pending[side] = Some(answer);
+            self.state = if side == LOCAL { Signaling::LocalProvisional } else { Signaling::RemoteProvisional };
+        }
+    }
+
+    /// Stopped transceivers whose line both sides have given up: the page doesn't see them any more.
+    pub fn forget_stopped(&mut self) {
+        if self.state == Signaling::Stable {
+            self.transceivers.retain(|t| !(t.stopped && t.line.is_none_or(|at| self.slots.get(at).is_none_or(|s| s.refused))));
+        }
+    }
+
+    /// Whether the two sides have to talk again for what the page wants.
+    pub fn is_needed(&self) -> bool {
+        if self.restart || self.wants_data && !self.slots.iter().any(|s| s.kind == DATA && !s.refused) {
+            return true;
+        }
+        let (Some(local), Some(remote)) = (&self.current[LOCAL], &self.current[REMOTE]) else {
+            return self.transceivers.iter().any(|t| !t.stopping && !t.stopped);
+        };
+        self.transceivers.iter().any(|t| {
+            if t.stopped {
+                return false;
+            }
+            if t.stopping {
+                return t.line.is_some();
+            }
+            let Some((mine, theirs)) = t.line.and_then(|at| Some((local.description.sections.get(at)?, remote.description.sections.get(at)?))) else {
+                return true;
+            };
+            let streams = mine.stream_names().map(|(streams, _)| streams).unwrap_or_default();
+            let mut wanted = t.streams.clone();
+            let mut has = streams;
+            wanted.sort();
+            has.sort();
+            if t.way.sends() && wanted != has {
+                return true;
+            }
+            let (own, other) = (Way::of(mine.direction(&local.description)), Way::of(theirs.direction(&remote.description)).turned());
+            if local.kind == Type::Offer {
+                own != t.way && other != t.way
+            } else {
+                own != t.way.and(other)
+            }
+        })
+    }
+
+    // ---- what the page reads ----
+
+    pub fn add_candidate(&mut self, secret: &str, candidate: String) {
+        self.candidates.push((secret.into(), candidate));
+    }
+    pub fn no_more_candidates(&mut self, secret: &str) {
+        self.complete.push(secret.into());
+    }
+
+    fn text_of(&self, given: &Given) -> String {
+        let candidates: Vec<&String> = self.candidates.iter().filter(|(secret, _)| *secret == given.secret).map(|(_, c)| c).collect();
+        let complete = self.complete.contains(&given.secret);
+        if candidates.is_empty() && !complete {
+            return given.text.clone();
+        }
+        let mut d = given.description.clone();
+        if let Some(first) = d.sections.iter_mut().find(|s| !s.is_refused()) {
+            let mut lines: Vec<_> =
+                candidates.iter().map(|c| crate::sdp::Attribute { name: "candidate".into(), value: c.trim_start_matches("candidate:").into() }).collect();
+            lines.append(&mut first.attributes.0);
+            first.attributes.0 = lines;
+            if complete {
+                let at =
+                    first.attributes.0.iter().position(|a| !matches!(&*a.name, "candidate" | "sendrecv" | "sendonly" | "recvonly" | "inactive")).unwrap_or(0);
+                first.attributes.0.insert(at, crate::sdp::Attribute { name: "end-of-candidates".into(), value: String::new() });
+            }
+        }
+        d.text()
+    }
+
+    pub fn local(&self, pending: bool) -> Option<(Type, String)> {
+        let given = if pending { &self.pending } else { &self.current }[LOCAL].as_ref()?;
+        Some((given.kind, self.text_of(given)))
+    }
+    pub fn remote(&self, pending: bool) -> Option<(Type, String)> {
+        let given = if pending { &self.pending } else { &self.current }[REMOTE].as_ref()?;
+        Some((given.kind, given.text.clone()))
+    }
+
+    /// The first line that has a connection: where candidates belong (its number and name).
+    pub fn first_line(&self) -> (u16, String) {
+        let at = self.slots.iter().position(|s| !s.refused).unwrap_or(0);
+        (at as u16, self.slots.get(at).map(|s| s.mid.clone()).unwrap_or_default())
+    }
+
+    /// Whether a candidate can be meant for a line there is.
+    pub fn has_line(&self, mid: Option<&str>, number: Option<u16>) -> bool {
+        match (mid, number) {
+            (Some(mid), _) => self.slots.iter().any(|s| s.mid == mid),
+            (None, Some(number)) => (number as usize) < self.slots.len(),
+            _ => false,
+        }
+    }
+
+    /// The other side's secrets that are in use, for candidates that name one.
+    pub fn remote_secrets(&self) -> Vec<&str> {
+        self.pending[REMOTE].iter().chain(&self.current[REMOTE]).map(|g| &*g.secret).collect()
+    }
+    pub fn remote_candidates(&self) -> Vec<String> {
+        let of = |g: &Given| g.description.sections.iter().flat_map(|s| s.attributes.all("candidate")).map(|c| format!("candidate:{c}")).collect::<Vec<_>>();
+        self.pending[REMOTE].as_ref().or(self.current[REMOTE].as_ref()).map(of).unwrap_or_default()
+    }
+}

@@ -272,13 +272,15 @@ struct Ear {
     to: AppSrc,
     /// What it was given last was for this time.
     last: gst::ClockTime,
+    /// What it was told the pictures are like: those of a `Feed` change.
+    caps: Option<gst::Caps>,
     /// It is paused, and has been given the one picture (or sound) it needs for that: what it
     /// doesn't play it misses, or it would play on from there, late for good.
     rests: bool,
 }
 
 impl Ear {
-    fn give(&mut self, mut buffer: gst::Buffer) {
+    fn give(&mut self, mut buffer: gst::Buffer, caps: Option<&gst::CapsRef>) {
         let time = match self.to.current_state() {
             gst::State::Playing => {
                 self.rests = false;
@@ -292,6 +294,10 @@ impl Ear {
             _ => return,
         };
         self.last = time;
+        if let Some(caps) = caps.filter(|caps| self.caps.as_deref() != Some(caps)) {
+            self.caps = Some(caps.to_owned());
+            self.to.set_caps(self.caps.as_ref());
+        }
         let b = buffer.make_mut();
         b.set_pts(time);
         b.set_dts(None);
@@ -299,18 +305,78 @@ impl Ear {
     }
 }
 
+/// What a track that is switched off gives: black, or silence, like what comes.
+type StandIn = Mutex<Option<(gst::Caps, usize, gst::Buffer)>>;
+
+fn hand_out(listeners: &Listeners, sample: &gst::Sample, stand_in: &StandIn) {
+    let (Some(buffer), Some(caps)) = (sample.buffer(), sample.caps()) else { return };
+    for ear in lock(listeners).iter_mut() {
+        let Some(track) = ear.track.upgrade() else { continue };
+        let buffer = if track.enabled.load(Ordering::Relaxed) {
+            buffer.to_owned()
+        } else {
+            let mut stand_in = lock(stand_in);
+            let fits = stand_in.as_ref().is_some_and(|(c, size, _)| **c == *caps && *size == buffer.size());
+            if !fits {
+                *stand_in = Some((caps.to_owned(), buffer.size(), modes::nothing_like(sample)));
+            }
+            match &*stand_in {
+                Some((_, _, nothing)) => nothing.copy(),
+                None => continue,
+            }
+        };
+        ear.give(buffer, Some(caps));
+    }
+}
+
+/// What gives a track its pictures or its sound where no device does: the other side of a call,
+/// a canvas, what a page mixes. Raw (I420 pictures, interleaved F32LE sound), in real time.
+pub struct Feed {
+    source: Weak<Source>,
+    listeners: Arc<Listeners>,
+    stand_in: StandIn,
+}
+
+impl Feed {
+    pub fn push(&self, sample: &gst::Sample) {
+        if let (Some(source), Some(s)) = (self.source.upgrade(), sample.caps().and_then(|c| c.structure(0))) {
+            let size = (s.get::<i32>("width").unwrap_or(0) as u32, s.get::<i32>("height").unwrap_or(0) as u32);
+            let mut settings = lock(&source.settings);
+            if source.key.0 == Kind::Camera && (settings.width, settings.height) != size {
+                (settings.width, settings.height) = size;
+            }
+        }
+        hand_out(&self.listeners, sample, &self.stand_in);
+    }
+
+    /// Whether anyone looks or listens.
+    pub fn is_wanted(&self) -> bool {
+        !lock(&self.listeners).is_empty()
+    }
+
+    /// There is no more: the tracks end, and their pages are told.
+    pub fn end(&self) {
+        if let Some(source) = self.source.upgrade() {
+            source.gone();
+        }
+    }
+}
+
 struct Source {
     key: (Kind, String),
     /// None once it is closed.
     pipeline: Mutex<Option<gst::Pipeline>>,
-    caps: gst::Caps,
-    settings: Settings,
+    /// (None: a `Feed` says with each picture what it is like.)
+    caps: Option<gst::Caps>,
+    settings: Mutex<Settings>,
     listeners: Arc<Listeners>,
     tracks: Mutex<Vec<Weak<TrackInner>>>,
     closed: AtomicBool,
 }
 
-static OPEN: Mutex<Option<HashMap<(Kind, String), Weak<Source>>>> = Mutex::new(None);
+/// The devices that are open, by kind and name.
+type Open = HashMap<(Kind, String), Weak<Source>>;
+static OPEN: Mutex<Option<Open>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 impl Source {
@@ -339,24 +405,13 @@ impl Source {
         let (first, opened) = channel();
         let failed = first.clone();
         let heard = listeners.clone();
-        let stand_in = Mutex::new(None::<gst::Buffer>);
+        let stand_in = StandIn::default();
         sink.set_callbacks(
             AppSinkCallbacks::builder()
                 .new_sample(move |sink| {
                     let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
                     let _ = first.send(Ok(sample.caps_owned()));
-                    for ear in lock(&heard).iter_mut() {
-                        let Some(track) = ear.track.upgrade() else { continue };
-                        // (One that is switched off gives black pictures and silence.)
-                        let buffer = if track.enabled.load(Ordering::Relaxed) {
-                            sample.buffer_owned()
-                        } else {
-                            lock(&stand_in).get_or_insert_with(|| modes::nothing_like(&sample)).copy().into()
-                        };
-                        if let Some(buffer) = buffer {
-                            ear.give(buffer);
-                        }
-                    }
+                    hand_out(&heard, &sample, &stand_in);
                     Ok(gst::FlowSuccess::Ok)
                 })
                 .build(),
@@ -398,8 +453,8 @@ impl Source {
         let source = Arc::new(Source {
             key: key.clone(),
             pipeline: Mutex::new(Some(pipeline)),
-            caps,
-            settings,
+            caps: Some(caps),
+            settings: Mutex::new(settings),
             listeners,
             tracks: Mutex::default(),
             closed: AtomicBool::new(false),
@@ -576,6 +631,39 @@ impl Track {
         Self(track)
     }
 
+    /// One that gets what is pushed into the `Feed` that comes with it.
+    pub fn fed(kind: Kind, label: &str) -> (Self, Feed) {
+        let settings = Settings {
+            device: format!("fed-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+            label: label.into(),
+            sample_rate: 48000,
+            channels: 2,
+            frame_rate: 30.,
+            ..Default::default()
+        };
+        let listeners: Arc<Listeners> = Arc::default();
+        let source = Arc::new(Source {
+            key: (kind, settings.device.clone()),
+            pipeline: Mutex::new(None),
+            caps: None,
+            settings: Mutex::new(settings),
+            listeners: listeners.clone(),
+            tracks: Mutex::default(),
+            closed: AtomicBool::new(false),
+        });
+        let feed = Feed { source: Arc::downgrade(&source), listeners, stand_in: StandIn::default() };
+        (Self::of(source), feed)
+    }
+
+    /// Whether it is of a camera or a microphone.
+    pub fn is_of_device(&self) -> bool {
+        self.0.source.caps.is_some()
+    }
+
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Another track of the same device.
     pub fn another(&self) -> Self {
         let other = Self::of(self.0.source.clone());
@@ -590,7 +678,7 @@ impl Track {
         self.0.source.key.0
     }
     pub fn settings(&self) -> Settings {
-        self.0.source.settings.clone()
+        lock(&self.0.source.settings).clone()
     }
     pub fn enabled(&self) -> bool {
         self.0.enabled.load(Ordering::Relaxed)
@@ -625,7 +713,18 @@ impl Track {
         // (Not "live" in GStreamer's sense: such a source gives nothing to a pipeline that is
         // paused, and a page that waits for a video's size before it plays it would wait for good.
         // But what it gives is of now, so sinks are told to leave it a little time.)
-        let to = AppSrc::builder().caps(&self.0.source.caps).format(gst::Format::Time).is_live(false).max_bytes(0).build();
+        let to = AppSrc::builder().format(gst::Format::Time).is_live(false).max_bytes(0).build();
+        // (What a `Feed` gives is known in part before the first picture: enough for a player.)
+        let kind_of = || match self.kind() {
+            Kind::Camera => gst::Caps::builder("video/x-raw").field("format", "I420").build(),
+            Kind::Microphone => gst::Caps::builder("audio/x-raw")
+                .field("format", "F32LE")
+                .field("rate", 48000i32)
+                .field("channels", 2i32)
+                .field("layout", "interleaved")
+                .build(),
+        };
+        to.set_caps(Some(&self.0.source.caps.clone().unwrap_or_else(kind_of)));
         if let Some(pad) = to.static_pad("src") {
             pad.add_probe(gst::PadProbeType::QUERY_UPSTREAM, |_, info| {
                 if let Some(gst::QueryViewMut::Latency(latency)) = info.query_mut().map(|query| query.view_mut()) {
@@ -639,7 +738,14 @@ impl Track {
         // (One that does not keep up misses the oldest.)
         to.set_property_from_str("leaky-type", "downstream");
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        lock(&self.0.source.listeners).push(Ear { id, track: Arc::downgrade(&self.0), to: to.clone(), last: gst::ClockTime::ZERO, rests: false });
+        lock(&self.0.source.listeners).push(Ear {
+            id,
+            track: Arc::downgrade(&self.0),
+            to: to.clone(),
+            last: gst::ClockTime::ZERO,
+            rests: false,
+            caps: self.0.source.caps.clone(),
+        });
         if self.ended() {
             let _ = to.end_of_stream();
         }
@@ -678,6 +784,6 @@ pub fn forget_track(id: u128) {
 
 impl std::fmt::Debug for Track {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Track({:?}, {:?})", self.kind(), self.0.source.settings.label)
+        write!(f, "Track({:?}, {:?})", self.kind(), self.settings().label)
     }
 }

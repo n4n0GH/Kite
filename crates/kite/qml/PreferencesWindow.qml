@@ -1666,6 +1666,8 @@ ManagerWindow {
             Form {
                 Check { Kirigami.FormData.label: "Identity:"; text: "Appear as Firefox when signing in to Google"; key: "web.googleSignIn" }
                 Hint { text: "Google refuses to sign you in with browsers it doesn't know. This only applies on accounts.google.com, and only tells that site Kite is Firefox. What Kite tells other sites it is, the user agent, is chosen in Browsing settings." }
+                Check { text: "Let pages connect to other browsers directly (WebRTC)"; key: "privacy.webrtc" }
+                Hint { text: "For calls, and for sending files straight from one browser to another. The other side learns your public address, and such connections go past a proxy. Holds for pages shown by kweb, from the next one loaded." }
                 Check { text: "Hide local network addresses from WebRTC"; key: "privacy.webrtcPublicOnly" }
                 Check { text: "Allow fingerprint protection"; key: "privacy.antiFingerprinting" }
                 Hint { text: "Turn it on for single sites in Site Settings: canvas, WebGL and audio readouts are blurred and the hardware reported is generic. Some sites may misbehave." }

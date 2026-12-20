@@ -228,6 +228,8 @@ Q_SIGNALS:
     void audioMutedChanged();
     // The page asks for something that is the user's to give ("wakeLock").
     void permissionAsked(const QString &id, const QString &what);
+    // The page that asked is gone: nobody waits for the answer.
+    void permissionWithdrawn(const QString &id);
     void screenOnChanged(bool on);
     void locatingChanged();
     void capturingChanged();

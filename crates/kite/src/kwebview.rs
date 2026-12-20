@@ -93,6 +93,14 @@ pub(crate) fn left_site_release_changed() {
     kweb::set_left_site_release(after);
 }
 
+/// Calls and data between browsers (Settings → Privacy; `kweb::set_web_rtc`).
+pub(crate) fn web_rtc_changed() {
+    let settings = app().shared.settings();
+    let (on, hides) = (settings.get_bool("privacy.webrtc"), settings.get_bool("privacy.webrtcPublicOnly"));
+    drop(settings);
+    kweb::set_web_rtc(on, hides);
+}
+
 /// Whether pages that ask for it are cross-origin isolated (Settings → Browsing;
 /// `kweb::set_cross_origin_isolation`).
 pub(crate) fn cross_origin_isolation_changed() {
@@ -312,6 +320,8 @@ fn engine() -> &'static kweb::Engine {
             _ => None,
         };
         kweb::set_device_salt(device_salt(&a.shared.profile.root.join("kweb")));
+        // (Before the engine starts: it begins with preferences of its own.)
+        web_rtc_changed();
         if std::path::Path::new("/.flatpak-info").exists() {
             kweb::set_camera_door(kweb::CameraDoor {
                 present: Box::new(kite_core::camera::present),
@@ -915,6 +925,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                         kweb::Permission::Microphone => "microphone",
                         kweb::Permission::CameraAndMicrophone => "cameraAndMicrophone",
                     }}),
+                    kweb::Event::PermissionWithdrawn(id) => json!({"t": "permissionWithdrawn", "id": id.to_string()}),
                     kweb::Event::Capturing { camera, microphone } => json!({"t": "capturing", "what": match (camera, microphone) {
                         (true, true) => "both",
                         (true, false) => "camera",

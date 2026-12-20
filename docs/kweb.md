@@ -64,6 +64,7 @@ which these are: what can go upstream is a report of each fault with a test page
 | `crates/kweb/examples/shot.rs` | Renders an address to a PNG without Kite, and can run a script in the page and print what it gives: `cargo run -p kweb --example shot -- <url> <file.png> [width height [script [wait-ms]]]` |
 | `crates/kweb/servo-patches/` | kweb's changes to Servo's own crates, and the scripts that apply them |
 | `crates/kweb-mse/` | Media Source Extensions' machinery: GStreamer's Media Source library with kweb's fixes, built in (see "Sound and video" below) |
+| `crates/kweb-rtc/` | Calls and data between browsers (WebRTC): what two sides agree on (JSEP), the connection (by `str0m`), names in place of addresses, sound and pictures packed and unpacked by GStreamer |
 | `crates/kweb-capture/` | The camera and the microphone: which there are, opening one, and what it gives for all who want it at once, by GStreamer |
 | `crates/kite/src/kwebview.rs` | kweb for C++: one engine for the process, views as handles, events as JSON, Qt's keys turned into the web's. Hooks up Kite's content blocker and the clipboard. |
 | `crates/kite/cpp/kwebview.h`, `.cpp` | `KwebView`, the Qt Quick item: shows the newest picture, sends pointer, wheel and keys. Its properties and methods carry `WebEngineView`'s names. |
@@ -1580,6 +1581,33 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 
   `kwebt/capture.py` with made-up devices (`KWEB_TEST_CAPTURE=1`, also `none`, `busy`), and a
   microphone on a sound server of its own (`ownsound.sh`): it never opens the real ones.
+- **Calls and data between browsers (WebRTC)** (2026-12-20; `crates/kweb-rtc`,
+  `dom/webrtc` in servo-script). `RTCPeerConnection` with what Firefox has of it but identity
+  providers: offers and answers, transceivers, `addTrack`, `replaceTrack`, `setParameters`
+  (sizes, rates, several layers), data channels, `getStats()`, `restartIce()`, rollback,
+  `RTCRtpSender/Receiver.getCapabilities()`, certificates, ICE errors. Servo's had a beginning
+  of it (one server, no senders) on GStreamer's `webrtcbin`, and was off.
+  - *What both sides say* is made here (`jsep.rs`), word for word as Firefox does
+    (`tests/negotiation.rs` against what Firefox said), with its numbers for codecs: sites
+    take kweb for Firefox. Only what is agreed goes to `str0m`, which does the connection (ICE,
+    DTLS, SRTP, SCTP), resends what is lost, and finds how much the line takes.
+  - *Codecs*: Opus, G.722, G.711; VP8, VP9, H.264 (if there is an encoder, openh264 or x264).
+    Sent at the rate the line allows, as large as asked. What comes goes through a jitter
+    buffer; a decoder that has lost its way asks for a whole picture.
+  - *Addresses*: with "Hide local network addresses from WebRTC" (on by default) the other
+    side gets a name (`<random>.local`, answered by multicast DNS as in Firefox and Chromium)
+    and only the address the system goes out by is used. Names need multicast DNS let in by
+    the firewall; this computer's isn't (Firefox's names don't work here either).
+  - *Servers*: STUN, and TURN over UDP, TCP and TLS (`turn-client-proto`).
+  - *Kite*: Settings → Privacy → "Let pages connect to other browsers directly (WebRTC)", on.
+    Connections end with their page.
+  - Tried with Firefox and Chromium, both ways, sound, pictures and data (`kwebt/rtcpair.py`
+    in a network of the test's own: `target/kite-test/ownnet.sh`).
+  - Not there: echo cancellation and noise suppression; sending what a canvas or Web Audio
+    makes (`captureStream()`); DTMF; encoded transforms; receiving several layers at once
+    (the first that comes is taken); AV1.
+
+  `kwebt/rtc.py` and `rtc.py kite`.
 - **One page's fault is one tab's.** On pokebonk.com (2026-12-20) WebRender gave up on a box
   that clips a layer turned in space, where the layer holds shapes it draws in tiles: the
   clip is asked for relative to the layer, which lies in it and not the other way around.

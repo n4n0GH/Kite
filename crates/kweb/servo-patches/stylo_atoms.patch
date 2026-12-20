@@ -1,7 +1,7 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_atoms/static_atoms.txt b/stylo_atoms/static_atoms.txt
 --- a/stylo_atoms/static_atoms.txt
 +++ b/stylo_atoms/static_atoms.txt
-@@ -25,6 +25,7 @@
+@@ -25,11 +25,13 @@
  any-pointer
  aspect-ratio
  audio
@@ -9,7 +9,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  beforeinput
  beforetoggle
  beforeunload
-@@ -43,6 +44,8 @@
+ block-size
+ br
++bufferedamountlow
+ button
+ cancel
+ canplay
+@@ -43,11 +45,14 @@
  close
  closing
  color
@@ -18,7 +24,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  command
  complete
  compositionend
-@@ -55,11 +58,18 @@
+ compositionstart
+ compositionupdate
++connectionstatechange
+ controllerchange
+ cuechange
+ cursive
+@@ -55,11 +60,18 @@
  datachannel
  date
  datetime-local
@@ -37,7 +49,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  email
  embed
  emptied
-@@ -73,6 +83,8 @@
+@@ -73,6 +85,8 @@
  file
  fill
  fill-opacity
@@ -46,15 +58,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  foreignObject
  formdata
  frame
-@@ -81,6 +93,7 @@
+@@ -80,13 +94,16 @@
+ fullscreenchange
  fullscreenerror
  g
++gatheringstatechange
  gattserverdisconnected
 +grid
  hairline
  hashchange
  height
-@@ -112,12 +125,14 @@
+ hidden
+ hover
+ icecandidate
++icecandidateerror
+ iceconnectionstatechange
+ icegatheringstatechange
+ iframe
+@@ -112,12 +129,14 @@
  message
  messageerror
  meter
@@ -69,7 +90,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  negotiationneeded
  none
  normal
-@@ -127,16 +142,23 @@
+@@ -127,16 +146,23 @@
  open
  orientation
  outside
@@ -93,7 +114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  print
  progress
  radio
-@@ -146,6 +168,7 @@
+@@ -146,6 +172,7 @@
  referrer
  reftest-wait
  rejectionhandled
@@ -101,7 +122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  removetrack
  reset
  resize
-@@ -160,6 +183,7 @@
+@@ -160,12 +187,14 @@
  sans-serif
  scan
  screen
@@ -109,7 +130,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  scroll-position
  scrollbar-inline-size
  search
-@@ -194,6 +218,7 @@
+ seeked
+ seeking
+ select
++selectedcandidatepairchange
+ selectend
+ selectionchange
+ selectstart
+@@ -194,6 +223,7 @@
  timeupdate
  toggle
  track
@@ -117,7 +145,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  transitioncancel
  transitionend
  transitionrun
-@@ -202,9 +227,12 @@
+@@ -202,9 +232,12 @@
  uncapturederror
  unhandledrejection
  unload
