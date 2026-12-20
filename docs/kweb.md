@@ -1609,11 +1609,18 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
     (`echoCancellation`, `noiseSuppression`, `autoGainControl`, all on unless it says no, as
     in Firefox). Made-up devices are not worked on. `kwebt/rtc.py` measures it on a sound server
     of the test's own: an echo at −17 dB is gone with the canceller (under −90 dB).
-  - Not there: sending what a canvas or Web Audio
-    makes (`captureStream()`); DTMF; encoded transforms; receiving several layers at once
+  - Not there: DTMF; encoded transforms; receiving several layers at once
     (the first that comes is taken); AV1.
 
   `kwebt/rtc.py` and `rtc.py kite`.
+- **Recording** (2026-12-20; `kweb-capture/src/record.rs`, `dom/media/mediarecorder.rs`).
+  `MediaRecorder` as Firefox has it: WebM (VP8, Opus) and Ogg (Opus), its defaults (Ogg for
+  sound alone), `start(timeslice)`, `pause()`, `resume()`, `requestData()`, `isTypeSupported()`
+  (VP9 and MP4 refused, as there), and its errors. Canvases give their pictures as they change
+  (`captureStream()`, at most at the rate asked for), and Web Audio's
+  `createMediaStreamDestination()` its sound: both are tracks like a camera's, to be shown,
+  recorded or sent in a call. Not there: a Web Audio stream read by Web Audio again (silent).
+  `kwebt/record.py`, against what Firefox did.
 - **One page's fault is one tab's.** On pokebonk.com (2026-12-20) WebRender gave up on a box
   that clips a layer turned in space, where the layer holds shapes it draws in tiles: the
   clip is asked for relative to the layer, which lies in it and not the other way around.

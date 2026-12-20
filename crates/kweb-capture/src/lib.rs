@@ -9,6 +9,7 @@
 mod echo;
 pub use echo::Echo;
 mod modes;
+pub mod record;
 
 pub use modes::Range;
 
@@ -372,6 +373,24 @@ impl Feed {
             }
         }
         hand_out(&self.listeners, sample, &self.stand_in);
+    }
+
+    /// A picture of RGBA dots, row after row.
+    pub fn push_rgba(&self, width: u32, height: u32, dots: Vec<u8>) {
+        let caps = gst::Caps::builder("video/x-raw")
+            .field("format", "RGBA")
+            .field("width", width as i32)
+            .field("height", height as i32)
+            .field("framerate", gst::Fraction::new(0, 1))
+            .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
+            .build();
+        let sample = gst::Sample::builder().buffer(&gst::Buffer::from_mut_slice(dots)).caps(&caps).build();
+        self.push(&sample);
+    }
+
+    /// Whether its tracks are there yet.
+    pub fn is_there(&self) -> bool {
+        self.source.upgrade().is_some()
     }
 
     /// Whether anyone looks or listens.

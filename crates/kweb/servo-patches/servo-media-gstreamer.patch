@@ -20,7 +20,56 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          self.pipeline
              .add_many([&appsrc, &resample, &convert, &sink])
              .map_err(|error| AudioSinkError::Backend(error.to_string()))?;
-@@ -248,6 +251,8 @@
+@@ -152,12 +155,42 @@
+             .map_err(|error| {
+                 AudioSinkError::Backend(format!("audioconvert creation failed: {error:?}"))
+             })?;
+-        let sink = socket
+-            .as_any()
+-            .downcast_ref::<GstreamerMediaSocket>()
+-            .unwrap()
+-            .proxy_sink()
+-            .clone();
++        let Some(socket) = socket.as_any().downcast_ref::<GstreamerMediaSocket>() else {
++            return Err(AudioSinkError::Backend("Not a socket of GStreamer's".into()));
++        };
++        // (kweb) Into a track's feed, at the pace it is played.
++        if let Some(feed) = socket.feed.clone() {
++            let make = |name: &str| {
++                gstreamer::ElementFactory::make(name)
++                    .build()
++                    .map_err(|error| AudioSinkError::Backend(format!("{name}: {error:?}")))
++            };
++            let caps = gstreamer_audio::AudioCapsBuilder::new_interleaved()
++                .format(gstreamer_audio::AudioFormat::F32le)
++                .rate(48000)
++                .channels(2)
++                .build();
++            let filter = make("capsfilter")?;
++            filter.set_property("caps", caps);
++            let sink = gstreamer_app::AppSink::builder().sync(true).build();
++            sink.set_callbacks(
++                gstreamer_app::AppSinkCallbacks::builder()
++                    .new_sample(move |sink| {
++                        let sample = sink.pull_sample().map_err(|_| gstreamer::FlowError::Eos)?;
++                        feed.push(&sample);
++                        Ok(gstreamer::FlowSuccess::Ok)
++                    })
++                    .build(),
++            );
++            let chain = [appsrc, make("audioconvert")?, make("audioresample")?, filter, sink.upcast()];
++            self.pipeline
++                .add_many(&chain)
++                .map_err(|error| AudioSinkError::Backend(error.to_string()))?;
++            gstreamer::Element::link_many(&chain)
++                .map_err(|error| AudioSinkError::Backend(error.to_string()))?;
++            return Ok(());
++        }
++        let sink = socket.proxy_sink().clone();
+ 
+         self.pipeline
+             .add_many([&appsrc, &convert, &sink])
+@@ -248,6 +281,8 @@
  
  impl Drop for GStreamerAudioSink {
      fn drop(&mut self) {
@@ -216,7 +265,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
  
          // This is a workaround for a race condition in GStreamer. Real fix is
-@@ -341,6 +349,12 @@
+@@ -263,6 +271,16 @@
+         &self,
+         ty: MediaStreamType,
+     ) -> (Box<dyn MediaSocket>, MediaStreamId) {
++        // (kweb) Web Audio's sound goes to a track of its own, as a microphone's does: it can be
++        // played, recorded and sent like one.
++        if ty == MediaStreamType::Audio {
++            let id = MediaStreamId::new();
++            let (track, feed) = kweb_capture::Track::fed(kweb_capture::Kind::Microphone, "");
++            kweb_capture::name_track(id.id().as_u128(), track);
++            let (_, mut socket) = GStreamerMediaStream::create_proxy(ty);
++            socket.feed = Some(std::sync::Arc::new(feed));
++            return (Box::new(socket), id);
++        }
+         let (id, socket) = GStreamerMediaStream::create_proxy(ty);
+         (Box::new(socket), id)
+     }
+@@ -341,6 +359,12 @@
          id: MediaStreamId,
          sample_rate: f32,
      ) -> Result<Box<dyn AudioStreamReader + Send>, AudioSinkError> {
@@ -229,7 +295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let reader = audio_stream_reader::GStreamerAudioStreamReader::new(id, sample_rate)
              .map_err(AudioSinkError::Backend)?;
          Ok(Box::new(reader))
-@@ -388,3 +402,43 @@
+@@ -388,3 +412,43 @@
          }
      }
  }
@@ -273,6 +339,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        feature.set_rank(if on { original } else { gstreamer::Rank::NONE });
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/media_stream.rs b/servo-media-gstreamer/media_stream.rs
+--- a/servo-media-gstreamer/media_stream.rs
++++ b/servo-media-gstreamer/media_stream.rs
+@@ -227,7 +227,13 @@
+             MediaStreamType::Video => Self::create_video_from(proxy_src),
+         };
+ 
+-        (stream, GstreamerMediaSocket { proxy_sink })
++        (
++            stream,
++            GstreamerMediaSocket {
++                proxy_sink,
++                feed: None,
++            },
++        )
+     }
+ }
+ 
+@@ -273,6 +279,8 @@
+ 
+ pub struct GstreamerMediaSocket {
+     proxy_sink: gstreamer::Element,
++    /// (kweb) Where the sound goes instead: a track's (`kweb_capture::Track::fed`).
++    pub feed: Option<std::sync::Arc<kweb_capture::Feed>>,
+ }
+ 
+ impl GstreamerMediaSocket {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/media_stream_source.rs b/servo-media-gstreamer/media_stream_source.rs
 --- a/servo-media-gstreamer/media_stream_source.rs
 +++ b/servo-media-gstreamer/media_stream_source.rs

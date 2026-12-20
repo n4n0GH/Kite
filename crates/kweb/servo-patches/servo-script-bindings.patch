@@ -384,7 +384,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaDevices': {
-@@ -931,12 +1115,20 @@
+@@ -931,12 +1115,24 @@
      'weakReferenceable': True,
  },
  
@@ -400,13 +400,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    'cx': ['AddSourceBuffer', 'RemoveSourceBuffer', 'EndOfStream'],
 +},
 +
++'MediaRecorder': {
++    'cx': ['Start', 'Stop', 'Pause', 'Resume', 'RequestData'],
++},
++
  'MediaStreamTrack': {
 -    'cx': ['Clone'],
 +    'cx': ['Clone', 'ApplyConstraints'],
  },
  
  'MediaStream': {
-@@ -977,19 +1169,72 @@
+@@ -977,19 +1173,72 @@
  
  'Navigator': {
      'cx': ['Bluetooth', 'Credentials', 'Clipboard', 'Geolocation', 'Gpu', 'MimeTypes', 'Languages', 'SendBeacon', 'ServiceWorker', 'Servo',
@@ -480,7 +484,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,12 +1293,36 @@
+@@ -1048,12 +1297,36 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -518,7 +522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Permissions': {
-@@ -1071,6 +1340,10 @@
+@@ -1071,6 +1344,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -529,7 +533,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1100,14 +1373,38 @@
+@@ -1100,14 +1377,38 @@
      'cx': ['CreateFromJson', 'Clone', 'Error', 'Redirect', 'Text', 'Blob', 'FormData', 'Json', 'ArrayBuffer', 'Bytes', 'Headers', 'TextStream'],
  },
  
@@ -571,7 +575,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Sanitizer': {
-@@ -1128,6 +1425,7 @@
+@@ -1128,6 +1429,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -579,7 +583,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1204,8 +1502,12 @@
+@@ -1204,8 +1506,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -593,7 +597,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1370,7 +1672,18 @@
+@@ -1370,7 +1676,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -612,7 +616,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1458,6 +1771,7 @@
+@@ -1458,6 +1775,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -620,7 +624,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1786,7 @@
+@@ -1472,6 +1790,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -628,7 +632,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1498,6 +1813,18 @@
+@@ -1498,6 +1817,18 @@
          'TrustedTypes',
          'WebdriverException',
          'IndexedDB',
@@ -647,7 +651,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1521,7 +1848,7 @@
+@@ -1521,7 +1852,7 @@
  },
  
  'WorkerNavigator': {
@@ -656,7 +660,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
-@@ -1681,6 +2008,38 @@
+@@ -1681,6 +2012,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -695,7 +699,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CSPViolationReportBody': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -1807,6 +2166,26 @@
+@@ -1807,6 +2170,26 @@
  }
  
  Unions = {
@@ -1935,6 +1939,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [Throws] OscillatorNode createOscillator();
    [Throws] PeriodicWave createPeriodicWave(sequence<float> real,
                                     sequence<float> imag,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/BlobEvent.webidl b/servo-script-bindings/webidls/BlobEvent.webidl
+--- a/servo-script-bindings/webidls/BlobEvent.webidl
++++ b/servo-script-bindings/webidls/BlobEvent.webidl
+@@ -0,0 +1,17 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/mediacapture-record/#blobevent-section
++
++[Exposed=Window]
++interface BlobEvent : Event {
++    constructor(DOMString type, BlobEventInit eventInitDict);
++    [SameObject] readonly attribute Blob data;
++    readonly attribute DOMHighResTimeStamp timecode;
++};
++
++dictionary BlobEventInit : EventInit {
++    required Blob data;
++    DOMHighResTimeStamp timecode;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Blob.webidl b/servo-script-bindings/webidls/Blob.webidl
 --- a/servo-script-bindings/webidls/Blob.webidl
 +++ b/servo-script-bindings/webidls/Blob.webidl
@@ -3915,6 +3940,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [CEReactions] attribute Element? popoverTargetElement;
 +  [CEReactions] attribute DOMString popoverTargetAction;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLCanvasElement.webidl b/servo-script-bindings/webidls/HTMLCanvasElement.webidl
+--- a/servo-script-bindings/webidls/HTMLCanvasElement.webidl
++++ b/servo-script-bindings/webidls/HTMLCanvasElement.webidl
+@@ -32,7 +32,7 @@
+ };
+ 
+ partial interface HTMLCanvasElement {
+-    [Pref="dom_canvas_capture_enabled"]
++    // (kweb) Its pictures go to the track: always there, as in browsers.
+     MediaStream captureStream (optional double frameRequestRate);
+ };
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLDListElement.webidl b/servo-script-bindings/webidls/HTMLDListElement.webidl
 --- a/servo-script-bindings/webidls/HTMLDListElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLDListElement.webidl
@@ -5187,6 +5224,57 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  dictionary MediaMetadataInit {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaRecorder.webidl b/servo-script-bindings/webidls/MediaRecorder.webidl
+--- a/servo-script-bindings/webidls/MediaRecorder.webidl
++++ b/servo-script-bindings/webidls/MediaRecorder.webidl
+@@ -0,0 +1,47 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/mediacapture-record/#mediarecorder-api
++
++[Exposed=Window]
++interface MediaRecorder : EventTarget {
++    [Throws] constructor(MediaStream stream, optional MediaRecorderOptions options = {});
++    readonly attribute MediaStream stream;
++    readonly attribute DOMString mimeType;
++    readonly attribute RecordingState state;
++    attribute EventHandler onstart;
++    attribute EventHandler onstop;
++    attribute EventHandler ondataavailable;
++    attribute EventHandler onpause;
++    attribute EventHandler onresume;
++    attribute EventHandler onerror;
++    readonly attribute unsigned long videoBitsPerSecond;
++    readonly attribute unsigned long audioBitsPerSecond;
++    readonly attribute BitrateMode audioBitrateMode;
++    [Throws] undefined start(optional unsigned long timeslice);
++    undefined stop();
++    [Throws] undefined pause();
++    [Throws] undefined resume();
++    [Throws] undefined requestData();
++    static boolean isTypeSupported(DOMString type);
++};
++
++dictionary MediaRecorderOptions {
++    DOMString mimeType = "";
++    unsigned long audioBitsPerSecond;
++    unsigned long videoBitsPerSecond;
++    unsigned long bitsPerSecond;
++    BitrateMode audioBitrateMode = "variable";
++};
++
++enum BitrateMode {
++    "constant",
++    "variable"
++};
++
++enum RecordingState {
++    "inactive",
++    "recording",
++    "paused"
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaSource.webidl b/servo-script-bindings/webidls/MediaSource.webidl
 --- a/servo-script-bindings/webidls/MediaSource.webidl
 +++ b/servo-script-bindings/webidls/MediaSource.webidl

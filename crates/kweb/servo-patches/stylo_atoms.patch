@@ -15,7 +15,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  button
  cancel
  canplay
-@@ -43,11 +45,14 @@
+@@ -43,23 +45,34 @@
  close
  closing
  color
@@ -30,7 +30,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  controllerchange
  cuechange
  cursive
-@@ -55,11 +60,18 @@
+ dark
++dataavailable
  datachannel
  date
  datetime-local
@@ -49,7 +50,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  email
  embed
  emptied
-@@ -73,6 +85,8 @@
+@@ -73,6 +86,8 @@
  file
  fill
  fill-opacity
@@ -58,7 +59,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  foreignObject
  formdata
  frame
-@@ -80,13 +94,16 @@
+@@ -80,13 +95,16 @@
  fullscreenchange
  fullscreenerror
  g
@@ -75,7 +76,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  iceconnectionstatechange
  icegatheringstatechange
  iframe
-@@ -112,12 +129,14 @@
+@@ -112,12 +130,14 @@
  message
  messageerror
  meter
@@ -90,7 +91,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  negotiationneeded
  none
  normal
-@@ -127,16 +146,23 @@
+@@ -127,16 +147,23 @@
  open
  orientation
  outside
@@ -114,7 +115,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  print
  progress
  radio
-@@ -146,6 +172,7 @@
+@@ -146,11 +173,13 @@
  referrer
  reftest-wait
  rejectionhandled
@@ -122,7 +123,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  removetrack
  reset
  resize
-@@ -160,12 +187,14 @@
+ resolution
+ resourcetimingbufferfull
++resume
+ right
+ rtl
+ safe-area-inset-bottom
+@@ -160,12 +189,14 @@
  sans-serif
  scan
  screen
@@ -137,7 +144,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  selectend
  selectionchange
  selectstart
-@@ -194,6 +223,7 @@
+@@ -178,7 +209,9 @@
+ squeezeend
+ squeezestart
+ srclang
++start
+ statechange
++stop
+ storage
+ stroke
+ stroke-opacity
+@@ -194,6 +227,7 @@
  timeupdate
  toggle
  track
@@ -145,7 +162,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  transitioncancel
  transitionend
  transitionrun
-@@ -202,9 +232,12 @@
+@@ -202,9 +236,12 @@
  uncapturederror
  unhandledrejection
  unload
