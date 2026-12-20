@@ -171,6 +171,9 @@ in December 2026 it goes up to 6.10.
   self-test: what is known of the fault, and an `A:\>` prompt that reloads, goes back or elsewhere,
   copies the report, and hides a game of Zork I (Settings → Appearance → Errors turns it off for the
   plain message).
+  *Copy Report* there (or Ctrl+C), and *Copy Details* on the certificate warning, put a report
+  for whoever looks into it on the clipboard: what failed, Kite's version, the engines and the
+  system, what the page's console and Kite's log said last, and after a crash where it was.
 * **Crash reports:** a log of warnings and errors and a report of the last crash, kept on the
   computer (`~/.local/share/kite/logs/<profile>/`) and shown after a crash, with the system's
   backtrace from `coredumpctl` where there is one. Once a private window has been opened, every

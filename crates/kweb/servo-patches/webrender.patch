@@ -114,6 +114,290 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender
      if prim_is_scale_offset && clip_chain.clips_range.count == 1 {
          let clip_instance = clip_store.get_instance_from_range(&clip_chain.clips_range, 0);
          let clip_node = &interned_clips[clip_instance.handle];
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/render_api.rs b/webrender/src/render_api.rs
+--- a/webrender/src/render_api.rs
++++ b/webrender/src/render_api.rs
+@@ -1154,21 +1154,21 @@
+         // some transactions can skip the scene builder thread and we want to avoid them arriving before
+         // the render backend knows about the existence of the corresponding document id.
+         // It may not be necessary, though.
+-        self.api_sender.send(
++        Self::sent(self.api_sender.send(
+             ApiMsg::AddDocument(document_id, initial_size)
+-        ).unwrap();
+-        self.scene_sender.send(
++        ));
++        Self::sent(self.scene_sender.send(
+             SceneBuilderRequest::AddDocument(document_id, initial_size)
+-        ).unwrap();
++        ));
+ 
+         document_id
+     }
+ 
+     /// Delete a document.
+     pub fn delete_document(&self, document_id: DocumentId) {
+-        self.low_priority_scene_sender.send(
++        Self::sent(self.low_priority_scene_sender.send(
+             SceneBuilderRequest::DeleteDocument(document_id)
+-        ).unwrap();
++        ));
+     }
+ 
+     /// Generate a new font key
+@@ -1199,8 +1199,8 @@
+             glyph_indices,
+             sender
+         });
+-        self.low_priority_scene_sender.send(msg).unwrap();
+-        rx.recv().unwrap()
++        Self::sent(self.low_priority_scene_sender.send(msg));
++        rx.recv().unwrap_or_default()
+     }
+ 
+     /// Gets the glyph indices for the supplied string. These
+@@ -1212,8 +1212,8 @@
+             text: text.to_string(),
+             sender,
+         });
+-        self.low_priority_scene_sender.send(msg).unwrap();
+-        rx.recv().unwrap()
++        Self::sent(self.low_priority_scene_sender.send(msg));
++        rx.recv().unwrap_or_default()
+     }
+ 
+     /// Creates an `ImageKey`.
+@@ -1232,44 +1232,44 @@
+     /// probably use the latter instead.
+     pub fn send_external_event(&self, evt: ExternalEvent) {
+         let msg = SceneBuilderRequest::ExternalEvent(evt);
+-        self.low_priority_scene_sender.send(msg).unwrap();
++        Self::sent(self.low_priority_scene_sender.send(msg));
+     }
+ 
+     /// Notify WebRender that now is a good time to flush caches and release
+     /// as much memory as possible.
+     pub fn notify_memory_pressure(&self) {
+-        self.api_sender.send(ApiMsg::MemoryPressure).unwrap();
++        Self::sent(self.api_sender.send(ApiMsg::MemoryPressure));
+     }
+ 
+     /// Synchronously requests memory report.
+     pub fn report_memory(&self, _ops: malloc_size_of::MallocSizeOfOps) -> MemoryReport {
+         let (tx, rx) = single_msg_channel();
+-        self.api_sender.send(ApiMsg::ReportMemory(tx)).unwrap();
+-        *rx.recv().unwrap()
++        Self::sent(self.api_sender.send(ApiMsg::ReportMemory(tx)));
++        rx.recv().map(|report| *report).unwrap_or_default()
+     }
+ 
+     /// Update debugging flags.
+     pub fn set_debug_flags(&mut self, flags: DebugFlags) {
+         self.resources.set_debug_flags(flags);
+         let cmd = DebugCommand::SetFlags(flags);
+-        self.api_sender.send(ApiMsg::DebugCommand(cmd)).unwrap();
+-        self.scene_sender.send(SceneBuilderRequest ::SetFlags(flags)).unwrap();
+-        self.low_priority_scene_sender.send(SceneBuilderRequest ::SetFlags(flags)).unwrap();
++        Self::sent(self.api_sender.send(ApiMsg::DebugCommand(cmd)));
++        Self::sent(self.scene_sender.send(SceneBuilderRequest ::SetFlags(flags)));
++        Self::sent(self.low_priority_scene_sender.send(SceneBuilderRequest ::SetFlags(flags)));
+     }
+ 
+     /// Stop RenderBackend's task until shut down
+     pub fn stop_render_backend(&self) {
+-        self.low_priority_scene_sender.send(SceneBuilderRequest::StopRenderBackend).unwrap();
++        Self::sent(self.low_priority_scene_sender.send(SceneBuilderRequest::StopRenderBackend));
+     }
+ 
+     /// Shut the WebRender instance down.
+     pub fn shut_down(&self, synchronously: bool) {
+         if synchronously {
+             let (tx, rx) = single_msg_channel();
+-            self.low_priority_scene_sender.send(SceneBuilderRequest::ShutDown(Some(tx))).unwrap();
+-            rx.recv().unwrap();
++            Self::sent(self.low_priority_scene_sender.send(SceneBuilderRequest::ShutDown(Some(tx))));
++            let _ = rx.recv();
+         } else {
+-            self.low_priority_scene_sender.send(SceneBuilderRequest::ShutDown(None)).unwrap();
++            Self::sent(self.low_priority_scene_sender.send(SceneBuilderRequest::ShutDown(None)));
+         }
+     }
+ 
+@@ -1296,7 +1296,16 @@
+     // For use in Wrench only
+     #[doc(hidden)]
+     pub fn send_message(&self, msg: ApiMsg) {
+-        self.api_sender.send(msg).unwrap();
++        Self::sent(self.api_sender.send(msg));
++    }
++
++    /// (kweb) One of WebRender's threads is gone when nobody takes its messages: it panicked,
++    /// and said so. Its painting has ended; the thread that asks for it, which other painters
++    /// and all else of the embedder's hang on, goes on.
++    fn sent<T>(result: Result<(), T>) {
++        if result.is_err() {
++            debug!("WebRender: a thread of it is gone");
++        }
+     }
+ 
+     /// Creates a transaction message from a single frame message.
+@@ -1325,9 +1334,7 @@
+         // This assertion fails on Servo use-cases, because it creates different
+         // `RenderApi` instances for layout and compositor.
+         //assert_eq!(document_id.0, self.namespace_id);
+-        self.api_sender
+-            .send(ApiMsg::UpdateDocuments(vec![self.frame_message(msg, document_id)]))
+-            .unwrap()
++        Self::sent(self.api_sender.send(ApiMsg::UpdateDocuments(vec![self.frame_message(msg, document_id)])));
+     }
+ 
+     /// Send a transaction to WebRender.
+@@ -1348,11 +1355,9 @@
+                 &mut self.scene_sender
+             };
+ 
+-            sender.send(SceneBuilderRequest::Transactions(vec![transaction]))
+-                .expect("send by scene sender failed");
++            Self::sent(sender.send(SceneBuilderRequest::Transactions(vec![transaction])));
+         } else {
+-            self.api_sender.send(ApiMsg::UpdateDocuments(vec![transaction]))
+-                .expect("send by api sender failed");
++            Self::sent(self.api_sender.send(ApiMsg::UpdateDocuments(vec![transaction])));
+         }
+     }
+ 
+@@ -1371,7 +1376,8 @@
+             document_id,
+             FrameMsg::HitTest(point, tx)
+         );
+-        rx.recv().unwrap()
++        // (kweb) Nothing there, if nobody answers.
++        rx.recv().unwrap_or_default()
+     }
+ 
+     /// Synchronously request an object that can perform fast hit testing queries.
+@@ -1389,7 +1395,7 @@
+     // Buckle up and see APZUpdater.cpp for more info about what this is about.
+     #[doc(hidden)]
+     pub fn wake_scene_builder(&self) {
+-        self.scene_sender.send(SceneBuilderRequest::WakeUp).unwrap();
++        Self::sent(self.scene_sender.send(SceneBuilderRequest::WakeUp));
+     }
+ 
+     /// Block until a round-trip to the scene builder thread has completed. This
+@@ -1397,8 +1403,8 @@
+     /// builder thread) have been processed.
+     pub fn flush_scene_builder(&self) {
+         let (tx, rx) = single_msg_channel();
+-        self.low_priority_scene_sender.send(SceneBuilderRequest::Flush(tx)).unwrap();
+-        rx.recv().unwrap(); // Block until done.
++        Self::sent(self.low_priority_scene_sender.send(SceneBuilderRequest::Flush(tx)));
++        let _ = rx.recv(); // Block until done.
+     }
+ 
+     /// Save a capture of the current frame state for debugging.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/scene_builder_thread.rs b/webrender/src/scene_builder_thread.rs
+--- a/webrender/src/scene_builder_thread.rs
++++ b/webrender/src/scene_builder_thread.rs
+@@ -310,7 +310,11 @@
+     /// We first put something in the result queue and then send a wake-up
+     /// message to the api queue that the render backend is blocking on.
+     pub fn send(&self, msg: SceneBuilderResult) {
+-        self.tx.send(ApiMsg::SceneBuilderResult(msg)).unwrap();
++        // (kweb) Nobody takes it when the render backend has panicked: then this thread has
++        // nothing to work for, and is still to hear that it is to end.
++        if self.tx.send(ApiMsg::SceneBuilderResult(msg)).is_err() {
++            debug!("WebRender: the render backend is gone");
++        }
+     }
+ 
+     /// The scene builder thread's event loop.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/spatial_tree.rs b/webrender/src/spatial_tree.rs
+--- a/webrender/src/spatial_tree.rs
++++ b/webrender/src/spatial_tree.rs
+@@ -836,8 +836,59 @@
+         self.get_relative_transform_with_face(child_index, parent_index, None)
+     }
+ 
++    /// (kweb) Whether `inner` is `outer`, or lies in it.
++    fn is_coordinate_system_within(&self, inner: CoordinateSystemId, outer: CoordinateSystemId) -> bool {
++        let mut id = inner;
++        // (A coordinate system comes after those it lies in.)
++        while id.0 > outer.0 {
++            match self.coord_systems[id.0 as usize].parent {
++                Some(parent) => id = parent,
++                None => return false,
++            }
++        }
++        id == outer
++    }
++
++    /// (kweb) The transform between two nodes by way of the root, where neither has to lie in
++    /// the other: what is at a place in `child_index` is seen at a place of the root, and that
++    /// place is where in the plane of `parent_index`?
++    fn get_relative_transform_by_root(
++        &self,
++        child_index: SpatialNodeIndex,
++        parent_index: SpatialNodeIndex,
++        visible_face: Option<&mut VisibleFace>,
++    ) -> CoordinateSpaceMapping<LayoutPixel, LayoutPixel> {
++        // (A test hook, for what becomes of a page whose painting ends: kwebt/clip3d.py.)
++        if std::env::var_os("KWEB_TEST_PAINT_PANIC").is_some() {
++            panic!("KWEB_TEST_PAINT_PANIC");
++        }
++        // As maps of planes: depth is of no interest, and a plane put flat onto the root has
++        // none, which would leave nothing to invert.
++        let flat = |index| {
++            let mut t = self
++                .get_world_transform(index)
++                .into_transform()
++                .with_destination::<LayoutPixel>();
++            (t.m13, t.m23, t.m43) = (0.0, 0.0, 0.0);
++            (t.m31, t.m32, t.m33, t.m34) = (0.0, 0.0, 1.0, 0.0);
++            t
++        };
++        let to_root = flat(child_index);
++        // (Seen from the side the plane is a line, and nothing in it is drawn.)
++        let Some(from_root) = flat(parent_index).inverse() else {
++            return CoordinateSpaceMapping::Transform(LayoutTransform::identity());
++        };
++        let transform = to_root.then(&from_root);
++        if let Some(face) = visible_face {
++            if transform.is_backface_visible() {
++                *face = VisibleFace::Back;
++            }
++        }
++        CoordinateSpaceMapping::Transform(transform)
++    }
++
+     /// Calculate the relative transform from `child_index` to `parent_index`.
+-    /// This method will panic if the nodes are not connected!
++    /// (kweb) Nodes of which neither lies in the other: see `get_relative_transform_by_root`.
+     /// Also, switch the visible face to `Back` if at any stage where the
+     /// combined transform is flattened, we see the back face.
+     pub fn get_relative_transform_with_face(
+@@ -853,14 +904,13 @@
+         let child = self.get_spatial_node(child_index);
+         let parent = self.get_spatial_node(parent_index);
+ 
+-        // TODO(gw): We expect this never to fail, but it's possible that it might due to
+-        //           either (a) a bug in WR / Gecko, or (b) some obscure real-world content
+-        //           that we're unaware of. If we ever hit this, please open a bug with any
+-        //           repro steps!
+-        assert!(
+-            child.coordinate_system_id.0 >= parent.coordinate_system_id.0,
+-            "bug: this is an unexpected case - please open a bug and talk to #gfx team!",
+-        );
++        // (kweb) The two may not lie one in the other: the clip of a box around a layer that
++        // is turned in space, asked for relative to that layer, by what is drawn in tiles in
++        // it (`quad::prepare_tiles`). It was a panic, which ended this thread, and with it
++        // all painting (the user on pokebonk.com, 2026-12-20).
++        if !self.is_coordinate_system_within(child.coordinate_system_id, parent.coordinate_system_id) {
++            return self.get_relative_transform_by_root(child_index, parent_index, visible_face);
++        }
+ 
+         if child.coordinate_system_id == parent.coordinate_system_id {
+             let scale_offset = child.content_transform.then(&parent.content_transform.inverse());
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/texture_cache.rs b/webrender/src/texture_cache.rs
 --- a/webrender/src/texture_cache.rs
 +++ b/webrender/src/texture_cache.rs

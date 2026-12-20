@@ -69,6 +69,12 @@ QQC2.Menu {
 
     // Navigation (page)
     QQC2.MenuItem { visible: !menu.linkUrl && !menu.selection && !menu.mediaUrl && !menu.editable; height: visible ? implicitHeight : 0; text: "Reload"; icon.name: "view-refresh"; onTriggered: menu.tab.view.reload() }
+    // (An engine's own page for a load that failed, where Kite's start-up screen is switched off.)
+    QQC2.MenuItem {
+        visible: !!menu.tab && menu.tab.loadError !== null && !menu.selection; height: visible ? implicitHeight : 0
+        text: "Copy Error Details"; icon.name: "edit-copy"
+        onTriggered: menu.tab.copyLoadError()
+    }
     QQC2.MenuItem { visible: !menu.linkUrl && !menu.selection && !menu.mediaUrl && !menu.editable; height: visible ? implicitHeight : 0; text: "Back"; icon.name: "go-previous"; enabled: menu.tab && menu.tab.canGoBack; onTriggered: menu.tab.goBack() }
     QQC2.MenuItem { visible: !menu.linkUrl && !menu.selection && !menu.mediaUrl && !menu.editable; height: visible ? implicitHeight : 0; text: "Forward"; icon.name: "go-next"; enabled: menu.tab && menu.tab.view.canGoForward; onTriggered: menu.tab.view.goForward() }
     QQC2.MenuItem { visible: !menu.linkUrl && !menu.selection && !menu.mediaUrl && !menu.editable; height: visible ? implicitHeight : 0; text: "Bookmark Page"; icon.name: "bookmark-new"; onTriggered: { Browser.addBookmark(menu.tab.url, menu.tab.title, ""); menu.tab.window.toast("Bookmarked", "bookmarks") } }

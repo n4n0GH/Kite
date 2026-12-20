@@ -1118,6 +1118,16 @@ QtObject {
 
     // Web pages wait for content blockers (e.g. uBlock Origin) to load their
     // filters at startup, so the first pages aren't loaded unfiltered.
+    // kweb ended by a fault of its own, which it cannot be brought back from here: until Kite
+    // is started again all pages are QtWebEngine's.
+    property bool kwebEnded: false
+    function kwebHasEnded(reason) {
+        if (kwebEnded) return
+        kwebEnded = true
+        console.warn("kweb has ended: " + reason)
+        const w = windows.length ? currentWindowFor() : null
+        if (w) w.toast("kweb has stopped working. Pages are shown with QtWebEngine until Kite is started again.", "dialog-warning", 20000)
+    }
     property bool networkReady: false
     property Timer networkReadyTimer: Timer {
         interval: 50; repeat: true; running: !app.networkReady

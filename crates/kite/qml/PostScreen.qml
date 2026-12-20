@@ -123,6 +123,10 @@ Rectangle {
         }
         case "close": t.close(); return
         case "copy":
+            copyReport()
+            out = [[["A report of this is on the clipboard.", ""]]]
+            break
+        case "copyscreen":
             Browser.copyText((cleared ? [] : headLines().concat([[]])).concat(shownLines).map(Post.plain).join("\n"))
             out = [[["Copied.", ""]]]
             break
@@ -163,6 +167,14 @@ Rectangle {
     }
 
     function takeFocus() { input.forceActiveFocus() }
+
+    // The report for whoever looks into it: the rows of the printout, whole, with what the
+    // tab knows and Rust adds (WebTab.copyErrorReport).
+    function copyReport() {
+        tab.copyErrorReport(kind === "crash" ? "a tab crashed" : "a page could not be loaded", Post.facts(lines), kind === "crash")
+        copied.restart()
+    }
+    Timer { id: copied; interval: 2000 }
 
     // (Nothing under the screen takes the pointer or the wheel; a click anywhere is
     // for the prompt.)
@@ -279,6 +291,8 @@ Rectangle {
                     }
                     onAccepted: if (!readOnly) screen.run(text)
                     Keys.onPressed: event => {
+                        // (Nothing selected: the copy is of what this is all about.)
+                        if (!screen.playing && event.matches(StandardKey.Copy) && input.selectedText === "" && body.selectedText === "") { screen.copyReport(); event.accepted = true; return }
                         // A key while the lines are still coming: all of them at once.
                         if (readOnly) {
                             if ([Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_Meta].indexOf(event.key) < 0 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) { screen.finishPrinting(); event.accepted = true }
@@ -308,7 +322,29 @@ Rectangle {
         visible: !screen.playing && !screen.cleared
         height: visible ? implicitHeight + screen.margin / 2 : screen.margin / 2
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom; leftMargin: screen.margin; rightMargin: screen.margin }
-        Text { font: body.font; color: screen.ink; textFormat: Text.PlainText; elide: Text.ElideRight; width: parent.width; text: "Press F5 to RETRY, type HELP for more" }
+        Row {
+            width: parent.width
+            Text { font: body.font; color: screen.ink; textFormat: Text.PlainText; elide: Text.ElideRight; width: parent.width - copyButton.width; text: "Press F5 to RETRY, Ctrl+C to COPY a report, type HELP for more" }
+            // The one thing here for the pointer: in reverse under it, as such a screen marks a choice.
+            Rectangle {
+                id: copyButton
+                width: copyLabel.implicitWidth + screen.letter; height: copyLabel.implicitHeight
+                color: copyPointer.containsMouse ? screen.ink : "transparent"
+                activeFocusOnTab: false
+                Accessible.role: Accessible.Button
+                Accessible.name: "Copy a report of this"
+                Accessible.onPressAction: screen.copyReport()
+                Text {
+                    id: copyLabel
+                    anchors.centerIn: parent
+                    font: body.font; textFormat: Text.PlainText
+                    color: copyPointer.containsMouse ? "#000000" : screen.colours.hi
+                    // (As wide either way: nothing beside it moves.)
+                    text: copied.running ? "[   COPIED    ]" : "[ COPY REPORT ]"
+                }
+                MouseArea { id: copyPointer; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { screen.copyReport(); screen.takeFocus() } }
+            }
+        }
         Text { font: body.font; color: screen.ink; textFormat: Text.PlainText; elide: Text.ElideRight; width: parent.width; text: Post.serial(screen.info, new Date(screen.what ? screen.what.at : 0)) }
     }
 }

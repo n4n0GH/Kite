@@ -227,7 +227,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ToggleAttribute',
      ],
 -    'realm': ['RequestFullscreen'],
-+    'realm': ['RequestFullscreen', 'MozRequestFullScreen'],
++    'realm': ['RequestPointerLock', 'RequestFullscreen', 'MozRequestFullScreen'],
      'cx_no_gc': [
          'EnterFormalActivationState',
 +        'GetAriaActiveDescendantElement',
@@ -403,16 +403,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'MediaStreamTrack': {
      'cx': ['Clone'],
  },
-@@ -977,7 +1169,7 @@
+@@ -977,19 +1169,72 @@
  
  'Navigator': {
      'cx': ['Bluetooth', 'Credentials', 'Clipboard', 'Geolocation', 'Gpu', 'MimeTypes', 'Languages', 'SendBeacon', 'ServiceWorker', 'Servo',
 -        'Storage', 'Plugins', 'UserActivation', 'WakeLock', 'Xr', 'MediaDevices', 'MediaSession', 'Permissions', 'GetGamepads'],
-+        'Storage', 'Plugins', 'UserActivation', 'WakeLock', 'Xr', 'MediaDevices', 'MediaSession', 'Permissions', 'GetGamepads', 'MediaCapabilities'],
++        'Storage', 'Plugins', 'UserActivation', 'WakeLock', 'Locks', 'Xr', 'MediaDevices', 'MediaSession', 'Permissions', 'GetGamepads', 'MediaCapabilities'],
  },
  
  'WakeLock': {
-@@ -989,7 +1181,52 @@
+     'realm': ['Request'],
+ },
+ 
++'WakeLockSentinel': {
++    'realm': ['Release'],
++},
++
++'LockManager': {
++    'realm': ['Request', 'Request_', 'Query'],
++},
++
+ 'Node': {
+     'cx': ['AppendChild', 'ChildNodes', 'CloneNode', 'InsertBefore', 'Normalize', 'RemoveChild', 'ReplaceChild', 'SetNodeValue', 'SetTextContent'],
      'no_gc': ['CompareDocumentPosition'],
  },
  
@@ -465,7 +477,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,12 +1285,36 @@
+@@ -1048,12 +1293,36 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -503,7 +515,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Permissions': {
-@@ -1071,6 +1332,10 @@
+@@ -1071,6 +1340,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -514,7 +526,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1128,6 +1393,7 @@
+@@ -1128,6 +1401,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -522,7 +534,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1204,8 +1470,12 @@
+@@ -1204,8 +1478,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -536,7 +548,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1370,7 +1640,18 @@
+@@ -1370,7 +1648,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -555,7 +567,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1458,6 +1739,7 @@
+@@ -1458,6 +1747,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -563,7 +575,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1754,7 @@
+@@ -1472,6 +1762,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -571,7 +583,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1498,6 +1781,18 @@
+@@ -1498,6 +1789,18 @@
          'TrustedTypes',
          'WebdriverException',
          'IndexedDB',
@@ -590,6 +602,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
+@@ -1521,7 +1824,7 @@
+ },
+ 
+ 'WorkerNavigator': {
+-    'cx': ['Gpu', 'Languages', 'Storage', 'Permissions'],
++    'cx': ['Gpu', 'Languages', 'Storage', 'Permissions', 'Locks'],
+ },
+ 
+ 'Worklet': {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/codegen.py b/servo-script-bindings/codegen/codegen.py
 --- a/servo-script-bindings/codegen/codegen.py
 +++ b/servo-script-bindings/codegen/codegen.py
@@ -3219,7 +3240,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // https://html.spec.whatwg.org/multipage/#dom-parsing-and-serialization
-@@ -152,6 +168,32 @@
+@@ -152,6 +168,35 @@
  // https://fullscreen.spec.whatwg.org/#api
  partial interface Element {
    Promise<undefined> requestFullscreen();
@@ -3229,9 +3250,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +};
 +
 +// (kweb) https://w3c.github.io/pointerlock/#extensions-to-the-element-interface
-+// Refused, with a pointerlockerror event: Kite cannot hold the pointer.
 +partial interface Element {
-+  undefined requestPointerLock();
++  Promise<undefined> requestPointerLock(optional PointerLockOptions options = {});
++};
++
++dictionary PointerLockOptions {
++  boolean unadjustedMovement = false;
 +};
 +
 +// (kweb) https://w3c.github.io/aria/#ARIANotifyMixin
@@ -4711,6 +4735,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
     [Throws] sequence<object> getKeyframes();
     undefined        setKeyframes(object? keyframes);
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/LockManager.webidl b/servo-script-bindings/webidls/LockManager.webidl
+--- a/servo-script-bindings/webidls/LockManager.webidl
++++ b/servo-script-bindings/webidls/LockManager.webidl
+@@ -0,0 +1,48 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/web-locks/
++
++[SecureContext]
++interface mixin NavigatorLocks {
++  [SameObject] readonly attribute LockManager locks;
++};
++Navigator includes NavigatorLocks;
++WorkerNavigator includes NavigatorLocks;
++
++[SecureContext, Exposed=(Window,Worker)]
++interface LockManager {
++  Promise<any> request(DOMString name, LockGrantedCallback callback);
++  Promise<any> request(DOMString name, LockOptions options, LockGrantedCallback callback);
++
++  Promise<LockManagerSnapshot> query();
++};
++
++callback LockGrantedCallback = Promise<any> (Lock? lock);
++
++enum LockMode { "shared", "exclusive" };
++
++dictionary LockOptions {
++  LockMode mode = "exclusive";
++  boolean ifAvailable = false;
++  boolean steal = false;
++  AbortSignal signal;
++};
++
++dictionary LockManagerSnapshot {
++  sequence<LockInfo> held;
++  sequence<LockInfo> pending;
++};
++
++dictionary LockInfo {
++  DOMString name;
++  LockMode mode;
++  DOMString clientId;
++};
++
++[SecureContext, Exposed=(Window,Worker)]
++interface Lock {
++  readonly attribute DOMString name;
++  readonly attribute LockMode mode;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MathMLElement.webidl b/servo-script-bindings/webidls/MathMLElement.webidl
 --- a/servo-script-bindings/webidls/MathMLElement.webidl
 +++ b/servo-script-bindings/webidls/MathMLElement.webidl
@@ -6813,6 +6889,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  interface VisibilityStateEntry : PerformanceEntry {
    readonly attribute DOMString name;                 // shadows inherited name
    readonly attribute DOMString entryType;            // shadows inherited entryType
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WakeLock.webidl b/servo-script-bindings/webidls/WakeLock.webidl
+--- a/servo-script-bindings/webidls/WakeLock.webidl
++++ b/servo-script-bindings/webidls/WakeLock.webidl
+@@ -21,6 +21,7 @@
+   readonly attribute boolean released;
+   readonly attribute WakeLockType type;
+ 
+-  // Promise<void> release();
+-  // attribute EventHandler onrelease;
++  // (kweb)
++  Promise<undefined> release();
++  attribute EventHandler onrelease;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGL2RenderingContext.webidl b/servo-script-bindings/webidls/WebGL2RenderingContext.webidl
 --- a/servo-script-bindings/webidls/WebGL2RenderingContext.webidl
 +++ b/servo-script-bindings/webidls/WebGL2RenderingContext.webidl

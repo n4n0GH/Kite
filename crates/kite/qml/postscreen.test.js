@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const src = fs.readFileSync(__dirname + '/postscreen.js', 'utf8').replace('.pragma library', '');
-const P = new Function(src + '\nreturn {stamp, duration, serverOf, classify, row, head, memoryLine, failedLoad, crashedTab, serial, help, command, plain, rich, gameStatus, tail};')();
+const P = new Function(src + '\nreturn {stamp, duration, serverOf, classify, row, head, memoryLine, failedLoad, crashedTab, serial, help, command, plain, rich, gameStatus, tail, facts};')();
 
 const text = (lines) => lines.map(P.plain).join('\n');
 
@@ -35,6 +35,17 @@ test('the logo in letters: the drawing, each run of letters with a colour of its
   }
   // And every colour is one that reads on black.
   for (const [r, g, b] of rgb) assert.ok(Math.max(r, g, b) >= 8, [r, g, b].join());
+});
+
+test('the rows as facts, for the report that copying gives', () => {
+  const at = new Date(2026, 11, 20, 13, 5, 9);
+  const load = P.facts(P.failedLoad({ url: 'https://a.example/x', reason: 'tcp connect error: Connection refused (os error 111)', code: 0, waitedMs: 400, at, proxy: 'None', engine: 'kweb' }));
+  assert.deepStrictEqual(load.map((f) => f[0]), ['Server', 'Connection', 'Waited', 'Proxy', 'kweb says', 'Time']);
+  assert.strictEqual(load[0][1], 'a.example, port 443');
+  const crash = P.facts(P.crashedTab({ url: 'https://a.example/', title: 'A', engine: 'kweb', reason: 'index out of bounds (dom/x.rs:3:9)', how: '', livedMs: 1000, at, kiteKb: 5, report: '' }));
+  assert.ok(crash.some(([label, value]) => label === 'Cause' && value === 'index out of bounds') && crash.some(([label, value]) => label === 'At' && value === 'dom/x.rs:3:9'), JSON.stringify(crash));
+  assert.strictEqual(P.command('copy').action, 'copy');
+  assert.strictEqual(P.command('Copy screen').action, 'copyscreen');
 });
 
 test('what kind of failure the engines\' words tell of', () => {

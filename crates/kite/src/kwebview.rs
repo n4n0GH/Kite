@@ -486,11 +486,12 @@ fn extension_file(request: &kweb::SchemeRequest) -> Option<kweb::SchemeAnswer> {
     Some(kweb::SchemeAnswer { mime, body, headers })
 }
 
-/// Whether pages may be shown with kweb here: a Kite built with it. (A child's profile is
-/// held to its limits in kweb as well: `kweb_requests`, `safe_search_changed`.)
+/// Whether pages may be shown with kweb here: a Kite built with it, whose engine has not
+/// ended by a fault. (A child's profile is held to its limits in kweb as well:
+/// `kweb_requests`, `safe_search_changed`.)
 #[no_mangle]
 pub extern "C" fn kweb_available() -> c_int {
-    1
+    (!kweb::ended()) as c_int
 }
 
 /// Holds kweb's pages to safe search, or no longer, as the profile is (parental controls):
@@ -560,6 +561,40 @@ pub(crate) fn tab_of(view: u64) -> Option<i64> {
     // (One that is in none after that is not waited for again. A tab it gets later counts.)
     let tab = *tabs.get_or_insert_default().entry(view).or_insert(-1);
     (tab >= 0).then_some(tab)
+}
+
+/// The user's answer to a "permission" event.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_answer_permission(h: *mut KwebHandle, id: u64, granted: c_int) {
+    crate::ffi::guard("kweb_view_answer_permission", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.answer_permission(id, granted != 0) }
+    })
+}
+
+/// The pointer is held for the page (`why` null), or it isn't, or no longer.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_pointer_held(h: *mut KwebHandle, why: *const c_char) {
+    crate::ffi::guard("kweb_view_pointer_held", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `why` is null or a
+        // NUL-terminated string C++ keeps for the call.
+        unsafe {
+            if why.is_null() {
+                (*h).view.pointer_held()
+            } else {
+                (*h).view.pointer_free(text(&why))
+            }
+        }
+    })
+}
+
+/// How far the mouse moved while the pointer is held, in the page's CSS pixels.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_pointer_moved(h: *mut KwebHandle, dx: f64, dy: f64) {
+    crate::ffi::guard("kweb_view_pointer_moved", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.pointer_moved(dx, dy) }
+    })
 }
 
 /// The tab a view is in.
@@ -733,6 +768,12 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                     kweb::Event::NavigationCalledOff => json!({"t": "navigating", "url": ""}),
                     kweb::Event::External(url) => json!({"t": "external", "url": url}),
                     kweb::Event::Title(title) => json!({"t": "title", "title": title}),
+                    kweb::Event::Permission { id, what } => json!({"t": "permission", "id": id.to_string(), "what": match what {
+                        kweb::Permission::KeepScreenOn => "wakeLock",
+                    }}),
+                    kweb::Event::KeepsScreenOn(on) => json!({"t": "screenOn", "on": on}),
+                    kweb::Event::HoldPointer { unadjusted } => json!({"t": "pointer", "hold": true, "unadjusted": unadjusted}),
+                    kweb::Event::FreePointer => json!({"t": "pointer", "hold": false}),
                     kweb::Event::Load(load) => json!({"t": "load", "state": match load {
                         kweb::Load::Started => "started",
                         kweb::Load::Showing => "showing",
@@ -852,6 +893,9 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                         Err(error) => json!({"t": "evaluated", "id": id.to_string(), "error": error}),
                     },
                     kweb::Event::Crashed(reason) => json!({"t": "crashed", "reason": reason}),
+                    // (`gone`: the view is of no more use, and another is to be made.)
+                    kweb::Event::PaintingLost(reason) => json!({"t": "crashed", "reason": reason, "gone": true}),
+                    kweb::Event::EngineEnded(reason) => json!({"t": "engineEnded", "reason": reason}),
                 });
             }
             KiteBuf::from_vec(serde_json::to_vec(&out).unwrap_or_default())

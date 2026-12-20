@@ -75,6 +75,9 @@ int kweb_download_state(quint64 id, qint64 *received, qint64 *total);
 void kweb_download_forget(quint64 id);
 void kweb_view_set(KwebHandle *view, int what, int on);
 void kweb_view_set_tab(KwebHandle *view, qint64 tab);
+void kweb_view_answer_permission(KwebHandle *view, quint64 id, int granted);
+void kweb_view_pointer_held(KwebHandle *view, const char *why);
+void kweb_view_pointer_moved(KwebHandle *view, double dx, double dy);
 void kweb_view_zoom(KwebHandle *view, float zoom);
 void kweb_view_watch_network(KwebHandle *view, int on);
 KiteBuf kweb_view_net_content(KwebHandle *view, uint64_t id);
@@ -511,8 +514,27 @@ static bool asksServer(const QUrl &url, const QUrl &shown)
     return !(url.hasFragment() && url.adjusted(QUrl::RemoveFragment) == shown.adjusted(QUrl::RemoveFragment));
 }
 
+// The view is of no more use: closed, with the page in it. The tab shows its crash, and a
+// reload makes another (`reload`).
+void KwebView::letGo()
+{
+    if (!m_view) return;
+    kweb_view_free(m_view);
+    m_view = nullptr;
+    m_gpu = false;
+    m_gpuImage = {};   // (The view's, gone with it.)
+    m_frame = QImage();
+    m_frameNew = false;
+    m_callbacks.clear();
+    // (Its history was the view's.)
+    if (m_canGoBack) { m_canGoBack = false; Q_EMIT canGoBackChanged(); }
+    if (m_canGoForward) { m_canGoForward = false; Q_EMIT canGoForwardChanged(); }
+    update();
+}
+
 void KwebView::setUrl(const QUrl &url)
 {
+    m_gone = false;
     m_failedUrl.clear();
     m_askedAt.start();
     if (!m_view) {
@@ -563,6 +585,26 @@ void KwebView::leaveAnswered(bool may)
 void KwebView::askToLeave(const QJSValue &then)
 {
     mayLeave(0, [then]() mutable { then.call({true}); }, [then]() mutable { then.call({false}); });
+}
+
+void KwebView::answerPermission(const QString &id, bool granted)
+{
+    if (m_view) kweb_view_answer_permission(m_view, id.toULongLong(), granted);
+}
+
+void KwebView::pointerHeld()
+{
+    if (m_view) kweb_view_pointer_held(m_view, nullptr);
+}
+
+void KwebView::pointerFree(const QString &why)
+{
+    if (m_view) kweb_view_pointer_held(m_view, why.toUtf8().constData());
+}
+
+void KwebView::pointerMoved(double dx, double dy)
+{
+    if (m_view) kweb_view_pointer_moved(m_view, dx, dy);
 }
 
 void KwebView::setTabId(int tab)
@@ -636,6 +678,15 @@ void KwebView::reload()
     // page it put in the crashed one's place, which is sandboxed: the page came back
     // with its scripts blocked.
     const bool afresh = m_crashPage && m_view && !m_url.isEmpty();
+    // (Its view was let go of with the crash: another.)
+    if (m_gone && !m_view && !m_url.isEmpty()) {
+        m_gone = m_crashPage = false;
+        m_adopt.clear();
+        m_askedAt.start();
+        if (m_crashed) { m_crashed = false; Q_EMIT crashedChanged(); }
+        start();
+        return;
+    }
     m_crashPage = false;
     m_failedUrl.clear();
     m_askedAt.start();
@@ -949,6 +1000,14 @@ void KwebView::pump()
             m_failedReason = e.value(QLatin1String("reason")).toString();
             m_failedWaited = m_askedAt.isValid() ? int(qMin<qint64>(m_askedAt.elapsed(), INT_MAX)) : -1;
             if (m_failedUrl.isEmpty()) m_failedUrl = m_url.toString();
+        } else if (t == QLatin1String("permission")) {
+            Q_EMIT permissionAsked(e.value(QLatin1String("id")).toString(), e.value(QLatin1String("what")).toString());
+        } else if (t == QLatin1String("screenOn")) {
+            Q_EMIT screenOnChanged(e.value(QLatin1String("on")).toBool());
+        } else if (t == QLatin1String("pointer")) {
+            Q_EMIT pointerWished(e.value(QLatin1String("hold")).toBool(), e.value(QLatin1String("unadjusted")).toBool());
+        } else if (t == QLatin1String("engineEnded")) {
+            Q_EMIT engineEnded(e.value(QLatin1String("reason")).toString());
         } else if (t == QLatin1String("divert")) {
             Q_EMIT diverted(e.value(QLatin1String("url")).toString());
         } else if (t == QLatin1String("net")) {
@@ -1046,6 +1105,7 @@ void KwebView::pump()
             if (!m_crashed) { m_crashed = true; Q_EMIT crashedChanged(); }
             setTextField({});
             m_crashPage = true;
+            m_gone = m_gone || e.value(QLatin1String("gone")).toBool();
             if (m_leaveAsk) leaveAnswered(true);
             const bool wasLoading = loading();
             m_loading = false;
@@ -1053,6 +1113,8 @@ void KwebView::pump()
             if (wasLoading) Q_EMIT loadingChanged();
         }
     }
+    // (Not while its events are gone through. Its page ends with it, and is silent.)
+    if (m_gone) { QMetaObject::invokeMethod(this, &KwebView::letGo, Qt::QueuedConnection); return; }
     if (frame) m_framesShown++;
     if (frame && (m_gpu || kweb_view_paints_shared(m_view))) {
         // (The texture is taken on the render thread, in updatePaintNode.)

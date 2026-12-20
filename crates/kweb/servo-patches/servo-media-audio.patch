@@ -1,7 +1,148 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/analyser_node.rs b/servo-media-audio/analyser_node.rs
+--- a/servo-media-audio/analyser_node.rs
++++ b/servo-media-audio/analyser_node.rs
+@@ -4,26 +4,27 @@
+ 
+ use std::cmp;
+ use std::f32::consts::PI;
+-use std::sync::{Arc, OnceLock};
++use std::sync::Arc;
+ 
+ use malloc_size_of_derive::MallocSizeOf;
+-use servo_base::generic_channel::GenericCallback;
++use parking_lot::Mutex;
++use realfft::{RealFftPlanner, RealToComplex};
+ 
+ use crate::audio_node::{
+     AudioNodeEngine, AudioNodeType, BlockInfo, ChannelInfo, ChannelInterpretation,
+ };
+-use crate::block::{Block, Chunk, FRAMES_PER_BLOCK_USIZE};
++use crate::block::{Block, Chunk, FRAMES_PER_BLOCK_USIZE, Tick};
+ 
+ #[derive(AudioNodeCommon)]
+ pub(crate) struct AnalyserNode {
+     channel_info: ChannelInfo,
+-    callback: Arc<OnceLock<GenericCallback<Block>>>,
++    engine: Arc<Mutex<AnalysisEngine>>,
+ }
+ 
+ impl AnalyserNode {
+-    pub fn new(callback: Arc<OnceLock<GenericCallback<Block>>>, channel_info: ChannelInfo) -> Self {
++    pub fn new(engine: Arc<Mutex<AnalysisEngine>>, channel_info: ChannelInfo) -> Self {
+         Self {
+-            callback,
++            engine,
+             channel_info,
+         }
+     }
+@@ -34,15 +35,21 @@
+         AudioNodeType::AnalyserNode
+     }
+ 
++    fn tail(&self, sample_rate: f32) -> Tick {
++        // Until it has only silence to show.
++        let _ = sample_rate;
++        Tick(MAX_FFT_SIZE as u64) + Tick::FRAMES_PER_BLOCK
++    }
++
+     fn process(&mut self, inputs: Chunk, _: &BlockInfo) -> Chunk {
+         debug_assert!(inputs.len() == 1);
+ 
+         let mut push = inputs.blocks[0].clone();
+         push.mix(1, ChannelInterpretation::Speakers);
+ 
+-        if let Some(callback) = self.callback.get() {
+-            let _ = callback.send(push);
+-        }
++        // (kweb) Straight to where the page reads it. It was a task of the page's for each 128
++        // samples, 344 a second, and a page that was busy had them pile up.
++        self.engine.lock().push(push);
+ 
+         // analyser node doesn't modify the inputs
+         inputs
+@@ -74,6 +81,9 @@
+     blackman_windows: Vec<f32>,
+     /// The smoothed FFT data (in frequency domain)
+     smoothed_fft_data: Vec<f32>,
++    /// (kweb) The transform for the present size.
++    #[ignore_malloc_size_of = "Arc of the planner's"]
++    fft: Option<Arc<dyn RealToComplex<f32>>>,
+     /// The computed FFT data, in decibels
+     computed_fft_data: Vec<f32>,
+     /// The windowed time domain data
+@@ -101,6 +111,7 @@
+             data: Box::new([0.; MAX_FFT_SIZE]),
+             current_block: MAX_BLOCK_COUNT - 1,
+             fft_computed: false,
++            fft: None,
+             blackman_windows: Vec::with_capacity(fft_size),
+             computed_fft_data: Vec::with_capacity(fft_size / 2),
+             smoothed_fft_data: Vec::with_capacity(fft_size / 2),
+@@ -184,9 +195,8 @@
+     pub fn push(&mut self, mut block: Block) {
+         debug_assert!(block.chan_count() == 1);
+         self.advance();
+-        if !block.is_silence() {
+-            self.curent_block_mut().copy_from_slice(block.data_mut());
+-        }
++        // (kweb) Silence too: what was there before stayed, and was shown again and again.
++        self.curent_block_mut().copy_from_slice(block.data_mut());
+         self.fft_computed = false;
+     }
+ 
+@@ -227,17 +237,21 @@
+         self.computed_fft_data.resize(self.fft_size / 2, 0.);
+         self.smoothed_fft_data.resize(self.fft_size / 2, 0.);
+ 
++        // (kweb) By a fast transform. Each value was summed up by itself, with a sine and a
++        // cosine for each sample: four million of them for the usual 2048.
++        let fft = match self.fft {
++            Some(ref fft) if fft.len() == self.fft_size => fft.clone(),
++            _ => self
++                .fft
++                .insert(RealFftPlanner::new().plan_fft_forward(self.fft_size))
++                .clone(),
++        };
++        let mut spectrum = fft.make_output_vec();
++        if fft.process(&mut self.windowed, &mut spectrum).is_err() {
++            return;
++        }
+         for k in 0..(self.fft_size / 2) {
+-            let mut sum_real = 0.;
+-            let mut sum_imaginary = 0.;
+-            let factor = -2. * PI * k as f32 / self.fft_size as f32;
+-            for n in 0..(self.fft_size) {
+-                sum_real += self.windowed[n] * (factor * n as f32).cos();
+-                sum_imaginary += self.windowed[n] * (factor * n as f32).sin();
+-            }
+-            let sum_real = sum_real / self.fft_size as f32;
+-            let sum_imaginary = sum_imaginary / self.fft_size as f32;
+-            let magnitude = (sum_real * sum_real + sum_imaginary * sum_imaginary).sqrt();
++            let magnitude = spectrum[k].norm() / self.fft_size as f32;
+             self.smoothed_fft_data[k] = (self.smoothing_constant * self.smoothed_fft_data[k] as f64 +
+                 (1. - self.smoothing_constant) * magnitude as f64)
+                 as f32;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/audio_node.rs b/servo-media-audio/audio_node.rs
 --- a/servo-media-audio/audio_node.rs
 +++ b/servo-media-audio/audio_node.rs
-@@ -17,6 +17,7 @@
+@@ -3,13 +3,14 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use std::cmp::min;
++use std::sync::Arc;
+ use std::sync::mpsc::Sender;
+-use std::sync::{Arc, OnceLock};
+ 
+ use malloc_size_of_derive::MallocSizeOf;
+-use servo_base::generic_channel::GenericCallback;
++use parking_lot::Mutex;
+ use servo_media_streams::{MediaSocket, MediaStreamId};
+ 
++use crate::analyser_node::AnalysisEngine;
+ use crate::biquad_filter_node::{BiquadFilterNodeMessage, BiquadFilterNodeOptions};
+ use crate::block::{Block, Chunk, Tick};
+ use crate::buffer_source_node::{AudioBufferSourceNodeMessage, AudioBufferSourceNodeOptions};
+@@ -17,6 +18,7 @@
  use crate::constant_source_node::ConstantSourceNodeOptions;
  use crate::convolver_node::{ConvolverNodeMessage, ConvolverNodeOptions};
  use crate::delay_node::DelayNodeOptions;
@@ -9,7 +150,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  use crate::gain_node::GainNodeOptions;
  use crate::iir_filter_node::IIRFilterNodeOptions;
  use crate::media_element_source_node::MediaElementSourceNodeMessage;
-@@ -38,7 +39,7 @@
+@@ -29,7 +31,7 @@
+ /// Information required to construct an audio node
+ #[derive(MallocSizeOf)]
+ pub enum AudioNodeInit {
+-    AnalyserNode(#[conditional_malloc_size_of] Arc<OnceLock<GenericCallback<Block>>>),
++    AnalyserNode(#[ignore_malloc_size_of = "The page's"] Arc<Mutex<AnalysisEngine>>),
+     BiquadFilterNode(BiquadFilterNodeOptions),
+     AudioBuffer,
+     AudioBufferSourceNode(AudioBufferSourceNodeOptions),
+@@ -38,7 +40,7 @@
      ConstantSourceNode(ConstantSourceNodeOptions),
      ConvolverNode(ConvolverNodeOptions),
      DelayNode(DelayNodeOptions),
@@ -18,10 +168,434 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      GainNode(GainNodeOptions),
      IIRFilterNode(IIRFilterNodeOptions),
      MediaElementSourceNode,
+@@ -141,6 +143,32 @@
+     }
+ }
+ 
++/// (kweb) What a node does by itself.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(crate) enum Activity {
++    /// Nothing: it changes what it hears.
++    Passive,
++    /// It is a source that is not started.
++    Idle,
++    /// It is started, and has not ended.
++    Playing,
++    /// It has ended. A source is started only once.
++    Finished,
++    /// It gives what comes from elsewhere, at any time.
++    Always,
++}
++
++impl Activity {
++    /// Of a source with a start and an end, by what it keeps for them.
++    pub fn of_source(start_at: &Option<Tick>, onended: &Option<OnEndedCallback>) -> Self {
++        match (start_at, onended) {
++            (None, _) => Activity::Idle,
++            (_, Some(_)) => Activity::Playing,
++            (_, None) => Activity::Finished,
++        }
++    }
++}
++
+ pub(crate) trait AudioNodeCommon {
+     fn channel_info(&self) -> &ChannelInfo;
+ 
+@@ -153,6 +181,22 @@
+ 
+     fn process(&mut self, inputs: Chunk, info: &BlockInfo) -> Chunk;
+ 
++    /// (kweb) What it does by itself.
++    fn activity(&self) -> Activity {
++        Activity::Passive
++    }
++
++    /// (kweb) How long it sounds on when it hears nothing any more.
++    ///
++    /// <https://webaudio.github.io/web-audio-api/#tail-time>
++    fn tail(&self, _sample_rate: f32) -> Tick {
++        Tick(0)
++    }
++
++    /// (kweb) Forget what was heard so far: something came of it that is no number, and what
++    /// is worked out from that is none either, for ever.
++    fn reset(&mut self) {}
++
+     /// <https://webaudio.github.io/web-audio-api/#mute>
+     ///
+     /// Muting an AudioNode means that its output MUST be silence for the
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/biquad_filter_node.rs b/servo-media-audio/biquad_filter_node.rs
+--- a/servo-media-audio/biquad_filter_node.rs
++++ b/servo-media-audio/biquad_filter_node.rs
+@@ -343,6 +343,17 @@
+         AudioNodeType::BiquadFilterNode
+     }
+ 
++    fn tail(&self, sample_rate: f32) -> Tick {
++        // (What rings on in a sharp one is past hearing by then.)
++        Tick::from_time(2., sample_rate)
++    }
++
++    fn reset(&mut self) {
++        for state in &mut self.state {
++            *state = Default::default();
++        }
++    }
++
+     fn process(&mut self, mut inputs: Chunk, info: &BlockInfo) -> Chunk {
+         debug_assert!(inputs.len() == 1);
+         self.state
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/block.rs b/servo-media-audio/block.rs
+--- a/servo-media-audio/block.rs
++++ b/servo-media-audio/block.rs
+@@ -223,6 +223,12 @@
+         self.buffer.is_empty()
+     }
+ 
++    /// (kweb) Whether all samples are numbers one can go on with. (Nothing times any of the
++    /// others is nothing.)
++    pub(crate) fn is_finite(&self) -> bool {
++        self.buffer.iter().fold(0., |sum, sample| sum + sample * 0.) == 0.
++    }
++
+     pub fn is_repeat(&self) -> bool {
+         self.repeat
+     }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/buffer_source_node.rs b/servo-media-audio/buffer_source_node.rs
+--- a/servo-media-audio/buffer_source_node.rs
++++ b/servo-media-audio/buffer_source_node.rs
+@@ -7,7 +7,7 @@
+ use malloc_size_of_derive::MallocSizeOf;
+ 
+ use crate::audio_node::{
+-    AudioNodeEngine, AudioNodeType, AudioScheduledSourceNodeMessage, BlockInfo, ChannelInfo,
++    Activity, AudioNodeEngine, AudioNodeType, AudioScheduledSourceNodeMessage, BlockInfo, ChannelInfo,
+     OnEndedCallback, ShouldPlay,
+ };
+ use crate::block::{Block, Chunk, FRAMES_PER_BLOCK, Tick};
+@@ -160,14 +160,13 @@
+         0
+     }
+ 
++    fn activity(&self) -> Activity {
++        Activity::of_source(&self.start_at, &self.onended_callback)
++    }
++
+     fn process(&mut self, mut inputs: Chunk, info: &BlockInfo) -> Chunk {
+         debug_assert!(inputs.is_empty());
+ 
+-        if self.buffer.is_none() {
+-            inputs.blocks.push(Default::default());
+-            return inputs;
+-        }
+-
+         let (start_at, stop_at) = match self.should_play_at(info.frame) {
+             ShouldPlay::No => {
+                 inputs.blocks.push(Default::default());
+@@ -176,16 +175,24 @@
+             ShouldPlay::Between(start, end) => (start.0 as usize, end.0 as usize),
+         };
+ 
+-        let buffer = self.buffer.as_ref().unwrap();
++        // (kweb) One without a buffer ends as well, when it is stopped.
++        let Some(buffer) = self.buffer.as_ref() else {
++            inputs.blocks.push(Default::default());
++            return inputs;
++        };
+ 
+         let (mut actual_loop_start, mut actual_loop_end) = (0., buffer.len() as f64);
+         if self.loop_enabled {
+             let loop_start = self.loop_start.unwrap_or(0.);
+             let loop_end = self.loop_end.unwrap_or(0.);
+ 
+-            if loop_start >= 0. && loop_end > loop_start {
+-                actual_loop_start = loop_start * (buffer.sample_rate as f64);
+-                actual_loop_end = loop_end * (buffer.sample_rate as f64);
++            // (kweb) An end past the buffer's is the buffer's, as the standard has it. What lies
++            // there was read, which was a panic, and the end of the page's sound.
++            let start = loop_start * (buffer.sample_rate as f64);
++            let end = (loop_end * (buffer.sample_rate as f64)).min(actual_loop_end);
++            if loop_start >= 0. && end > start {
++                actual_loop_start = start;
++                actual_loop_end = end;
+             }
+         }
+ 
+@@ -318,10 +325,14 @@
+                     }
+ 
+                     if self.loop_enabled {
+-                        if forward && pos >= actual_loop_end {
+-                            pos -= actual_loop_end - actual_loop_start;
+-                        } else if !forward && pos < actual_loop_start {
+-                            pos += actual_loop_end - actual_loop_start;
++                        // (kweb) Into the loop from however far out: a page moves the loop's
++                        // ends while it plays.
++                        if (forward && pos >= actual_loop_end) ||
++                            (!forward && pos < actual_loop_start)
++                        {
++                            pos = actual_loop_start +
++                                (pos - actual_loop_start)
++                                    .rem_euclid(actual_loop_end - actual_loop_start);
+                         }
+                     } else if pos < 0. || pos >= buffer.len() as f64 {
+                         break;
+@@ -416,7 +427,14 @@
+     // https://ccrma.stanford.edu/~jos/resample/resample.pdf
+     // There are Rust bindings: https://github.com/rust-av/speexdsp-rs
+     pub fn interpolate(&self, chan: u8, pos: f64) -> f32 {
+-        debug_assert!(pos >= 0. && pos < self.len() as f64);
++        // (kweb) Played backwards a loop begins at its end, which may be the buffer's: the last
++        // sample. Outside of it there is nothing.
++        if self.is_empty() || !pos.is_finite() || pos < 0. {
++            return 0.;
++        }
++        if pos >= self.len() as f64 {
++            return self.buffers[chan as usize][self.len() - 1];
++        }
+ 
+         let prev = pos.floor() as usize;
+         let offset = pos - pos.floor();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/constant_source_node.rs b/servo-media-audio/constant_source_node.rs
+--- a/servo-media-audio/constant_source_node.rs
++++ b/servo-media-audio/constant_source_node.rs
+@@ -5,7 +5,7 @@
+ use malloc_size_of_derive::MallocSizeOf;
+ 
+ use crate::audio_node::{
+-    AudioNodeEngine, AudioNodeType, AudioScheduledSourceNodeMessage, BlockInfo, ChannelInfo,
++    Activity, AudioNodeEngine, AudioNodeType, AudioScheduledSourceNodeMessage, BlockInfo, ChannelInfo,
+     OnEndedCallback, ShouldPlay,
+ };
+ use crate::block::{Chunk, Tick};
+@@ -52,6 +52,10 @@
+         AudioNodeType::ConstantSourceNode
+     }
+ 
++    fn activity(&self) -> Activity {
++        Activity::of_source(&self.start_at, &self.onended_callback)
++    }
++
+     fn process(&mut self, mut inputs: Chunk, info: &BlockInfo) -> Chunk {
+         debug_assert!(inputs.is_empty());
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/context.rs b/servo-media-audio/context.rs
+--- a/servo-media-audio/context.rs
++++ b/servo-media-audio/context.rs
+@@ -4,10 +4,12 @@
+ 
+ use std::cell::Cell;
+ use std::sync::mpsc::{self, Sender};
+-use std::sync::{Arc, Mutex};
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Arc, Mutex, Weak};
+ use std::thread::Builder;
+ 
+ use malloc_size_of_derive::MallocSizeOf;
++use rustc_hash::FxHashMap;
+ use servo_media_traits::{BackendMsg, ClientContextId, MediaInstance, MediaInstanceError};
+ 
+ use crate::AudioBackend;
+@@ -123,6 +125,16 @@
+     sender: Sender<AudioRenderThreadMsg>,
+     /// State of the audio context on the control thread.
+     state: Cell<ProcessingState>,
++    /// (kweb) The time, in the bits of an `f64`. The thread writes it down after each 128
++    /// samples: a page that asks for it, which it does for each sound it makes, doesn't wait
++    /// for the thread. It stands once that has ended.
++    #[ignore_malloc_size_of = "A number"]
++    time: Arc<AtomicU64>,
++    /// (kweb) For the id of the next node.
++    next_node: Cell<u32>,
++    /// (kweb) The nodes the page has, or a parameter of.
++    #[ignore_malloc_size_of = "The nodes' own"]
++    holds: Mutex<FxHashMap<NodeId, Weak<NodeHold>>>,
+     /// Number of samples that will be played in one second.
+     sample_rate: f32,
+     /// The identifier of an AudioDestinationNode with a single input
+@@ -133,6 +145,18 @@
+     make_decoder: Arc<dyn Fn() -> Box<dyn AudioDecoder> + Sync + Send>,
+ }
+ 
++/// (kweb) The page's share in a node (`AudioContext::hold`).
++pub struct NodeHold {
++    id: NodeId,
++    sender: Sender<AudioRenderThreadMsg>,
++}
++
++impl Drop for NodeHold {
++    fn drop(&mut self) {
++        let _ = self.sender.send(AudioRenderThreadMsg::ReleaseNode(self.id));
++    }
++}
++
+ #[derive(Debug)]
+ pub struct AudioContextError;
+ 
+@@ -165,6 +189,8 @@
+         let dest_node = graph.dest_id();
+         let listener = graph.listener_id();
+ 
++        let time = Arc::new(AtomicU64::new(0));
++        let time_ = time.clone();
+         let (init_sender, init_receiver) = mpsc::channel();
+         Builder::new()
+             .name("AudioRenderThread".to_owned())
+@@ -176,6 +202,7 @@
+                     graph,
+                     options,
+                     init_sender,
++                    time_,
+                 )
+             })
+             .expect("Failed to spawn AudioRenderThread");
+@@ -189,6 +216,9 @@
+             backend_chan,
+             sender,
+             state: Cell::new(ProcessingState::Suspended),
++            time,
++            next_node: Cell::new(AudioGraph::FIRST_FREE),
++            holds: Default::default(),
+             sample_rate,
+             dest_node,
+             listener,
+@@ -209,17 +239,48 @@
+     }
+ 
+     pub fn current_time(&self) -> f64 {
+-        let (tx, rx) = mpsc::channel();
+-        let _ = self.sender.send(AudioRenderThreadMsg::GetCurrentTime(tx));
+-        rx.recv().unwrap()
++        f64::from_bits(self.time.load(Ordering::Relaxed))
+     }
+ 
+     pub fn create_node(&self, node_type: AudioNodeInit, ch: ChannelInfo) -> Option<NodeId> {
+-        let (tx, rx) = mpsc::channel();
+-        let _ = self
+-            .sender
+-            .send(AudioRenderThreadMsg::CreateNode(node_type, tx, ch));
+-        rx.recv().ok().flatten()
++        let id = NodeId(self.next_node.get());
++        self.next_node.set(id.0 + 1);
++        // (kweb) One that may not come to be says so. For the others there is nothing to wait
++        // for: the page stood still until the thread got to it, for each node it made.
++        let (answer, made) = match node_type {
++            AudioNodeInit::MediaStreamSourceNode(..) => {
++                let (tx, rx) = mpsc::channel();
++                (Some(tx), Some(rx))
++            },
++            _ => (None, None),
++        };
++        self.sender
++            .send(AudioRenderThreadMsg::CreateNode(node_type, id, answer, ch))
++            .ok()?;
++        match made {
++            Some(made) => made.recv().unwrap_or(false).then_some(id),
++            None => Some(id),
++        }
++    }
++
++    /// (kweb) Keeps the node, for as long as what is returned lives, and then until nothing is
++    /// heard through it any more. One that nobody holds was never held: it stays.
++    pub fn hold(&self, id: NodeId) -> Arc<NodeHold> {
++        let mut holds = self.holds.lock().unwrap_or_else(|error| error.into_inner());
++        if let Some(hold) = holds.get(&id).and_then(Weak::upgrade) {
++            return hold;
++        }
++        if holds.len() == holds.capacity() {
++            holds.retain(|_, hold| hold.strong_count() > 0);
++            let room = holds.len() + 64;
++            holds.reserve(room);
++        }
++        let hold = Arc::new(NodeHold {
++            id,
++            sender: self.sender.clone(),
++        });
++        holds.insert(id, Arc::downgrade(&hold));
++        hold
+     }
+ 
+     // Resume audio processing.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/convolver_node.rs b/servo-media-audio/convolver_node.rs
+--- a/servo-media-audio/convolver_node.rs
++++ b/servo-media-audio/convolver_node.rs
+@@ -11,7 +11,7 @@
+ use crate::audio_node::{
+     AudioNodeEngine, AudioNodeType, BlockInfo, ChannelInfo, ChannelInterpretation,
+ };
+-use crate::block::{Block, Chunk, FRAMES_PER_BLOCK_USIZE};
++use crate::block::{Block, Chunk, FRAMES_PER_BLOCK_USIZE, Tick};
+ use crate::buffer_source_node::AudioBuffer;
+ 
+ #[derive(Clone, Debug, MallocSizeOf)]
+@@ -183,7 +183,12 @@
+         AudioNodeType::ConvolverNode
+     }
+ 
+-    fn process(&mut self, inputs: Chunk, _info: &BlockInfo) -> Chunk {
++    fn tail(&self, sample_rate: f32) -> Tick {
++        let _ = sample_rate;
++        Tick(self.buffer.as_ref().map_or(0, |buffer| buffer.len()) as u64) + Tick(2048)
++    }
++
++    fn process(&mut self, mut inputs: Chunk, _info: &BlockInfo) -> Chunk {
+         debug_assert!(inputs.len() == 1);
+ 
+         let Some(buffer) = self.buffer.as_ref() else {
+@@ -194,6 +199,9 @@
+             return inputs;
+         };
+ 
++        // (kweb) Silence comes without samples, of which there have to be some here (it was a
++        // panic, and the end of the page's sound): what came before it still rings on.
++        inputs.blocks[0].explicit_repeat();
+         let input_block = &inputs.blocks[0];
+ 
+         // <https://webaudio.github.io/web-audio-api/#Convolution-channel-configurations>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/delay_node/mod.rs b/servo-media-audio/delay_node/mod.rs
+--- a/servo-media-audio/delay_node/mod.rs
++++ b/servo-media-audio/delay_node/mod.rs
+@@ -13,7 +13,7 @@
+ use crate::audio_node::{
+     AudioNodeEngine, AudioNodeType, BlockInfo, ChannelInfo, ChannelInterpretation,
+ };
+-use crate::block::{Block, Chunk};
++use crate::block::{Block, Chunk, FRAMES_PER_BLOCK_USIZE, Tick};
+ use crate::param::{Param, ParamType};
+ 
+ mod delay_reader;
+@@ -42,6 +42,8 @@
+ 
+ #[derive(AudioNodeCommon)]
+ pub(crate) struct DelayNode {
++    /// (kweb) In seconds.
++    max_delay_time: f64,
+     channel_info: ChannelInfo,
+     delay_writer: Option<Box<DelayWriter>>,
+     delay_reader: Option<Box<DelayReader>>,
+@@ -85,6 +87,7 @@
+         let delay_line = Arc::new(RwLock::new(VecDeque::with_capacity(0)));
+         let upmixed_block = Arc::new(RwLock::new(None));
+         DelayNode {
++            max_delay_time: options.max_delay_time,
+             channel_info,
+             delay_writer: Some(Box::new(DelayWriter::new(
+                 delay_line.clone(),
+@@ -107,6 +110,10 @@
+         AudioNodeType::DelayNode
+     }
+ 
++    fn tail(&self, sample_rate: f32) -> Tick {
++        Tick::from_time(self.max_delay_time, sample_rate) + Tick(2 * FRAMES_PER_BLOCK_USIZE as u64)
++    }
++
+     fn process(&mut self, inputs: Chunk, info: &BlockInfo) -> Chunk {
+         let Some(delay_writer) = &mut self.delay_writer else {
+             error!("No DelayWriter initialized!");
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/dynamics_compressor_node.rs b/servo-media-audio/dynamics_compressor_node.rs
 --- a/servo-media-audio/dynamics_compressor_node.rs
 +++ b/servo-media-audio/dynamics_compressor_node.rs
-@@ -0,0 +1,523 @@
+@@ -0,0 +1,531 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -101,6 +675,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +impl AudioNodeEngine for DynamicsCompressorNode {
 +    fn node_type(&self) -> AudioNodeType {
 +        AudioNodeType::DynamicsCompressionNode
++    }
++
++    fn tail(&self, sample_rate: f32) -> Tick {
++        Tick::from_time(0.5, sample_rate)
++    }
++
++    fn reset(&mut self) {
++        self.compressor = None;
 +    }
 +
 +    fn process(&mut self, mut inputs: Chunk, info: &BlockInfo) -> Chunk {
@@ -545,6 +1127,663 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        }
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/graph.rs b/servo-media-audio/graph.rs
+--- a/servo-media-audio/graph.rs
++++ b/servo-media-audio/graph.rs
+@@ -2,7 +2,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-use std::cell::{RefCell, RefMut};
++use std::cell::{Cell, RefCell, RefMut};
+ use std::{cmp, fmt, hash};
+ 
+ use malloc_size_of::MallocSizeOf as MallocSizeOfTrait;
+@@ -11,12 +11,14 @@
+ use petgraph::algo::tarjan_scc;
+ use petgraph::graph::DefaultIx;
+ use petgraph::stable_graph::{NodeIndex, StableGraph};
+-use petgraph::visit::{DfsPostOrder, EdgeRef, Reversed};
+-use rustc_hash::FxHashSet;
++use petgraph::visit::EdgeRef;
++use rustc_hash::{FxHashMap, FxHashSet};
+ use smallvec::SmallVec;
+ 
+-use crate::audio_node::{AudioNodeEngine, BlockInfo, ChannelCountMode, ChannelInterpretation};
+-use crate::block::{Block, Chunk};
++use crate::audio_node::{
++    Activity, AudioNodeEngine, AudioNodeType, BlockInfo, ChannelCountMode, ChannelInterpretation,
++};
++use crate::block::{Block, Chunk, Tick};
+ use crate::destination_node::DestinationNode;
+ use crate::listener::AudioListenerNode;
+ use crate::param::ParamType;
+@@ -24,7 +26,10 @@
+ #[derive(Clone, Copy, PartialEq, Eq, Ord, PartialOrd, Hash, Debug, MallocSizeOf)]
+ /// A unique identifier for nodes in the graph. Stable
+ /// under graph mutation.
+-pub struct NodeId(#[ignore_malloc_size_of = "External Type"] NodeIndex<DefaultIx>);
++///
++/// (kweb) Given out by the context, and to one node only: a node may be gone here while the
++/// page still has it, or has a parameter of it.
++pub struct NodeId(pub(crate) u32);
+ 
+ impl NodeId {
+     pub fn input(self, port: u32) -> PortId<InputPort> {
+@@ -116,13 +121,35 @@
+ 
+ pub struct AudioGraph {
+     graph: StableGraph<Node, Edge>,
++    nodes: FxHashMap<NodeId, NodeIndex<DefaultIx>>,
+     dest_id: NodeId,
+     dests: Vec<NodeId>,
+     listener_id: NodeId,
++    /// (kweb) The nodes there is something to compute for, each after those it hears, and
++    /// those of them in cycles. Kept until something changes.
++    order: Vec<NodeIndex<DefaultIx>>,
++    cycle_nodes: FxHashSet<NodeIndex<DefaultIx>>,
++    changed: bool,
++    /// The nodes that sounded when that was last looked at.
++    awake: Vec<NodeIndex<DefaultIx>>,
++    /// Those something was done to since: a source that may have started, the ends of a
++    /// connection that was made.
++    touched: Vec<NodeIndex<DefaultIx>>,
++    /// Those that may have been heard for the last time.
++    maybe_unheard: Vec<NodeIndex<DefaultIx>>,
++    /// When the next node has faded out, if none is to be told otherwise before.
++    look_again_at: Option<Tick>,
+ }
+ 
+ pub(crate) struct Node {
+     node: RefCell<Box<dyn AudioNodeEngine>>,
++    id: NodeId,
++    /// The page has let go of it: nothing can be connected to it or changed any more.
++    released: Cell<bool>,
++    /// Something is heard by it.
++    fed: Cell<bool>,
++    /// What it has heard until lately sounds on in it until then.
++    fades_until: Cell<Option<Tick>>,
+ }
+ 
+ /// An edge in the graph
+@@ -148,6 +175,13 @@
+             .any(|e| e.input_idx == input_idx && e.output_idx == output_idx)
+     }
+ 
++    /// (kweb) Whether it carries sound, not only values for parameters or the listener's place.
++    fn has_audio(&self) -> bool {
++        self.connections
++            .iter()
++            .any(|connection| matches!(connection.input_idx, PortIndex::Port(_)))
++    }
++
+     fn remove_by_output(&mut self, output_idx: PortIndex<OutputPort>) {
+         self.connections.retain(|i| i.output_idx != output_idx)
+     }
+@@ -181,31 +215,82 @@
+ 
+ impl AudioGraph {
+     pub fn new(channel_count: u8) -> Self {
+-        let mut graph = StableGraph::new();
+-        let dest_id =
+-            NodeId(graph.add_node(Node::new(Box::new(DestinationNode::new(channel_count)))));
+-        let listener_id = NodeId(graph.add_node(Node::new(Box::new(AudioListenerNode::new()))));
+-        AudioGraph {
+-            graph,
++        let (dest_id, listener_id) = (Self::DEST, Self::LISTENER);
++        let mut graph = AudioGraph {
++            graph: StableGraph::new(),
++            nodes: FxHashMap::default(),
+             dest_id,
+             dests: vec![dest_id],
+             listener_id,
++            order: Vec::new(),
++            cycle_nodes: FxHashSet::default(),
++            changed: true,
++            awake: Vec::new(),
++            touched: Vec::new(),
++            maybe_unheard: Vec::new(),
++            look_again_at: None,
++        };
++        graph.add_node(dest_id, Box::new(DestinationNode::new(channel_count)));
++        graph.add_node(listener_id, Box::new(AudioListenerNode::new()));
++        graph
++    }
++
++    /// (kweb) The nodes every graph has, and the first number for others.
++    const DEST: NodeId = NodeId(0);
++    const LISTENER: NodeId = NodeId(1);
++    pub(crate) const FIRST_FREE: u32 = 2;
++
++    /// Create a node by the id it was given
++    pub(crate) fn add_node(&mut self, id: NodeId, node: Box<dyn AudioNodeEngine>) {
++        let index = self.graph.add_node(Node::new(id, node));
++        self.nodes.insert(id, index);
++        self.touched.push(index);
++        self.changed = true;
++    }
++
++    fn index(&self, id: NodeId) -> Option<NodeIndex<DefaultIx>> {
++        self.nodes.get(&id).copied()
++    }
++
++    /// (kweb) The page has let go of the node. It goes when nothing is heard through it.
++    pub(crate) fn release(&mut self, id: NodeId) {
++        if id == self.dest_id || id == self.listener_id {
++            return;
++        }
++        if let Some(index) = self.index(id) {
++            self.graph[index].released.set(true);
++            self.maybe_unheard.push(index);
++            self.changed = true;
+         }
+     }
+ 
+-    /// Create a node, obtain its id
+-    pub(crate) fn add_node(&mut self, node: Box<dyn AudioNodeEngine>) -> NodeId {
+-        NodeId(self.graph.add_node(Node::new(node)))
++    /// (kweb) Something may be to be computed for a node now, or no more.
++    pub(crate) fn note_change(&mut self, id: NodeId) {
++        if let Some(index) = self.index(id) {
++            self.touched.push(index);
++            self.changed = true;
++        }
++    }
++
++    /// (kweb) A connection between the two is made or gone.
++    fn note_edge(&mut self, from: NodeIndex<DefaultIx>, to: NodeIndex<DefaultIx>) {
++        self.touched.extend([from, to]);
++        self.maybe_unheard.extend([from, to]);
++        self.changed = true;
+     }
+ 
+     /// Connect an output port to an input port
+     ///
+     /// The edge goes *from* the output port *to* the input port, connecting two nodes
+     pub fn add_edge(&mut self, out: PortId<OutputPort>, inp: PortId<InputPort>) {
++        let (Some(from), Some(to)) = (self.index(out.node()), self.index(inp.node())) else {
++            return;
++        };
++        self.note_edge(from, to);
+         let edge = self
+             .graph
+-            .edges(out.node().0)
+-            .find(|e| e.target() == inp.node().0)
++            .edges(from)
++            .find(|e| e.target() == to)
+             .map(|e| e.id());
+         if let Some(e) = edge {
+             // .find(|e| e.weight().has_between(out.1, inp.1));
+@@ -219,8 +304,7 @@
+             w.connections.push(Connection::new(inp.1, out.1))
+         } else {
+             // add a new edge
+-            self.graph
+-                .add_edge(out.node().0, inp.node().0, Edge::new(inp.1, out.1));
++            self.graph.add_edge(from, to, Edge::new(inp.1, out.1));
+         }
+     }
+ 
+@@ -228,9 +312,18 @@
+     ///
+     /// <https://webaudio.github.io/web-audio-api/#dom-audionode-disconnect>
+     pub fn disconnect_all_from(&mut self, node: NodeId) {
+-        let edges = self.graph.edges(node.0).map(|e| e.id()).collect::<Vec<_>>();
+-        for edge in edges {
++        let Some(node) = self.index(node) else {
++            return;
++        };
++        self.changed = true;
++        let edges: Vec<_> = self
++            .graph
++            .edges(node)
++            .map(|e| (e.id(), e.target()))
++            .collect();
++        for (edge, to) in edges {
+             self.graph.remove_edge(edge);
++            self.note_edge(node, to);
+         }
+     }
+ 
+@@ -238,19 +331,24 @@
+     ///
+     /// <https://webaudio.github.io/web-audio-api/#dom-audionode-disconnect-output>
+     pub fn disconnect_output(&mut self, out: PortId<OutputPort>) {
++        let Some(from) = self.index(out.node()) else {
++            return;
++        };
++        self.changed = true;
+         let candidates: Vec<_> = self
+             .graph
+-            .edges(out.node().0)
++            .edges(from)
+             .map(|e| (e.id(), e.target()))
+             .collect();
+         for (edge, to) in candidates {
++            self.note_edge(from, to);
+             let mut e = self
+                 .graph
+                 .remove_edge(edge)
+                 .expect("Edge index is known to exist");
+             e.remove_by_output(out.1);
+             if !e.connections.is_empty() {
+-                self.graph.add_edge(out.node().0, to, e);
++                self.graph.add_edge(from, to, e);
+             }
+         }
+     }
+@@ -259,10 +357,14 @@
+     ///
+     /// <https://webaudio.github.io/web-audio-api/#dom-audionode-disconnect-destinationnode>
+     pub fn disconnect_between(&mut self, from: NodeId, to: NodeId) {
++        let (Some(from), Some(to)) = (self.index(from), self.index(to)) else {
++            return;
++        };
++        self.note_edge(from, to);
+         let edge = self
+             .graph
+-            .edges(from.0)
+-            .find(|e| e.target() == to.0)
++            .edges(from)
++            .find(|e| e.target() == to)
+             .map(|e| e.id());
+         if let Some(i) = edge {
+             self.graph.remove_edge(i);
+@@ -273,10 +375,14 @@
+     ///
+     /// <https://webaudio.github.io/web-audio-api/#dom-audionode-disconnect-destinationnode-output>
+     pub fn disconnect_output_between(&mut self, out: PortId<OutputPort>, to: NodeId) {
++        let (Some(from), Some(to)) = (self.index(out.node()), self.index(to)) else {
++            return;
++        };
++        self.note_edge(from, to);
+         let edge = self
+             .graph
+-            .edges(out.node().0)
+-            .find(|e| e.target() == to.0)
++            .edges(from)
++            .find(|e| e.target() == to)
+             .map(|e| e.id());
+         if let Some(edge) = edge {
+             let mut e = self
+@@ -285,7 +391,7 @@
+                 .expect("Edge index is known to exist");
+             e.remove_by_output(out.1);
+             if !e.connections.is_empty() {
+-                self.graph.add_edge(out.node().0, to.0, e);
++                self.graph.add_edge(from, to, e);
+             }
+         }
+     }
+@@ -296,10 +402,14 @@
+     ///
+     /// <https://webaudio.github.io/web-audio-api/#dom-audionode-disconnect-destinationparam>
+     pub fn disconnect_to(&mut self, node: NodeId, inp: PortId<InputPort>) {
++        let (Some(from), Some(to)) = (self.index(node), self.index(inp.node())) else {
++            return;
++        };
++        self.note_edge(from, to);
+         let edge = self
+             .graph
+-            .edges(node.0)
+-            .find(|e| e.target() == inp.node().0)
++            .edges(from)
++            .find(|e| e.target() == to)
+             .map(|e| e.id());
+         if let Some(edge) = edge {
+             let mut e = self
+@@ -308,7 +418,7 @@
+                 .expect("Edge index is known to exist");
+             e.remove_by_input(inp.1);
+             if !e.connections.is_empty() {
+-                self.graph.add_edge(node.0, inp.node().0, e);
++                self.graph.add_edge(from, to, e);
+             }
+         }
+     }
+@@ -322,10 +432,14 @@
+         out: PortId<OutputPort>,
+         inp: PortId<InputPort>,
+     ) {
++        let (Some(from), Some(to)) = (self.index(out.node()), self.index(inp.node())) else {
++            return;
++        };
++        self.note_edge(from, to);
+         let edge = self
+             .graph
+-            .edges(out.node().0)
+-            .find(|e| e.target() == inp.node().0)
++            .edges(from)
++            .find(|e| e.target() == to)
+             .map(|e| e.id());
+         if let Some(edge) = edge {
+             let mut e = self
+@@ -334,7 +448,7 @@
+                 .expect("Edge index is known to exist");
+             e.remove_by_pair(out.1, inp.1);
+             if !e.connections.is_empty() {
+-                self.graph.add_edge(out.node().0, inp.node().0, e);
++                self.graph.add_edge(from, to, e);
+             }
+         }
+     }
+@@ -349,6 +463,7 @@
+     /// Add additional terminator nodes
+     pub fn add_extra_dest(&mut self, dest: NodeId) {
+         self.dests.push(dest);
++        self.changed = true;
+     }
+ 
+     /// Get the id of the AudioListener in this graph
+@@ -368,27 +483,20 @@
+     /// <https://webaudio.github.io/web-audio-api/#rendering-loop>
+     pub fn process(&mut self, info: &BlockInfo) -> Chunk {
+         // Step 4.2. Order the AudioNodes of the BaseAudioContext to be processed.
+-        let cycle_nodes = self.detect_nodes_in_cycles();
+-
+-        // DFS post order: Children are processed before their parent,
+-        // which is exactly what we need since the parent depends on the
+-        // children's output
+-        //
+-        // This will only visit each node once
+-        let reversed = Reversed(&self.graph);
++        if self.changed || self.look_again_at.is_some_and(|at| info.frame >= at) {
++            self.changed = false;
++            self.put_in_order(info);
++        }
++        let mut ended = Vec::new();
+ 
+         let mut blocks: SmallVec<[SmallVec<[Block; 1]>; 1]> = SmallVec::new();
+         let mut output_counts: SmallVec<[u32; 1]> = SmallVec::new();
+ 
+-        let mut visit = DfsPostOrder::empty(reversed);
+-
+-        for dest in &self.dests {
+-            visit.move_to(dest.0);
+-
+-            while let Some(ix) = visit.next(reversed) {
++        {
++            for &ix in &self.order {
+                 let mut curr = self.graph[ix].node.borrow_mut();
+ 
+-                if cycle_nodes.contains(&ix) {
++                if self.cycle_nodes.contains(&ix) {
+                     // Step 4.2.7. If nodes contains cycles, mute all the AudioNodes
+                     // that are part of this cycle, and remove them from nodes.
+                     let chunk = curr.as_mut().mute_node();
+@@ -424,11 +532,10 @@
+                 for edge in self.graph.edges_directed(ix, Direction::Incoming) {
+                     let edge = edge.weight();
+                     for connection in &edge.connections {
+-                        let mut block = connection
+-                            .cache
+-                            .borrow_mut()
+-                            .take()
+-                            .expect("Cache should have been filled from traversal");
++                        // (Nothing comes from a node that isn't in the order.)
++                        let Some(mut block) = connection.cache.borrow_mut().take() else {
++                            continue;
++                        };
+ 
+                         match connection.input_idx {
+                             PortIndex::Port(idx) => {
+@@ -489,6 +596,17 @@
+ 
+                 // actually run the node engine
+                 let mut out = curr.process(chunk, info);
++                // (kweb) One such sample, from a filter that is swept too far, say, silenced
++                // all that comes after it for good.
++                for block in &mut out.blocks {
++                    if !block.is_finite() {
++                        *block = Block::default();
++                        curr.reset();
++                    }
++                }
++                if curr.activity() == Activity::Finished {
++                    ended.push(ix);
++                }
+ 
+                 assert_eq!(out.len(), curr.output_count() as usize);
+                 if curr.output_count() == 0 {
+@@ -534,8 +652,13 @@
+                 }
+             }
+         }
++        // (kweb) They are not started again: whatever the page still does to them is in vain.
++        for ix in ended {
++            self.remove(ix);
++            self.changed = true;
++        }
+         // The destination node stores its output on itself, extract it.
+-        self.graph[self.dest_id.0]
++        self.graph[self.nodes[&self.dest_id]]
+             .node
+             .borrow_mut()
+             .destination_data()
+@@ -543,8 +666,176 @@
+     }
+ 
+     /// Obtain a mutable reference to a node
+-    pub(crate) fn node_mut(&self, ix: NodeId) -> RefMut<'_, Box<dyn AudioNodeEngine>> {
+-        self.graph[ix.0].node.borrow_mut()
++    ///
++    /// (kweb) Unless it is gone.
++    pub(crate) fn node_mut(&self, id: NodeId) -> Option<RefMut<'_, Box<dyn AudioNodeEngine>>> {
++        Some(self.graph[self.index(id)?].node.borrow_mut())
++    }
++
++    /// (kweb) Finds what there is to compute, in which order, and drops what will never be
++    /// heard again.
++    ///
++    /// Every node a page had ever made was kept, and computed for each 128 samples as long
++    /// as it was connected, with a search of them all for cycles. A game makes some for
++    /// each sound: after minutes the thread was behind, without a sound, and the page
++    /// waited for it whenever it asked something (pokebonk.com, 2026-12-20).
++    fn put_in_order(&mut self, info: &BlockInfo) {
++        // What was left for a node that is not in the order is not for later.
++        for ix in &self.order {
++            for edge in self.graph.edges(*ix) {
++                for connection in &edge.weight().connections {
++                    connection.cache.borrow_mut().take();
++                }
++            }
++        }
++
++        self.touched.retain(|ix| self.graph.contains_node(*ix));
++        self.awake.retain(|ix| self.graph.contains_node(*ix));
++        let live = self.find_live_nodes(info);
++        self.touched.clear();
++        self.maybe_unheard
++            .extend(self.awake.iter().copied().filter(|ix| !live.contains(ix)));
++        self.awake = live.iter().copied().collect();
++        self.look_again_at = live
++            .iter()
++            .filter_map(|ix| self.graph[*ix].fades_until.get())
++            .min();
++        self.drop_unheard_nodes(&live);
++
++        // Each after what it hears, from those something comes of: the destinations, the
++        // analysers, and what plays, heard or not (it is to end in time).
++        self.order.clear();
++        let mut seen = FxHashSet::default();
++        let dests = self.dests.iter().filter_map(|id| self.index(*id));
++        let others = live.iter().copied().filter(|ix| {
++            self.activity(*ix) == Activity::Playing ||
++                self.graph[*ix].node.borrow().node_type() == AudioNodeType::AnalyserNode
++        });
++        let mut roots: Vec<_> = dests.chain(others).collect();
++        // (The same order of the same graph each time.)
++        roots[self.dests.len().min(1)..].sort();
++        // (All that another one waits for are among those seen that are not done.)
++        let (mut stack, mut done, mut cycles) = (Vec::new(), FxHashSet::default(), false);
++        for root in roots {
++            stack.push((root, false));
++            while let Some((ix, inputs_done)) = stack.pop() {
++                if inputs_done {
++                    self.order.push(ix);
++                    done.insert(ix);
++                    continue;
++                }
++                if !seen.insert(ix) {
++                    continue;
++                }
++                stack.push((ix, true));
++                for edge in self.graph.edges_directed(ix, Direction::Incoming) {
++                    let source = edge.source();
++                    if live.contains(&source) || self.graph[source].id == self.listener_id {
++                        cycles |= seen.contains(&source) && !done.contains(&source);
++                        stack.push((source, false));
++                    }
++                }
++            }
++        }
++
++        // Step 4.2.7's cycles.
++        self.cycle_nodes = if cycles {
++            self.detect_nodes_in_cycles()
++        } else {
++            FxHashSet::default()
++        };
++    }
++
++    fn activity(&self, ix: NodeIndex<DefaultIx>) -> Activity {
++        self.graph[ix].node.borrow().activity()
++    }
++
++    /// The nodes that sound: what plays, what hears it, and what has heard it until lately.
++    fn find_live_nodes(&self, info: &BlockInfo) -> FxHashSet<NodeIndex<DefaultIx>> {
++        let now = info.frame;
++        let mut live = FxHashSet::default();
++        // (Nothing else can sound: it would be in one of these.)
++        let candidates = || self.awake.iter().chain(&self.touched).copied();
++        let mut to_do: Vec<_> = candidates()
++            .filter(|ix| {
++                matches!(self.activity(*ix), Activity::Playing | Activity::Always) ||
++                    self.graph[*ix].fades_until.get().is_some_and(|at| at > now)
++            })
++            .collect();
++        loop {
++            while let Some(ix) = to_do.pop() {
++                if !live.insert(ix) {
++                    continue;
++                }
++                for edge in self.graph.edges(ix) {
++                    if edge.weight().has_audio() {
++                        let target = &self.graph[edge.target()];
++                        target.fed.set(true);
++                        target.fades_until.set(None);
++                        to_do.push(edge.target());
++                    }
++                }
++            }
++            for ix in candidates() {
++                let node = &self.graph[ix];
++                if live.contains(&ix) || !node.fed.replace(false) {
++                    continue;
++                }
++                // It hears nothing any more.
++                let tail = node.node.borrow().tail(info.sample_rate);
++                if tail > Tick(0) {
++                    node.fades_until.set(Some(now + tail));
++                    to_do.push(ix);
++                    break;
++                }
++            }
++            if to_do.is_empty() {
++                return live;
++            }
++        }
++    }
++
++    fn drop_unheard_nodes(&mut self, live: &FxHashSet<NodeIndex<DefaultIx>>) {
++        let mut to_do = std::mem::take(&mut self.maybe_unheard);
++        while let Some(ix) = to_do.pop() {
++            let Some(node) = self.graph.node_weight(ix) else {
++                continue;
++            };
++            if !node.released.get() || self.dests.contains(&node.id) {
++                continue;
++            }
++            let heard = self.graph.edges(ix).next().is_some();
++            let hears = self
++                .graph
++                .edges_directed(ix, Direction::Incoming)
++                .any(|edge| edge.weight().has_audio());
++            let goes = match self.activity(ix) {
++                Activity::Playing => false,
++                Activity::Idle | Activity::Finished => true,
++                Activity::Always => !heard,
++                Activity::Passive => !heard || (!hears && !live.contains(&ix)),
++            };
++            if goes {
++                // (Its neighbours may be without anyone now.)
++                to_do.extend(self.graph.neighbors_undirected(ix));
++                self.remove(ix);
++            }
++        }
++    }
++
++    fn remove(&mut self, ix: NodeIndex<DefaultIx>) {
++        let neighbours: Vec<_> = self.graph.neighbors_undirected(ix).collect();
++        for other in neighbours {
++            self.note_edge(ix, other);
++        }
++        if let Some(node) = self.graph.remove_node(ix) {
++            self.nodes.remove(&node.id);
++        }
++    }
++
++    /// (kweb) How many nodes there are, and for how many there is something to compute.
++    pub fn counts(&self) -> (usize, usize) {
++        (self.graph.node_count(), self.order.len())
+     }
+ 
+     /// Detect cycles in this graph and return the indices of their nodes.
+@@ -622,9 +913,13 @@
+ }
+ 
+ impl Node {
+-    pub fn new(node: Box<dyn AudioNodeEngine>) -> Self {
++    pub fn new(id: NodeId, node: Box<dyn AudioNodeEngine>) -> Self {
+         Node {
+             node: RefCell::new(node),
++            id,
++            released: Cell::new(false),
++            fed: Cell::new(false),
++            fades_until: Cell::new(None),
+         }
+     }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/iir_filter_node.rs b/servo-media-audio/iir_filter_node.rs
+--- a/servo-media-audio/iir_filter_node.rs
++++ b/servo-media-audio/iir_filter_node.rs
+@@ -10,7 +10,7 @@
+ use num_complex::Complex64;
+ 
+ use crate::audio_node::{AudioNodeEngine, AudioNodeType, BlockInfo, ChannelInfo};
+-use crate::block::Chunk;
++use crate::block::{Chunk, Tick};
+ 
+ const MAX_COEFFS: usize = 20;
+ 
+@@ -170,6 +170,17 @@
+         AudioNodeType::IIRFilterNode
+     }
+ 
++    fn tail(&self, sample_rate: f32) -> Tick {
++        Tick::from_time(4., sample_rate)
++    }
++
++    fn reset(&mut self) {
++        for filter in &mut self.filters {
++            filter.inputs.iter_mut().for_each(|value| *value = 0.);
++            filter.outputs.iter_mut().for_each(|value| *value = 0.);
++        }
++    }
++
+     fn process(&mut self, inputs: Chunk, _info: &BlockInfo) -> Chunk {
+         debug_assert!(inputs.len() == 1);
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/lib.rs b/servo-media-audio/lib.rs
 --- a/servo-media-audio/lib.rs
 +++ b/servo-media-audio/lib.rs
@@ -556,10 +1795,125 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  pub mod gain_node;
  pub mod graph;
  pub mod iir_filter_node;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/macros.rs b/servo-media-audio/macros.rs
+--- a/servo-media-audio/macros.rs
++++ b/servo-media-audio/macros.rs
+@@ -25,7 +25,8 @@
+             self.state.set(ProcessingState::$state);
+             let (tx, rx) = mpsc::channel();
+             let _ = self.sender.send(AudioRenderThreadMsg::$render_msg(tx));
+-            rx.recv().unwrap()
++            // (kweb) No answer from a thread that has ended: it did not change its state.
++            rx.recv().ok().flatten()
+         }
+     );
+ );
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/media_element_source_node.rs b/servo-media-audio/media_element_source_node.rs
+--- a/servo-media-audio/media_element_source_node.rs
++++ b/servo-media-audio/media_element_source_node.rs
+@@ -10,7 +10,7 @@
+ use malloc_size_of_derive::MallocSizeOf;
+ use player::audio::AudioRenderer;
+ 
+-use crate::audio_node::{AudioNodeEngine, AudioNodeType, BlockInfo, ChannelInfo};
++use crate::audio_node::{Activity, AudioNodeEngine, AudioNodeType, BlockInfo, ChannelInfo};
+ use crate::block::{Block, Chunk, FRAMES_PER_BLOCK};
+ 
+ #[derive(Debug, Clone, MallocSizeOf)]
+@@ -54,6 +54,10 @@
+         AudioNodeType::MediaElementSourceNode
+     }
+ 
++    fn activity(&self) -> Activity {
++        Activity::Always
++    }
++
+     fn process(&mut self, mut inputs: Chunk, _info: &BlockInfo) -> Chunk {
+         debug_assert!(inputs.is_empty());
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/media_stream_source_node.rs b/servo-media-audio/media_stream_source_node.rs
+--- a/servo-media-audio/media_stream_source_node.rs
++++ b/servo-media-audio/media_stream_source_node.rs
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use crate::AudioStreamReader;
+-use crate::audio_node::{AudioNodeEngine, AudioNodeType, BlockInfo, ChannelInfo};
++use crate::audio_node::{Activity, AudioNodeEngine, AudioNodeType, BlockInfo, ChannelInfo};
+ use crate::block::Chunk;
+ use crate::param::{Param, ParamType};
+ 
+@@ -29,6 +29,10 @@
+         AudioNodeType::MediaStreamSourceNode
+     }
+ 
++    fn activity(&self) -> Activity {
++        Activity::Always
++    }
++
+     fn process(&mut self, mut inputs: Chunk, _: &BlockInfo) -> Chunk {
+         debug_assert!(inputs.is_empty());
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/oscillator_node.rs b/servo-media-audio/oscillator_node.rs
+--- a/servo-media-audio/oscillator_node.rs
++++ b/servo-media-audio/oscillator_node.rs
+@@ -5,7 +5,7 @@
+ use malloc_size_of_derive::MallocSizeOf;
+ 
+ use crate::audio_node::{
+-    AudioNodeEngine, AudioNodeType, AudioScheduledSourceNodeMessage, BlockInfo, ChannelInfo,
++    Activity, AudioNodeEngine, AudioNodeType, AudioScheduledSourceNodeMessage, BlockInfo, ChannelInfo,
+     OnEndedCallback, ShouldPlay,
+ };
+ use crate::block::{Chunk, Tick};
+@@ -112,6 +112,10 @@
+         AudioNodeType::OscillatorNode
+     }
+ 
++    fn activity(&self) -> Activity {
++        Activity::of_source(&self.start_at, &self.onended_callback)
++    }
++
+     fn process(&mut self, mut inputs: Chunk, info: &BlockInfo) -> Chunk {
+         use std::f64::consts::PI;
+         debug_assert!(inputs.is_empty());
+@@ -139,6 +143,8 @@
+             // Also, if the frequency changes the phase should not
+             let mut oscillator_frequency = self.compute_oscillator_frequency(sample_rate);
+             let mut step = two_pi * oscillator_frequency / sample_rate;
++            let wave = self.periodic_wave.clone();
++            let mut pitch = wave.pitch(oscillator_frequency, sample_rate);
+             while let Some(mut frame) = iter.next() {
+                 let tick = frame.tick();
+                 if tick < start_at {
+@@ -152,13 +158,9 @@
+                 if self.update_parameters(info, tick) {
+                     oscillator_frequency = self.compute_oscillator_frequency(sample_rate);
+                     step = two_pi * oscillator_frequency / sample_rate;
++                    pitch = wave.pitch(oscillator_frequency, sample_rate);
+                 }
+-                let value = vol *
+-                    self.periodic_wave.calculate_waveform(
+-                        oscillator_frequency,
+-                        sample_rate,
+-                        self.phase,
+-                    ) as f32;
++                let value = vol * pitch.at(self.phase) as f32;
+ 
+                 frame.mutate_with(|sample, _| *sample = value);
+                 // Wrap phase if necessary in order to keep it in radians
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/param.rs b/servo-media-audio/param.rs
 --- a/servo-media-audio/param.rs
 +++ b/servo-media-audio/param.rs
-@@ -23,6 +23,12 @@
+@@ -2,7 +2,6 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-use std::cmp::Ordering;
+ 
+ use malloc_size_of_derive::MallocSizeOf;
+ 
+@@ -23,6 +22,12 @@
      Up(ParamDir),
      Orientation(ParamDir),
      Offset,
@@ -572,10 +1926,1220 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  #[derive(Clone, Copy, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, MallocSizeOf)]
+@@ -38,25 +43,40 @@
+ #[derive(Debug)]
+ pub struct Param {
+     val: f32,
+-    /// Time of the value update
+-    time: Tick,
+     default_value: f32,
+     val_range: (f32, f32),
+     kind: ParamRate,
+-    /// AutomationEvent and Cancel Hold Tick, if applicable
++    /// (kweb) The events that are still to come, by their time. One that has begun is gone
++    /// from here: it is what `running` says.
+     events: Vec<AutomationEvent>,
+-    current_event: usize,
+-    event_start_time: Tick,
+-    event_start_value: f32,
++    /// What the value has been doing since `since`, where it was `from`.
++    running: Running,
++    since: Tick,
++    from: f32,
++    /// The time the value was last computed for, or the context's when it was last changed.
++    now: Tick,
+     /// Cache of inputs from connect()ed nodes
+     blocks: Vec<Block>,
+     /// The value of all connect()ed inputs mixed together, for this frame
+     block_mix_val: f32,
+     /// If true, `blocks` has been summed together into a single block
+     summed: bool,
++    /// (kweb) The time of the block they are of.
++    summed_at: Tick,
+     dirty: bool,
+ }
+ 
++/// (kweb) What a value does between two events.
++#[derive(Debug)]
++enum Running {
++    /// It stays.
++    Hold,
++    /// On its way to a target, until the tick it is held at, if it is.
++    Target(f32, /* time constant, in ticks */ f64, Option<Tick>),
++    /// Along a curve of this duration, until the tick it is held at, if it is.
++    Curve(Vec<f32>, Tick, Option<Tick>),
++}
++
+ #[derive(Copy, Clone, Eq, PartialEq, Debug, MallocSizeOf)]
+ pub enum ParamRate {
+     /// Value is held for entire block
+@@ -69,17 +89,18 @@
+     pub fn new(val: f32) -> Self {
+         Param {
+             val,
+-            time: Tick(0),
+             default_value: val,
+             val_range: (f32::MIN, f32::MAX),
+             kind: ParamRate::ARate,
+             events: vec![],
+-            current_event: 0,
+-            event_start_time: Tick(0),
+-            event_start_value: val,
++            running: Running::Hold,
++            since: Tick(0),
++            from: val,
++            now: Tick(0),
+             blocks: Vec::new(),
+             block_mix_val: 0.,
+             summed: false,
++            summed_at: Tick(0),
+             dirty: false,
+         }
+     }
+@@ -87,37 +108,22 @@
+     pub fn new_krate(val: f32) -> Self {
+         Param {
+             val,
+-            time: Tick(0),
+             default_value: val,
+             val_range: (f32::MIN, f32::MAX),
+             kind: ParamRate::KRate,
+             events: vec![],
+-            current_event: 0,
+-            event_start_time: Tick(0),
+-            event_start_value: val,
++            running: Running::Hold,
++            since: Tick(0),
++            from: val,
++            now: Tick(0),
+             blocks: Vec::new(),
+             block_mix_val: 0.,
+             summed: false,
++            summed_at: Tick(0),
+             dirty: false,
+         }
+     }
+ 
+-    fn get_previous_event(&self, index: usize) -> Option<&AutomationEvent> {
+-        if index > 0 {
+-            self.events.get(index - 1)
+-        } else {
+-            None
+-        }
+-    }
+-
+-    fn get_previous_event_mut(&mut self, index: usize) -> Option<&mut AutomationEvent> {
+-        if index > 0 {
+-            self.events.get_mut(index - 1)
+-        } else {
+-            None
+-        }
+-    }
+-
+     /// Update the value of this param to the next
+     ///
+     /// Invariant: This should be called with monotonically increasing
+@@ -128,7 +134,15 @@
+         let mut changed = self.dirty;
+         self.dirty = false;
+         if tick.0 == 0 {
++            // (kweb) Those of the block before: nothing is connected any more, or nothing comes
++            // from there. The last value stayed for ever.
++            if self.summed && self.summed_at != block.frame {
++                self.blocks.clear();
++                changed |= self.block_mix_val != 0.;
++                self.block_mix_val = 0.;
++            }
+             self.summed = true;
++            self.summed_at = block.frame;
+             if let Some(first) = self.blocks.pop() {
+                 // first sum them together
+                 // https://webaudio.github.io/web-audio-api/#dom-audionode-connect-destinationparam-output
+@@ -154,76 +168,136 @@
+             false
+         };
+ 
+-        if self.events.len() <= self.current_event {
++        // (Nothing happens to it: most of them, most of the time.)
++        if self.events.is_empty() && matches!(self.running, Running::Hold) {
++            self.now = block.absolute_tick(tick);
+             return changed;
+         }
+ 
+-        let current_tick = block.absolute_tick(tick);
+-        let mut current_event = &self.events[self.current_event];
++        let before = self.val;
++        self.val = self.advance(block.absolute_tick(tick));
++        changed || self.val != before
++    }
+ 
+-        // Update then move to next event if necessary.
+-        // This will also handle cases where we have overlap,
+-        // ie. two ramps with the same end time.
+-        loop {
+-            let maybe_next_event = self.events.get(self.current_event + 1);
+-            // Run the event automation if it is active.
+-            if current_event.is_active(
+-                current_tick,
+-                self.get_previous_event(self.current_event),
+-                maybe_next_event,
+-            ) {
+-                if let Some(start_time) = current_event.start_time() {
+-                    // If the current event just started, update the param event start time and val
+-                    if start_time == current_tick {
+-                        self.event_start_time = self.time;
+-                        self.event_start_value = self.val;
+-                        // > If the preceding event is a SetTarget event,
+-                        // > T0 and V0 are chosen from the current time and value of SetTarget automation.
+-                        // > That is, if the SetTarget event has not started, T0 is the start time of the event,
+-                        // > and V0 is the value just before the SetTarget event starts.
+-                        // > In this case, the LinearRampToValue event effectively replaces the SetTarget event.
+-                        if current_event.is_set_target() &&
+-                            maybe_next_event
+-                                .map(|next_event| next_event.is_ramp())
+-                                .unwrap_or_default()
+-                        {
+-                            continue;
+-                        }
++    /// (kweb) The value at `tick`, with all that begins or ends until then.
++    ///
++    /// Servo asked each event whether it is active at this very tick. One whose tick was
++    /// never asked for did nothing: a parameter that is computed once for a block had
++    /// its steps on one tick of 128, and all of them lost what a script had asked for a
++    /// moment too late, which is any script that asks for something "now".
++    fn advance(&mut self, tick: Tick) -> f32 {
++        self.now = tick;
++        while let Some(event) = self.events.first() {
++            if let AutomationEvent::RampToValueAtTime(kind, value, end, cancel) = *event {
++                // From the end of a curve.
++                if let Running::Curve(_, duration, until) = self.running {
++                    let curve_end = until.unwrap_or(self.since + duration);
++                    if tick < curve_end {
++                        break;
+                     }
++                    self.hold_from(curve_end);
+                 }
+-                // Update the value
+-                if current_event.run(
+-                    &mut self.val,
+-                    &mut self.time,
+-                    current_tick,
+-                    self.event_start_time,
+-                    self.event_start_value,
+-                ) {
+-                    // If at least one event updated the param value, then changed is true.
+-                    changed = true;
++                let held_at = cancel.unwrap_or(end);
++                if tick < held_at {
++                    return self.ramp(kind, value, end, tick);
+                 }
+-            }
+-            // Continue to the next event if the next event is active.
+-            if let Some(next_event) = maybe_next_event &&
+-                next_event.is_active(
+-                    current_tick,
+-                    Some(current_event),
+-                    self.events.get(self.current_event + 2),
+-                )
+-            {
+-                self.current_event += 1;
+-                // If the next event is a ramp, set the param event start value and time.
+-                // This is because ramp does not have a start time.
+-                if next_event.is_ramp() {
+-                    self.event_start_time = self.time;
+-                    self.event_start_value = self.val;
++                self.from = self.ramp(kind, value, end, held_at);
++                self.since = held_at;
++                self.running = Running::Hold;
++                self.events.remove(0);
++                // (At its end it has its value, whatever begins there as well: as in
++                // Firefox and Chromium.)
++                if tick == held_at {
++                    return self.from;
+                 }
+-                current_event = next_event;
+                 continue;
+             }
+-            break;
++            let start = event.time();
++            if start > tick {
++                break;
++            }
++            self.hold_from(start);
++            match self.events.remove(0) {
++                AutomationEvent::SetValueAtTime(value, _) => self.from = value,
++                // > If the preceding event is a SetTarget event, T0 and V0 are chosen from
++                // > the current time and value of SetTarget automation. That is, if the
++                // > SetTarget event has not started, T0 is the start time of the event, and
++                // > V0 is the value just before the SetTarget event starts. In this case,
++                // > the LinearRampToValue event effectively replaces the SetTarget event.
++                AutomationEvent::SetTargetAtTime(value, _, tau, until) => {
++                    if !self.events.first().is_some_and(AutomationEvent::is_ramp) {
++                        self.running = Running::Target(value, tau, until);
++                    }
++                },
++                AutomationEvent::SetValueCurveAtTime(values, _, duration, until) => {
++                    self.running = Running::Curve(values, duration, until)
++                },
++                _ => {},
++            }
+         }
+-        changed
++        self.running_value(tick)
++    }
++
++    /// Where the value is at `tick` by what it does now, regardless of events to come.
++    fn running_value(&self, tick: Tick) -> f32 {
++        let passed = |until: &Option<Tick>| {
++            let tick = until.map_or(tick, |until| tick.min(until));
++            tick.0.saturating_sub(self.since.0) as f64
++        };
++        match self.running {
++            Running::Hold => self.from,
++            Running::Target(value, tau, ref until) => {
++                if tau <= 0. {
++                    return value;
++                }
++                value + (self.from - value) * (-passed(until) / tau).exp() as f32
++            },
++            Running::Curve(ref values, duration, ref until) => {
++                let last = values.len().saturating_sub(1);
++                let at = passed(until) / duration.0.max(1) as f64 * last as f64;
++                let k = at.floor() as usize;
++                match (values.get(k), values.get(k + 1)) {
++                    (Some(one), Some(next)) => {
++                        let progress = (at - k as f64) as f32;
++                        one * (1. - progress) + next * progress
++                    },
++                    _ => values.last().copied().unwrap_or(self.from),
++                }
++            },
++        }
++    }
++
++    /// From `tick` on the value stays where it is then.
++    fn hold_from(&mut self, tick: Tick) {
++        self.from = self.running_value(tick);
++        self.since = tick;
++        self.running = Running::Hold;
++    }
++
++    /// Where a ramp that ends at `end` is at `tick`.
++    fn ramp(&self, kind: RampKind, value: f32, end: Tick, tick: Tick) -> f32 {
++        if tick >= end || end <= self.since {
++            return value;
++        }
++        let progress = (tick.0.saturating_sub(self.since.0) as f64 /
++            (end.0 - self.since.0) as f64) as f32;
++        match kind {
++            RampKind::Linear => self.from + (value - self.from) * progress,
++            RampKind::Exponential => {
++                let ratio = value / self.from;
++                if self.from == 0. || ratio < 0. {
++                    self.from
++                } else {
++                    self.from * ratio.powf(progress)
++                }
++            },
++        }
++    }
++
++    /// The context's time, for what a page does to the parameter next. (It is not computed
++    /// while nothing hears its node.)
++    pub(crate) fn set_now(&mut self, now: Tick) {
++        self.now = self.now.max(now);
+     }
+ 
+     pub fn value(&self) -> f32 {
+@@ -250,99 +324,80 @@
+         self.val_range = range;
+     }
+ 
+-    pub(crate) fn insert_event(&mut self, event: AutomationEvent) {
++    pub(crate) fn insert_event(&mut self, mut event: AutomationEvent) {
++        // (As if by setValueAtTime() at the present time.)
+         if let AutomationEvent::SetValue(val) = event {
++            self.advance(self.now);
+             self.val = val;
+-            self.event_start_value = val;
++            self.from = val;
++            self.since = self.now;
++            self.running = Running::Hold;
+             self.dirty = true;
+             return;
+         }
+ 
+         let time = event.time();
+-
+         // > If one of these events is added at a time where there is already one or more events,
+         // > then it will be placed in the list after them, but before events whose times are after the event.
+         // https://webaudio.github.io/web-audio-api/#dfn-automation-method
+-        let result = self.events.binary_search_by(|e| {
+-            if e.time() <= time {
+-                Ordering::Less
+-            } else {
+-                Ordering::Greater
+-            }
+-        });
+-        let idx = match result {
+-            // Through custom comparator, binary search will never find a match.
+-            // It will always find the largest index with time greater than or equal to the event.
+-            Ok(_) => unreachable!(),
+-            Err(idx) => idx,
+-        };
+-
+-        if let Some(is_hold) = event.cancel_event() {
+-            let mut events_to_keep = idx;
+-            // https://webaudio.github.io/web-audio-api/#dom-audioparam-cancelandholdattime
+-            if is_hold {
+-                // > the automation value that would have happened at cancelTime
+-                // > is then propagated for all future time until other automation events are introduced.
+-                //
+-                // If we have a hold, set the cancel hold tick for the event.
+-                // When updating the param, once we reach the hold tick, we will hold the current value.
+-                if let Some(overlap_event) = self.events.get_mut(idx) &&
+-                    overlap_event.is_ramp()
++        match event {
++            AutomationEvent::CancelScheduledValues(_) => {
++                // What has begun goes on, as in Firefox and Chromium, unless it began after
++                // the time given: then the value stays where it is.
++                self.events.retain(|event| event.time() < time);
++                // (A curve is cancelled as a whole.)
++                if let Some(last) = self.events.last() &&
++                    last.is_set_value_curve() &&
++                    last.done_time().is_some_and(|end| end > time)
+                 {
+-                    overlap_event.set_cancel_tick(event.time());
+-                    // Keep the RampToValueAtTime event.
+-                    events_to_keep = idx + 1;
+-                } else {
+-                    if let Some(overlap_event) = self.get_previous_event_mut(idx) &&
+-                        (overlap_event.is_set_target() ||
+-                            // SetValueCurve always has done time
+-                            (overlap_event.is_set_value_curve() &&
+-                                overlap_event
+-                                    .done_time()
+-                                    .unwrap() >=
+-                                    event.time()))
+-                    {
+-                        overlap_event.set_cancel_tick(event.time());
+-                    }
++                    self.events.pop();
+                 }
+-                self.events.truncate(events_to_keep);
+-            } else {
+-                // If the event preceding the cancel is not setValueAtTime,
+-                // then it is an active event.
+-                // > Any active automations whose automation event time is less
+-                // > than cancelTime are also cancelled.
+-                // https://webaudio.github.io/web-audio-api/#dom-audioparam-cancelscheduledvalues
+-                let mut overlap_start_time = None;
+-                if let Some(overlap_event) = self.get_previous_event(idx) &&
+-                    (overlap_event.is_set_target() ||
+-                        (overlap_event.is_set_value_curve() &&
+-                            // SetValueCurve always has done time
+-                            overlap_event
+-                                .done_time()
+-                                .unwrap() >=
+-                                event.time()))
+-                {
+-                    events_to_keep = idx - 1;
+-                    overlap_start_time = Some(overlap_event.time());
++                match self.running {
++                    Running::Curve(_, duration, _) if self.since + duration > time => {
++                        self.running = Running::Hold
++                    },
++                    Running::Target(..) if self.since >= time => self.hold_from(self.now),
++                    _ => {},
+                 }
+-                self.events.truncate(events_to_keep);
+-                // If the current value was set after the overlap start time,
+-                // then we need to reset the value to before the active event started.
+-                // > cancellations may cause discontinuities because
+-                // > the original value (from before such automation) is restored immediately.
+-                if let Some(overlap_start_time) = overlap_start_time &&
+-                    self.time > overlap_start_time
+-                {
+-                    self.val = self.event_start_value;
+-                    self.time = self.event_start_time;
++                return;
++            },
++            // https://webaudio.github.io/web-audio-api/#dom-audioparam-cancelandholdattime
++            AutomationEvent::CancelAndHoldAtTime(_) => {
++                let after = self.events.partition_point(|event| event.time() <= time);
++                if self.events.get(after).is_some_and(AutomationEvent::is_ramp) {
++                    self.events[after].set_cancel_tick(time);
++                    self.events.truncate(after + 1);
++                    return;
+                 }
+-            }
+-            // don't actually insert the event
+-            return;
++                self.events.truncate(after);
++                if let Some(last) = self.events.last_mut() {
++                    if last.done_time().is_none_or(|end| end > time) {
++                        last.set_cancel_tick(time);
++                    }
++                    return;
++                }
++                let time = time.max(self.now);
++                match self.running {
++                    Running::Target(_, _, ref mut until) => *until = Some(time),
++                    Running::Curve(_, duration, ref mut until) if self.since + duration > time => {
++                        *until = Some(time)
++                    },
++                    _ => {},
++                }
++                return;
++            },
++            _ => {},
++        }
++        // What comes too late to be before what has begun comes after it.
++        event.set_time(time.max(self.since));
++        let time = event.time();
++        let idx = self.events.partition_point(|other| other.time() <= time);
++        // > If the SetTarget event has already started, T0 is the current context time, and V0
++        // > is the current SetTarget automation value at time T0.
++        if idx == 0 && event.is_ramp() && matches!(self.running, Running::Target(..)) {
++            self.hold_from(self.now);
+         }
+         self.events.insert(idx, event);
+-        // XXXManishearth handle inserting events with a time before that
+-        // of the current one
+     }
+ 
+     pub(crate) fn add_block(&mut self, block: Block) {
+@@ -353,6 +408,8 @@
+         // and should clear our inputs
+         if self.summed {
+             self.blocks.clear();
++            // (kweb) (For the first one: of two that are connected only the last counted.)
++            self.summed = false;
+         }
+         self.blocks.push(block)
+     }
+@@ -364,7 +421,10 @@
+     /// Invariant: `block` must be a FRAMES_PER_BLOCK length array filled with silence
+     pub(crate) fn flush_to_block(&mut self, info: &BlockInfo, block: &mut [f32]) {
+         // common case
+-        if self.current_event >= self.events.len() && self.blocks.is_empty() {
++        if self.events.is_empty() &&
++            matches!(self.running, Running::Hold) &&
++            self.blocks.is_empty()
++        {
+             if self.val != 0. {
+                 for block_tick in &mut block[0..FRAMES_PER_BLOCK_USIZE] {
+                     // ideally this can use some kind of vectorized memset()
+@@ -373,9 +433,9 @@
+             }
+         // if the value is zero, our buffer is already zeroed
+         } else {
+-            for block_tick in &mut block[0..FRAMES_PER_BLOCK_USIZE] {
+-                self.update(info, Tick(*block_tick as u64));
+-                *block_tick = self.val;
++            for (tick, value) in block[0..FRAMES_PER_BLOCK_USIZE].iter_mut().enumerate() {
++                self.update(info, Tick(tick as u64));
++                *value = self.value();
+             }
+         }
+     }
+@@ -500,122 +560,21 @@
+         }
+     }
+ 
+-    pub fn start_time(&self) -> Option<Tick> {
+-        match *self {
+-            AutomationEvent::SetValueAtTime(_, tick) => Some(tick),
+-            AutomationEvent::RampToValueAtTime(..) => None,
+-            AutomationEvent::SetValueCurveAtTime(_, start, _, _) => Some(start),
+-            AutomationEvent::SetTargetAtTime(_, start, _, _) => Some(start),
+-            AutomationEvent::CancelAndHoldAtTime(t) => Some(t),
+-            AutomationEvent::CancelScheduledValues(..) | AutomationEvent::SetValue(..) => {
+-                unreachable!("CancelScheduledValues/SetValue should never appear in the timeline")
+-            },
+-        }
+-    }
+-
+-    /// Returns Some if it's a cancel event
+-    /// the boolean is if it's CancelAndHold
+-    pub fn cancel_event(&self) -> Option<bool> {
+-        match *self {
+-            AutomationEvent::CancelAndHoldAtTime(..) => Some(true),
+-            AutomationEvent::CancelScheduledValues(..) => Some(false),
+-            _ => None,
+-        }
+-    }
+-
+     fn is_ramp(&self) -> bool {
+         matches!(*self, AutomationEvent::RampToValueAtTime(..))
+     }
+ 
+-    fn is_set_target(&self) -> bool {
+-        matches!(*self, AutomationEvent::SetTargetAtTime(..))
+-    }
+-
+     fn is_set_value_curve(&self) -> bool {
+         matches!(*self, AutomationEvent::SetValueCurveAtTime(..))
+     }
+ 
+-    fn is_active(
+-        &self,
+-        current_tick: Tick,
+-        previous_event: Option<&AutomationEvent>,
+-        next_event: Option<&AutomationEvent>,
+-    ) -> bool {
++    fn set_time(&mut self, time: Tick) {
+         match self {
+-            AutomationEvent::SetValueAtTime(_, time) => *time == current_tick,
+-            // https://webaudio.github.io/web-audio-api/#dom-audioparam-linearramptovalueattime
+-            AutomationEvent::RampToValueAtTime(..) => {
+-                // Ramp always has a done time.
+-                let done_time = self.done_time().unwrap();
+-                let previous_event_check = previous_event.is_none_or(|event| {
+-                    // > If the preceding event is a SetTarget event, T0 and V0
+-                    // > are chosen from the current time and value of SetTarget automation.
+-                    // > If the SetTarget event has already started, T0 is the current context time,
+-                    // > and V0 is the current SetTarget automation value at time T0.
+-                    //
+-                    // If previous event is an active SetTarget, then this ramp will be active,
+-                    // because T0 is set to current time.
+-                    if event.is_set_target() {
+-                        event.is_active(current_tick, None, None)
+-                    } else {
+-                        // > The value during the time interval T0≤t<T1
+-                        // > (where T0 is the time of the previous event
+-                        // > and T1 is the endTime parameter passed into this method) will be calculated as:
+-                        // > v(t)=V0+(V1−V0)*(t−T0)/(T1−T0)
+-                        // > where V0 is the value at the time T0 and V1 is the value parameter passed into this method.
+-                        //
+-                        // This means the event is not active until T0 <= t.
+-                        event.time() <= current_tick
+-                    }
+-                });
+-                // > If there are no more events after this LinearRampToValue event then for t≥T1, v(t)=V1.
+-                //
+-                // This means if there are no active events after this, the event is active at T1.
+-                // The specs are not explicit about what happens if the next event starts at T1.
+-                // Based on behavior from Firefox and Chrome, v(t)=V1 for t=T1 even if next event
+-                // starts at T1.
+-                // Therefore we consider the event active at T1.
+-                done_time >= current_tick && previous_event_check
+-            },
+-            // > During the time interval: T0≤t, where T0 is the startTime parameter.
+-            // https://webaudio.github.io/web-audio-api/#dom-audioparam-settargetattime
+-            AutomationEvent::SetTargetAtTime(_, start_time, _, _) => {
+-                // SetTarget has a start time. Once current tick reaches the start time,
+-                // the event becomes active.
+-                let next_event_check = next_event.is_none_or(|event| {
+-                    // If next event is Ramp, it will become active once the SetTarget is active.
+-                    // We need to handle the edge case where the SetTarget event is already started.
+-                    // In this case, as mentioned above, the value as of current context time will
+-                    // be used by the ramp as V0.
+-                    // Therefore this should return true as we would always want to calculate the value,
+-                    // assuming the other checks pass.
+-                    event.is_ramp() ||
+-                        // > For all other events, the SetTarget event ends at the time of the next event.
+-                        // So event is active until next event starts
+-                        event.time() > current_tick
+-                });
+-                // https://webaudio.github.io/web-audio-api/#dom-audioparam-cancelandholdattime
+-                // Calculate based on automation, and then at t_c the value calculated will be held.
+-                let cancel_and_hold_check = self
+-                    .done_time()
+-                    .is_none_or(|done_time| done_time >= current_tick);
+-
+-                *start_time <= current_tick && next_event_check && cancel_and_hold_check
+-            },
+-            // https://webaudio.github.io/web-audio-api/#dom-audioparam-setvaluecurveattime
+-            AutomationEvent::SetValueCurveAtTime(_, start_time, _, _) => {
+-                // > An implicit call to setValueAtTime() is made at time T0+TD with value V[N−1]
+-                // > so that following automations will start from the end of the setValueCurveAtTime() event.
+-                //
+-                // Therefore when t = T0+TD, it is active because we need to calculate V(t).
+-                *start_time <=
+-                    current_tick &&
+-                    // SetValueCurve always has an end time.
+-                    self.done_time()
+-                        .unwrap() >=
+-                        current_tick
+-            },
+-            _ => false,
++            AutomationEvent::SetValueAtTime(_, tick) |
++            AutomationEvent::SetValueCurveAtTime(_, tick, _, _) |
++            AutomationEvent::RampToValueAtTime(_, _, tick, _) |
++            AutomationEvent::SetTargetAtTime(_, tick, _, _) => *tick = time,
++            _ => {},
+         }
+     }
+ 
+@@ -629,87 +588,4 @@
+             _ => {},
+         }
+     }
+-
+-    /// Update a parameter based on this event
+-    ///
+-    /// Returns true if something changed
+-    pub fn run(
+-        &self,
+-        value: &mut f32,
+-        value_time: &mut Tick,
+-        current_tick: Tick,
+-        event_start_time: Tick,
+-        event_start_value: f32,
+-    ) -> bool {
+-        if matches!(self.start_time(), Some(start_time) if start_time > current_tick) {
+-            // The previous event finished and we advanced to this
+-            // event, but it's not started yet. Return early
+-            return false;
+-        }
+-
+-        match *self {
+-            AutomationEvent::SetValueAtTime(val, time) => {
+-                if current_tick == time {
+-                    *value = val;
+-                    *value_time = time;
+-                    true
+-                } else {
+-                    false
+-                }
+-            },
+-            AutomationEvent::RampToValueAtTime(kind, val, time, _) => {
+-                if time == event_start_time {
+-                    *value = val;
+-                } else {
+-                    let progress = (current_tick - event_start_time).0 as f32 /
+-                        (time - event_start_time).0 as f32;
+-                    match kind {
+-                        RampKind::Linear => {
+-                            *value = event_start_value + (val - event_start_value) * progress;
+-                        },
+-                        RampKind::Exponential => {
+-                            let ratio = val / event_start_value;
+-                            if event_start_value == 0. || ratio < 0. {
+-                                if time == current_tick {
+-                                    *value = val;
+-                                } else {
+-                                    *value = event_start_value;
+-                                }
+-                            } else {
+-                                *value = event_start_value * (ratio).powf(progress);
+-                            }
+-                        },
+-                    }
+-                }
+-                *value_time = current_tick;
+-                true
+-            },
+-            AutomationEvent::SetTargetAtTime(val, start, tau, _) => {
+-                let exp = -((current_tick - start) / tau);
+-                *value = val + (event_start_value - val) * exp.exp() as f32;
+-                *value_time = current_tick;
+-                true
+-            },
+-            AutomationEvent::SetValueCurveAtTime(ref values, start, duration, _) => {
+-                let progress = ((current_tick.0 as f32) - (start.0 as f32)) / (duration.0 as f32);
+-                debug_assert!(progress >= 0.);
+-                let n = values.len() as f32;
+-                let k_float = (n - 1.) * progress;
+-                let k = k_float.floor();
+-                if (k + 1.) < n {
+-                    let progress = k_float - k;
+-                    *value =
+-                        values[k as usize] * (1. - progress) + values[(k + 1.) as usize] * progress;
+-                } else {
+-                    *value = values[(n - 1.) as usize];
+-                }
+-                *value_time = current_tick;
+-                true
+-            },
+-            AutomationEvent::CancelAndHoldAtTime(..) => false,
+-            AutomationEvent::CancelScheduledValues(..) | AutomationEvent::SetValue(..) => {
+-                unreachable!("CancelScheduledValues/SetValue should never appear in the timeline")
+-            },
+-        }
+-    }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/periodic_wave.rs b/servo-media-audio/periodic_wave.rs
+--- a/servo-media-audio/periodic_wave.rs
++++ b/servo-media-audio/periodic_wave.rs
+@@ -5,6 +5,7 @@
+ use std::f32::consts::PI as PI_32;
+ use std::f64::consts::PI;
+ use std::iter::zip;
++use std::sync::{Arc, OnceLock};
+ 
+ use log::error;
+ use malloc_size_of_derive::MallocSizeOf;
+@@ -39,40 +40,70 @@
+     }
+ }
+ 
++/// (kweb) A wave and what has been worked out of it. The clones share it.
++///
++/// Each oscillator had its own, worked out anew, with a plan for the transform each time;
++/// and while its pitch went down nearly every sample needed more partials than there were,
++/// and had it all done again: most of a core for a game's few sounds.
+ #[derive(Clone, Debug, MallocSizeOf)]
+-pub struct PeriodicWave {
+-    pub imag: Vec<f32>,
+-    pub real: Vec<f32>,
+-    pub normalize: bool,
+-    size: usize,
+-    wavetable: Wavetable,
+-}
++pub struct PeriodicWave(#[conditional_malloc_size_of] Arc<Wavetable>);
+ 
+ type Wave = Vec<f32>;
+ 
+-#[derive(Clone, Debug, MallocSizeOf)]
++#[derive(Debug, MallocSizeOf)]
+ struct Wavetable {
+-    max_number_of_partials_in_band_limited_table: usize,
+-    normalization_factor: Option<f64>,
+-    waves: Vec<Wave>,
++    real: Vec<f32>,
++    imag: Vec<f32>,
+     size: usize,
++    /// The wave with the partials a pitch has room for, 3 for each octave, by need.
++    #[ignore_malloc_size_of = "Rarely much, and shared"]
++    waves: Vec<OnceLock<Wave>>,
++    /// What all of them are divided by: the top of the first, the one with all partials.
++    #[ignore_malloc_size_of = "A number"]
++    scale: OnceLock<f64>,
++    normalize: bool,
++}
++
++/// (kweb) The two waves for a pitch, and how much the second one counts.
++pub(crate) struct Pitch<'a> {
++    lower: &'a Wave,
++    higher: &'a Wave,
++    mix: f64,
++}
++
++impl Pitch<'_> {
++    /// The value at a phase in radians, [0, 2PI).
++    pub(crate) fn at(&self, phase: f64) -> f64 {
++        let size = self.lower.len();
++        // The position on the approximated wave, which ranges from [0, N)
++        let position = phase / (2.0 * PI) * size as f64;
++        let position_floor = position.floor();
++        let part = position - position_floor;
++        // (N is a power of two.)
++        let index = position_floor as usize & (size - 1);
++        let next = (index + 1) & (size - 1);
++        // Linear interpolation between the two places, and then between the two waves
++        let on = |wave: &Wave| (1.0 - part) * wave[index] as f64 + part * wave[next] as f64;
++        (1.0 - self.mix) * on(self.lower) + self.mix * on(self.higher)
++    }
+ }
+ 
+ impl Wavetable {
+-    fn new(size: usize, number_of_waves: usize) -> Self {
++    fn new(real: Vec<f32>, imag: Vec<f32>, size: usize, normalize: bool) -> Self {
+         Wavetable {
+-            max_number_of_partials_in_band_limited_table: 0,
+-            normalization_factor: None,
+-            waves: vec![Vec::with_capacity(size); number_of_waves],
++            real,
++            imag,
+             size,
++            // 3 tables per octave
++            waves: vec![OnceLock::new(); (3 * size.ilog2()) as usize],
++            scale: OnceLock::new(),
++            normalize,
+         }
+     }
+ 
+-    fn max_number_of_partials(&self) -> usize {
+-        self.size / 2
+-    }
+-
+     // The range index maps a frequency to a bucket that represents 1/3 of an octave
++    //
++    // (So many that the highest is below Nyquist for every pitch the range is for.)
+     fn number_of_partials_for_range_index(&self, index: usize) -> usize {
+         // Number of cents below Nyquist where we drop the partials
+         let cents_threshold = index as f64 * CENTS_PER_RANGE as f64;
+@@ -80,101 +111,71 @@
+         // Represents the fraction of partials we keep. Essentially, each octave higher halves the
+         // number of partials
+         let fraction_to_keep = (-cents_threshold / 1200.0).exp2();
+-        (fraction_to_keep * self.max_number_of_partials() as f64) as usize
++        (fraction_to_keep * (self.size / 2) as f64) as usize
+     }
+ 
+     // Approximate the band limited wave by calculating an inverse FFT
+-    fn calculate_unnormalized_wave(
+-        &self,
+-        real: &[f32],
+-        imag: &[f32],
+-        frequency: f64,
+-        sample_rate: f64,
+-        num_partials: usize,
+-    ) -> Wave {
+-        let coefficients_length = real.len();
+-        let mut num_partials = num_partials.min(coefficients_length);
+-
+-        // Limit number of partials to those below Nyquist frequency
+-        let nyquist = 0.5 * sample_rate;
+-        if !frequency.is_zero() {
+-            num_partials = num_partials.min((nyquist / frequency) as usize);
+-        }
+-
++    fn calculate_unnormalized_wave(&self, num_partials: usize) -> Wave {
+         // The length of real output needs to be the size of the periodic wave, N
+         // Complex input must be length N/2 + 1. The max number of partials we take from the given
+         // Fourier coefficients is constructed to be N/2
+-        let input_length = self.size / 2 + 1;
+-        let mut complex_input = vec![Complex32::ZERO; input_length];
+-
+-        for (i, (a, b)) in zip(real, imag).take(num_partials).enumerate() {
++        let mut complex_input = vec![Complex32::ZERO; self.size / 2 + 1];
++        // (The first one is no partial: it counts nothing here.)
++        for (i, (a, b)) in zip(&self.real, &self.imag)
++            .take(num_partials + 1)
++            .take(complex_input.len())
++            .enumerate()
++            .skip(1)
++        {
+             complex_input[i] = Complex32::new(*a, -(*b));
+         }
++        // (That at half the rate has no imaginary part.)
++        if let Some(last) = complex_input.last_mut() {
++            last.im = 0.;
++        }
+ 
+-        let mut planner = RealFftPlanner::new();
+-        let complex_to_real_fft = planner.plan_fft_inverse(self.size);
++        let complex_to_real_fft = RealFftPlanner::new().plan_fft_inverse(self.size);
+         let mut real_output = complex_to_real_fft.make_output_vec();
+         if complex_to_real_fft
+             .process(&mut complex_input, &mut real_output)
+-            .is_ok()
++            .is_err()
+         {
+-            real_output
+-        } else {
+             // This should not happen given how input_length has been calculated
+             error!(
+                 "Error calculating IFFT from periodic wave coefficients. By construction lengths of complex input and real output should be N/2 + 1 and N respectively"
+             );
+-            Vec::with_capacity(self.size)
++            return vec![0.; self.size];
+         }
++        real_output
+     }
+ 
+-    fn insert_wave(
+-        &mut self,
+-        real: &[f32],
+-        imag: &[f32],
+-        frequency: f64,
+-        sample_rate: f64,
+-        normalize: bool,
+-        range_index: usize,
+-    ) {
+-        let mut wave = self.calculate_unnormalized_wave(
+-            real,
+-            imag,
+-            frequency,
+-            sample_rate,
+-            self.number_of_partials_for_range_index(range_index),
+-        );
+-        let normalization_factor = if normalize {
+-            // Calculate the normalization factor if necessary
+-            self.normalization_factor.unwrap_or_else(|| {
+-                wave.iter()
+-                    .map(|x| (*x as f64).abs())
+-                    .fold(0.0, |acc, f| f.max(acc))
+-            })
+-        } else {
+-            // If normalize is false, we still need to divide the IFFT output by 2.
+-            // The reason is that realfft takes the complex input as the positive frequencies and
+-            // then constructs the negative frequencies in a symmetric manner (reverse order of
+-            // complex conjugate of the input).
+-            2.0
+-        };
+-        if !normalization_factor.is_zero() {
+-            wave = wave
++    fn scale(&self) -> f64 {
++        *self.scale.get_or_init(|| {
++            if !self.normalize {
++                // If normalize is false, we still need to divide the IFFT output by 2.
++                // The reason is that realfft takes the complex input as the positive frequencies and
++                // then constructs the negative frequencies in a symmetric manner (reverse order of
++                // complex conjugate of the input).
++                return 2.0;
++            }
++            let top = self
++                .calculate_unnormalized_wave(self.number_of_partials_for_range_index(0))
+                 .iter()
+-                .map(|x| ((*x as f64) / normalization_factor) as f32)
+-                .collect();
+-        }
+-        self.waves[range_index] = wave;
++                .fold(0.0, |top: f64, value| top.max((*value as f64).abs()));
++            if top > 0. { top } else { 1. }
++        })
+     }
+ 
+-    fn get_wave(&self, range_index: usize) -> Option<&Wave> {
+-        self.waves.get(range_index)
+-    }
+-
+-    fn has_wave(&self, range_index: usize) -> bool {
+-        self.waves
+-            .get(range_index)
+-            .is_some_and(|wave| !wave.is_empty())
++    fn wave(&self, index: usize) -> &Wave {
++        self.waves[index].get_or_init(|| {
++            let scale = self.scale();
++            let mut wave =
++                self.calculate_unnormalized_wave(self.number_of_partials_for_range_index(index));
++            for value in &mut wave {
++                *value = (*value as f64 / scale) as f32;
++            }
++            wave
++        })
+     }
+ }
+ 
+@@ -186,49 +187,23 @@
+         } else {
+             number_of_components.next_power_of_two().min(FFT_MAX_SIZE)
+         };
+-        // 3 tables per octave
+-        let number_of_waves = (3 * size.ilog2()) as usize;
+-        let wavetable = Wavetable::new(size, number_of_waves);
+-        Self {
+-            imag: options.imag,
+-            real: options.real,
+-            normalize: !options.disable_normalization,
++        Self(Arc::new(Wavetable::new(
++            options.real,
++            options.imag,
+             size,
+-            wavetable,
+-        }
++            !options.disable_normalization,
++        )))
+     }
+ 
+-    fn get_or_insert_wave(&mut self, frequency: f64, sample_rate: f64) -> (&Wave, &Wave, f64) {
+-        // Frequencies can be negative, so alias to the positive frequency
+-        let frequency = frequency.abs();
+-        // If frequency is low enough such that we can take more partials from the given Fourier
+-        // coefficients, reconstruct the wavetable
+-        let mut num_partials = self.wavetable.number_of_partials_for_range_index(0);
+-        let nyquist = 0.5 * sample_rate;
+-        if !frequency.is_zero() {
+-            num_partials = num_partials.min((nyquist / frequency) as usize);
+-        }
+-        if num_partials > self.wavetable.max_number_of_partials_in_band_limited_table {
+-            let number_of_waves = self.wavetable.waves.capacity();
+-            let mut wavetable = Wavetable::new(self.size, number_of_waves);
+-            // Create the first table in order to get the new normalization factor. The first table
+-            // is constructed such that it has the most partials, as it maps to the lowest frequencies
+-            wavetable.insert_wave(
+-                &self.real,
+-                &self.imag,
+-                frequency,
+-                sample_rate,
+-                self.normalize,
+-                0,
+-            );
+-            wavetable.max_number_of_partials_in_band_limited_table = num_partials;
+-            self.wavetable = wavetable;
+-        }
+-
+-        let number_of_waves = self.wavetable.waves.capacity();
++    /// (kweb) The waves for a pitch.
++    pub(crate) fn pitch(&self, frequency: f64, sample_rate: f64) -> Pitch<'_> {
++        let table = &*self.0;
++        let last = table.waves.len() - 1;
+ 
+         // Calculate the pitch range.
+-        let min_fundamental_frequency = sample_rate / (self.size as f64);
++        // Frequencies can be negative, so alias to the positive frequency
++        let frequency = frequency.abs();
++        let min_fundamental_frequency = sample_rate / (table.size as f64);
+         let ratio = if frequency.is_zero() {
+             0.5
+         } else {
+@@ -237,123 +212,53 @@
+         let cents_above_lowest_frequency = ratio.log2() * 1200.0;
+ 
+         // Round up to the next range to truncate partials before aliasing occurs
+-        let mut pitch_range = 1.0 + cents_above_lowest_frequency / CENTS_PER_RANGE as f64;
+-        pitch_range = pitch_range.max(0.0);
+-        pitch_range = pitch_range.min(self.wavetable.waves.capacity() as f64 - 1.0);
++        let pitch_range = (1.0 + cents_above_lowest_frequency / CENTS_PER_RANGE as f64)
++            .clamp(0.0, last as f64);
+ 
+         // The words "lower" and "higher" refer to the wave data having the lower and higher numbers of partials.
+         // As the range index gets larger, the more partials we cull out.
+         // The "lower" table data will have a larger range index.
+         // Conceptually, higher frequencies will lookup higher range index,
+         // which have less partials due to higher orders exceeding Nyquist.
+-        let higher_data_range_index = pitch_range as usize;
+-        let lower_data_range_index = if higher_data_range_index < number_of_waves - 1 {
+-            higher_data_range_index + 1
+-        } else {
+-            higher_data_range_index
+-        };
+-
+-        // Check if the wavetable has a wave for given range index. If not, create it.
+-        if !self.wavetable.has_wave(lower_data_range_index) {
+-            self.wavetable.insert_wave(
+-                &self.real,
+-                &self.imag,
+-                frequency,
+-                sample_rate,
+-                self.normalize,
+-                lower_data_range_index,
+-            );
++        let higher = pitch_range as usize;
++        let lower = (higher + 1).min(last);
++        Pitch {
++            lower: table.wave(lower),
++            higher: table.wave(higher),
++            // Ranges from 0 -> 1 to interpolate between lower -> higher.
++            mix: lower as f64 - pitch_range,
+         }
+-        if !self.wavetable.has_wave(higher_data_range_index) {
+-            self.wavetable.insert_wave(
+-                &self.real,
+-                &self.imag,
+-                frequency,
+-                sample_rate,
+-                self.normalize,
+-                higher_data_range_index,
+-            );
+-        }
+-        let lower_wave_data = self
+-            .wavetable
+-            .get_wave(lower_data_range_index)
+-            .expect("Range index is calculated to be within bounds");
+-        let higher_wave_data = self
+-            .wavetable
+-            .get_wave(higher_data_range_index)
+-            .expect("Range index is calculated to be within bounds");
+-
+-        // Ranges from 0 -> 1 to interpolate between lower -> higher.
+-        let table_interpolation_factor = lower_data_range_index as f64 - pitch_range;
+-        (
+-            lower_wave_data,
+-            higher_wave_data,
+-            table_interpolation_factor,
+-        )
+-    }
+-
+-    pub(crate) fn calculate_waveform(
+-        &mut self,
+-        frequency: f64,
+-        sample_rate: f64,
+-        phase: f64,
+-    ) -> f64 {
+-        // Convert the phase which is in radians [0, 2PI), to the position of the
+-        // approximated wave which ranges from [0, N)
+-        let position = phase / (2.0 * PI) * self.size as f64;
+-        let position_floor = position.floor();
+-        let position_interpolation_factor = position - position_floor;
+-        let index_mask = self.size - 1;
+-        let (lower_wave_data, higher_wave_data, table_interpolation_factor) =
+-            self.get_or_insert_wave(frequency, sample_rate);
+-        let position_index = position_floor as usize;
+-        // Use an index mask to handle the wrap around case where position = self.size. This is more
+-        // efficient than checking the position index, less branching
+-        let lower_position_index = position_index & index_mask;
+-        let higher_position_index = (lower_position_index + 1) & index_mask;
+-        // Linear interpolation of the higher and lower position index
+-        // to calculate the lower and higher wave values
+-        let lower = (1.0 - position_interpolation_factor) *
+-            lower_wave_data[lower_position_index] as f64 +
+-            position_interpolation_factor * lower_wave_data[higher_position_index] as f64;
+-        let higher = (1.0 - position_interpolation_factor) *
+-            higher_wave_data[lower_position_index] as f64 +
+-            position_interpolation_factor * higher_wave_data[higher_position_index] as f64;
+-        // Linear interpolation of the lower and higher waves
+-        (1.0 - table_interpolation_factor) * lower + table_interpolation_factor * higher
+     }
+ 
+     pub(crate) fn generate_waveform_coefficients(oscillator_type: OscillatorType) -> PeriodicWave {
+-        let mut periodic_wave = PeriodicWave::new(PeriodicWaveOptions::new(vec![], vec![], false));
+-        periodic_wave.real = vec![0.0; periodic_wave.size / 2 + 1];
+-        periodic_wave.imag = vec![0.0; periodic_wave.size / 2 + 1];
+-        match oscillator_type {
++        static BASIC: [OnceLock<PeriodicWave>; 4] = [const { OnceLock::new() }; 4];
++        let (which, coefficient): (usize, fn(f32) -> f32) = match oscillator_type {
+             // Custom will default to Sine in this case
+-            OscillatorType::Sine => {
+-                periodic_wave.imag[1] = 1.0;
+-            },
+-            OscillatorType::Square => {
+-                for n in 1..periodic_wave.imag.len() {
+-                    periodic_wave.imag[n] =
+-                        (2.0 / (n as f32 * PI_32)) * (1.0 - (-1.0_f32).powi(n as i32));
+-                }
+-            },
+-            OscillatorType::Sawtooth => {
+-                for n in 1..periodic_wave.imag.len() {
+-                    periodic_wave.imag[n] =
+-                        (-1.0_f32).powi(n as i32 + 1) * 2.0 / (n as f32 * PI_32);
+-                }
+-            },
+-            OscillatorType::Triangle => {
+-                for n in 1..periodic_wave.imag.len() {
+-                    periodic_wave.imag[n] =
+-                        (8.0 * (n as f32 * PI_32 / 2.0).sin()) / (PI_32 * n as f32).powi(2);
++            OscillatorType::Sine => (0, |n| if n == 1. { 1. } else { 0. }),
++            OscillatorType::Square => (1, |n| {
++                (2.0 / (n * PI_32)) * (1.0 - (-1.0_f32).powi(n as i32))
++            }),
++            OscillatorType::Sawtooth => (2, |n| {
++                (-1.0_f32).powi(n as i32 + 1) * 2.0 / (n * PI_32)
++            }),
++            OscillatorType::Triangle => (3, |n| {
++                (8.0 * (n * PI_32 / 2.0).sin()) / (PI_32 * n).powi(2)
++            }),
++            OscillatorType::Custom(wave) => return wave,
++        };
++        BASIC[which]
++            .get_or_init(|| {
++                let mut imag = vec![0.0; FFT_MIN_SIZE / 2 + 1];
++                for (n, value) in imag.iter_mut().enumerate().skip(1) {
++                    *value = coefficient(n as f32);
+                 }
+-            },
+-            OscillatorType::Custom(w) => {
+-                return w;
+-            },
+-        }
+-        periodic_wave
++                PeriodicWave(Arc::new(Wavetable::new(
++                    vec![0.0; imag.len()],
++                    imag,
++                    FFT_MIN_SIZE,
++                    true,
++                )))
++            })
++            .clone()
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/render_thread.rs b/servo-media-audio/render_thread.rs
 --- a/servo-media-audio/render_thread.rs
 +++ b/servo-media-audio/render_thread.rs
-@@ -17,6 +17,7 @@
+@@ -2,6 +2,8 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use std::sync::Arc;
++use std::sync::atomic::{AtomicU64, Ordering};
+ use std::sync::mpsc::{Receiver, Sender};
+ 
+ use malloc_size_of_derive::MallocSizeOf;
+@@ -17,6 +19,7 @@
  use crate::context::{AudioContextOptions, ProcessingState, StateChangeResult};
  use crate::convolver_node::ConvolverNode;
  use crate::delay_node::DelayNode;
@@ -583,7 +3147,71 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  use crate::gain_node::GainNode;
  use crate::graph::{AudioGraph, InputPort, NodeId, OutputPort, PortId};
  use crate::iir_filter_node::IIRFilterNode;
-@@ -251,6 +252,9 @@
+@@ -35,14 +38,15 @@
+ 
+ #[derive(MallocSizeOf)]
+ pub enum AudioRenderThreadMsg {
+-    CreateNode(AudioNodeInit, Sender<Option<NodeId>>, ChannelInfo),
++    CreateNode(AudioNodeInit, NodeId, Option<Sender<bool>>, ChannelInfo),
++    /// (kweb) The page has let go of it.
++    ReleaseNode(NodeId),
+     ConnectPorts(PortId<OutputPort>, PortId<InputPort>),
+     MessageNode(NodeId, AudioNodeMessage),
+     Resume(Sender<StateChangeResult>),
+     Suspend(Sender<StateChangeResult>),
+     Close(Sender<StateChangeResult>),
+     SinkNeedData,
+-    GetCurrentTime(Sender<f64>),
+ 
+     DisconnectAllFrom(NodeId),
+     DisconnectOutput(PortId<OutputPort>),
+@@ -141,6 +145,8 @@
+     pub current_time: f64,
+     pub current_frame: Tick,
+     pub muted: bool,
++    /// (kweb) The context's, see there.
++    pub time: Arc<AtomicU64>,
+ }
+ 
+ impl AudioRenderThread {
+@@ -152,6 +158,7 @@
+         sample_rate: f32,
+         graph: AudioGraph,
+         options: AudioContextOptions,
++        time: Arc<AtomicU64>,
+     ) -> Result<Self, AudioSinkError> {
+         let sink_factory = Box::new(|| B::make_sink().map(|s| Box::new(s) as Box<dyn AudioSink>));
+         let reader_factory = Box::new(|id, sample_rate| B::make_streamreader(id, sample_rate));
+@@ -174,6 +181,7 @@
+             current_time: 0.,
+             current_frame: Tick(0),
+             muted: false,
++            time,
+         })
+     }
+ 
+@@ -187,8 +195,10 @@
+         graph: AudioGraph,
+         options: AudioContextOptions,
+         init_sender: Sender<Result<(), AudioSinkError>>,
++        time: Arc<AtomicU64>,
+     ) {
+-        let mut thread = match Self::prepare_thread::<B>(sender, sample_rate, graph, options) {
++        let mut thread = match Self::prepare_thread::<B>(sender, sample_rate, graph, options, time)
++        {
+             Ok(thread) => {
+                 let _ = init_sender.send(Ok(()));
+                 thread
+@@ -206,7 +216,7 @@
+ 
+     make_render_thread_state_change!(suspend, Suspended, stop);
+ 
+-    fn create_node(&mut self, node_type: AudioNodeInit, ch: ChannelInfo) -> Option<NodeId> {
++    fn create_node(&mut self, node_type: AudioNodeInit, id: NodeId, ch: ChannelInfo) -> Option<()> {
+         let mut needs_listener = false;
+         let mut is_dest = false;
+         let node: Box<dyn AudioNodeEngine> = match node_type {
+@@ -251,9 +261,12 @@
              AudioNodeInit::WaveShaperNode(options) => Box::new(WaveShaperNode::new(options, ch)),
              AudioNodeInit::MediaElementSourceNode => Box::new(MediaElementSourceNode::new(ch)),
              AudioNodeInit::IIRFilterNode(options) => Box::new(IIRFilterNode::new(options, ch)),
@@ -592,4 +3220,137 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            },
              _ => unimplemented!(),
          };
-         let id = self.graph.add_node(node);
+-        let id = self.graph.add_node(node);
++        self.graph.add_node(id, node);
+         if needs_listener {
+             let listener = self.graph.listener_id().output(0);
+             self.graph.add_edge(listener, id.listener());
+@@ -261,7 +274,7 @@
+         if is_dest {
+             self.graph.add_extra_dest(id);
+         }
+-        Some(id)
++        Some(())
+     }
+ 
+     fn connect_ports(&mut self, output: PortId<OutputPort>, input: PortId<InputPort>) {
+@@ -269,16 +282,18 @@
+     }
+ 
+     fn process(&mut self) -> Chunk {
+-        if self.muted {
+-            return Chunk::explicit_silence();
+-        }
+-
+         let info = BlockInfo {
+             sample_rate: self.sample_rate,
+             frame: self.current_frame,
+             time: self.current_time,
+         };
+-        self.graph.process(&info)
++        // (kweb) One that is not to be heard goes on all the same: its sounds come to their end.
++        // It stood still, and kept all the page started in the meantime.
++        let chunk = self.graph.process(&info);
++        if self.muted {
++            return Chunk::explicit_silence();
++        }
++        chunk
+     }
+ 
+     fn set_mute(&mut self, val: bool) {
+@@ -290,9 +305,13 @@
+         let handle_msg = move |context: &mut Self, msg: AudioRenderThreadMsg| -> bool {
+             let mut break_loop = false;
+             match msg {
+-                AudioRenderThreadMsg::CreateNode(node_type, tx, ch) => {
+-                    let _ = tx.send(context.create_node(node_type, ch));
++                AudioRenderThreadMsg::CreateNode(node_type, id, tx, ch) => {
++                    let made = context.create_node(node_type, id, ch).is_some();
++                    if let Some(tx) = tx {
++                        let _ = tx.send(made);
++                    }
+                 },
++                AudioRenderThreadMsg::ReleaseNode(id) => context.graph.release(id),
+                 AudioRenderThreadMsg::ConnectPorts(output, input) => {
+                     context.connect_ports(output, input);
+                 },
+@@ -306,11 +325,21 @@
+                     let _ = tx.send(context.suspend());
+                     break_loop = true;
+                 },
+-                AudioRenderThreadMsg::GetCurrentTime(response) => {
+-                    response.send(context.current_time).unwrap()
+-                },
+                 AudioRenderThreadMsg::MessageNode(id, msg) => {
+-                    context.graph.node_mut(id).message(msg, sample_rate)
++                    let now = context.current_frame;
++                    // (kweb) (It may be gone already.)
++                    let starts_or_stops =
++                        matches!(msg, AudioNodeMessage::AudioScheduledSourceNode(_));
++                    if let Some(mut node) = context.graph.node_mut(id) {
++                        // (kweb) A parameter that nothing has heard yet doesn't know the time.
++                        if let AudioNodeMessage::SetParam(param, _) = msg {
++                            node.get_param(param).set_now(now);
++                        }
++                        node.message(msg, sample_rate);
++                    }
++                    if starts_or_stops {
++                        context.graph.note_change(id);
++                    }
+                 },
+                 AudioRenderThreadMsg::SinkNeedData => {
+                     // Do nothing. This will simply unblock the thread so we
+@@ -356,10 +385,17 @@
+             } else {
+                 // If we have not pushed enough data into the audio sink yet,
+                 // we process the control message queue
+-                if event_queue
+-                    .try_recv()
+-                    .is_ok_and(|msg| handle_msg(self, msg))
+-                {
++                // (kweb) All of it: it was one message for each quantum, and a page that
++                // asks something (the time, a new node) after it has sent a thousand
++                // changes waited for a thousand of them.
++                let mut closed = false;
++                while let Ok(msg) = event_queue.try_recv() {
++                    if handle_msg(self, msg) {
++                        closed = true;
++                        break;
++                    }
++                }
++                if closed {
+                     break;
+                 }
+ 
+@@ -375,6 +411,8 @@
+                     // increment current frame by the render quantum size.
+                     self.current_frame += FRAMES_PER_BLOCK;
+                     self.current_time = self.current_frame / self.sample_rate as f64;
++                    self.time
++                        .store(self.current_time.to_bits(), Ordering::Relaxed);
+                 } else {
+                     eprintln!("Could not push data to audio sink");
+                 }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/wave_shaper_node.rs b/servo-media-audio/wave_shaper_node.rs
+--- a/servo-media-audio/wave_shaper_node.rs
++++ b/servo-media-audio/wave_shaper_node.rs
+@@ -6,7 +6,7 @@
+ use speexdsp_resampler::State as SpeexResamplerState;
+ 
+ use crate::audio_node::{AudioNodeEngine, AudioNodeType, BlockInfo, ChannelInfo};
+-use crate::block::{Chunk, FRAMES_PER_BLOCK_USIZE};
++use crate::block::{Chunk, FRAMES_PER_BLOCK_USIZE, Tick};
+ 
+ #[derive(Clone, Debug, PartialEq, MallocSizeOf)]
+ pub enum OverSampleType {
+@@ -108,6 +108,10 @@
+         AudioNodeType::WaveShaperNode
+     }
+ 
++    fn tail(&self, sample_rate: f32) -> Tick {
++        Tick::from_time(0.1, sample_rate)
++    }
++
+     fn process(&mut self, mut inputs: Chunk, info: &BlockInfo) -> Chunk {
+         debug_assert!(inputs.len() == 1);
+ 

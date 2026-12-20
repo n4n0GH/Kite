@@ -966,6 +966,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "postScreenInfo"]
         fn post_screen_info(self: &Browser, kweb: bool) -> QString;
+        /// What copying an error page gives: a report of it for whoever looks into it
+        /// (errorreport.rs), from what the page knows, as JSON.
+        #[qinvokable]
+        #[cxx_name = "errorReport"]
+        fn error_report(self: &Browser, given: &QString) -> QString;
         /// The game behind that screen's prompt: started (`start`) or told a line.
         #[qinvokable]
         #[cxx_name = "postScreenGame"]
@@ -1331,9 +1336,13 @@ impl qobject::Browser {
     fn web_engine_path(&self) -> QString {
         q(app().shared.profile.webengine_dir().to_string_lossy())
     }
-    /// Whether pages can be shown with kweb here: a Kite built with it.
+    /// Whether pages can be shown with kweb here: a Kite built with it, whose kweb has not
+    /// ended by a fault.
     fn kweb_available(&self) -> bool {
-        cfg!(feature = "kweb")
+        #[cfg(feature = "kweb")]
+        return !kweb::ended();
+        #[cfg(not(feature = "kweb"))]
+        false
     }
     /// The scripts kweb runs in the pages it loads from now on: a JSON list of what Kite
     /// gives QtWebEngine's profiles ({name, sourceCode, worldId, runsOnSubFrames,
@@ -3095,6 +3104,9 @@ impl qobject::Browser {
 
     fn post_screen_info(&self, kweb: bool) -> QString {
         q(&crate::postscreen::info(kweb).to_string())
+    }
+    fn error_report(&self, given: &QString) -> QString {
+        q(&crate::errorreport::text(&serde_json::from_str(&given.to_string()).unwrap_or_default()))
     }
     fn dev_stats(&self, thread: i32) -> QString {
         q(&crate::devstats::stats(thread).to_string())

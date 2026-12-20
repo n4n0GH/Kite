@@ -772,6 +772,8 @@ KwebView {
         boxScrolled = null
         tellNavigation(u.toString())
         _toldNavigation = ""
+        // (What the page before asked for is nobody's any more.)
+        if (wt.pendingPermissions.some(p => p.wakeLock)) wt.pendingPermissions = wt.pendingPermissions.filter(p => !p.wakeLock)
         wt.loadsStarted++
         wt.loadStartedAt = Date.now()
         wt.crashed = false
@@ -813,6 +815,24 @@ KwebView {
     // A page load Kite sends to a page of its own (a warning about a dangerous site): the
     // tab shows it, with QtWebEngine as Kite's pages are.
     onDiverted: url => Qt.callLater(() => wt.load(url))
+    // What a page asks the user for. (One of another page is answered no as that is left.)
+    onPermissionAsked: (id, what) => {
+        if (what === "wakeLock") wt.requestWakeLock(granted => page.answerPermission(id, granted))
+        else answerPermission(id, false)
+    }
+    onScreenOnChanged: on => wt.setWakeLock(on)
+    // No page of kweb's does anything any more: the tab goes on with QtWebEngine.
+    onEngineEnded: reason => { const t = wt; t.app.kwebHasEnded(reason); Qt.callLater(() => t.leaveEndedKweb()) }
+    // The pointer held for a page (requestPointerLock): Kite has the desktop do it, as for
+    // QtWebEngine's pages (WebTab.qml, cpp/pointerlock.cpp).
+    onPointerWished: (hold, unadjusted) => {
+        // (The end of the lock before is the page's own doing: not told of it, it would take
+        // it for the end of the one it asks for now.)
+        wt.plQuiet = true
+        const why = hold ? wt.askPointerLock(unadjusted) : (wt.releasePointerLock(), "")
+        wt.plQuiet = false
+        if (why) pointerFree(why)
+    }
     // HTTPS-only upgraded this page and the secure version failed: the plain http page is
     // offered instead, as for QtWebEngine's pages (WebTab.qml).
     // (kweb's error page has the address asked for, the http one: the upgrade was made

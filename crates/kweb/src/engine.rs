@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
+use std::time::Instant;
 
 use dpi::PhysicalSize;
 use euclid::{Point2D, Scale};
@@ -31,6 +32,8 @@ type Controls = Rc<RefCell<HashMap<u64, EmbedderControl>>>;
 enum Waiting {
     SignIn(AuthenticationRequest),
     Leave(AllowOrDenyRequest),
+    /// (Dropped, it is refused.)
+    Permission(servo::PermissionRequest),
 }
 type Waits = Rc<RefCell<HashMap<u64, Waiting>>>;
 
@@ -49,9 +52,48 @@ pub(crate) fn spawn(config: Config) -> Sender<Cmd> {
             }
         });
     }
-    std::thread::Builder::new().name("kweb".into()).spawn(move || run(config, rx, waker, for_views)).expect("the kweb thread");
+    std::thread::Builder::new()
+        .name("kweb".into())
+        .spawn(move || {
+            let run = std::panic::AssertUnwindSafe(|| run(config, rx, waker, for_views));
+            if let Err(fault) = std::panic::catch_unwind(run) {
+                crate::ENDED.store(true, Ordering::Relaxed);
+                crate::downloads::engine_ended(&words_of(&*fault));
+            }
+        })
+        .expect("the kweb thread");
     tx
 }
+
+fn words_of(fault: &(dyn std::any::Any + Send)) -> String {
+    fault.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| fault.downcast_ref::<String>().cloned()).unwrap_or_else(|| "no words for it".into())
+}
+
+/// Does a piece of the engine's work. A fault in it (a panic) ends that piece, not the engine:
+/// all tabs' pages hang on this one thread, which went down with the first fault of any (a
+/// page whose painting had ended, and the next move of the mouse over it: the user, 2026-12-20).
+/// One that comes again and again is let through, and the engine ends.
+fn guarded<R>(faults: &Faults, what: &str, work: impl FnOnce() -> R) -> Option<R> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(done) => Some(done),
+        Err(fault) => {
+            log::error!("kweb: a fault in {what}: {}", words_of(&*fault));
+            let now = Instant::now();
+            let mut faults = faults.borrow_mut();
+            faults.retain(|at| now.duration_since(*at) < FAULTS_WITHIN);
+            faults.push(now);
+            if faults.len() > FAULTS_MOST {
+                drop(faults);
+                std::panic::resume_unwind(fault);
+            }
+            None
+        }
+    }
+}
+
+type Faults = RefCell<Vec<Instant>>;
+const FAULTS_MOST: usize = 12;
+const FAULTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Clone)]
 struct Waker(Sender<Cmd>);
@@ -149,6 +191,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // `navigator.clipboard`'s readText and writeText, as Firefox has them: after the user
     // did something, and reading only once the user says so (`Event::ClipboardRead`).
     preferences.dom_async_clipboard_enabled = true;
+    preferences.dom_wakelock_enabled = true;
     if let Some(pages) = config.back_forward_pages {
         preferences.session_history_max_length = pages as i64;
     }
@@ -268,6 +311,19 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     script::leaving::set_leave_sink(Box::new(|id, asks| {
         if let Some(shared) = crate::downloads::view(id) {
             shared.push(Event::AsksToLeave(asks));
+        }
+    }));
+    script::wakelocks::set_wake_sink(Box::new(|id, on| {
+        if let Some(shared) = crate::downloads::view(id) {
+            shared.push(Event::KeepsScreenOn(on));
+        }
+    }));
+    script::pointer_lock::set_wish_sink(Box::new(|id, wish| {
+        if let Some(shared) = crate::downloads::view(id) {
+            shared.push(match wish {
+                script::pointer_lock::Wish::Lock { unadjusted } => Event::HoldPointer { unadjusted },
+                script::pointer_lock::Wish::Unlock => Event::FreePointer,
+            });
         }
     }));
     script::ime::set_field_sink(Box::new(|id, field| {
@@ -471,6 +527,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     let core = Rc::new(Core { config, tx, pages: RefCell::new(HashMap::new()), asked: RefCell::new(HashMap::new()) });
     servo.set_delegate(Rc::new(OfNoView(core.clone())));
 
+    let faults = Faults::default();
     while let Ok(first) = rx.recv() {
         // Take all that has piled up before letting Servo work: a burst of pointer moves
         // or wake-ups costs one turn, not one each.
@@ -571,11 +628,16 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     }
                 }
                 Cmd::NewView { id, shared, width, height, scale, url, dark, private, container, foreign } => {
-                    core.open(&servo, id, shared, width, height, scale, &url, dark, private, container, foreign)
+                    let told = shared.clone();
+                    let opened =
+                        guarded(&faults, "opening a view", || core.open(&servo, id, shared, width, height, scale, &url, dark, private, container, foreign));
+                    if opened.is_none() {
+                        told.push(Event::PaintingLost("the view could not be opened".into()));
+                    }
                 }
                 Cmd::View(id, ViewCmd::Close) => {
                     let closed = core.pages.borrow_mut().remove(&id);
-                    if let Some(page) = closed {
+                    let close = |page: Page| {
                         // (Its script may stand in a dialog, or be caught in a loop of them:
                         // its thread, which other pages may be on, would never end.)
                         dismiss_dialogs(&page.webview, &page.controls, &page.shared);
@@ -587,19 +649,25 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         if page.private && !core.pages.borrow().values().any(|other| other.private) {
                             servo.site_data_manager().clear_private_data();
                         }
+                    };
+                    if let Some(page) = closed {
+                        guarded(&faults, "closing a view", || close(page));
                     }
                 }
                 Cmd::View(id, cmd) => {
+                    if test_fault(&cmd, "kweb-test-engine-end") {
+                        panic!("kweb-test-engine-end");
+                    }
                     let page =
                         core.pages.borrow().get(&id).map(|p| (p.webview.clone(), p.context.clone(), p.shared.clone(), p.controls.clone(), p.waits.clone()));
                     if let Some((webview, context, shared, controls, waits)) = page {
-                        view_command(&webview, &context, &shared, &controls, &waits, cmd)
+                        guarded(&faults, "a view", || view_command(&webview, &context, &shared, &controls, &waits, cmd));
                     }
                 }
             }
             cmd = rx.try_recv().ok();
         }
-        servo.spin_event_loop();
+        guarded(&faults, "the engine's turn", || servo.spin_event_loop());
     }
 }
 
@@ -861,7 +929,15 @@ fn dismiss_dialogs(webview: &WebView, controls: &Controls, shared: &Shared) {
     }
 }
 
+/// (Test hooks, with KWEB_TEST_PANIC: addresses that are a fault of the engine's.)
+fn test_fault(cmd: &ViewCmd, name: &str) -> bool {
+    matches!(cmd, ViewCmd::Load(url) if url.contains(name)) && std::env::var_os("KWEB_TEST_PANIC").is_some()
+}
+
 fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &Arc<Shared>, controls: &Controls, waits: &Waits, cmd: ViewCmd) {
+    if test_fault(&cmd, "kweb-test-engine-fault") {
+        panic!("kweb-test-engine-fault");
+    }
     let at = |x: f32, y: f32| DevicePoint::new(x, y).into();
     if matches!(cmd, ViewCmd::Load(_) | ViewCmd::Reload | ViewCmd::Stop | ViewCmd::GoBack | ViewCmd::GoForward) {
         dismiss_dialogs(webview, controls, shared);
@@ -1029,6 +1105,12 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
             let state = if key.down { servo::KeyState::Down } else { servo::KeyState::Up };
             let event = KeyboardEvent::new_without_event(state, key.key, key.code, key.location, key.modifiers, key.repeat, false);
             webview.notify_input_event(InputEvent::Keyboard(event));
+        }
+        ViewCmd::AnswerPermission(id, granted) => {
+            let waiting = waits.borrow_mut().remove(&id);
+            if let (Some(Waiting::Permission(request)), true) = (waiting, granted) {
+                request.allow();
+            }
         }
         ViewCmd::AnswerSignIn(id, login) => {
             let waiting = waits.borrow_mut().remove(&id);
@@ -1581,6 +1663,17 @@ impl WebViewDelegate for Delegate {
         let private = net_traits::site_rules::is_private_webview(webview.id());
         let page = webview.url();
         self.core.ask(load, page.as_ref().map_or("", |url| url.as_str()), self.id, private, Some(self.shared.clone()));
+    }
+
+    /// What a page asks the user for. (What kweb has nothing behind yet is refused.)
+    fn request_permission(&self, _: WebView, request: servo::PermissionRequest) {
+        let what = match request.feature() {
+            servo::PermissionFeature::ScreenWakeLock(_) => crate::Permission::KeepScreenOn,
+            _ => return request.deny(),
+        };
+        let id = crate::next_id();
+        self.waits.borrow_mut().insert(id, Waiting::Permission(request));
+        self.shared.push(Event::Permission { id, what });
     }
 
     fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {

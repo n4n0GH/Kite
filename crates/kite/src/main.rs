@@ -13,6 +13,7 @@ mod browser;
 mod containers;
 mod crash;
 mod devstats;
+mod errorreport;
 mod extensions;
 mod ffi;
 mod formfill;

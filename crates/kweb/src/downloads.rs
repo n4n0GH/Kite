@@ -87,6 +87,29 @@ pub(crate) fn view(id: servo::WebViewId) -> Option<Arc<Shared>> {
     VIEWS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(view, _)| *view == id).and_then(|(_, shared)| shared.upgrade())
 }
 
+/// A thread of the painter with this number (`PainterId`) ended: its view is told, once.
+pub(crate) fn painting_lost(painter: &str, message: &str) {
+    let of_it = |id: &servo::WebViewId| servo_base::id::PainterId::from(*id).to_string() == format!("PainterId: {painter}");
+    let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    for shared in views.iter().filter(|(id, _)| of_it(id)).filter_map(|(_, shared)| shared.upgrade()) {
+        if !shared.painting_lost.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            shared.push(crate::Event::PaintingLost(message.to_owned()));
+        }
+    }
+}
+
+/// The engine ended: every view is told, and none is heard any more (nothing would stop its
+/// players: the pages' threads run on).
+pub(crate) fn engine_ended(message: &str) {
+    let views: Vec<_> = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(id, shared)| (*id, shared.upgrade())).collect();
+    for (id, shared) in views {
+        script::view_sound::set_view_muted(id, true);
+        if let Some(shared) = shared {
+            shared.push(crate::Event::EngineEnded(message.to_owned()));
+        }
+    }
+}
+
 /// What Servo's script crate hands over (`script::set_download_sink`). On its thread.
 pub(crate) fn sink(event: script::downloads::DownloadEvent<'_>) {
     use script::downloads::DownloadEvent;

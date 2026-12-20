@@ -219,6 +219,9 @@ fn main() {
                 // ("mute" and "unmute": the tab's sound; "leave", "leaveback", "leaveforward": may
                 // the page be left? its answer comes as a script's.)
                 "mute" | "unmute" => view.set_muted(what == "mute"),
+                // ("plmove" dx dy: the mouse while the pointer is held; "plfree": it is no longer.)
+                "plmove" => view.pointer_moved(point.0 as f64, point.1 as f64),
+                "plfree" => view.pointer_free(""),
                 "leave" => leaving = Some(view.ask_to_leave(kweb::Leaving::For)),
                 "leaveback" => leaving = Some(view.ask_to_leave(kweb::Leaving::Back)),
                 "leaveforward" => leaving = Some(view.ask_to_leave(kweb::Leaving::Forward)),
@@ -339,6 +342,8 @@ fn main() {
                     println!("{at:>6} ms  world {world} ({}, {url})  {level}: {text}", if top { "top" } else { "frame" })
                 }
                 kweb::Event::Crashed(reason) => println!("{at:>6} ms  crashed  {reason}"),
+                kweb::Event::PaintingLost(reason) => println!("{at:>6} ms  painting lost  {reason}"),
+                kweb::Event::EngineEnded(reason) => println!("{at:>6} ms  engine ended  {reason}"),
                 kweb::Event::Tooltip(text) => println!("{at:>6} ms  tooltip  {text:?}"),
                 kweb::Event::DragStart(start) => println!("{at:>6} ms  dragstart {start:?}"),
                 kweb::Event::DropOpen(addresses) => println!("{at:>6} ms  dropopen {addresses:?}"),
@@ -371,6 +376,23 @@ fn main() {
                 }
                 kweb::Event::Evaluated { id, .. } if Some(id) == first_id => {}
                 kweb::Event::Evaluated { id, result } if Some(id) == leaving => println!("{at:>6} ms  may leave {result:?}"),
+                // (KWEB_PERMIT=no: what the page asks for is refused, as is the pointer.)
+                kweb::Event::Permission { id, what } => {
+                    let yes = std::env::var("KWEB_PERMIT").as_deref() != Ok("no");
+                    println!("{at:>6} ms  asks for {what:?}: {yes}");
+                    view.answer_permission(id, yes);
+                }
+                kweb::Event::KeepsScreenOn(on) => println!("{at:>6} ms  keeps the screen on: {on}"),
+                kweb::Event::HoldPointer { unadjusted } => {
+                    let yes = std::env::var("KWEB_PERMIT").as_deref() != Ok("no");
+                    println!("{at:>6} ms  wants the pointer (unadjusted: {unadjusted}): {yes}");
+                    if yes {
+                        view.pointer_held();
+                    } else {
+                        view.pointer_free("Not here.");
+                    }
+                }
+                kweb::Event::FreePointer => println!("{at:>6} ms  lets go of the pointer"),
                 kweb::Event::AsksToLeave(asks) => println!("{at:>6} ms  asks to leave: {asks}"),
                 kweb::Event::Evaluated { result, .. } => {
                     if answered && then_asked {

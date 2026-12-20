@@ -41,7 +41,7 @@ fn kilobytes(value: Option<String>) -> u64 {
 }
 
 /// The processor as a BIOS names it: "AMD Ryzen 7 5800X 8-Core Processor at 3800MHz".
-fn cpu_line() -> String {
+pub(crate) fn cpu_line() -> String {
     let Some(model) = first_line_of("/proc/cpuinfo", "model name") else { return String::new() };
     let model = model.split_whitespace().collect::<Vec<_>>().join(" ");
     // (Intel's names say the speed themselves: "… CPU @ 3.60GHz".)

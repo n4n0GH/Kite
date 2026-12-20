@@ -141,6 +141,17 @@ function crashedTab(e) {
     return lines
 }
 
+// What the rows among these lines say, as pairs of a label and a value: for the report that
+// copying gives (errorreport.rs).
+function facts(lines) {
+    const out = []
+    for (const line of lines) {
+        const label = line.length === 2 ? /^  (.+?) \.{3,} $/.exec(line[0][0]) : null
+        if (label) out.push([label[1], line[1][0]])
+    }
+    return out
+}
+
 // The line at the very bottom, after the BIOS's: date, engine and version in one word.
 function serial(info, d) {
     const engine = String(info.engine || "").split(/[ ,(]/)[0].toUpperCase()
@@ -152,7 +163,8 @@ const HELP = [
     ["BACK", "go back to the page before"],
     ["GO <address>", "load another address, or search for words"],
     ["CLOSE", "close this tab"],
-    ["COPY", "copy what this screen says"],
+    ["COPY", "copy a report of this, for whoever looks into it (or Ctrl+C)"],
+    ["COPY SCREEN", "copy what this screen says"],
     ["REPORT", "open the crash report (after a crash)"],
     ["SETUP", "open Kite's settings"],
     ["CLS", "clear the screen"],
@@ -166,7 +178,7 @@ function help() {
 }
 
 // What a typed line asks for: {action, arg, lines}. Actions: "retry", "back", "go",
-// "close", "copy", "report", "setup", "clear", "ver", "game", "license", "" (only `lines`
+// "close", "copy", "copyscreen", "report", "setup", "clear", "ver", "game", "license", "" (only `lines`
 // to print).
 function command(input) {
     const text = String(input).trim().replace(/\s+/g, " ")
@@ -185,7 +197,7 @@ function command(input) {
     case "close": case "exit": case "bye":
         return {action: "close", lines: []}
     case "copy":
-        return {action: "copy", lines: []}
+        return {action: /^(screen|text|all)$/i.test(rest) ? "copyscreen" : "copy", lines: []}
     case "report":
         return {action: "report", lines: []}
     case "setup": case "settings":

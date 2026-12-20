@@ -4568,6 +4568,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "servo",
+ "servo-base",
  "servo-media-gstreamer",
  "servo-net",
  "servo-net-traits",

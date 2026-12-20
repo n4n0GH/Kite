@@ -1528,6 +1528,58 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   drop. It waits now only where the answer counts (`KwebView::dragMoved`).
   `kwebt/dragrate.sh`: 1750 moves in 4.2 s, the last one handled 4.6 s late before, at
   once now.
+- **One page's fault is one tab's.** On pokebonk.com (2026-12-20) WebRender gave up on a box
+  that clips a layer turned in space, where the layer holds shapes it draws in tiles: the
+  clip is asked for relative to the layer, which lies in it and not the other way around.
+  Its thread ended, the next move of the mouse over the page ended kweb's own thread, on
+  which all tabs hang, and nothing was done any more: closed tabs played on, new ones
+  stayed empty. Now:
+  - the transform is worked out by way of the root (`get_relative_transform_by_root`);
+    `kwebt/clip3d.py` draws 64 pages made at random of such boxes;
+  - a view whose painting ends says so (`Event::PaintingLost`): its tab shows the crash, its
+    page ends with its sound, and a reload makes another view (without the old one's
+    history and session storage);
+  - a fault (a panic) in a piece of the engine's work ends that piece (`guarded` in
+    `engine.rs`); more than twelve in ten seconds end the engine;
+  - an engine that ends says so too (`Event::EngineEnded`): its players are silenced, and
+    Kite goes on with QtWebEngine until it is started again, after a notice.
+
+  `kwebt/lostpaint.py` (Xvfb) and `wl/steps-lostpaint.sh` (graphics card) bring it about with
+  `KWEB_TEST_PAINT_PANIC` and `KWEB_TEST_PANIC`.
+- **Canvases painted by WebGL, drawn elsewhere.** `drawImage` of one was an
+  InvalidStateError (the same game's medals, on every frame), and `toDataURL`,
+  `createPattern`, `createImageBitmap` and textures made of one were upside down, and of
+  whichever framebuffer the page had bound. `kwebt/gltocanvas.py`, as in Firefox.
+- **Web Audio that games can lean on** (pokebonk.com again, 2026-12-20):
+  - A closed `AudioContext` has no thread any more, and was still asked: `currentTime` and
+    the `value` of a parameter ended the tab. It answers what it was last.
+  - The audio thread ended over a reverb (`ConvolverNode`) whose input fell silent and over
+    a loop whose end lies past its sound, and spun for ever on `setTargetAtTime()` with a
+    ramp after it: no sound, or a page that stands still.
+  - The values of parameters over time are computed anew (`param.rs`). An event did
+    something only on its very tick: what a script asked for "now" came too late and was
+    lost, and steps of parameters computed once for a block (`playbackRate`, a
+    compressor's) with it. 34 of 55 cases were not as in Firefox or Chromium.
+  - `suspend()` and `resume()` in a row ended as the first had it.
+  - All that a page has sent is done before the next 128 samples, not one thing for each.
+
+  - What has been played goes (`graph.rs`). Every node a page had ever made was kept and
+    computed for each 128 samples, with a search of them all for cycles: after four
+    minutes of the game the thread used a whole core, the sound was gone and the page
+    waited for it. Now a source that has ended leaves the graph, and so does a node the
+    page has let go of (`NodeHold`) once it has faded out; only what sounds is computed,
+    in an order that is kept until something changes. 40 sounds a second: 7 % of a core
+    after 5 seconds and after 55.
+  - The waves of oscillators are worked out once and shared. Each had its own, and one
+    whose pitch went down had it made again for nearly every sample.
+  - The page waits for the thread neither for the time nor for a new node.
+  - Analysers hear what is connected to them also when they lead nowhere, show silence when
+    there is some, and have a fast transform for their spectrum.
+  - A sample that is no number (a filter swept too far) is not kept in filters and
+    compressors for good. A muted context goes on, so that its sounds end.
+
+  `kwebt/audioclosed.py`, `audioparam.py`, `audiograph.py`, `audioload.py`, `audiofuzz.py` (graphs made at random). Not there:
+  `createWaveShaper()` (the engine has the node, the page has no way to it), `AudioWorklet`.
 - **No crashed tab from where a box was in an older tree.** A tab ended at the end of a
   YouTube video (Kite 1.1.7, "index out of bounds: the len is 303 but the index is 306").
   Each box keeps the number of its node of the scroll tree from the last stacking context
@@ -1655,7 +1707,11 @@ walk through `WebTab.qml`):
 | Unloading tabs | Done (2026-12-08): a tab kweb shows is unloaded by letting its page go and keeping its address, title and icon, as a restored tab that hasn't loaded yet (`WebTab.unload`); shown again, it loads anew. What Chromium keeps of a discarded page is lost: the way back and forward, and how far the page was scrolled. Sound playing and typed, unsent text keep a tab loaded as for QtWebEngine's pages; the page says of both through a script of its own (`js/kweb_keep.js`, "kite-keep"), which also gives kweb's tabs their sound mark. Sound made without a media element (Web Audio) is not seen. |
 | Picture-in-picture, tabs moving between windows | Not done. |
 | Proxy settings, DNS over HTTPS, User-Agent and language settings | Not passed on. Servo has HTTP proxies only. |
-| Passwords, form fill, wake lock, MIDI | They talk to Kite through QtWebEngine's web channel, which a kweb page doesn't have. See below. |
+| Passwords, form fill, MIDI | They talk to Kite through QtWebEngine's web channel, which a kweb page doesn't have. See below. |
+| Screen Wake Lock (`navigator.wakeLock`) | Done (2026-12-20, work.txt). Servo had `request()`, with no way to release and nothing behind it. The page asks, Kite asks the user as for QtWebEngine's pages ("wants to keep your screen on", remembered for the site until Kite ends), and the desktop keeps the screen on while the page has a lock and is shown: a tab that is hidden or left lets go. For the page and frames of its site. `wakelocks.rs` in servo-script. Test `kwebt/holds.py`. |
+| Pointer lock (`requestPointerLock()`) | Done (2026-12-20, work.txt), on Wayland, where Kite has the desktop hold the pointer (`cpp/pointerlock.cpp`, as for QtWebEngine's pages). In kweb it is the engine's own, not a page script: mouse events go to the element that has it, with `movementX` and `movementY` in whole pixels and `unadjustedMovement`; Esc, another tab or window, the page itself or the element's removal end it. The moves go straight to the page's thread, added up until it takes them. `pointer_lock.rs` and `dom/document/pointerlock.rs` in servo-script. Tests `kwebt/holds.py`, and `wl/steps-holds.sh` under a KWin. |
+| Web Locks (`navigator.locks`) | Done (2026-12-20, work.txt): pages and workers of a site share their locks across tabs (a private window's and a container's are apart); `shared`, `ifAvailable`, `steal`, `signal` and `query()`. What a page or worker held is free once it is gone; a page with a lock is not kept for Back. The 16 checks of `site/weblocks1.html` come out as in Firefox. `weblocks.rs` and `dom/weblocks/` in servo-script. Test `kwebt/weblocks.py`. |
+| A page in a tab that is hidden | Since 2026-12-20 it knows: `document.hidden`, `visibilityState` and `visibilitychange` follow the tab, for frames and for tabs opened behind too. Servo slowed a hidden page's timers and told it nothing, so that pages which rest in the background did not. Test `kwebt/visible.py`, the same in QtWebEngine. |
 | GPU painting | Done on Wayland (textures shared with the window); on X11 the graphics card paints and each picture is copied to the window. |
 | A sandbox | Servo's is unmaintained. Pages run inside Kite's own process. |
 
@@ -1760,7 +1816,7 @@ Tests: `kwebt/reqjudge.py` (an extension that does each of these, in either engi
 
 **Not there in a kweb page:**
 
-- Passwords, form fill, wake lock and MIDI (the web channel's), pointer lock.
+- Passwords, form fill and MIDI (the web channel's).
 - An extension's own pages inside a page (a frame such as a password manager's inline
   menu): they would have no line to the runtime, so `moz-extension:` serves files
   only (style sheets, pictures, fonts that the manifest lets the site load). Unlike

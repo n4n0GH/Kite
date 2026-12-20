@@ -154,6 +154,13 @@ public:
     Q_INVOKABLE void runJavaScript(const QString &code, const QJSValue &a = QJSValue(), const QJSValue &b = QJSValue());
     // The same in the page and in its frames (those of the page's own site). The
     // callback gets the page's answer; the frames' are dropped.
+    // The user's answer to permissionAsked.
+    Q_INVOKABLE void answerPermission(const QString &id, bool granted);
+    // For pointerWished: the pointer is held for the page now; it isn't, or no longer; how
+    // far the mouse went meanwhile, in the page's pixels.
+    Q_INVOKABLE void pointerHeld();
+    Q_INVOKABLE void pointerFree(const QString &why = QString());
+    Q_INVOKABLE void pointerMoved(double dx, double dy);
     // In one document, the page's own or a frame's, as worldMessage named it.
     Q_INVOKABLE void runInDocument(const QString &code, int world, const QString &document, const QJSValue &callback = QJSValue());
     Q_INVOKABLE void runInFrames(const QString &code, int world = 0, const QJSValue &callback = QJSValue());
@@ -208,6 +215,12 @@ Q_SIGNALS:
     void crashedChanged();
     void tabIdChanged();
     void audioMutedChanged();
+    // The page asks for something that is the user's to give ("wakeLock").
+    void permissionAsked(const QString &id, const QString &what);
+    void screenOnChanged(bool on);
+    // kweb's engine has ended by a fault: no page of its does anything any more.
+    void engineEnded(const QString &reason);
+    void pointerWished(bool hold, bool unadjusted);
     void asksToLeaveChanged();
     void loadStarted(const QUrl &url);
     void loadFinished(const QUrl &url);
@@ -331,6 +344,9 @@ private:
     void load(const QUrl &url);
     bool m_audioMuted = false;
     int m_tabId = -1;
+    // The view is of no more use (its painting ended): let go of, and made anew by a reload.
+    bool m_gone = false;
+    void letGo();
     bool m_asksToLeave = false;
     quint64 m_leaveAsk = 0;      // (The question on its way; 0: none.)
     QString m_leaveDialog;       // Its dialog, while that is up.

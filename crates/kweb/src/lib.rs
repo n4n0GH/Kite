@@ -67,6 +67,13 @@ pub mod keys {
 /// What to ask of a request before it is sent.
 pub type RequestFilter = Arc<dyn Fn(&Request) -> Decision + Send + Sync>;
 
+/// What a page asks the user for ([`Event::Permission`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Permission {
+    /// To keep the screen from switching off.
+    KeepScreenOn,
+}
+
 /// What a [`RequestFilter`] answers: at once, or with the work that finds out, which is
 /// done on another thread while the page and the engine go on. (The request waits. It is
 /// for what takes time: asking an extension.)
@@ -288,6 +295,22 @@ pub enum Event {
     /// it loads another page in the view, goes back or forward, or closes it. (Links,
     /// scripts and a reload ask without that, by a dialog, [`DialogKind::Leave`].)
     AsksToLeave(bool),
+    /// The page asks for something that is the user's to give ([`Permission`]), and waits for
+    /// [`View::answer_permission`].
+    Permission {
+        id: u64,
+        what: Permission,
+    },
+    /// The page keeps the screen on now, or no longer (`navigator.wakeLock`).
+    KeepsScreenOn(bool),
+    /// The page wants the pointer held (`requestPointerLock()`): [`View::pointer_held`] when it
+    /// is, then [`View::pointer_moved`]; [`View::pointer_free`] when it isn't, or no longer.
+    /// `unadjusted`: moves without the desktop's acceleration.
+    HoldPointer {
+        unadjusted: bool,
+    },
+    /// It lets go of it.
+    FreePointer,
     /// A server asks for a name and a password itself (HTTP authentication), for a page or a
     /// frame, which waits for [`View::answer_sign_in`].
     SignIn(SignInRequest),
@@ -365,6 +388,11 @@ pub enum Event {
     },
     /// The page's content process failed.
     Crashed(String),
+    /// The view's painting ended (a thread of it panicked): nothing is painted in this view any
+    /// more, and the page in it runs on unseen. The view is to be closed, and another made.
+    PaintingLost(String),
+    /// The whole engine ended: nothing is done any more for any view ([`ended`]).
+    EngineEnded(String),
 }
 
 /// A right click on a page: where, and on what. To be answered with
@@ -703,6 +731,8 @@ pub(crate) struct Shared {
     /// (kweb) The refresh rate of the screen the view is shown on, in thousandths of a
     /// hertz (`View::set_frame_rate`; 0: not told), for its frame clock (`clock.rs`).
     pub frame_rate: std::sync::atomic::AtomicU32,
+    /// `Event::PaintingLost` was told.
+    pub painting_lost: std::sync::atomic::AtomicBool,
 }
 
 /// (kweb) The screen a view is shown on and the window it is in, in device pixels: what
@@ -743,6 +773,7 @@ impl Shared {
             screen: Mutex::new(None),
             navigating: Mutex::new(None),
             frame_rate: std::sync::atomic::AtomicU32::new(0),
+            painting_lost: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -871,6 +902,7 @@ pub(crate) enum ViewCmd {
     },
     CommitText(String),
     AnswerSignIn(u64, Option<(String, String)>),
+    AnswerPermission(u64, bool),
     Mute(bool),
     FinishComposing,
     AnswerDialog {
@@ -921,14 +953,31 @@ pub fn private_view_opened() -> bool {
 ///
 /// (Servo learns of panics through the `log` logger it installs, which a program with a
 /// logger of its own does not use.)
+///
+/// A thread that paints a view: that view gets [`Event::PaintingLost`].
 pub fn report_panic(message: &str) {
     if !std::thread::panicking() {
+        return;
+    }
+    let name = std::thread::current().name().unwrap_or("").to_owned();
+    if let Some((thread, painter)) = name.split_once('#').filter(|(thread, _)| thread.starts_with("WR")) {
+        // (Its other threads end over the first one's end: told once.)
+        if thread != "WRWorker" {
+            downloads::painting_lost(painter, message);
+        }
         return;
     }
     if let Some(logger) = PANIC_LOGGER.get() {
         logger.log(&log::Record::builder().level(log::Level::Error).target("kweb::panic").args(format_args!("{message}")).build());
     }
 }
+
+/// Whether the engine has ended by a fault of its own. No view does anything any more then,
+/// and no new one can be made: the program has to be started again for it.
+pub fn ended() -> bool {
+    ENDED.load(Ordering::Relaxed)
+}
+pub(crate) static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -1624,6 +1673,28 @@ impl View {
     /// until the engine ends; or None, and the server's own page for strangers is shown.
     pub fn answer_sign_in(&self, id: u64, login: Option<(String, String)>) {
         self.send(ViewCmd::AnswerSignIn(id, login))
+    }
+    /// The user's answer to [`Event::Permission`].
+    pub fn answer_permission(&self, id: u64, granted: bool) {
+        self.send(ViewCmd::AnswerPermission(id, granted))
+    }
+    /// The pointer is held for the page ([`Event::HoldPointer`]).
+    pub fn pointer_held(&self) {
+        if let Some(id) = self.shared.webview_id.get() {
+            script::pointer_lock::granted(*id);
+        }
+    }
+    /// It isn't, for this reason, or (if it was) no longer.
+    pub fn pointer_free(&self, why: &str) {
+        if let Some(id) = self.shared.webview_id.get() {
+            script::pointer_lock::ended(*id, why);
+        }
+    }
+    /// The mouse has moved so far while the pointer is held, in the page's CSS pixels.
+    pub fn pointer_moved(&self, dx: f64, dy: f64) {
+        if let Some(id) = self.shared.webview_id.get() {
+            script::pointer_lock::moved(*id, dx, dy);
+        }
     }
     /// Whether the page may be left; the answer, `true` or `false`, comes as
     /// [`Event::Evaluated`] with the number this gives back, after a dialog if the page has

@@ -202,6 +202,7 @@ files of their own:
 | The items the toolbar can show | `ToolbarItems.qml` |
 | Tab tree and group logic (tested with node) | `tabtree.js` |
 | The start-up screen of a crashed tab or a page that could not be loaded, with its prompt and Zork I | `PostScreen.qml`; its words in `postscreen.js` (tested with node); the logo in letters in `postlogo.js`, written by `postlogo.py` |
+| What copying an error page gives (the start-up screen, the plain crash message, the certificate warning, the menu on an engine's own error page) | `WebTab.copyErrorReport`, `CopyReportButton.qml`; the report is `crates/kite/src/errorreport.rs` |
 
 ## Actions and shortcuts
 

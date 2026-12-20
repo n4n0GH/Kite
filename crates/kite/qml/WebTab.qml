@@ -130,6 +130,19 @@ Item {
     property var loadError: null
     // When the page shown, or on its way, began to load (ms).
     property double loadStartedAt: 0
+    function copyLoadError() {
+        const e = loadError
+        copyErrorReport("a page could not be loaded", [["Engine", e.kweb ? "kweb" : "QtWebEngine"], ["Cause", e.reason + (e.code ? " (" + e.code + ")" : "")]], false)
+    }
+    // A report of what went wrong here, for whoever looks into it, onto the clipboard
+    // (errorreport.rs): `facts` are pairs of a label and what it says.
+    function copyErrorReport(title, facts, crash) {
+        Browser.copyText(Browser.errorReport(JSON.stringify({
+            title: title, crash: !!crash, tab: tabId, platform: Qt.platform.pluginName,
+            facts: [["Address", crash || !loadError ? String(url) : loadError.url]].concat(facts),
+            console: view.consoleLines || []
+        })))
+    }
     property var pendingPermissions: []
     property var certError: null
     property string certFingerprint: ""
@@ -182,6 +195,8 @@ Item {
     // asked for, or is handed to a page, goes by this. (A page can have Kite start such
     // a load itself: an address whose tracking parameters Kite removes, say.)
     function shownUrl() { return ExtCall.documentOf(web) }
+    // The same of the page that is shown, whichever engine shows it.
+    function pageUrl() { return ExtCall.documentOf(view) }
     function refreshLogins() {
         const list = loginForm ? JSON.parse(Passwords.logins(shownUrl())) : []
         const top = originOf(shownUrl())
@@ -433,7 +448,7 @@ Item {
     //
     // While kweb shows the tab, QtWebEngine's view is there but empty and hidden. Each
     // engine has its own history: Back doesn't cross from one into the other.
-    readonly property bool kwebAllowed: Browser.kwebAvailable()
+    readonly property bool kwebAllowed: !app.kwebEnded && Browser.kwebAvailable()
     property bool wantsKweb: kwebAllowed && !!app.setting("engine.kweb")
     readonly property bool shownByKweb: kwebLoader.item !== null
     function showWithKweb(u, adopt) {
@@ -454,6 +469,22 @@ Item {
         const never = instead && decodeURIComponent(instead[1].replace(/\+/g, " ")) === from
         cameFromKweb = wantsKweb && from !== "" && from !== "about:blank" && !never ? from : ""
         kwebLoader.setSource("")
+        // (What its page had goes with it, unsaid.)
+        setWakeLock(false)
+        releasePointerLock()
+        pendingPermissions = pendingPermissions.filter(p => !p.wakeLock)
+    }
+    // kweb's engine is gone (Main.kwebHasEnded): the page is loaded again by QtWebEngine, at
+    // once in a tab that is shown, else as it is gone to.
+    function leaveEndedKweb() {
+        if (!shownByKweb) return
+        const u = url
+        restoreLook(title, u)
+        pendingUrl = u
+        formDirty = false
+        leaveKweb()
+        cameFromKweb = ""
+        if (shownInPane) wake()
     }
     // The page kweb showed before QtWebEngine took the tab over for a page of Kite's or an
     // extension's, "" if there is none: Back from that page leads there.
@@ -1584,6 +1615,10 @@ Item {
                                 }
                             }
                         }
+                        CopyReportButton {
+                            onCopy: wt.copyErrorReport("a certificate was refused", [["Refused for", wt.certError.url.toString()], ["Cause", wt.certError.description],
+                                ["Can be accepted", wt.certError.overridable ? "Yes" : "No"], ["Fingerprint (SHA-256)", wt.certFingerprint || "Not known"], ["Engine", wt.certError.kweb ? "kweb" : "QtWebEngine"]], false)
+                        }
                     }
                 }
             }
@@ -1627,6 +1662,12 @@ Item {
                         text: "This tab has crashed"
                         explanation: "The page's process stopped unexpectedly."
                         helpfulAction: Kirigami.Action { text: "Reload"; icon.name: "view-refresh"; onTriggered: { wt.crashed = false; wt.view.reload() } }
+                        CopyReportButton {
+                            onCopy: {
+                                const c = wt.crashInfo || {}
+                                wt.copyErrorReport("a tab crashed", [["Engine", c.kweb ? "kweb" : "QtWebEngine"], ["Cause", [c.how, c.reason].filter(s => s).join(", ") || "Not known"]], true)
+                            }
+                        }
                     }
                 }
             }
@@ -1772,15 +1813,17 @@ Item {
     function setWakeLock(on) {
         if (on === wakeLockHeld) return
         wakeLockHeld = on
-        Browser.setWakeLock(tabId, on, window.privateMode ? "" : Browser.hostOf(shownUrl()))
+        Browser.setWakeLock(tabId, on, window.privateMode ? "" : Browser.hostOf(pageUrl()))
     }
+    // (kweb says by itself when the page has one and when no longer: `setWakeLock`. Who asks
+    // is a number of its bridge's, or a function that takes the answer.)
     function answerWakeLock(ids, granted) {
-        if (granted) setWakeLock(true)
-        for (const id of ids) bridge.wakeLockAnswer(id, granted)
+        if (granted && !shownByKweb) setWakeLock(true)
+        for (const id of ids) { if (typeof id === "function") id(granted); else bridge.wakeLockAnswer(id, granted) }
     }
     function requestWakeLock(id) {
         if (!secureHere()) { answerWakeLock([id], false); return }
-        const site = Browser.hostOf(shownUrl()) || shownUrl()
+        const site = Browser.hostOf(pageUrl()) || pageUrl()
         const key = (window.privateMode ? "private:" : "") + site
         const decided = app.wakeLockSites[key]
         if (decided !== undefined) { answerWakeLock([id], decided); return }
@@ -1803,6 +1846,7 @@ Item {
     property string plFrameId: ""   // its relay's id
     property int plRequest: 0       // the request being answered
     property bool plLocked: false
+    property bool plQuiet: false    // (kweb's page knows that its lock ends: KwebPage.qml)
     function plDown(frame, m, a) {
         if (!frame || !frame.isValid) return
         // (Qt's frames don't run it without a callback.)
@@ -1826,11 +1870,7 @@ Item {
         }
         if (msg.m !== "lock" || !msg.a || typeof msg.a.id !== "number") return
         withPlFrame(msg.f, frame => {
-            let why = ""
-            if (!app.setting("web.pointerLock")) why = "Locking the mouse pointer is turned off in Kite's settings."
-            else if (!visible || !window.active) why = "The page isn't shown in the active window."
-            // (Ends a lock held before, which is told it's lost.)
-            else why = PointerLock.lock(window, wt, !!msg.a.unadjusted)
+            const why = askPointerLock(!!msg.a.unadjusted)
             if (why) { plDown(frame, "answer", {id: msg.a.id, error: why}); return }
             plFrame = frame
             plFrameId = msg.f
@@ -1838,18 +1878,27 @@ Item {
             plLocked = false
         })
     }
+    // "" when it was asked for (onLocked or onUnlocked follows), else why not.
+    function askPointerLock(unadjusted) {
+        if (!app.setting("web.pointerLock")) return "Locking the mouse pointer is turned off in Kite's settings."
+        if (!visible || !window.active) return "The page isn't shown in the active window."
+        // (Ends a lock held before, which is told it's lost.)
+        return PointerLock.lock(window, wt, unadjusted)
+    }
     function releasePointerLock() { if (PointerLock.owner === wt) PointerLock.unlock() }
     Connections {
         target: PointerLock
         function onLocked(owner) {
             if (owner !== wt) return
             wt.plLocked = true
-            wt.plDown(wt.plFrame, "answer", {id: wt.plRequest, error: ""})
+            if (wt.shownByKweb) wt.view.pointerHeld()
+            else wt.plDown(wt.plFrame, "answer", {id: wt.plRequest, error: ""})
             wt.window.toast("Press Esc to get the mouse pointer back", "input-mouse", 3000)
         }
         function onUnlocked(owner, why) {
             if (owner !== wt) return
-            if (wt.plLocked) wt.plDown(wt.plFrame, "lost", {})
+            if (wt.shownByKweb) { if (!wt.plQuiet) wt.view.pointerFree(why || "The pointer lock request was cancelled.") }
+            else if (wt.plLocked) wt.plDown(wt.plFrame, "lost", {})
             else wt.plDown(wt.plFrame, "answer", {id: wt.plRequest, error: why || "The pointer lock request was cancelled."})
             wt.plFrame = null
             wt.plFrameId = ""
@@ -1857,6 +1906,7 @@ Item {
         }
         function onMoved(dx, dy) {
             if (PointerLock.owner !== wt || !wt.plLocked) return
+            if (wt.shownByKweb) { const by = wt.view.zoomFactor || 1; wt.view.pointerMoved(dx / by, dy / by); return }
             if (!wt.plFrame || !wt.plFrame.isValid) { PointerLock.unlock(); return }
             // (In the page's CSS pixels.)
             const zoom = web.zoomFactor || 1
@@ -1873,7 +1923,7 @@ Item {
     // too, but a page can skip that; and as answers are kept per host, an http page
     // would otherwise get what was allowed for the https site of the same name.
     function secureHere() {
-        const u = shownUrl()
+        const u = pageUrl()
         return /^(https|file):/i.test(u) || /^http:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?(\/|$)/i.test(u)
     }
     // 0 = ask, 1 = allow, 2 = block; of plain access, or with SysEx too.
