@@ -49,6 +49,8 @@ class KwebView : public QQuickItem
     Q_PROPERTY(QString adopt READ adopt WRITE setAdopt)
     Q_PROPERTY(bool crashed READ crashed NOTIFY crashedChanged)
     // "Mute Tab": whatever its pages do with their own players, and for the pages to come.
+    // The tab the page is in, which extensions are told of with its requests.
+    Q_PROPERTY(int tabId READ tabId WRITE setTabId NOTIFY tabIdChanged)
     Q_PROPERTY(bool audioMuted READ audioMuted WRITE setAudioMuted NOTIFY audioMutedChanged)
     Q_PROPERTY(bool asksToLeave READ asksToLeave NOTIFY asksToLeaveChanged)
     // Why, in the engine's words (what the page's thread said as it ended, and where).
@@ -113,6 +115,8 @@ public:
     void setAdopt(const QString &token) { m_adopt = token; }
     bool crashed() const { return m_crashed; }
     QString crashReason() const { return m_crashReason; }
+    int tabId() const { return m_tabId; }
+    void setTabId(int tab);
     bool audioMuted() const { return m_audioMuted; }
     void setAudioMuted(bool muted);
     bool asksToLeave() const { return m_asksToLeave; }
@@ -150,6 +154,8 @@ public:
     Q_INVOKABLE void runJavaScript(const QString &code, const QJSValue &a = QJSValue(), const QJSValue &b = QJSValue());
     // The same in the page and in its frames (those of the page's own site). The
     // callback gets the page's answer; the frames' are dropped.
+    // In one document, the page's own or a frame's, as worldMessage named it.
+    Q_INVOKABLE void runInDocument(const QString &code, int world, const QString &document, const QJSValue &callback = QJSValue());
     Q_INVOKABLE void runInFrames(const QString &code, int world = 0, const QJSValue &callback = QJSValue());
     // How many pictures of the page the engine has handed over so far: the
     // developer tools' frames per second count them (KwebDevPerformance.qml). A page
@@ -200,6 +206,7 @@ Q_SIGNALS:
     void iconChanged();
     void darkChanged();
     void crashedChanged();
+    void tabIdChanged();
     void audioMutedChanged();
     void asksToLeaveChanged();
     void loadStarted(const QUrl &url);
@@ -271,7 +278,7 @@ Q_SIGNALS:
     // A script in one of the page's worlds (not world 0) wrote to its console, or said
     // something with __kwebPost(level, text). The page can neither see nor forge these.
     // `top`: from the page itself, not a frame; `url`: the document it ran in.
-    void worldMessage(int world, bool top, const QString &url, const QString &level, const QString &text);
+    void worldMessage(int world, bool top, const QString &url, const QString &level, const QString &text, const QString &document);
 
 protected:
     void componentComplete() override;
@@ -323,6 +330,7 @@ private:
     void leaveAnswered(bool may);
     void load(const QUrl &url);
     bool m_audioMuted = false;
+    int m_tabId = -1;
     bool m_asksToLeave = false;
     quint64 m_leaveAsk = 0;      // (The question on its way; 0: none.)
     QString m_leaveDialog;       // Its dialog, while that is up.

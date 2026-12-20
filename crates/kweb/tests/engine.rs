@@ -171,6 +171,36 @@ fn leaving(view: &mut Watched, base: &str) {
     loaded(view, "that page");
 }
 
+/// Requests whose fate takes time to find out: they wait, side by side, and no other does.
+fn slow_decisions(view: &mut Watched, base: &str, asked: &Asked) {
+    view.view.load(&format!("{base}/coloured"));
+    loaded(view, "a page that fetches");
+    evaluate(
+        view,
+        "window.got = {}; window.order = [];
+         const t = performance.now();
+         const ask = n => fetch('/' + n).then(r => got[n] = r.status + ' ' + r.url.replace(location.origin, ''), () => got[n] = 'refused').then(() => { order.push(n); });
+         Promise.all(['slow-yes1', 'slow-yes2', 'slow-yes3', 'slow-no', 'slow-there', 'again'].map(ask)).then(() => { window.took = performance.now() - t; }); 0",
+    )
+    .unwrap();
+    until(view, "typeof took", "\"number\"");
+    assert_eq!(evaluate(view, "order[0]").unwrap(), "\"again\"", "the one that is decided at once does not wait");
+    let got = evaluate(view, "JSON.stringify([got['slow-yes1'], got['slow-no'], got['slow-there'], got['again']])").unwrap();
+    assert_eq!(serde_json::from_str::<String>(&got).unwrap(), r#"["404 /slow-yes1","refused","200 /again","200 /again"]"#);
+    let took: f64 = evaluate(view, "took").unwrap().parse().unwrap();
+    assert!(took < 1500.0, "one after the other: {took} ms");
+    // One the page's own policy refuses is told of, and no answer undoes that.
+    view.view.evaluate(
+        "const policy = document.createElement('meta'); policy.httpEquiv = 'Content-Security-Policy'; policy.content = \"img-src 'none'\"; document.head.append(policy);
+         new Image().src = '/slow-there-refused'",
+    );
+    view.wait_for(30, "word of the refused one", |e| matches!(e, kweb::Event::Request { url, blocked: true, .. } if url.ends_with("/slow-there-refused")));
+    std::thread::sleep(Duration::from_millis(700));
+    let asked = asked.lock().unwrap().clone();
+    assert!(!asked.iter().any(|p| p.contains("refused")), "{asked:?}");
+    assert!(!asked.iter().any(|p| p.contains("-no") || p.contains("-there")), "{asked:?}");
+}
+
 /// What an input method does: in a text field, and in editable content.
 fn composed_text(view: &mut Watched) {
     for (field, read) in [("<input id=f value='ab'>", "f.value"), ("<div id=f contenteditable>ab</div>", "f.textContent")] {
@@ -345,7 +375,24 @@ fn views_scripts_and_foreign_objects() {
     *foreign.lock().unwrap() = foreign_page(port);
     let base = format!("http://127.0.0.1:{port}");
 
-    let engine = kweb::Engine::start(kweb::Config { painting: kweb::Painting::Software, ..Default::default() });
+    let filter: kweb::RequestFilter = Arc::new(|request| {
+        let url = request.url.to_owned();
+        if url.contains("/slow-") {
+            // (Found out elsewhere: the engine and the other requests go on meanwhile.)
+            return kweb::Decision::Later(Box::new(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                if url.contains("-no") {
+                    kweb::Verdict::Block
+                } else if url.contains("-there") {
+                    kweb::Verdict::Change { url: Some(url.replace("/slow-there", "/again")), headers: vec![("X-Added".into(), "1".into())] }
+                } else {
+                    kweb::Verdict::Allow
+                }
+            }));
+        }
+        kweb::Verdict::Allow.into()
+    });
+    let engine = kweb::Engine::start(kweb::Config { painting: kweb::Painting::Software, request_filter: Some(filter), ..Default::default() });
 
     // A view loads its page, says so, takes its title from the page's script, and paints it.
     let view = engine.new_view(200, 100, 1.0, &format!("{base}/coloured"), Some(false), false, None);
@@ -378,6 +425,14 @@ fn views_scripts_and_foreign_objects() {
     dialogs(view, &base);
     composed_text(view);
     leaving(view, &base);
+    slow_decisions(view, &base, &asked);
+    // A name whose server is looked for under another's (the test's own server, for a site
+    // that is nowhere): the page still goes by the name that was asked for.
+    kweb::set_connect_names(vec![("www.mapped.*".into(), "127.0.0.1".into())]);
+    view.view.load(&format!("http://www.mapped.example:{port}/again"));
+    loaded(view, "a page by another server's name");
+    assert_eq!(evaluate(view, "location.hostname + ' ' + document.title").unwrap(), "\"www.mapped.example again 42\"");
+    kweb::set_connect_names(Vec::new());
 
     // An SVG picture's <foreignObject>, drawn on a canvas: the HTML in it is painted, what
     // is around it stays transparent, the SVG's own shapes are there too.

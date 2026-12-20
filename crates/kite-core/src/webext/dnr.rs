@@ -252,6 +252,10 @@ pub struct RuleSet {
 }
 
 impl RuleSet {
+    pub fn is_empty(&self) -> bool {
+        self.static_rules.is_empty() && self.dynamic_rules.is_empty() && self.session_rules.is_empty()
+    }
+
     fn best(&self, req: &Request) -> Option<&Rule> {
         self.static_rules
             .iter()

@@ -335,7 +335,7 @@ fn main() {
                     let place = if url.is_empty() { String::new() } else { format!("  [{url}:{line}:{column}]") };
                     println!("{at:>6} ms  console  {level}: {message}{place}")
                 }
-                kweb::Event::Message { world, top, url, level, text } => {
+                kweb::Event::Message { world, top, url, level, text, .. } => {
                     println!("{at:>6} ms  world {world} ({}, {url})  {level}: {text}", if top { "top" } else { "frame" })
                 }
                 kweb::Event::Crashed(reason) => println!("{at:>6} ms  crashed  {reason}"),

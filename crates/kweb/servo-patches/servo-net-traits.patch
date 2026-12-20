@@ -395,7 +395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_rules.rs b/servo-net-traits/site_rules.rs
 --- a/servo-net-traits/site_rules.rs
 +++ b/servo-net-traits/site_rules.rs
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,176 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -415,6 +415,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +
 +use servo_base::id::WebViewId;
 +use servo_url::ServoUrl;
++
++/// Names whose servers are looked for under other names, each `(name, instead)`.
++static CONNECT_NAMES: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
++
++/// Connections to these names go to the servers of the others instead, under the name
++/// that was asked for (the certificate is checked for it, the server is told it), as by
++/// Chromium's `--host-resolver-rules`. A name may end in `*`, for any ending.
++pub fn set_connect_names(names: Vec<(String, String)>) {
++    *CONNECT_NAMES.write().unwrap() = names;
++}
++
++/// The name to look for a host's server under, if it isn't its own.
++pub fn connect_name(host: &str) -> Option<String> {
++    let names = CONNECT_NAMES.read().unwrap();
++    if names.is_empty() {
++        return None;
++    }
++    let host = host.trim_end_matches('.').to_ascii_lowercase();
++    names
++        .iter()
++        .find(|(name, _)| match name.strip_suffix('*') {
++            Some(beginning) => host.starts_with(beginning),
++            None => host == *name,
++        })
++        .map(|(_, instead)| instead.clone())
++}
 +
 +/// Whether the cookies of a host may be kept and sent: `(host, third_party)`.
 +type CookieFilter = Arc<dyn Fn(&str, bool) -> bool + Send + Sync>;

@@ -164,6 +164,9 @@ fn init_app(profile: &str, initial_urls: Vec<String>, private: bool) -> anyhow::
     spawn_safe_browsing_updater(safe_browsing.clone(), safe_browsing_wake.clone());
     let parental = ParentalSession::start(&profile.name);
     parental.keep_search_engine_usable(&shared);
+    if parental.is_child() {
+        show_with_kweb_at_first(&shared);
+    }
     APP.set(App {
         shared,
         runtime: Mutex::new(runtime),
@@ -200,6 +203,18 @@ pub fn app() -> &'static App {
 }
 
 impl App {
+    /// Whether an extension has a say in what becomes of pages' requests: a listener for
+    /// them, or rules. Never waits: while the runtime is busy the answer is yes, and who
+    /// asks finds out where waiting holds nothing up.
+    #[cfg(feature = "kweb")]
+    pub fn extensions_judge_requests(&self) -> bool {
+        match self.runtime.try_lock() {
+            Ok(runtime) => runtime.judges_requests(),
+            Err(std::sync::TryLockError::Poisoned(runtime)) => runtime.into_inner().judges_requests(),
+            Err(std::sync::TryLockError::WouldBlock) => true,
+        }
+    }
+
     pub fn runtime(&self) -> MutexGuard<'_, Runtime> {
         self.runtime.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -403,6 +418,20 @@ pub fn safe_browsing_changed() {
     *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
     cvar.notify_one();
 }
+
+/// A child's profile starts out with kweb showing its pages (the user's choice,
+/// 2026-12-20): once, so that the parent can have it otherwise in Settings. (A setting that
+/// is as it would be by itself isn't stored, so that it was chosen can't be told later.)
+#[cfg(feature = "kweb")]
+fn show_with_kweb_at_first(shared: &Shared) {
+    let mut settings = shared.settings();
+    if !settings.get_bool("engine.kwebSetForChild") {
+        let _ = settings.set("engine.kwebSetForChild", true.into());
+        let _ = settings.set("engine.kweb", true.into());
+    }
+}
+#[cfg(not(feature = "kweb"))]
+fn show_with_kweb_at_first(_: &Shared) {}
 
 /// Parental controls as this Kite follows them (`kite_core::parental`).
 pub struct ParentalSession {

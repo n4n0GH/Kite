@@ -104,8 +104,9 @@ without a list there's nothing to tell sites apart by.
 can't be switched off, meant for networks to point the engines' names at
 (`forcesafesearch.google.com`, `restrict.youtube.com`, `strict.bing.com`, `safe.duckduckgo.com`,
 `strict-safe-search.ecosia.org`). A child's profile does that for itself, with Chromium's
-`--host-resolver-rules` (`safe_search_resolver_rules`). As a start-up flag, it's followed from when
-the profile is opened next. Search engines without such an address (Startpage, Brave Search, Qwant,
+`--host-resolver-rules` (`safe_search_resolver_rules`) and, for pages kweb shows, with the same
+names given to its network code (`kweb::set_connect_names`). As a start-up flag, it's followed by
+QtWebEngine from when the profile is opened next; kweb follows at once. Search engines without such an address (Startpage, Brave Search, Qwant,
 Yandex, Yahoo and others) are blocked while safe search is on; if one of them was the profile's
 search engine, DuckDuckGo takes its place. With a proxy set in Kite, names are resolved by the
 proxy and this doesn't hold.

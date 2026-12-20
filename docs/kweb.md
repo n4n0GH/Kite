@@ -92,13 +92,22 @@ the kweb thread's queue. The user interface never waits for the engine.
   "kweb" in the address bar marks a tab kweb shows; a click on it switches back.
 - **All new tabs:** Settings → Browsing → Engine (`engine.kweb`, off by default).
 
-kweb only shows web pages (http and https). Kite's own pages, extensions' pages, files,
-private windows, container tabs and a child's profile always use QtWebEngine: kweb has
-one set of cookies, and what keeps a child from a site only watches QtWebEngine's
-requests (`Browser.kwebAvailable`).
+kweb only shows web pages (http and https). Kite's own pages, extensions' pages and files
+always use QtWebEngine.
 
-Each engine has its own history. Back does not cross from a page kweb showed to one
-QtWebEngine showed.
+A child's profile (parental controls) starts out with kweb (2026-12-20, work.txt: "make child
+profiles use kweb by default"; `show_with_kweb_at_first` in `state.rs` sets it once, so it can
+be changed). It is held to the same limits there: every request, a worker's, a frame's or a
+redirect's, goes through the site filter (`kweb_requests.rs`), a blocked page shows the notice,
+and the search engines' names lead to their addresses for safe search
+(`kweb::set_connect_names`). Test `kwebt/childkweb.py`, with `live` for the search engines.
+
+Each engine has its own history. Where QtWebEngine takes a tab over for a page of Kite's or
+an extension's (a warning, the notice of a blocked page), Back from there leads to the page
+kweb showed before, which is loaded again (`WebTab.goBack`, `cameFromKweb`; 2026-12-20). That
+is the toolbar's, the keyboard's and the menus' Back, and "Go back" on Kite's warning pages,
+which closes the tab if it was opened for the page they warn of. Otherwise Back does not
+cross from one engine's pages to the other's.
 
 ## What works
 
@@ -1663,7 +1672,7 @@ crate add the others (`dom/worlds.rs` there, described in
 | Separate script worlds: one for Kite, one per extension, apart from the page | content scripts must not see the page's variables, nor the page theirs | A world is a second global object for a document, with the JavaScript built-ins of its own and the page's DOM. **It keeps names apart; it is not a wall** (below). |
 | A channel from those scripts to Kite that the page cannot use | every extension API call; plugins' messages | A world's `console` and `__kwebPost(level, text)` are the world's own and reach Kite as `Event::Message` with the world's number, not through the page's console. Kite answers by running code in the world (`View::evaluate_in`). |
 | Addresses of Kite's own (`moz-extension:`, `kite:`) | extension pages, background pages, Kite's pages, an extension's files in a page | `Config::schemes`, through Servo's `ProtocolRegistry`: Kite answers for `moz-extension:` with an extension's files, by the rules QtWebEngine's pages are served by (`extension_file` in `kwebview.rs`). Extension pages and Kite's pages are QtWebEngine's. |
-| Seeing, blocking, redirecting and changing every request | `webRequest`, `declarativeNetRequest`, the blocker | Seeing and blocking: there, and wired to the blocker. Extensions are not asked, and nothing is redirected or changed. |
+| Seeing, blocking, redirecting and changing every request | `webRequest`, `declarativeNetRequest`, the blocker | There (2026-12-20): blocked, sent to another address, answered with a stand-in, sent with other headers. What it is for the blocker and the extensions is below. |
 
 **How a world looks to its scripts** follows Firefox's content scripts: `window`,
 `self`, `document` are the page's; `globalThis`, and `this` at the top of a script,
@@ -1709,6 +1718,46 @@ the page load (a picture, a frame) still goes by the page's policy. Test `kwebt/
   come late: what hides things is then run in the loaded page; scriptlets (which
   must come before the page's own scripts) work from the site's next page on.
 
+**Extensions and the page's requests** (`crates/kite/src/kweb_requests.rs`; 2026-12-20,
+work.txt: "check if ublock origin works with kweb"). It works, as in QtWebEngine: requests
+are blocked, scripts answered with uBlock Origin's stand-ins, ads hidden, its scriptlets run
+before the page's first script, and a page it blocks is replaced with its notice.
+
+- A request is decided by Kite's own rules (dangerous sites, https, a child's profile), then
+  the extensions' blocking `onBeforeRequest` listeners and `declarativeNetRequest` rules,
+  then Kite's blocker, which stands down while an extension blocks for itself. An address a
+  request is sent on to is looked at again, up to six times.
+- An extension takes milliseconds to answer. The engine's thread does not wait for it: the
+  filter hands back work (`kweb::Decision::Later`) that up to twelve threads do
+  (`asking.rs` in kweb), and only the request waits, two seconds at most. Twenty requests an
+  extension takes 150 ms each for were through in a third of a second; in QtWebEngine, which
+  asks on the interface's thread, in three. With no extension that listens nothing changes.
+- The extension is told the tab, whether the request is a frame's, and what kind it is
+  (`websocket` and `ping` too). A page opened by another is asked for before it has a tab;
+  its requests wait for that, 0.7 s at most.
+- A stand-in of an extension's is the content of its file. A page of its own in place of a
+  frame can't work there; the frame is empty.
+- A navigation is told to extensions as the page is asked for, as for QtWebEngine's pages
+  (it was when the page had loaded: too late for what is to be there before its scripts).
+
+**Frames** (both engines, 2026-12-20). What an extension puts into a certain frame
+(`frameId`, `frameIds`) went into the page itself. It goes into that frame now, found by the
+extension's content script in it, and the extension hears of the frame (`webNavigation`
+`onBeforeNavigate`, `onCommitted`) as that script starts. In kweb, an answer to a script goes
+to the one document it is for (`View::evaluate_in_document`, by the number the script's
+message came with): frames of other sites were never answered, neither extensions' scripts
+nor the content blocker's general rules, and frames of the page's own site all heard each
+answer.
+
+**Ready at start** (both engines). Pages wait at Kite's start until an extension that judges
+requests is ready, which is asked with a request nobody makes. uBlock Origin could say yes
+before its listener for all requests was there (it adds one for its own files first), and the
+first pages went past it. Its page now keeps the question until there is a listener it is
+for, or half a second after it has loaded.
+
+Tests: `kwebt/reqjudge.py` (an extension that does each of these, in either engine),
+`kwebt/ubokweb.py` (uBlock Origin itself), `kwebt/frameblock.py`.
+
 **Not there in a kweb page:**
 
 - Passwords, form fill, wake lock and MIDI (the web channel's), pointer lock.
@@ -1718,7 +1767,8 @@ the page load (a picture, a frame) still goes by the page's policy. Test `kwebt/
   QtWebEngine's, these loads are held to the page's Content Security Policy.
 - Unblocking text selection on pages that prevent it (`web.unblockSelection`): its
   script needs `document.caretRangeFromPoint`, which Servo lacks.
-- `webRequest` and `declarativeNetRequest` for the page's requests.
+- Of `webRequest`, what neither engine has in Kite: blocking in `onHeadersReceived` and the
+  later events, `filterResponseData`.
 - `tabs.executeScript` with `allFrames`, as with QtWebEngine: the page only.
 - Frames from another site are not reached by code Kite runs later (`runInFrames`);
   user scripts do run in them.

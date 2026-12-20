@@ -27,9 +27,38 @@ pub struct MainWorldInjection {
 const MARKER: &str = "self.uBO_scriptletsInjected !== undefined";
 const ARG_START: &str = ")({\"hostname\":";
 
+/// The wrapper since uBO 1.70: the code for the page's world is handed to a function that
+/// runs the isolated world's scriptlets itself, and puts the page's into it with a
+/// `<script>` in a closed shadow tree, or from a `blob:` address. A page's policy stops
+/// both, and whether it worked is read through `wrappedJSObject`.
+const NEWER_MARKER: &str = "function uBO_legacyIsolatedWorldWrapper(";
+const NEWER_ARG_START: &str = ")({\"sentinel\":";
+
+fn split_newer_injector(code: &str) -> Option<MainWorldInjection> {
+    let arg = code.rfind(NEWER_ARG_START)? + 2;
+    let mut it = serde_json::Deserializer::from_str(&code[arg..]).into_iter::<Value>();
+    let mut details = it.next()?.ok()?;
+    let rest = &code[arg + it.byte_offset()..];
+    let main = details["mainCode"].as_str()?.to_owned();
+    details["mainCode"] = Value::Null;
+    let isolated = format!("{}{details}{rest}", &code[..arg]);
+    // It begins with the name of the site it is for. uBO sends it as the page is asked for,
+    // when the one before may still be shown: that one isn't to have it. (A document without
+    // an address, about:blank, is its page's.)
+    let host = code.strip_prefix("// ").and_then(|rest| rest.split_once('\n')).map(|(host, _)| serde_json::to_string(host.trim()).unwrap());
+    let there = |code: String| match &host {
+        Some(host) => format!("if (['', {host}].includes(location.hostname)) {{\n{code}\n}}"),
+        None => code,
+    };
+    Some(MainWorldInjection { isolated: there(isolated), main: there(main) })
+}
+
 /// Find uBO's scriptlet injector in `code` (as passed to
 /// `contentScripts.register` / `tabs.executeScript`).
 pub fn split_main_world_injector(code: &str) -> Option<MainWorldInjection> {
+    if code.contains(NEWER_MARKER) {
+        return split_newer_injector(code);
+    }
     let marker = code.find(MARKER)?;
     if !code.contains("wrappedJSObject") {
         return None;
@@ -89,6 +118,20 @@ mod tests {
         assert!(!r.isolated.contains("wrappedJSObject"));
         assert!(r.main.contains("try { setConstant('a', '}); ') } catch {}"));
         assert!(r.main.contains("location.hostname !== \"www.youtube.com\""));
+    }
+
+    /// As uBO 1.77 puts it together (`uBO_assembleLegacyCode`).
+    #[test]
+    fn splits_the_newer_wrapper() {
+        let newer = |details: &str| {
+            format!("// a.example\n(function uBO_legacyIsolatedWorldWrapper(details) {{\n  own();\n  if ( details.mainCode ) {{ self.wrappedJSObject[details.sentinel]; }}\n  return 0;\n}})({details});")
+        };
+        let main = r#"(function(){ f(")({\"sentinel\":"); })();"#;
+        let r = split_main_world_injector(&newer(&format!(r#"{{"sentinel":"s-1","mainCode":{}}}"#, json!(main)))).unwrap();
+        assert_eq!(r.main, format!("if (['', \"a.example\"].includes(location.hostname)) {{\n{main}\n}}"));
+        assert!(r.isolated.contains("own();") && r.isolated.contains("\"mainCode\":null") && !r.isolated.contains("f("), "{}", r.isolated);
+        // Nothing for the page's world: run as it is.
+        assert_eq!(split_main_world_injector(&newer(r#"{"sentinel":"s-1"}"#)), None);
     }
 
     #[test]

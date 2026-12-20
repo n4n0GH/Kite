@@ -73,7 +73,7 @@ QQC2.ToolBar {
 
     Component {
         id: backItem
-        MenuButton { id: backButton; icon.name: "go-previous"; tip: "Back"; enabled: !!toolbar.tab && toolbar.tab.view.canGoBack; menuOpen: toolbar.win.historyMenuAt === backButton; onClicked: toolbar.tab.view.goBack(); onPressAndHold: toolbar.win.showHistoryMenu(true, backButton) }
+        MenuButton { id: backButton; icon.name: "go-previous"; tip: "Back"; enabled: !!toolbar.tab && toolbar.tab.canGoBack; menuOpen: toolbar.win.historyMenuAt === backButton; onClicked: toolbar.tab.goBack(); onPressAndHold: toolbar.win.showHistoryMenu(true, backButton) }
     }
     Component {
         id: forwardItem

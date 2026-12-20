@@ -81,6 +81,18 @@ struct Core {
     /// For the views pages open by themselves.
     tx: Sender<Cmd>,
     pages: RefCell<HashMap<u64, Page>>,
+    /// Requests that wait for what is being found out about them ([`crate::Decision::Later`]),
+    /// each with who hears of it.
+    asked: RefCell<HashMap<u64, (WebResourceLoad, Option<Arc<Shared>>)>>,
+}
+
+/// Requests that are for no view: a worker several pages share.
+struct OfNoView(Rc<Core>);
+
+impl servo::ServoDelegate for OfNoView {
+    fn load_web_resource(&self, load: WebResourceLoad) {
+        self.0.ask(load, "", 0, false, None);
+    }
 }
 
 fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
@@ -456,7 +468,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         servo.set_preference(name, PrefValue::Bool(true));
     }
 
-    let core = Rc::new(Core { config, tx, pages: RefCell::new(HashMap::new()) });
+    let core = Rc::new(Core { config, tx, pages: RefCell::new(HashMap::new()), asked: RefCell::new(HashMap::new()) });
+    servo.set_delegate(Rc::new(OfNoView(core.clone())));
 
     while let Ok(first) = rx.recv() {
         // Take all that has piled up before letting Servo work: a burst of pointer moves
@@ -465,7 +478,14 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         while let Some(c) = cmd {
             match c {
                 Cmd::Wake => {}
+                Cmd::Decided(id, verdict) => {
+                    let asked = core.asked.borrow_mut().remove(&id);
+                    if let Some((load, shared)) = asked {
+                        decided(load, verdict, shared.as_deref());
+                    }
+                }
                 Cmd::Shutdown(done) => {
+                    core.asked.borrow_mut().clear();
                     // (Downloads on their way no longer hold their script threads.)
                     script::downloads::shut_down();
                     crate::downloads::shut_down();
@@ -584,6 +604,58 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
 }
 
 impl Core {
+    /// Asks the embedder what becomes of a request, and has it done.
+    fn ask(&self, load: WebResourceLoad, page: &str, view: u64, private: bool, shared: Option<Arc<Shared>>) {
+        // (One the page's own policy refuses isn't sent: told of, with nothing to decide. No
+        // one waits for an answer.)
+        if load.request().is_refused {
+            if let Some(shared) = &shared {
+                told(load.request(), true, shared);
+            }
+            return;
+        }
+        let Some(filter) = self.config.request_filter.as_ref() else {
+            return decided(load, crate::Verdict::Allow, shared.as_deref());
+        };
+        let request = load.request();
+        let referrer = request.referrer_url.as_ref().map(|u| u.as_str().to_owned());
+        let decision = filter(&Request {
+            page,
+            url: request.url.as_str(),
+            method: request.method.as_str(),
+            referrer: referrer.as_deref(),
+            destination: request.destination.as_str(),
+            main_frame: request.is_for_main_frame,
+            asked_by: &request.asked_by,
+            from_frame: request.from_frame,
+            websocket: request.is_websocket,
+            beacon: request.is_beacon,
+            view,
+            private,
+        });
+        match decision {
+            crate::Decision::Now(verdict) => decided(load, verdict, shared.as_deref()),
+            crate::Decision::Later(find_out) => {
+                let id = crate::next_id();
+                self.asked.borrow_mut().insert(id, (load, shared));
+                // (Told also if finding out fails: the request goes on as asked then, as
+                // one whose load is dropped does.)
+                struct Tell(u64, Sender<Cmd>, Option<crate::Verdict>);
+                impl Drop for Tell {
+                    fn drop(&mut self) {
+                        let _ = self.1.send(Cmd::Decided(self.0, self.2.take().unwrap_or(crate::Verdict::Allow)));
+                    }
+                }
+                let tell = Tell(id, self.tx.clone(), None);
+                crate::asking::later(Box::new(move || {
+                    let mut tell = tell;
+                    tell.2 = Some(find_out());
+                    drop(tell);
+                }));
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn open(
         self: &Rc<Self>,
@@ -614,6 +686,7 @@ impl Core {
         let controls = Controls::default();
         let waits = Waits::default();
         let delegate = Rc::new(Delegate {
+            id,
             core: self.clone(),
             shared: shared.clone(),
             context: context.clone(),
@@ -646,6 +719,67 @@ impl Core {
         }
         self.pages.borrow_mut().insert(id, Page { webview, context, shared, controls, waits, private });
     }
+}
+
+/// Says of a request to its view's embedder.
+fn told(request: &servo::WebResourceRequest, blocked: bool, shared: &Shared) {
+    shared.push(Event::Request {
+        url: request.url.as_str().to_owned(),
+        method: request.method.as_str().to_owned(),
+        kind: request.destination.as_str().to_owned(),
+        main_frame: request.is_for_main_frame,
+        blocked,
+    });
+}
+
+/// Does with a request what was decided, and says so to its view's embedder.
+fn decided(load: WebResourceLoad, verdict: crate::Verdict, shared: Option<&Shared>) {
+    let request = load.request();
+    let main_frame = request.is_for_main_frame;
+    let url = request.url.clone().into_url();
+    if let Some(shared) = shared {
+        told(request, matches!(verdict, crate::Verdict::Block | crate::Verdict::Divert(_)), shared);
+    }
+    let (to, headers) = match verdict {
+        // A load that is dropped goes on as asked.
+        crate::Verdict::Allow => return,
+        crate::Verdict::Block => return load.intercept(WebResourceResponse::new(url)).cancel(),
+        crate::Verdict::Divert(to) => {
+            load.intercept(WebResourceResponse::new(url)).cancel();
+            if let (true, Some(shared)) = (main_frame, shared) {
+                shared.push(Event::Diverted(to));
+            }
+            return;
+        }
+        crate::Verdict::Respond { mime, body } => {
+            let mut answer = WebResourceResponse::new(url);
+            if let Ok(kind) = http::HeaderValue::from_str(&mime) {
+                answer.headers.insert(http::header::CONTENT_TYPE, kind);
+            }
+            let mut intercepted = load.intercept(answer);
+            intercepted.send_body_data(body);
+            return intercepted.finish();
+        }
+        crate::Verdict::Rewrite(to) => (Some(to), Vec::new()),
+        crate::Verdict::Change { url, headers } => (url, headers),
+    };
+    // (servo-net's request_interceptor.rs takes this answer as "go there instead", "with
+    // these headers".)
+    let mut answer = WebResourceResponse::new(url.clone()).status_code(http::StatusCode::TEMPORARY_REDIRECT);
+    for (name, value) in headers {
+        match (http::HeaderName::try_from(name.as_str()), http::HeaderValue::from_str(&value)) {
+            (Ok(name), Ok(value)) if name != http::header::LOCATION => drop(answer.headers.insert(name, value)),
+            _ => log::debug!("kweb: not a header to send: {name}"),
+        }
+    }
+    if let Some(to) = to {
+        let Ok(location) = http::HeaderValue::from_str(&to) else {
+            return load.intercept(WebResourceResponse::new(url)).cancel();
+        };
+        answer.headers.insert(http::header::LOCATION, location);
+    }
+    answer.headers.insert("kweb-rewrite", http::HeaderValue::from_static("1"));
+    load.intercept(answer).finish();
 }
 
 /// A view's rendering context, as `painting` asks if it can be had: on the graphics card
@@ -1183,6 +1317,8 @@ fn json(value: &JSValue) -> String {
 }
 
 struct Delegate {
+    /// The view's ([`crate::View::id`]).
+    id: u64,
     core: Rc<Core>,
     shared: Arc<Shared>,
     context: Rc<dyn RenderingContext>,
@@ -1373,7 +1509,9 @@ impl WebViewDelegate for Delegate {
         *shared.gpu.lock().unwrap_or_else(|e| e.into_inner()) = handoff.clone();
         let controls = Controls::default();
         let waits = Waits::default();
+        let id = crate::next_id();
         let delegate = Rc::new(Delegate {
+            id,
             core: self.core.clone(),
             shared: shared.clone(),
             context: context.clone(),
@@ -1398,7 +1536,6 @@ impl WebViewDelegate for Delegate {
         if private {
             net_traits::site_rules::set_private_webview(webview.id());
         }
-        let id = crate::next_id();
         crate::downloads::register_view(webview.id(), &shared);
         self.core.pages.borrow_mut().insert(id, Page { webview, context, shared: shared.clone(), controls, waits, private });
         let user_link = script::take_user_opened_link();
@@ -1410,6 +1547,7 @@ impl WebViewDelegate for Delegate {
         });
     }
 
+    /// (What becomes of the request is `Core::ask`'s.)
     fn load_web_resource(&self, webview: WebView, load: WebResourceLoad) {
         // A view painting a picture's `<foreignObject>` loads only what the picture holds,
         // as browsers draw one: its own document and `data:` (not asked of the browser).
@@ -1440,58 +1578,9 @@ impl WebViewDelegate for Delegate {
                 return;
             }
         }
-        let request = load.request();
-        let referrer = request.referrer_url.as_ref().map(|u| u.as_str().to_owned());
-        let verdict = self.core.config.request_filter.as_ref().map_or(crate::Verdict::Allow, |filter| {
-            let page = webview.url();
-            filter(&Request {
-                page: page.as_ref().map_or("", |url| url.as_str()),
-                url: request.url.as_str(),
-                method: request.method.as_str(),
-                referrer: referrer.as_deref(),
-                destination: request.destination.as_str(),
-                main_frame: request.is_for_main_frame,
-            })
-        });
-        self.shared.push(Event::Request {
-            url: request.url.as_str().to_owned(),
-            method: request.method.as_str().to_owned(),
-            kind: request.destination.as_str().to_owned(),
-            main_frame: request.is_for_main_frame,
-            blocked: matches!(verdict, crate::Verdict::Block | crate::Verdict::Divert(_)),
-        });
-        let url = request.url.clone().into_url();
-        let main_frame = request.is_for_main_frame;
-        match verdict {
-            // A load that is dropped goes on as asked.
-            crate::Verdict::Allow => {}
-            crate::Verdict::Block => load.intercept(WebResourceResponse::new(url)).cancel(),
-            crate::Verdict::Divert(to) => {
-                load.intercept(WebResourceResponse::new(url)).cancel();
-                if main_frame {
-                    self.shared.push(Event::Diverted(to));
-                }
-            }
-            // (servo-net's request_interceptor.rs takes this answer as "go there instead".)
-            crate::Verdict::Rewrite(to) => match http::HeaderValue::from_str(&to) {
-                Ok(location) => {
-                    let mut answer = WebResourceResponse::new(url).status_code(http::StatusCode::TEMPORARY_REDIRECT);
-                    answer.headers.insert(http::header::LOCATION, location);
-                    answer.headers.insert("kweb-rewrite", http::HeaderValue::from_static("1"));
-                    load.intercept(answer).finish();
-                }
-                Err(_) => load.intercept(WebResourceResponse::new(url)).cancel(),
-            },
-            crate::Verdict::Respond { mime, body } => {
-                let mut answer = WebResourceResponse::new(url);
-                if let Ok(kind) = http::HeaderValue::from_str(&mime) {
-                    answer.headers.insert(http::header::CONTENT_TYPE, kind);
-                }
-                let mut intercepted = load.intercept(answer);
-                intercepted.send_body_data(body);
-                intercepted.finish();
-            }
-        }
+        let private = net_traits::site_rules::is_private_webview(webview.id());
+        let page = webview.url();
+        self.core.ask(load, page.as_ref().map_or("", |url| url.as_str()), self.id, private, Some(self.shared.clone()));
     }
 
     fn show_embedder_control(&self, _: WebView, control: EmbedderControl) {
@@ -1659,6 +1748,7 @@ impl WebViewDelegate for Delegate {
                 self.shared.push(Event::Message {
                     world: m.get("world").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
                     top: m.get("top").and_then(|v| v.as_bool()).unwrap_or(false),
+                    document: text("document"),
                     url: text("url"),
                     level: text("level"),
                     text: text("text"),

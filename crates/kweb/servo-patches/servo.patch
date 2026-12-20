@@ -422,6 +422,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
      /// Whether or not to allow a [`WebView`]  to unload a `Document` in its main frame or one
      /// of its nested `<iframe>`s. By default, unloads are allowed.
      fn request_unload(&self, _webview: WebView, _unload_request: AllowOrDenyRequest) {}
+@@ -1223,6 +1262,11 @@
+             referrer_url: None,
+             is_for_main_frame: false,
+             is_redirect: false,
++            asked_by: String::new(),
++            from_frame: false,
++            is_websocket: false,
++            is_beacon: false,
++            is_refused: false,
+         };
+         let web_resource_response = || {
+             WebResourceResponse::new(
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/webview.rs b/servo/webview.rs
 --- a/servo/webview.rs
 +++ b/servo/webview.rs

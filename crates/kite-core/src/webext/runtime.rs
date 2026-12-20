@@ -72,6 +72,10 @@ struct Context {
     window_id: i64,
     frame_id: i64,
     url: String,
+    registered: std::time::Instant,
+    /// A content script of a page its tab has since left for another site's, without the
+    /// page having said so (`tabUpdated`).
+    left: bool,
     /// Events of `LISTENED_EVENTS` this context has listeners for.
     listens: std::collections::HashSet<String>,
 }
@@ -862,7 +866,11 @@ impl Runtime {
                 let changes = d["changes"].clone();
                 if changes.as_object().is_some_and(|c| !c.is_empty()) {
                     // keep content-script sender info current
+                    let site = origin_of(tab["url"].as_str().unwrap_or_default());
                     for c in self.ctxs.values_mut() {
+                        if c.tab_id == id && c.frame_id == 0 && changes.get("url").is_some() && c.kind == "content" {
+                            c.left = origin_of(&c.url) != site;
+                        }
                         if c.tab_id == id && c.frame_id == 0 && changes.get("url").is_some() && c.kind != "content" {
                             c.url = tab["url"].as_str().unwrap_or_default().to_owned();
                         }
@@ -1585,6 +1593,12 @@ impl Runtime {
         })
     }
 
+    /// Does any extension listen for requests, or have rules for them?
+    pub fn judges_requests(&self) -> bool {
+        // (There is a set for each extension, most without a rule.)
+        !self.web_request.is_empty() || self.dnr.values().any(|set| !set.is_empty())
+    }
+
     pub fn has_web_request_listeners(&self) -> bool {
         !self.web_request.is_empty()
     }
@@ -1703,6 +1717,8 @@ impl Runtime {
                 // (A content script is one whatever it calls itself: `from_content`.)
                 let kind = if self.from_content(origin, ext_id) { "content".to_owned() } else { info["kind"].as_str().unwrap_or("content").to_owned() };
                 let url = context_url(info["url"].as_str().unwrap_or_default(), &origin.document, kind == "content");
+                let frame_id = info["frameId"].as_i64().unwrap_or(0);
+                let committed = (kind == "content" && frame_id != 0).then(|| url.clone());
                 self.ctxs.insert(
                     ctx.into(),
                     Context {
@@ -1711,15 +1727,32 @@ impl Runtime {
                         view: origin.view.clone(),
                         tab_id: origin.tab_id,
                         window_id: origin.window_id,
-                        frame_id: info["frameId"].as_i64().unwrap_or(0),
+                        frame_id,
                         url,
+                        registered: std::time::Instant::now(),
+                        left: false,
                         listens: self.early_listens.remove(ctx).unwrap_or_default(),
                     },
                 );
                 // (As the extension may see that tab: for a popup or sidebar it is the window's
                 // current one, whatever it shows.)
                 let tab = (origin.tab_id >= 0).then(|| self.tabs.get(&origin.tab_id).map(|t| self.tab_for(e, t))).flatten();
-                now!(Ok(json!({"tabId": origin.tab_id, "windowId": origin.window_id, "tab": tab})))
+                // Neither engine says when a frame's document is there, and the page's alone is
+                // told of as it loads (`navigation`). An extension with a content script in
+                // the frame hears of it by that: what it then puts into the frame (by this
+                // id) finds the script there. uBlock Origin brings its scriptlets so.
+                let mut fx = vec![];
+                if let Some(url) = committed.filter(|_| e.has_permission("webNavigation")) {
+                    for event in ["onBeforeNavigate", "onCommitted"] {
+                        let mut details = json!({"tabId": origin.tab_id, "url": url, "frameId": frame_id, "parentFrameId": 0, "processId": -1, "timeStamp": now_ms()});
+                        if event == "onCommitted" {
+                            details["transitionType"] = "auto_subframe".into();
+                            details["transitionQualifiers"] = json!([]);
+                        }
+                        fx.extend(self.fire(ext_id, &format!("webNavigation.{event}"), json!([details]), false));
+                    }
+                }
+                Handled::With(Ok(json!({"tabId": origin.tab_id, "windowId": origin.window_id, "tab": tab})), fx)
             }
             ("_", "unregister") => {
                 log::debug!("context {ctx} unregistered by page");
@@ -2093,7 +2126,7 @@ impl Runtime {
                     Ok(t) => t,
                     Err(err) => return now!(Err(err)),
                 };
-                let url = self.tabs.get(&tab).and_then(|t| t["url"].as_str()).unwrap_or_default().to_owned();
+                let (page, url) = self.page_to_inject(ext_id, tab);
                 if !self.can_inject(e, tab, &url) {
                     return now!(Err(format!("Missing host permission for the tab")));
                 }
@@ -2105,10 +2138,16 @@ impl Runtime {
                 } else {
                     details["code"].as_str().unwrap_or_default().to_owned()
                 };
+                let frames = match self.frames_aimed_at(e, tab, details["frameId"].as_i64().as_slice()) {
+                    Ok(frames) => frames,
+                    Err(err) => return now!(Err(err)),
+                };
                 // uBO's scriptlets must run in the page's world (see compat).
                 if name == "executeScript" {
                     if let Some(inj) = super::compat::split_main_world_injector(&src) {
-                        return self.ui(origin, ctx, call_id, ext_id, "tabs.runInWorld", json!({"tabId": tab, "world": 0, "code": inj.main, "wrapResult": true, "allFrames": details["allFrames"], "checkedUrl": url}));
+                        let Some(world) = self.world_of(ext_id) else { return now!(Err(NO_WORLD.into())) };
+                        let isolated = self.world_code(e, &inj.isolated);
+                        return self.ui(origin, ctx, call_id, ext_id, "tabs.runInWorld", json!({"tabId": tab, "world": 0, "ownWorld": world, "code": inj.main, "isolated": isolated, "wrapResult": true, "frames": frames, "allFrames": details["allFrames"], "page": page, "checkedUrl": url}));
                     }
                 }
                 let code = match name {
@@ -2116,20 +2155,25 @@ impl Runtime {
                     _ => Self::css_code(&src, &src, name == "removeCSS"),
                 };
                 let Some(world) = self.world_of(ext_id) else { return now!(Err(NO_WORLD.into())) };
-                self.ui(origin, ctx, call_id, ext_id, "tabs.runInWorld", json!({"tabId": tab, "world": world, "code": code, "wrapResult": name == "executeScript", "allFrames": details["allFrames"], "checkedUrl": url}))
+                self.ui(origin, ctx, call_id, ext_id, "tabs.runInWorld", json!({"tabId": tab, "world": world, "ownWorld": world, "code": code, "wrapResult": name == "executeScript", "frames": frames, "allFrames": details["allFrames"], "page": page, "checkedUrl": url}))
             }
 
             // ---------------- scripting (MV3) ----------------
             ("scripting", "executeScript") | ("scripting", "insertCSS") | ("scripting", "removeCSS") => {
                 let d = arg(args, 0);
                 let tab = d["target"]["tabId"].as_i64().unwrap_or(-1);
-                let url = self.tabs.get(&tab).and_then(|t| t["url"].as_str()).unwrap_or_default().to_owned();
+                let (page, url) = self.page_to_inject(ext_id, tab);
                 if !self.tabs.contains_key(&tab) {
                     return now!(Err(format!("Invalid tab ID: {tab}")));
                 }
                 if !self.can_inject(e, tab, &url) {
                     return now!(Err("Missing host permission for the tab".into()));
                 }
+                let ids: Vec<i64> = d["target"]["frameIds"].as_array().map(|ids| ids.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
+                let frames = match self.frames_aimed_at(e, tab, &ids) {
+                    Ok(frames) => frames,
+                    Err(err) => return now!(Err(err)),
+                };
                 let files: Vec<Value> = d["files"].as_array().cloned().unwrap_or_default();
                 let file_src = match Self::read_ext_files(e, &files) {
                     Ok(v) => v.join("\n"),
@@ -2151,7 +2195,7 @@ impl Runtime {
                     let css = d["css"].as_str().map(str::to_owned).unwrap_or(file_src);
                     (Self::css_code(&css, &css, name == "removeCSS"), own_world)
                 };
-                self.ui(origin, ctx, call_id, ext_id, "tabs.runInWorld", json!({"tabId": tab, "world": world, "code": code, "wrapResult": name == "executeScript", "scripting": true, "allFrames": d["target"]["allFrames"], "checkedUrl": url}))
+                self.ui(origin, ctx, call_id, ext_id, "tabs.runInWorld", json!({"tabId": tab, "world": world, "ownWorld": own_world, "code": code, "wrapResult": name == "executeScript", "scripting": true, "frames": frames, "allFrames": d["target"]["allFrames"], "page": page, "checkedUrl": url}))
             }
             ("scripting", "registerContentScripts") | ("contentScripts", "register") => {
                 let list = if ns == "contentScripts" { vec![arg(args, 0)] } else { arg(args, 0).as_array().cloned().unwrap_or_default() };
@@ -2833,6 +2877,47 @@ impl Runtime {
             ("tabs", "warmup") | ("tabs", "hide") | ("tabs", "show") => now!(Ok(Value::Null)),
             _ => now!(Err(format!("{method} is not supported by Kite yet"))),
         }
+    }
+
+    /// The page a script or style sheet for a tab goes into: the extension's content script
+    /// in it, if there is one, and its address. Such a script may be ahead of what is known
+    /// of the tab, which still has the address of the page before for a moment; it asks
+    /// for styles as its page begins.
+    fn page_to_inject(&self, ext: &str, tab: i64) -> (Option<String>, String) {
+        let script = self
+            .ctxs
+            .iter()
+            .filter(|(_, c)| c.ext == ext && c.kind == "content" && c.tab_id == tab && c.frame_id == 0 && !c.left)
+            .max_by_key(|(_, c)| c.registered);
+        match script {
+            Some((ctx, c)) => (Some(ctx.clone()), c.url.clone()),
+            None => (None, self.tabs.get(&tab).and_then(|t| t["url"].as_str()).unwrap_or_default().to_owned()),
+        }
+    }
+
+    /// The documents a script or style sheet is aimed at by frame ids: for each, the
+    /// extension's own content script in it, which says where it is ("" for the page
+    /// itself). Null for the page alone, as without any ids. A frame is the extension's to
+    /// reach as a page of its address would be.
+    fn frames_aimed_at(&self, e: &Extension, tab: i64, ids: &[i64]) -> Result<Value, String> {
+        if ids.iter().all(|id| *id == 0) {
+            return Ok(Value::Null);
+        }
+        let mut out = vec![];
+        for id in ids {
+            if *id == 0 {
+                out.push(json!({"frameId": 0, "ctx": ""}));
+                continue;
+            }
+            let there = self.ctxs.iter().find(|(_, c)| c.ext == e.info.id && c.kind == "content" && c.tab_id == tab && c.frame_id == *id);
+            let Some((ctx, context)) = there else { return Err(format!("Invalid frame ID: {id}")) };
+            // (One without an address of its own, about:blank, is its page's.)
+            if !context.url.starts_with("about:") && !self.can_inject(e, tab, &context.url) {
+                return Err("Missing host permission for the frame".into());
+            }
+            out.push(json!({"frameId": id, "ctx": ctx}));
+        }
+        Ok(out.into())
     }
 
     fn can_inject(&self, e: &Extension, tab_id: i64, url: &str) -> bool {
@@ -3720,6 +3805,44 @@ mod tests {
         assert!(fx.iter().any(|e| matches!(e, Effect::Deliver { view, payload, .. } if view == "tab:5" && payload["message"] == 42)));
         let fx = rt.view_closed("tab:5");
         assert!(fx.iter().any(|e| matches!(e, Effect::Deliver { view, payload, .. } if view == "bg:t@x" && payload["type"] == "portDisconnect")));
+    }
+
+    #[test]
+    fn styles_and_scripts_go_to_the_frame_they_name() {
+        let (_d, mut rt, tok) = setup();
+        let bg = page(&rt, "t@x", "bg:t@x", -1);
+        rt.call(&bg, &tok, "bg", "_.register", json!([{"kind": "background"}]), 1);
+        rt.tabs.insert(5, json!({"id": 5, "url": "https://kde.org/"}));
+        let content = |document: &str| Origin { view: "tab:5".into(), tab_id: 5, window_id: 1, document: document.into() };
+        rt.call(&content("https://kde.org/"), &tok, "top", "_.register", json!([{"kind": "content", "frameId": 0, "url": "https://kde.org/"}]), 1);
+        rt.call(&content("https://ads.example/x"), &tok, "ad", "_.register", json!([{"kind": "content", "frameId": 77, "url": "https://ads.example/x"}]), 1);
+        let run = |rt: &mut Runtime, method: &str, args: Value| {
+            let fx = rt.call(&bg, &tok, "bg", method, args, 2);
+            let asked = fx.iter().find_map(|e| if let Effect::Ui { args, .. } = e { Some(args.clone()) } else { None });
+            asked.ok_or_else(|| reply(&fx).unwrap_err())
+        };
+        // The page itself, as ever: no frame, or its id.
+        for details in [json!({"code": "a{}"}), json!({"code": "a{}", "frameId": 0})] {
+            assert_eq!(run(&mut rt, "tabs.insertCSS", json!([5, details])).unwrap()["frames"], Value::Null);
+        }
+        let asked = run(&mut rt, "tabs.insertCSS", json!([5, {"code": "a{}", "frameId": 77}])).unwrap();
+        assert_eq!(asked["frames"], json!([{"frameId": 77, "ctx": "ad"}]));
+        assert_eq!(asked["ownWorld"], asked["world"]);
+        let asked = run(&mut rt, "tabs.executeScript", json!([5, {"code": "1", "frameId": 77}])).unwrap();
+        assert_eq!(asked["frames"][0]["ctx"], "ad");
+        // Several, the page among them (`scripting`'s `frameIds`).
+        let e = rt.registry.get("t@x").unwrap().clone();
+        assert_eq!(rt.frames_aimed_at(&e, 5, &[0, 77]), Ok(json!([{"frameId": 0, "ctx": ""}, {"frameId": 77, "ctx": "ad"}])));
+        // The page's script is ahead of what is known of its tab: it is the script's page.
+        rt.call(&content("https://next.example/"), &tok, "new", "_.register", json!([{"kind": "content", "frameId": 0, "url": "https://next.example/"}]), 1);
+        let asked = run(&mut rt, "tabs.insertCSS", json!([5, {"code": "a{}", "frameId": 0}])).unwrap();
+        assert_eq!((&asked["page"], &asked["checkedUrl"]), (&json!("new"), &json!("https://next.example/")));
+        // Gone on to a page it has no script in: the tab's word, not that of one left behind.
+        rt.browser_event("tabUpdated", &json!({"tab": {"id": 5, "url": "https://plain.example/"}, "changes": {"url": "https://plain.example/"}}));
+        let asked = run(&mut rt, "tabs.insertCSS", json!([5, {"code": "a{}"}])).unwrap();
+        assert_eq!((&asked["page"], &asked["checkedUrl"]), (&Value::Null, &json!("https://plain.example/")));
+        // No such frame: not the page in its place.
+        assert_eq!(run(&mut rt, "tabs.insertCSS", json!([5, {"code": "a{}", "frameId": 78}])), Err("Invalid frame ID: 78".into()));
     }
 
     #[test]

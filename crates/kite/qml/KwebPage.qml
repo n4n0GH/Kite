@@ -98,6 +98,7 @@ KwebView {
     // ---- what a WebEngineView has and kweb doesn't yet ----
     // (As it was while the tab was shown by the other engine, or before it was unloaded.)
     audioMuted: wt.soundMuted
+    tabId: wt.tabId
     onAudioMutedChanged: if (wt) wt.soundMuted = audioMuted
     // (For what is fetched beside the page, such as Page Info's media: Kite's own profile.)
     // (Null until QtWebEngine is started: Main.qml saveMedia makes it then.)
@@ -753,11 +754,24 @@ KwebView {
         if (!loading) Browser.updateTitle(url.toString(), title, wt.window.privateMode)
     }
     onIconChanged: wt.window.setTabProperty(wt.tabId, "icon", icon.toString())
+    // Extensions hear of a navigation when the page is asked for, as for QtWebEngine's
+    // pages: what one has ready for the site (uBlock Origin's scriptlets) is then there
+    // before the page's first script. Again as the page comes, if that has another address
+    // (the server sent it on), or where nothing was asked for (Back to a page kept whole).
+    property string _toldNavigation: ""
+    function tellNavigation(u) {
+        if (u === _toldNavigation) return
+        _toldNavigation = u
+        wt.navEvent("onBeforeNavigate", {url: u, parentFrameId: -1})
+        wt.navEvent("onCommitted", {url: u, transitionType: "link", transitionQualifiers: []})
+    }
+    onNavigatingUrlChanged: if (wt && navigatingUrl.toString() !== "") tellNavigation(navigatingUrl.toString()); else _toldNavigation = ""
     onLoadStarted: u => {
         scrolled = {x: 0, y: 0, width: 0, height: 0, viewWidth: 0, viewHeight: 0, left: 0, top: 0, boxWidth: 0, boxHeight: 0}
         barWidth = "auto"; barColor = null
         boxScrolled = null
-        wt.navEvent("onBeforeNavigate", {url: u.toString(), parentFrameId: -1})
+        tellNavigation(u.toString())
+        _toldNavigation = ""
         wt.loadsStarted++
         wt.loadStartedAt = Date.now()
         wt.crashed = false
@@ -769,7 +783,6 @@ KwebView {
         wt.sendUpdate({status: "loading", url: u.toString()})
     }
     onLoadFinished: u => {
-        wt.navEvent("onCommitted", {url: u.toString(), transitionType: "link", transitionQualifiers: []})
         wt.navEvent("onDOMContentLoaded", {url: u.toString()})
         wt.navEvent("onCompleted", {url: u.toString()})
         Browser.recordVisit(u.toString(), title, wt.window.privateMode)
@@ -864,7 +877,7 @@ KwebView {
         for (const ctx in gone) Extensions.call(wt.extBridge.viewKey, wt.tabId, wt.window.windowId, gone[ctx].url, gone[ctx].token, ctx, "_.unregister", "[]", 0)
     }
     Component.onDestruction: dropContexts()
-    onWorldMessage: (world, top, url, level, text) => {
+    onWorldMessage: (world, top, url, level, text, document) => {
         // The developer tools' script (world 2), which the tools hear themselves (KwebDevTools.qml).
         if (world === 2) return
         // Where the page is scrolled to (js/kweb_scroll.js).
@@ -911,7 +924,7 @@ KwebView {
             try { call = JSON.parse(text) } catch (e) {}
             if (!call || typeof call.ctx !== "string" || typeof call.method !== "string") return
             if (call.method === "_.unregister") delete _extWorlds[call.ctx]
-            else _extWorlds[call.ctx] = {world: world, token: String(call.token), url: url}
+            else _extWorlds[call.ctx] = {world: world, token: String(call.token), url: url, document: document}
             Extensions.call(wt.extBridge.viewKey, wt.tabId, wt.window.windowId, url, String(call.token), call.ctx, call.method,
                             JSON.stringify(call.args === undefined ? [] : call.args), call.id | 0)
             return
@@ -929,7 +942,7 @@ KwebView {
         if (world === 1 && text.startsWith(wt.app.frameSecret)) {
             // The content blocker asking which generic rules apply (js/adblock_content.js).
             const said = text.substring(wt.app.frameSecret.length)
-            if (said.startsWith("ab:")) wt.adblockFound(said.substring(3))
+            if (said.startsWith("ab:")) wt.adblockFound(said.substring(3), document)
             // (Kite's other frame messages have nobody to hear them in a kweb page yet.)
             return
         }
@@ -939,17 +952,25 @@ KwebView {
         else if (level === "warn") console.warn(log, line)
         else console.info(log, line)
     }
+    // Runs code in the document of one of those contexts, a frame's as may be: in its own
+    // world (-1), or another. `then` hears the outcome; false if there is no such context.
+    function hasContext(ctx) { return ctx in _extWorlds }
+    function runInContext(ctx, code, world, then) {
+        const at = _extWorlds[ctx]
+        if (!at) return false
+        page.runInDocument(code, world < 0 ? at.world : world, at.document, then)
+        return true
+    }
     // What the extensions' runtime has for the content scripts here: answers to their
-    // calls, and messages. Handed to the world it is for, in the page and its frames.
+    // calls, and messages. Each handed to the document it is for and to no other: an
+    // answer can hold what another site's frame in the page is not to come by.
     Connections {
         target: wt.extBridge.channel
         function onDeliver(json) {
             let d = null
             try { d = JSON.parse(json) } catch (e) { return }
-            const worlds = []
             const ctxs = d.kind === "reply" ? [d.ctx] : d.kind === "deliver" ? (d.ctxs || []) : []
-            for (const c of ctxs) if (c in page._extWorlds && !worlds.includes(page._extWorlds[c].world)) worlds.push(page._extWorlds[c].world)
-            for (const world of worlds) page.runInFrames("globalThis.__kiteDown && __kiteDown(" + JSON.stringify(json) + ")", world)
+            for (const c of ctxs) page.runInContext(c, "globalThis.__kiteDown && __kiteDown(" + JSON.stringify(json) + ")", -1)
         }
     }
 

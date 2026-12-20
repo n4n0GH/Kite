@@ -635,30 +635,33 @@ const SEARCH_WITHOUT_SAFE_SEARCH: [&str; 16] = [
     "searx.space",
 ];
 
-/// The addresses search engines keep for safe search that can't be switched off, as
-/// Chromium's `--host-resolver-rules`: their own way of enforcing it on a network.
-/// (Google's and YouTube's country addresses are covered by the patterns.)
+/// The addresses search engines keep for safe search that can't be switched off, each for
+/// the names its pages go by: their own way of enforcing it on a network, where a name's
+/// server is looked for under the other name. (A name may end in `*`: Google's and
+/// YouTube's country addresses are covered so.)
+pub const SAFE_SEARCH_NAMES: [(&str, &str); 17] = [
+    ("www.google.*", "forcesafesearch.google.com"),
+    ("google.*", "forcesafesearch.google.com"),
+    ("www.youtube.com", "restrict.youtube.com"),
+    ("m.youtube.com", "restrict.youtube.com"),
+    ("youtube.com", "restrict.youtube.com"),
+    ("youtubei.googleapis.com", "restrict.youtube.com"),
+    ("youtube.googleapis.com", "restrict.youtube.com"),
+    ("www.youtube-nocookie.com", "restrict.youtube.com"),
+    ("www.bing.com", "strict.bing.com"),
+    ("bing.com", "strict.bing.com"),
+    ("duckduckgo.com", "safe.duckduckgo.com"),
+    ("www.duckduckgo.com", "safe.duckduckgo.com"),
+    ("start.duckduckgo.com", "safe.duckduckgo.com"),
+    ("html.duckduckgo.com", "safe.duckduckgo.com"),
+    ("lite.duckduckgo.com", "safe.duckduckgo.com"),
+    ("www.ecosia.org", "strict-safe-search.ecosia.org"),
+    ("ecosia.org", "strict-safe-search.ecosia.org"),
+];
+
+/// `SAFE_SEARCH_NAMES` as Chromium's `--host-resolver-rules`.
 pub fn safe_search_resolver_rules() -> String {
-    const MAPS: [(&str, &str); 17] = [
-        ("www.google.*", "forcesafesearch.google.com"),
-        ("google.*", "forcesafesearch.google.com"),
-        ("www.youtube.com", "restrict.youtube.com"),
-        ("m.youtube.com", "restrict.youtube.com"),
-        ("youtube.com", "restrict.youtube.com"),
-        ("youtubei.googleapis.com", "restrict.youtube.com"),
-        ("youtube.googleapis.com", "restrict.youtube.com"),
-        ("www.youtube-nocookie.com", "restrict.youtube.com"),
-        ("www.bing.com", "strict.bing.com"),
-        ("bing.com", "strict.bing.com"),
-        ("duckduckgo.com", "safe.duckduckgo.com"),
-        ("www.duckduckgo.com", "safe.duckduckgo.com"),
-        ("start.duckduckgo.com", "safe.duckduckgo.com"),
-        ("html.duckduckgo.com", "safe.duckduckgo.com"),
-        ("lite.duckduckgo.com", "safe.duckduckgo.com"),
-        ("www.ecosia.org", "strict-safe-search.ecosia.org"),
-        ("ecosia.org", "strict-safe-search.ecosia.org"),
-    ];
-    MAPS.iter().map(|(from, to)| format!("MAP {from} {to}")).collect::<Vec<_>>().join(", ")
+    SAFE_SEARCH_NAMES.iter().map(|(from, to)| format!("MAP {from} {to}")).collect::<Vec<_>>().join(", ")
 }
 
 /// Why a site doesn't open.

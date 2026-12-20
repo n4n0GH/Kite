@@ -192,6 +192,39 @@ test('blocking webRequest listeners answer over the hub socket', async () => {
   delete globalThis.WebSocket;
 });
 
+test('the readiness question waits for the listener that judges requests', async () => {
+  const sockets = [], had = { document: globalThis.document };
+  globalThis.WebSocket = class { constructor() { this.sent = []; sockets.push(this); } send(m) { this.sent.push(JSON.parse(m)); } close() {} };
+  globalThis.document = { readyState: 'complete' };
+  const transport = { call: () => Promise.resolve(null) };
+  const cfg = { id: 'x@y', uuid: 'u', token: 'tok', kind: 'background', blockingPort: 4321, locale: 'en', manifest: {}, messages: {} };
+  const probe = { data: JSON.stringify({ id: 7, event: 'onBeforeRequest', details: { requestId: 'kite-probe-7', url: 'http://127.0.0.1:4321/kite-probe', type: 'xmlhttprequest' } }) };
+  const tick = (ms) => new Promise((r) => setTimeout(r, ms));
+  // As uBlock Origin starts: a guard of its own files first, then, some time later, the
+  // listener for all requests, which holds them until its lists are there.
+  const first = __kiteMakeAPI(cfg, transport).browser.webRequest.onBeforeRequest;
+  first.addListener(() => ({ cancel: true }), { urls: ['moz-extension://u/files/*'] }, ['blocking']);
+  sockets[0].onmessage(probe);
+  await tick(20);
+  assert.deepStrictEqual(sockets[0].sent, []);
+  let release;
+  first.addListener(() => new Promise((r) => { release = r; }), { urls: ['http://*/*', 'https://*/*'] }, ['blocking']);
+  await tick(20);
+  assert.deepStrictEqual(sockets[0].sent, []);
+  release();
+  await tick(5);
+  assert.deepStrictEqual(sockets[0].sent, [{ id: 7, result: null }]);
+  // One that never asks about all: ready a while after it has loaded.
+  __kiteMakeAPI(cfg, transport).browser.webRequest.onBeforeRequest.addListener(() => {}, { urls: ['*://*.site.test/*'] }, ['blocking']);
+  sockets[1].onmessage(probe);
+  await tick(50);
+  assert.deepStrictEqual(sockets[1].sent, []);
+  await tick(550);
+  assert.deepStrictEqual(sockets[1].sent, [{ id: 7, result: null }]);
+  delete globalThis.WebSocket;
+  if (had.document === undefined) delete globalThis.document; else globalThis.document = had.document;
+});
+
 test('native messaging: a port to the host, and one-off messages', async () => {
   const { api, calls } = make();
   const port = api.browser.runtime.connectNative('org.host');

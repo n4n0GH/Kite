@@ -816,7 +816,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/fetch/methods.rs b/servo-net/fetch/methods.rs
 --- a/servo-net/fetch/methods.rs
 +++ b/servo-net/fetch/methods.rs
-@@ -825,6 +825,17 @@
+@@ -549,12 +549,18 @@
+     let current_scheme = current_url.scheme();
+ 
+     // Intercept the request and maybe override the response.
+-    context
+-        .request_interceptor
+-        .lock()
+-        .await
++    // (kweb) Not with the interceptor locked: one request was asked about at a time, for all
++    // pages, so each waited for the answers to all before it.
++    let interceptor = context.request_interceptor.lock().await.clone();
++    interceptor
+         .intercept_request(request, &mut response, &fetch_params.timing_info)
+         .await;
++    // (kweb) An address it was sent to instead is held to HSTS as well.
++    context
++        .state
++        .hsts_list
++        .read()
++        .apply_hsts_rules(request.current_url_mut());
+ 
+     let mut response = match response {
+         Some(response) => response,
+@@ -825,6 +831,17 @@
          response = Response::network_error(error);
      }
  
@@ -834,7 +857,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 19. If response is not a network error and any of the following returns blocked
      let mut response_loaded = false;
      let mut response = if !response.is_network_error() && !request.integrity_metadata.is_empty() {
-@@ -925,6 +936,10 @@
+@@ -925,6 +942,10 @@
                          response.termination_reason = Some(TerminationReason::Fatal);
                      }
                      response.set_network_error(network_error);
@@ -845,7 +868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
                      break;
                  },
-@@ -1246,7 +1261,13 @@
+@@ -1246,7 +1267,13 @@
      }
  
      // 1.2. request’s URL is a potentially trustworthy URL.
@@ -860,7 +883,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          return false;
      }
  
-@@ -1278,11 +1299,10 @@
+@@ -1278,11 +1305,10 @@
      }
  
      // 1.2. response’s url is a potentially trustworthy URL.
@@ -893,6 +916,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              FileManagerThreadMsg::GetTokenForFile(id, sender) => {
                  let token = match self.get_token_for_file(&id, false) {
                      FileTokenCheck::Required(token) => Some(token),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/hosts.rs b/servo-net/hosts.rs
+--- a/servo-net/hosts.rs
++++ b/servo-net/hosts.rs
+@@ -67,6 +67,10 @@
+ }
+ 
+ pub fn replace_host(host: &str) -> Cow<'_, str> {
++    // (kweb) The embedder's names first.
++    if let Some(instead) = net_traits::site_rules::connect_name(host) {
++        return instead.into();
++    }
+     HOST_TABLE
+         .lock()
+         .as_ref()
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/http_cache.rs b/servo-net/http_cache.rs
 --- a/servo-net/http_cache.rs
 +++ b/servo-net/http_cache.rs
@@ -2902,7 +2939,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/request_interceptor.rs b/servo-net/request_interceptor.rs
 --- a/servo-net/request_interceptor.rs
 +++ b/servo-net/request_interceptor.rs
-@@ -32,7 +32,14 @@
+@@ -6,7 +6,7 @@
+ use embedder_traits::{GenericEmbedderProxy, WebResourceRequest, WebResourceResponseMsg};
+ use log::error;
+ use net_traits::http_status::HttpStatus;
+-use net_traits::request::Request;
++use net_traits::request::{Asker, Origin, Referrer, Request, RequestMode};
+ use net_traits::response::{Response, ResponseBody};
+ use net_traits::{NetworkError, ResourceFetchTimingContainer};
+ 
+@@ -28,16 +28,51 @@
+         response: &mut Option<Response>,
+         timing_info: &ResourceFetchTimingContainer,
+     ) {
++        // (kweb) What was refused already (by the page's policy, as mixed content) is not
++        // sent: the embedder hears of it, for a list of requests, and has no say. (It had:
++        // sending it to another address undid the refusal.)
++        let is_refused = response.is_some();
+         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
          let is_for_main_frame = matches!(request.destination, Destination::Document);
          let web_resource_request = WebResourceRequest {
              method: request.method.clone(),
@@ -2914,11 +2968,51 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            // first one, rewritten, in the redirect's place: an http link that Kite
 +            // upgrades and the site then redirects (http://youtu.be/…) went round until
 +            // the limit of redirects and showed nothing.
-+            url: request.current_url(),
++            url: {
++                // (As the page wrote it: a WebSocket's is turned into http(s) for `fetch`.)
++                let mut url = request.current_url();
++                if matches!(request.mode, RequestMode::WebSocket { .. }) {
++                    let scheme = match url.scheme() {
++                        "http" => "ws",
++                        "https" => "wss",
++                        other => other,
++                    }
++                    .to_owned();
++                    let _ = url.as_mut_url().set_scheme(&scheme);
++                }
++                url
++            },
              headers: request.headers.clone(),
              destination: request.destination,
              referrer_url: request.referrer.to_url().cloned(),
-@@ -84,5 +91,19 @@
+             is_for_main_frame,
+             is_redirect: request.redirect_count > 0,
++            asked_by: match &request.origin {
++                Origin::Origin(origin) => origin.ascii_serialization().into_owned(),
++                Origin::Client => String::new(),
++            },
++            from_frame: request
++                .client
++                .as_ref()
++                .is_some_and(|client| client.is_nested_browsing_context),
++            is_websocket: matches!(request.mode, RequestMode::WebSocket { .. }),
++            is_beacon: request.asker == Asker::Beacon,
++            is_refused,
+         };
+ 
+         self.embedder_proxy
+@@ -47,6 +82,10 @@
+                 sender,
+             ));
+ 
++        if is_refused {
++            return;
++        }
++
+         // TODO: use done_chan and run in CoreResourceThreadPool.
+         let mut accumulated_body = Vec::new();
+         while let Some(message) = receiver.recv().await {
+@@ -84,5 +123,47 @@
                  WebResourceResponseMsg::DoNotIntercept => break,
              }
          }
@@ -2927,14 +3021,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        // the request goes on to that address instead, in place (as HSTS has it one step
 +        // before): an upgrade to https, an address without tracking parameters. A real
 +        // redirect from the embedder would not be followed here (that is http_fetch's).
-+        let rewrite = response.as_ref().and_then(|answer| {
-+            answer.headers.get("kweb-rewrite")?;
-+            let location = answer.headers.get(http::header::LOCATION)?.to_str().ok()?;
-+            servo_url::ServoUrl::parse(location).ok()
-+        });
-+        if let Some(url) = rewrite {
++        // The answer's other headers are ones the request is to have (an extension's rule
++        // that changes them), in place of its own of that name.
++        if !response
++            .as_ref()
++            .is_some_and(|answer| answer.headers.contains_key("kweb-rewrite"))
++        {
++            return;
++        }
++        let Some(mut answer) = response.take() else {
++            return;
++        };
++        answer.headers.remove("kweb-rewrite");
++        if let Some(url) = answer
++            .headers
++            .remove(http::header::LOCATION)
++            .and_then(|location| servo_url::ServoUrl::parse(location.to_str().ok()?).ok())
++        {
++            let mut url = url;
++            match url.scheme() {
++                "ws" => drop(url.as_mut_url().set_scheme("http")),
++                "wss" => drop(url.as_mut_url().set_scheme("https")),
++                _ => {},
++            }
 +            *request.current_url_mut() = url;
-+            *response = None;
++        }
++        for (name, value) in &answer.headers {
++            // (The `Referer` is made from this later, whatever the headers have.)
++            if name == http::header::REFERER {
++                request.referrer = value
++                    .to_str()
++                    .ok()
++                    .and_then(|url| servo_url::ServoUrl::parse(url).ok())
++                    .map_or(Referrer::NoReferrer, Referrer::ReferrerUrl);
++            } else {
++                request.headers.insert(name.clone(), value.clone());
++            }
 +        }
      }
  }

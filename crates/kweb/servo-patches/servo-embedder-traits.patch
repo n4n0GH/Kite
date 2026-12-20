@@ -89,3 +89,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  }
  
  #[cfg(feature = "gamepad")]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-embedder-traits/lib.rs b/servo-embedder-traits/lib.rs
+--- a/servo-embedder-traits/lib.rs
++++ b/servo-embedder-traits/lib.rs
+@@ -706,6 +706,18 @@
+     pub referrer_url: Option<ServoUrl>,
+     pub is_for_main_frame: bool,
+     pub is_redirect: bool,
++    /// (kweb) The origin of the document or worker that asks; "null" for an opaque one
++    /// (a sandboxed frame, an address typed in), "" if it is not known. The referrer does
++    /// not say it: a page may send none.
++    pub asked_by: String,
++    /// (kweb) It comes from a frame, or is a frame's own document.
++    pub from_frame: bool,
++    /// (kweb) What `destination` does not tell apart from a `fetch()`.
++    pub is_websocket: bool,
++    pub is_beacon: bool,
++    /// (kweb) Refused already, by the page's policy or as mixed content: it is not sent,
++    /// and only told of. What is answered changes nothing.
++    pub is_refused: bool,
+ }
+ 
+ #[derive(Clone, Deserialize, Serialize)]

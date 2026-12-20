@@ -330,6 +330,8 @@ platform itself, with Firefox semantics:
   `webRequest.onBeforeRequest` listeners are asked too and can cancel or redirect.
 * Content scripts in iframes reach the runtime through the extension's own origin
   (the bridge only lives in the top frame).
+* A script or style sheet for a certain frame (`frameId`, `frameIds`) goes into that frame,
+  if the extension has a content script there.
 
 Supported namespaces: runtime, extension, i18n, storage (local/sync/session/managed),
 tabs, windows, browserAction/action/pageAction, sidebarAction, menus/contextMenus,
@@ -438,7 +440,8 @@ against.
 ## Known limitations
 
 * Blocking `webRequest` listeners are only asked about `onBeforeRequest`, and must answer
-  within 250 ms (Qt's request interceptor is synchronous); header changes from blocking
+  within 250 ms (Qt's request interceptor is synchronous; on pages kweb shows, within
+  two seconds); header changes from blocking
   `onBeforeSendHeaders`/`onHeadersReceived` listeners aren't applied.
 * `webRequest.filterResponseData`, `runtime.getBackgroundPage`, the
   containers (`contextualIdentities`) API, `find`, `dns`, `tabGroups` and themes are not

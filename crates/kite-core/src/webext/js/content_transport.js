@@ -71,12 +71,17 @@
   // Remember the element a context menu was opened on (menus.getTargetElement).
   doc.addEventListener('contextmenu', (e) => { globalThis.__kiteLastContextTarget = e.target; }, true);
   Object.defineProperty(globalThis, '__kiteAPI', { value: api });
+  // (How Kite finds the document a script of the extension's is for: WebTab.runInContext.)
+  Object.defineProperty(globalThis, '__kiteCtx', { value: ctx });
   Object.defineProperty(globalThis, 'browser', { value: api.browser, writable: true, configurable: true });
   Object.defineProperty(globalThis, 'chrome', { value: api.chrome, writable: true, configurable: true });
   if (kwebPost) {
     Object.defineProperty(globalThis, '__kiteDown', { value: (json) => { let d; try { d = JSON.parse(json); } catch (x) { return; } onDown(d); } });
-    send('_.register', [{ kind: 'content', url: location.href, frameId }], 0);
+    const register = () => send('_.register', [{ kind: 'content', url: location.href, frameId }], 0);
+    register();
     addEventListener('pagehide', () => send('_.unregister', [], 0));
+    // (A page gone back to may be the one that was left, kept whole, with this script in it.)
+    addEventListener('pageshow', (e) => { if (e.persisted) register(); });
   } else if (inFrame) {
     // Start polling before registering so nothing is missed.
     pollLoop();

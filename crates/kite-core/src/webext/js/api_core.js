@@ -159,8 +159,9 @@ function __kiteMakeAPI(cfg, transport) {
   function answerBlocking(q) {
     const e = registry.get('webRequest.' + q.event);
     const results = [];
-    for (const { cb, extra } of e ? e._l.slice() : []) {
-      if (!isBlocking(extra) || !webRequestMatches(extra[0], q.details)) continue;
+    const asked = (e ? e._l.slice() : []).filter(({ extra }) => isBlocking(extra) && webRequestMatches(extra[0], q.details));
+    if (asked.length === 0 && holdProbe(q)) return;
+    for (const { cb } of asked) {
       try { results.push(cb(clone(q.details))); } catch (err) { console.error('Error in webRequest.' + q.event + ' listener:', err); }
     }
     const merge = (rs) => {
@@ -179,6 +180,22 @@ function __kiteMakeAPI(cfg, transport) {
       Promise.allSettled(results).then((s) => reply(s.map((x) => x.value)));
     } else reply(results);
   }
+  // Kite's question whether the extension is ready to judge requests (a probe, see
+  // blocking.rs) is for the listener that judges them. An extension may add another one
+  // first, for addresses of its own: answering then said that uBlock Origin was ready while
+  // it had not begun to load its lists, and the first pages went past it. So the question
+  // waits for a listener that it is for, or until the page has long loaded without one.
+  let heldProbe = null, started = false;
+  function holdProbe(q) {
+    if (started || !String(q.details.requestId).startsWith('kite-probe-')) return false;
+    if (heldProbe === null) {
+      const later = () => setTimeout(() => { started = true; askHeldProbe(); }, 500);
+      if (document.readyState === 'complete') later(); else addEventListener('load', later, { once: true });
+    }
+    heldProbe = q;
+    return true;
+  }
+  function askHeldProbe() { const q = heldProbe; if (q) { heldProbe = null; answerBlocking(q); } }
   function connectBlocking() {
     if (blockingSocket || !blockingListeners) return;
     // The token goes in the first message, never in the address: other
@@ -192,7 +209,11 @@ function __kiteMakeAPI(cfg, transport) {
   const webRequestHooks = (name) => ({
     add: (cb, extra) => {
       call('webRequest._listen', name, extra[0] || { urls: ['<all_urls>'] }, isBlocking(extra) ? extra[1] : (extra[1] || []).filter((x) => x !== 'blocking')).catch(() => {});
-      if (isBlocking(extra)) { blockingListeners++; connectBlocking(); }
+      if (isBlocking(extra)) {
+        blockingListeners++; connectBlocking();
+        // (Once the script that adds it is done: it may have more to say first.)
+        if (heldProbe) setTimeout(askHeldProbe, 0);
+      }
     },
     remove: (cb, n, extra) => {
       call('webRequest._unlisten', name, isBlocking(extra)).catch(() => {});

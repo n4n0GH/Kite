@@ -74,10 +74,12 @@ void kweb_download_cancel(quint64 id);
 int kweb_download_state(quint64 id, qint64 *received, qint64 *total);
 void kweb_download_forget(quint64 id);
 void kweb_view_set(KwebHandle *view, int what, int on);
+void kweb_view_set_tab(KwebHandle *view, qint64 tab);
 void kweb_view_zoom(KwebHandle *view, float zoom);
 void kweb_view_watch_network(KwebHandle *view, int on);
 KiteBuf kweb_view_net_content(KwebHandle *view, uint64_t id);
 quint64 kweb_view_evaluate(KwebHandle *view, const char *script, quint32 world, int frames);
+quint64 kweb_view_evaluate_in_document(KwebHandle *view, const char *script, quint32 world, const char *document);
 quint64 kweb_view_evaluate_formatted(KwebHandle *view, const char *script, quint32 format);
 void kweb_view_answer_menu(KwebHandle *view, quint64 id, int action);
 void kweb_view_answer_select(KwebHandle *view, quint64 id, const quint32 *options, size_t count, int keep);
@@ -482,6 +484,7 @@ void KwebView::start()
     kweb_view_set(m_view, 3, m_smoothScrolling);
     if (m_watchNetwork) kweb_view_watch_network(m_view, 1);
     if (m_audioMuted) kweb_view_set(m_view, 4, 1);
+    kweb_view_set_tab(m_view, m_tabId);
 }
 
 // The page is on its way to an address whose server has not answered yet (or, with an
@@ -560,6 +563,14 @@ void KwebView::leaveAnswered(bool may)
 void KwebView::askToLeave(const QJSValue &then)
 {
     mayLeave(0, [then]() mutable { then.call({true}); }, [then]() mutable { then.call({false}); });
+}
+
+void KwebView::setTabId(int tab)
+{
+    if (tab == m_tabId) return;
+    m_tabId = tab;
+    if (m_view) kweb_view_set_tab(m_view, tab);
+    Q_EMIT tabIdChanged();
 }
 
 void KwebView::setAudioMuted(bool muted)
@@ -713,6 +724,13 @@ void KwebView::runFormatted(const QString &code, int formatWorld, const QJSValue
 {
     if (!m_view) return;
     const quint64 id = kweb_view_evaluate_formatted(m_view, code.toUtf8().constData(), quint32(qMax(1, formatWorld)));
+    if (callback.isCallable()) m_callbacks.insert(id, callback);
+}
+
+void KwebView::runInDocument(const QString &code, int world, const QString &document, const QJSValue &callback)
+{
+    if (!m_view) return;
+    const quint64 id = kweb_view_evaluate_in_document(m_view, code.toUtf8().constData(), quint32(qMax(0, world)), document.toUtf8().constData());
     if (callback.isCallable()) m_callbacks.insert(id, callback);
 }
 
@@ -938,7 +956,7 @@ void KwebView::pump()
         } else if (t == QLatin1String("message")) {
             Q_EMIT worldMessage(e.value(QLatin1String("world")).toInt(), e.value(QLatin1String("top")).toBool(),
                                 e.value(QLatin1String("url")).toString(), e.value(QLatin1String("level")).toString(),
-                                e.value(QLatin1String("text")).toString());
+                                e.value(QLatin1String("text")).toString(), e.value(QLatin1String("document")).toString());
         } else if (t == QLatin1String("opened")) {
             const QString token = e.value(QLatin1String("token")).toString();
             if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::newViewRequested)))

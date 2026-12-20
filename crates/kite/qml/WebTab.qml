@@ -257,6 +257,31 @@ Item {
         frames.forEach((frame, at) => frame.runJavaScript(code, 1, r => { if (each) each(frame, r, at === 0) }))
         return frames.length
     }
+    // Runs code in the document that one of an extension's content scripts is in, a frame's
+    // as may be: the script is known by `ctx` (content_transport.js) and runs in
+    // `ownWorld`. `then` hears the outcome, also where there is no such document any more.
+    property var _contextFrames: ({})
+    function runInContext(ctx, ownWorld, code, world, then) {
+        if (shownByKweb) {
+            if (!view.runInContext(ctx, code, world, then)) then(undefined)
+            return
+        }
+        if (!web.mainFrame || unloaded) { then(undefined); return }
+        const known = _contextFrames[ctx]
+        if (known && known.isValid) { known.runJavaScript(code, world, then); return }
+        // (The frames that are gone: forgotten.)
+        for (const c in _contextFrames) if (!_contextFrames[c].isValid) delete _contextFrames[c]
+        const frames = allFrames(web.mainFrame, [])
+        let left = frames.length, found = false
+        if (left === 0) { then(undefined); return }
+        for (const f of frames) {
+            f.runJavaScript("globalThis.__kiteCtx", ownWorld, r => {
+                left--
+                if (r === ctx && !found) { found = true; _contextFrames[ctx] = f; f.runJavaScript(code, world, then) }
+                else if (left === 0 && !found) then(undefined)
+            })
+        }
+    }
     function runInMainFrame(code) {
         if (shownByKweb) view.runJavaScript(code, 1, () => {})
         else if (web.mainFrame) web.mainFrame.runJavaScript(code, 1, () => {})
@@ -286,12 +311,15 @@ Item {
         if (!_elementPicker) _elementPicker = elementPickerComponent.createObject(viewHolder, {tab: wt})
         _elementPicker.start(x, y)
     }
-    // A frame's classes and ids, and what generic rules hide among them.
-    function adblockFound(json) {
+    // A frame's classes and ids, and what generic rules hide among them. (`document`: the
+    // one that asks, in a page kweb shows.)
+    function adblockFound(json, document) {
         const f = JSON.parse(json).f
         const selectors = Browser.adblockGeneric(json)
         if (selectors === "[]") return
-        runInFrames("globalThis.__kiteAbFill && __kiteAbFill(" + JSON.stringify(f) + ", " + selectors + ")")
+        const fill = "globalThis.__kiteAbFill && __kiteAbFill(" + JSON.stringify(f) + ", " + selectors + ")"
+        if (document) view.runInDocument(fill, 1, document)
+        else runInFrames(fill)
     }
 
     function frameMessage(text) {
@@ -387,7 +415,7 @@ Item {
         // windows: kweb serves them, kwebview.rs kite_page. A new tab then doesn't start
         // QtWebEngine.)
         if (kwebShows(u)) { showWithKweb(u); return }
-        leaveKweb()
+        leaveKweb(u)
         // (Its profile made first, QtWebEngine started with it if it wasn't: made from
         // within the view's binding, that binding would change what it reads.)
         app.profileFor(window.privateMode, container)
@@ -399,7 +427,7 @@ Item {
     // Kite's own web engine (crates/kweb, on Servo), beside QtWebEngine. A tab is shown
     // by one of them at a time: by kweb if the tab is to be ("engine.kweb", or switched
     // by hand) and the address is a web page's. Kite's own pages, extensions' pages and
-    // files stay with QtWebEngine, as does a child's profile (Browser.kwebAvailable).
+    // files stay with QtWebEngine.
     // Private windows' and container tabs' pages have their own cookies, storage and
     // cache in kweb too (KwebPage.qml).
     //
@@ -412,11 +440,39 @@ Item {
         if (web.url.toString() !== "" && web.url.toString() !== "about:blank") web.url = "about:blank"
         // QtWebEngine's view goes, emptied first and once quiet (qtRelease).
         if (qtLoader.item) qtRelease.restart()
+        cameFromKweb = ""
         if (kwebLoader.item) kwebLoader.item.url = u
         else if (adopt) kwebLoader.setSource("KwebPage.qml", {wt: wt, adopt: adopt})
         else kwebLoader.setSource("KwebPage.qml", {wt: wt, url: u})
     }
-    function leaveKweb() { if (kwebLoader.item) kwebLoader.setSource("") }
+    // (The page is remembered for going back to: each engine has a history of its own. Not
+    // one that never came, a site whose warning is what is gone to.)
+    function leaveKweb(to) {
+        const page = kwebLoader.item
+        if (!page) return
+        const from = page.url.toString(), instead = /^kite:(?:blocked|dangerous)\?(?:.*&)?url=([^&]*)/.exec(to || "")
+        const never = instead && decodeURIComponent(instead[1].replace(/\+/g, " ")) === from
+        cameFromKweb = wantsKweb && from !== "" && from !== "about:blank" && !never ? from : ""
+        kwebLoader.setSource("")
+    }
+    // The page kweb showed before QtWebEngine took the tab over for a page of Kite's or an
+    // extension's, "" if there is none: Back from that page leads there.
+    property string cameFromKweb: ""
+    property bool _goingBack: false
+    readonly property bool canGoBack: view.canGoBack || cameFromKweb !== ""
+    function goBack() {
+        if (shownByKweb || cameFromKweb === "") { view.goBack(); return }
+        // (Its first page is the empty one it waited with: then kweb's, `onUrlChanged`.)
+        if (web.canGoBack) { _goingBack = true; web.goBack() }
+        else load(cameFromKweb)
+    }
+    // "Go back" on a warning page of Kite's. With nothing before it, the tab was opened for
+    // the page it warns of.
+    function goBackFromWarning() {
+        if (canGoBack) goBack()
+        else if (openerTabId >= 0 && window.indexOfTab(openerTabId) >= 0) close()
+        else load(app.newTabUrl())
+    }
     function kwebShows(u) { return wantsKweb && kwebAllowed && (/^https?:/i.test(u) || u.startsWith("kite:reader?") || kwebShowsOwnPage(u)) }
     function kwebShowsOwnPage(u) {
         return !window.privateMode && (u === "about:blank" || /^kite:(start|newtab|home|speeddial)([?#]|$)/i.test(u))
@@ -586,6 +642,7 @@ Item {
             pendingUrl = u
             formDirty = false
             leaveKweb()
+            cameFromKweb = ""
             app.trimSoon()
             return true
         }
@@ -1126,6 +1183,11 @@ Item {
                     wt.formDirty = false
                     wt.hasVideo = false
                     const u = url.toString()
+                    if (wt._goingBack) {
+                        wt._goingBack = false
+                        const before = wt.cameFromKweb
+                        if (before !== "" && (u === "" || u === "about:blank")) Qt.callLater(() => wt.load(before))
+                    }
                     const host = Browser.hostOf(wt.sourceOf(u))
                     if (host !== wt.lastHost) {
                         wt.lastHost = host
@@ -1249,6 +1311,12 @@ Item {
                         if (request.navigationType === WebEngineNavigationRequest.LinkClickedNavigation) wt.externalPrompt = u
                         return
                     }
+                    // "Go back" on a warning page of Kite's.
+                    if (u === "kite:back") {
+                        request.reject()
+                        if (request.isMainFrame && /^kite:(blocked|dangerous|https-only)\?/.test(web.url.toString())) Qt.callLater(wt.goBackFromWarning)
+                        return
+                    }
                     // "Allow this site…" on the page of a site blocked in a child's
                     // profile: with the parent password, it's allowed from then on.
                     if (u.startsWith("kite:blocked-allow?")) {
@@ -1259,7 +1327,7 @@ Item {
                             const r = JSON.parse(Browser.parentalAllowSite(u, password))
                             target = r.url || ""
                             return r.url ? "" : (r.error || "This site can't be allowed from here.")
-                        }, () => { if (target !== "") web.url = target }))
+                        }, () => { if (target !== "") wt.load(target) }))
                         return
                     }
                     const dangerous = u.startsWith("kite:dangerous-allow?")

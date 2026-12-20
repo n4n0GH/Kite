@@ -25,6 +25,7 @@
 //! }
 //! ```
 
+mod asking;
 mod engine;
 mod foreign;
 pub mod pdf;
@@ -64,7 +65,21 @@ pub mod keys {
 }
 
 /// What to ask of a request before it is sent.
-pub type RequestFilter = Arc<dyn Fn(&Request) -> Verdict + Send + Sync>;
+pub type RequestFilter = Arc<dyn Fn(&Request) -> Decision + Send + Sync>;
+
+/// What a [`RequestFilter`] answers: at once, or with the work that finds out, which is
+/// done on another thread while the page and the engine go on. (The request waits. It is
+/// for what takes time: asking an extension.)
+pub enum Decision {
+    Now(Verdict),
+    Later(Box<dyn FnOnce() -> Verdict + Send>),
+}
+
+impl From<Verdict> for Decision {
+    fn from(verdict: Verdict) -> Self {
+        Self::Now(verdict)
+    }
+}
 
 /// What becomes of a request (`RequestFilter`).
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +91,9 @@ pub enum Verdict {
     /// To this address instead, in place of the one asked for (an upgrade to https, an
     /// address without tracking parameters): the page sees the new address.
     Rewrite(String),
+    /// Sent with these headers, in place of the request's own of those names, and to
+    /// another address if one is given (as `Rewrite`).
+    Change { url: Option<String>, headers: Vec<(String, String)> },
     /// Answered with this instead (a content blocker's harmless stand-in).
     Respond { mime: String, body: Vec<u8> },
     /// A top-level page that isn't loaded: the embedder shows this address instead
@@ -95,6 +113,18 @@ pub struct Request<'a> {
     /// What is asked for: "document", "script", "image", "style", "font", … ("" if unknown).
     pub destination: &'a str,
     pub main_frame: bool,
+    /// The origin of the document or worker that asks, also where it sends no referrer;
+    /// "null" for an opaque one, "" if it is not known.
+    pub asked_by: &'a str,
+    /// It comes from a frame, or is a frame's own document.
+    pub from_frame: bool,
+    /// What `destination` ("") does not tell apart from a `fetch()`.
+    pub websocket: bool,
+    pub beacon: bool,
+    /// The view it is for ([`View::id`]); 0 if for none (a worker of several pages).
+    pub view: u64,
+    /// The view is a private one.
+    pub private: bool,
 }
 
 /// The desktop's clipboard, as far as pages and their fields use it. Called on the
@@ -318,10 +348,12 @@ pub enum Event {
     /// A script in one of the page's worlds wrote to its console (a world's console is
     /// its own: the page neither sees these lines nor can write one). This is how a
     /// browser's scripts talk to it. `top`: from the page itself, not from a frame in
-    /// it; `url`: the address of the document the script ran in.
+    /// it; `url`: the address of the document the script ran in; `document`: which one it
+    /// is, for an answer to it alone ([`View::evaluate_in_document`]).
     Message {
         world: u32,
         top: bool,
+        document: String,
         url: String,
         level: String,
         text: String,
@@ -764,6 +796,8 @@ pub(crate) enum Cmd {
         cookies_and_storage: bool,
         cache: bool,
     },
+    /// What becomes of a request that was asked about elsewhere ([`Decision::Later`]).
+    Decided(u64, Verdict),
     Shutdown(Sender<()>),
 }
 
@@ -1056,6 +1090,14 @@ pub fn set_scripts_enabled(enabled: bool) {
     net_traits::site_rules::set_scripts_enabled(enabled);
 }
 
+/// Connections to these names go to the servers of other names instead, under the name
+/// asked for: each `(name, instead)`, a name may end in `*`. For search engines' own
+/// addresses for safe search. Can be called at any time, for connections made from then on.
+/// (Not through a proxy, which looks names up itself.)
+pub fn set_connect_names(names: Vec<(String, String)>) {
+    net_traits::site_rules::set_connect_names(names);
+}
+
 /// Whether requests send the `Referer` header, saying the page they come from (on as it
 /// starts). Can be called at any time.
 pub fn set_send_referer(send: bool) {
@@ -1330,6 +1372,11 @@ pub struct View {
 }
 
 impl View {
+    /// The number requests name this view by ([`Request::view`]).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     fn send(&self, cmd: ViewCmd) {
         let _ = self.tx.send(Cmd::View(self.id, cmd));
     }
@@ -1521,9 +1568,6 @@ impl View {
         self.send(ViewCmd::Evaluate(id, script.to_owned()));
         id
     }
-    /// Runs a script in one of the page's worlds (see [`UserScript::world`]), and with
-    /// `all_frames` in the frames' documents too (those of the page's own site: a frame
-    /// from elsewhere is not reached). The answer is the page's own document's.
     /// Runs a script in the page's own world and hands what it evaluates to (or the
     /// error it ends with: `{message, file, line, column, stack}`) to the function
     /// `__kwebFormat(value, error)` of another world, whose answer is the answer here.
@@ -1533,10 +1577,23 @@ impl View {
         self.send(ViewCmd::Evaluate(id, format!("//kweb:0:t:{format_world}\n{script}")));
         id
     }
+    /// Runs a script in one of the page's worlds (see [`UserScript::world`]), and with
+    /// `all_frames` in the frames' documents too (those of the page's own site: a frame
+    /// from elsewhere is not reached). The answer is the page's own document's.
     pub fn evaluate_in(&self, world: u32, all_frames: bool, script: &str) -> u64 {
         let id = next_id();
         let frames = if all_frames { 'a' } else { 't' };
         self.send(ViewCmd::Evaluate(id, format!("//kweb:{world}:{frames}\n{script}")));
+        id
+    }
+    /// Runs a script in one document of the page, the page's own or any frame's, also one
+    /// of another site's: the one a message came from ([`Event::Message`]), and no other.
+    /// An error if it is no longer shown.
+    pub fn evaluate_in_document(&self, world: u32, document: &str, script: &str) -> u64 {
+        let id = next_id();
+        // (Digits in brackets, as it was told; a line of its own must stay one.)
+        let document: String = document.chars().filter(|c| c.is_ascii_digit() || "(),".contains(*c)).collect();
+        self.send(ViewCmd::Evaluate(id, format!("//kweb:{world}:d{document}\n{script}")));
         id
     }
     pub fn exit_full_screen(&self) {

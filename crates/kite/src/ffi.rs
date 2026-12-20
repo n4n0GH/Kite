@@ -383,7 +383,7 @@ pub fn engine_info() -> String {
         if !pdfjs.is_empty() {
             parts.push_str(&format!(" · pdf.js {pdfjs}"));
         }
-        let on = app().shared.settings().get("engine.kweb").as_bool().unwrap_or(false) && !app().parental.is_child();
+        let on = app().shared.settings().get("engine.kweb").as_bool().unwrap_or(false);
         return if on {
             format!("Rendering engine: kweb\n{parts}\nExtension pages and sites kept on it: {qt}\n{chromium}")
         } else {
@@ -780,7 +780,7 @@ fn stand_in(to: &str, rtype: &str) -> String {
 }
 
 /// Why a request doesn't go through in a child's profile (parental controls), if so.
-fn blocked_for_child(url: &str) -> Option<kite_core::parental::Blocked> {
+pub(crate) fn blocked_for_child(url: &str) -> Option<kite_core::parental::Blocked> {
     let filter = &app().parental.filter;
     if !filter.is_on() {
         return None;
@@ -816,22 +816,39 @@ pub(crate) fn builtin_page_redirect(url: &str) -> Option<String> {
     None
 }
 
-enum ListenersSay {
+pub(crate) enum ListenersSay {
     Nothing,
     Block,
     Redirect(String),
 }
 
-/// What extensions' webRequest listeners want done with a request. `tab`: the
-/// tab it is from, where that is known (a page load's); anything else is
-/// matched to a tab by the page it is for.
-fn ask_web_request_listeners(url: &str, first_party: &str, initiator: &str, rtype: &str, method: &str, in_private: bool, tab: Option<i64>) -> ListenersSay {
+/// A request extensions are asked about.
+pub(crate) struct PageRequest<'a> {
+    pub url: &'a str,
+    pub first_party: &'a str,
+    pub initiator: &'a str,
+    /// Its kind, as QtWebEngine names them.
+    pub rtype: &'a str,
+    pub method: &'a str,
+    pub in_private: bool,
+    /// The tab it is from, where that is known (a page load's, and any of kweb's); else
+    /// it is matched to a tab by the page it is for.
+    pub tab: Option<i64>,
+    /// The tab is the request's, also if extensions were not told of that tab yet.
+    pub tab_is_certain: bool,
+    /// How long extensions have to answer.
+    pub wait: std::time::Duration,
+}
+
+/// What extensions' webRequest listeners want done with a request.
+pub(crate) fn ask_web_request_listeners(request: &PageRequest) -> ListenersSay {
+    let PageRequest { url, first_party, initiator, rtype, method, in_private, tab, tab_is_certain, wait } = *request;
     let a = app();
     let mut rt = a.runtime();
     if !rt.has_web_request_listeners() {
         return ListenersSay::Nothing;
     }
-    let tab = tab.filter(|t| rt.knows_tab(*t, in_private)).unwrap_or_else(|| rt.tab_for_first_party(first_party, in_private));
+    let tab = tab.filter(|t| tab_is_certain || rt.knows_tab(*t, in_private)).unwrap_or_else(|| rt.tab_for_first_party(first_party, in_private));
     static REQUEST_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let frame = kite_core::webext::blocking::frame_context(url, rtype, first_party, initiator);
     let mut details = serde_json::json!({
@@ -858,7 +875,7 @@ fn ask_web_request_listeners(url: &str, first_party: &str, initiator: &str, rtyp
         return ListenersSay::Nothing;
     }
     let t0 = std::time::Instant::now();
-    let replies = hub.ask(&ask, "onBeforeRequest", &details, BLOCKING_TIMEOUT);
+    let replies = hub.ask(&ask, "onBeforeRequest", &details, wait);
     log::trace!("webRequest: asked {ask:?} about {url} (tab {tab}, {rtype}) in {:?}: {replies:?}", t0.elapsed());
     let d = kite_core::webext::blocking::combine(&replies);
     if d.cancel {
@@ -935,7 +952,18 @@ pub fn page_load_redirect(url: &str, in_private: bool, tab: i64, redirect_here: 
     if let Some(to) = builtin_page_redirect(url) {
         return to;
     }
-    match ask_web_request_listeners(url, "", "", "mainFrame", "GET", in_private, Some(tab)) {
+    let request = PageRequest {
+        url,
+        first_party: "",
+        initiator: "",
+        rtype: "mainFrame",
+        method: "GET",
+        in_private,
+        tab: Some(tab),
+        tab_is_certain: false,
+        wait: BLOCKING_TIMEOUT,
+    };
+    match ask_web_request_listeners(&request) {
         ListenersSay::Redirect(to) if to != url => to,
         // (Blocking is the interceptor's: it asks again.)
         ListenersSay::Block | ListenersSay::Redirect(_) => {
@@ -1014,7 +1042,8 @@ pub unsafe extern "C" fn kite_intercept(
                 let in_private = in_private != 0;
                 // webRequest listeners
                 if !decided {
-                    match ask_web_request_listeners(url, first_party, initiator, rtype, method, in_private, tab) {
+                    let request = PageRequest { url, first_party, initiator, rtype, method, in_private, tab, tab_is_certain: false, wait: BLOCKING_TIMEOUT };
+                    match ask_web_request_listeners(&request) {
                         ListenersSay::Block => return "block".into(),
                         ListenersSay::Redirect(to) => return stand_in(&to, rtype),
                         ListenersSay::Nothing => {}
@@ -1280,14 +1309,9 @@ fn warning_policy(nonce: &str) -> String {
     )
 }
 
-/// A warning page's "Go back", and the script behind it.
-const GO_BACK: &str = r#"<a class="button primary" id="back" href="">Go back</a>"#;
-
-fn go_back_script(nonce: &str) -> String {
-    format!(
-        r#"<script nonce="{nonce}">const back = document.getElementById('back'); if (back) back.addEventListener('click', e => {{ e.preventDefault(); history.back(); }});</script>"#
-    )
-}
+/// A warning page's "Go back": a link the tab takes (WebTab.qml `goBack`). The page before may
+/// have been shown by the other engine, which this page's own history knows nothing of.
+const GO_BACK: &str = r#"<a class="button primary" id="back" href="kite:back">Go back</a>"#;
 
 /// The page shown when HTTPS-only couldn't load a site over https.
 fn https_only_page(http_url: &str) -> String {
@@ -1295,7 +1319,7 @@ fn https_only_page(http_url: &str) -> String {
     let allow =
         format!("kite:https-allow?url={}&key={}", url::form_urlencoded::byte_serialize(http_url.as_bytes()).collect::<String>(), crate::state::warning_key());
     let nonce = kite_core::config::secret();
-    let (policy, script) = (warning_policy(&nonce), go_back_script(&nonce));
+    let policy = warning_policy(&nonce);
     format!(
         r#"<!DOCTYPE html><html><head><meta charset="utf-8">{policy}<title>Secure connection not available</title>
 <meta name="color-scheme" content="light dark">
@@ -1311,7 +1335,7 @@ a.primary {{ background: #3daee9; border-color: #3daee9; color: #fff; }}
 <p>HTTPS-only mode is on, but <span class="host">{host}</span> could not be loaded over a secure connection.</p>
 <p>The site may not support HTTPS. If you continue, the page is loaded without encryption: others on your network could see or change what you send and receive.</p>
 <div class="buttons">{GO_BACK}<a class="button" href="{allow}">Continue to the HTTP site</a></div>
-{script}</body></html>"#,
+</body></html>"#,
         allow = html_escape(&allow)
     )
 }
@@ -1339,7 +1363,7 @@ fn dangerous_page(target: &str, threat: &str) -> String {
     let allow =
         format!("kite:dangerous-allow?url={}&key={}", url::form_urlencoded::byte_serialize(target.as_bytes()).collect::<String>(), crate::state::warning_key());
     let nonce = kite_core::config::secret();
-    let (policy, script) = (warning_policy(&nonce), go_back_script(&nonce));
+    let policy = warning_policy(&nonce);
     format!(
         r#"<!DOCTYPE html><html><head><meta charset="utf-8">{policy}<title>{title}</title>
 <meta name="color-scheme" content="light dark">
@@ -1356,7 +1380,7 @@ a.primary {{ background: #3daee9; border-color: #3daee9; color: #fff; }}
 <p><span class="host">{host}</span>: {text}</p>
 <p class="small">Listed by {source}. Lists can be wrong; only continue if you trust this site.</p>
 <div class="buttons">{GO_BACK}<a class="button" href="{allow}">Continue anyway</a></div>
-{script}</body></html>"#,
+</body></html>"#,
         allow = html_escape(&allow)
     )
 }
@@ -1374,7 +1398,7 @@ fn blocked_page(target: &str, why: &str) -> String {
     let allow =
         format!("kite:blocked-allow?url={}&key={}", url::form_urlencoded::byte_serialize(target.as_bytes()).collect::<String>(), crate::state::warning_key());
     let nonce = kite_core::config::secret();
-    let (policy, script) = (warning_policy(&nonce), go_back_script(&nonce));
+    let policy = warning_policy(&nonce);
     // (`target`: a web page's address or none, see `web_address`.)
     let buttons = if why != "no-lists" {
         format!("{GO_BACK}<a class=\"button\" href=\"{}\">Allow this site…</a>", html_escape(&allow))
@@ -1406,7 +1430,7 @@ a.primary {{ background: #3daee9; border-color: #3daee9; color: #fff; }}
 <p>{text}</p>
 <div class="buttons">{buttons}</div>
 {note}
-{script}</body></html>"#
+</body></html>"#
     )
 }
 

@@ -44,41 +44,6 @@ impl kweb::Clipboard for DesktopClipboard {
     }
 }
 
-/// What kind of thing a request is for, in the names the blocker knows (the ones
-/// glue.cpp gives QtWebEngine's requests).
-/// What a `data:` address holds: its type and its bytes.
-fn data_url(url: &str) -> Option<(String, Vec<u8>)> {
-    use base64::Engine as _;
-    let (head, payload) = url.strip_prefix("data:")?.split_once(',')?;
-    let (mime, base64) = match head.strip_suffix(";base64") {
-        Some(mime) => (mime, true),
-        None => (head, false),
-    };
-    let mime = if mime.is_empty() { "text/plain".to_owned() } else { mime.to_owned() };
-    let body =
-        if base64 { base64::engine::general_purpose::STANDARD.decode(payload.trim()).ok()? } else { percent_encoding::percent_decode_str(payload).collect() };
-    Some((mime, body))
-}
-
-fn resource_type(destination: &str, main_frame: bool) -> &'static str {
-    match destination {
-        "document" if main_frame => "mainFrame",
-        "document" | "iframe" | "frame" => "subFrame",
-        "script" => "script",
-        "style" | "xslt" => "stylesheet",
-        "image" => "image",
-        "font" => "fontResource",
-        "audio" | "video" | "track" => "media",
-        "object" | "embed" => "object",
-        "worker" => "worker",
-        "sharedworker" => "sharedWorker",
-        "serviceworker" => "serviceWorker",
-        "report" => "cspReport",
-        "" => "xhr",
-        _ => "other",
-    }
-}
-
 /// Hands kweb the addresses of Kite's history, which is what makes a link a visited one
 /// (`:visited`) in the pages kweb shows: when the engine starts, and anew whenever
 /// history was removed. Not a private Kite's: it has no history to show.
@@ -311,35 +276,7 @@ fn engine() -> &'static kweb::Engine {
     ENGINE.get_or_init(|| {
         let a = app();
         sync_visited_links();
-        // Kite's own blocker, as for QtWebEngine's requests. (What extensions ask to be
-        // blocked isn't followed here yet: they don't run in kweb's pages.)
-        let filter: kweb::RequestFilter = Arc::new(|request: &kweb::Request| {
-            let kind = resource_type(request.destination, request.main_frame);
-            // A page load goes where Kite sends it, as QtWebEngine's do (ffi.rs): a warning
-            // about a dangerous site (a page of Kite's, which QtWebEngine shows), without
-            // tracking parameters, over https.
-            if kind == "mainFrame" && (request.url.starts_with("http:") || request.url.starts_with("https:")) {
-                if let Some(to) = crate::ffi::builtin_page_redirect(request.url) {
-                    return if to.starts_with("kite:") { kweb::Verdict::Divert(to) } else { kweb::Verdict::Rewrite(to) };
-                }
-            }
-            // Pictures not loaded (Settings → Browsing, "Load images"), as QtWebEngine has it.
-            if kind == "image" && !app().shared.settings().get_bool("web.autoloadImages") {
-                return kweb::Verdict::Block;
-            }
-            match app().adblock.check_in_page(request.url, request.referrer.unwrap_or(""), request.page, kind) {
-                kite_core::adblock::Verdict::Block => kweb::Verdict::Block,
-                kite_core::adblock::Verdict::Allow => kweb::Verdict::Allow,
-                // A harmless stand-in for what was asked (a script that does nothing, a
-                // transparent picture), as QtWebEngine's pages get it.
-                kite_core::adblock::Verdict::Redirect(to) if to.starts_with("http") => kweb::Verdict::Rewrite(to),
-                kite_core::adblock::Verdict::Redirect(to) if kind != "xhr" && kind != "mainFrame" && kind != "subFrame" => match data_url(&to) {
-                    Some((mime, body)) => kweb::Verdict::Respond { mime, body },
-                    None => kweb::Verdict::Block,
-                },
-                kite_core::adblock::Verdict::Redirect(_) => kweb::Verdict::Block,
-            }
-        });
+        let filter: kweb::RequestFilter = Arc::new(crate::kweb_requests::decide);
         // (Each read on its own: the settings are behind a mutex, and a guard taken in
         // the call below would be held to its end.)
         let acid3_rules = a.shared.settings().get_bool("engine.kwebAcid3Rules");
@@ -412,6 +349,7 @@ fn engine() -> &'static kweb::Engine {
                 || (host.contains(':') && kite_core::certs::accepted(&db, &format!("[{host}]"), fingerprint, now))
         }));
         kweb::set_send_referer(a.send_referer.load(std::sync::atomic::Ordering::Relaxed));
+        safe_search_changed();
         languages_changed();
         kweb::set_scripts_enabled(a.shared.settings().get_bool("web.javascript"));
         kweb::set_idle_video_release(a.shared.settings().get_bool("tabs.releaseIdleVideos").then_some(15));
@@ -548,11 +486,20 @@ fn extension_file(request: &kweb::SchemeRequest) -> Option<kweb::SchemeAnswer> {
     Some(kweb::SchemeAnswer { mime, body, headers })
 }
 
-/// Whether pages may be shown with kweb here. Not in a child's profile: what keeps a
-/// child from a site is in QtWebEngine's path only.
+/// Whether pages may be shown with kweb here: a Kite built with it. (A child's profile is
+/// held to its limits in kweb as well: `kweb_requests`, `safe_search_changed`.)
 #[no_mangle]
 pub extern "C" fn kweb_available() -> c_int {
-    crate::ffi::guard("kweb_available", || (!app().parental.is_child()) as c_int)
+    1
+}
+
+/// Holds kweb's pages to safe search, or no longer, as the profile is (parental controls):
+/// the search engines' names lead to the addresses they keep for it, as QtWebEngine's do
+/// by a start-up flag (main.rs).
+pub(crate) fn safe_search_changed() {
+    let on = app().parental.restrictions().is_some_and(|r| r.safe_search);
+    let names = if on { &kite_core::parental::SAFE_SEARCH_NAMES[..] } else { &[] };
+    kweb::set_connect_names(names.iter().map(|(name, instead)| ((*name).into(), (*instead).into())).collect());
 }
 
 /// Winds the engine down before Kite ends (a process that ends under it crashes).
@@ -583,6 +530,47 @@ pub fn engine_left_running() -> bool {
 }
 
 static STARTED: OnceLock<()> = OnceLock::new();
+
+/// The tab each view is in, as Kite's user interface numbers them: extensions are told it
+/// with a request. A request can be ahead of it: a page that another opens loads before
+/// there is a tab for it.
+static TABS: Mutex<Option<HashMap<u64, i64>>> = Mutex::new(None);
+static TAB_KNOWN: std::sync::Condvar = std::sync::Condvar::new();
+
+fn set_tab_of(view: u64, tab: Option<i64>) {
+    let mut tabs = TABS.lock().unwrap_or_else(|e| e.into_inner());
+    let tabs = tabs.get_or_insert_default();
+    match tab {
+        Some(tab) => drop(tabs.insert(view, tab)),
+        None => drop(tabs.remove(&view)),
+    }
+    TAB_KNOWN.notify_all();
+}
+
+/// The tab a view is in, waited for if there is none yet. (Not on the engine's thread or
+/// the user interface's.) None: for no view, or in no tab.
+pub(crate) fn tab_of(view: u64) -> Option<i64> {
+    if view == 0 {
+        return None;
+    }
+    let tabs = TABS.lock().unwrap_or_else(|e| e.into_inner());
+    let known = |tabs: &Option<HashMap<u64, i64>>| tabs.as_ref().and_then(|tabs| tabs.get(&view).copied());
+    let wait = std::time::Duration::from_millis(700);
+    let (mut tabs, _) = TAB_KNOWN.wait_timeout_while(tabs, wait, |tabs| known(tabs).is_none()).unwrap_or_else(|e| e.into_inner());
+    // (One that is in none after that is not waited for again. A tab it gets later counts.)
+    let tab = *tabs.get_or_insert_default().entry(view).or_insert(-1);
+    (tab >= 0).then_some(tab)
+}
+
+/// The tab a view is in.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_set_tab(h: *mut KwebHandle, tab: i64) {
+    crate::ffi::guard("kweb_view_set_tab", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        let view = unsafe { (*h).view.id() };
+        set_tab_of(view, Some(tab));
+    })
+}
 
 /// What C++ holds of a view.
 pub struct KwebHandle {
@@ -723,6 +711,7 @@ pub unsafe extern "C" fn kweb_view_free(h: *mut KwebHandle) {
             if !h.is_null() {
                 let h = Box::from_raw(h);
                 h.view.set_notify(None);
+                set_tab_of(h.view.id(), None);
             }
         }
     })
@@ -810,8 +799,8 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                         said["error"] = json!(error);
                         said
                     }
-                    kweb::Event::Message { world, top, url, level, text } => {
-                        json!({"t": "message", "world": world, "top": top, "url": url, "level": level, "text": text})
+                    kweb::Event::Message { world, top, document, url, level, text } => {
+                        json!({"t": "message", "world": world, "top": top, "document": document, "url": url, "level": level, "text": text})
                     }
                     kweb::Event::Opened { view, user_link, in_front, new_window } => {
                         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -1364,6 +1353,17 @@ pub unsafe extern "C" fn kweb_view_evaluate(h: *mut KwebHandle, script: *const c
     })
 }
 
+/// Runs a script in one document of the page (as a "message" event names it), the page's
+/// own or a frame's, and no other.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_evaluate_in_document(h: *mut KwebHandle, script: *const c_char, world: u32, document: *const c_char) -> u64 {
+    crate::ffi::guard("kweb_view_evaluate_in_document", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `script` and `document`
+        // are null or NUL-terminated strings C++ keeps for the call.
+        unsafe { (*h).view.evaluate_in_document(world, text(&document), text(&script)) }
+    })
+}
+
 /// Runs a script in the page's own world; what it evaluates to, or the error, goes
 /// through `__kwebFormat` of the world `format`, whose answer is the answer.
 #[no_mangle]
@@ -1877,15 +1877,6 @@ mod tests {
         assert_eq!(location_of(Code::ShiftRight, false), Location::Right);
         assert_eq!(location_of(Code::Numpad1, true), Location::Numpad);
         assert_eq!(modifiers_of(0x0600_0000), Modifiers::SHIFT | Modifiers::CONTROL);
-    }
-
-    #[test]
-    fn request_kinds_for_the_blocker() {
-        assert_eq!(resource_type("document", true), "mainFrame");
-        assert_eq!(resource_type("document", false), "subFrame");
-        assert_eq!(resource_type("iframe", false), "subFrame");
-        assert_eq!(resource_type("style", false), "stylesheet");
-        assert_eq!(resource_type("", false), "xhr");
     }
 }
 

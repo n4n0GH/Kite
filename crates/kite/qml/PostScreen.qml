@@ -111,7 +111,7 @@ Rectangle {
         switch (c.action) {
         case "retry": input.text = ""; t.view.reload(); t.crashed = false; return
         case "back":
-            if (t.view.canGoBack) { input.text = ""; t.view.goBack(); return }
+            if (t.canGoBack) { input.text = ""; t.goBack(); return }
             out = [[["There is no page before this one.", ""]]]
             break
         case "go": {

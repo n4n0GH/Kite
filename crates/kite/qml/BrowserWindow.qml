@@ -1205,7 +1205,7 @@ QQC2.ApplicationWindow {
         case "quit": app.quit(); break
         case "focusAddress": if (locationBar) locationBar.focusAndSelect(); break
         case "searchWeb": if (locationBar) { locationBar.focusAndSelect(); locationBar.text = "? "; locationBar.cursorPosition = 2 } break
-        case "back": if (t) t.view.goBack(); break
+        case "back": if (t) t.goBack(); break
         case "forward": if (t) t.view.goForward(); break
         case "home": if (t) t.load(app.homeUrl()); break
         case "reload": if (t) t.view.reload(); break

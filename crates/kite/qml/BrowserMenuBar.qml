@@ -95,7 +95,7 @@ QQC2.MenuBar {
     }
     BarMenu {
         title: "Hi&story"
-        QQC2.MenuItem { text: "&Back"; icon.name: "go-previous"; enabled: !!menuBar.tab && menuBar.tab.view.canGoBack; onTriggered: menuBar.tab.view.goBack() }
+        QQC2.MenuItem { text: "&Back"; icon.name: "go-previous"; enabled: !!menuBar.tab && menuBar.tab.canGoBack; onTriggered: menuBar.tab.goBack() }
         QQC2.MenuItem { text: "&Forward"; icon.name: "go-next"; enabled: !!menuBar.tab && menuBar.tab.view.canGoForward; onTriggered: menuBar.tab.view.goForward() }
         QQC2.MenuItem { text: "&Home"; icon.name: "go-home"; onTriggered: menuBar.tab.load(menuBar.app.homeUrl()) }
         QQC2.MenuSeparator {}

@@ -1167,7 +1167,7 @@ QtObject {
             return null
         case "tabs.reload": { const t = tabOrThrow(a.tabId); (a.props && a.props.bypassCache) ? t.view.reloadAndBypassCache() : t.view.reload(); return null }
         case "tabs.discard": { for (const id of [].concat(a.tabId)) { const t = tabOrThrow(id); if (!t.visible) t.unload() } return null }
-        case "tabs.goBack": tabOrThrow(a.tabId).view.goBack(); return null
+        case "tabs.goBack": tabOrThrow(a.tabId).goBack(); return null
         case "tabs.goForward": tabOrThrow(a.tabId).view.goForward(); return null
         case "tabs.duplicate": { const t = tabOrThrow(a.tabId); return t.window.openTab(t.url, {background: false, index: t.index + 1}).extInfo() }
         case "tabs.getZoom": return tabOrThrow(a.tabId).view.zoomFactor
@@ -1205,8 +1205,30 @@ QtObject {
         }
         case "tabs.runInWorld": {
             const t = tabOrThrow(a.tabId)
-            if (!showsCheckedPage(t, a.checkedUrl)) throw new Error("Missing host permission for the tab")
-            t.view.runJavaScript(a.code, a.world, r => {
+            // (Into the very page the extension's script is in, where kweb shows it: the
+            // address kweb has told so far may still be the one before.)
+            const known = !!a.page && t.shownByKweb && t.view.hasContext(a.page)
+            if (!known && !showsCheckedPage(t, a.checkedUrl)) throw new Error("Missing host permission for the tab")
+            const inPage = (code, world, then) => known ? t.view.runInContext(a.page, code, world, then) : t.view.runJavaScript(code, world, then)
+            // (What is for the page's world and the extension's own: the latter's beside it.)
+            const beside = then => { if (a.isolated) then(a.isolated, a.ownWorld, () => {}) }
+            // For certain frames: each by the extension's content script in it.
+            if (a.frames) {
+                const out = []
+                const heard = (frameId, r) => {
+                    out.push({frameId: frameId, result: r === undefined ? null : r})
+                    if (out.length === a.frames.length) reply(true, a.scripting ? out : a.wrapResult ? out.map(o => o.result) : [])
+                }
+                for (const f of a.frames) {
+                    const run = f.ctx === "" ? inPage
+                                             : (code, world, then) => t.runInContext(f.ctx, a.ownWorld, code, world, then)
+                    beside(run)
+                    run(a.code, a.world, r => heard(f.frameId, r))
+                }
+                return undefined
+            }
+            beside(inPage)
+            inPage(a.code, a.world, r => {
                 if (a.scripting) reply(true, [{frameId: 0, result: r === undefined ? null : r}])
                 else reply(true, a.wrapResult ? [r === undefined ? null : r] : [])
             })

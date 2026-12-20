@@ -1331,10 +1331,9 @@ impl qobject::Browser {
     fn web_engine_path(&self) -> QString {
         q(app().shared.profile.webengine_dir().to_string_lossy())
     }
-    /// Whether pages can be shown with kweb here: a Kite built with it, and not a child's
-    /// profile (what keeps a child from a site only watches QtWebEngine's requests).
+    /// Whether pages can be shown with kweb here: a Kite built with it.
     fn kweb_available(&self) -> bool {
-        cfg!(feature = "kweb") && !app().parental.is_child()
+        cfg!(feature = "kweb")
     }
     /// The scripts kweb runs in the pages it loads from now on: a JSON list of what Kite
     /// gives QtWebEngine's profiles ({name, sourceCode, worldId, runsOnSubFrames,
@@ -2393,6 +2392,8 @@ impl qobject::Browser {
             // when it's opened next.)
             if profile == app().shared.profile.name && !app().private {
                 app().parental.set(store.restrictions(&profile));
+                #[cfg(feature = "kweb")]
+                crate::kwebview::safe_search_changed();
             }
             Ok(())
         })();
