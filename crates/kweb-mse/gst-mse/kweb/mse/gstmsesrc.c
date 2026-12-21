@@ -90,7 +90,14 @@ enum
    * that much ahead, and players keep less than 50 seconds ahead: they were never
    * told they could play through. */
   THRESHOLD_FUTURE_DATA = GST_SECOND * 1,
-  THRESHOLD_ENOUGH_DATA = GST_SECOND * 8,
+  /* (3 seconds, as in Firefox. It was 8: a live stream with less in reserve never had
+   * enough for `autoplay`, and never began.) */
+  THRESHOLD_ENOUGH_DATA = GST_SECOND * 3,
+  /* kweb: a second ahead is asked for only once playback has run dry (`ran_dry`). While it
+   * plays, what the decoder keeps back (decoder_delay) and this much more, as the state is
+   * looked at ten times a second; to begin, a little more still. */
+  THRESHOLD_MARGIN = GST_MSECOND * 150,
+  THRESHOLD_TO_BEGIN = GST_MSECOND * 200,
 };
 
 static GParamSpec *properties[N_PROPS];
@@ -269,6 +276,11 @@ struct _KwebMseSrc
   KwebMseSrcReadyState ready_state;
 
   ReadyStateUpdateTask *ready_state_update_task;
+
+  /* kweb: with the media source's lock. Playback stood for want of data, since when it has
+   * not had enough again; a seek was made, and playback has not gone on since. */
+  gboolean ran_dry;
+  gboolean sought;
 
   /* kweb: the element was attached to a media source that has its streams already
    * (kweb_mse_src_attach_at): they are made known once the element runs. */
@@ -992,6 +1004,8 @@ kweb_mse_src_seek (KwebMseSrc * self, GstClockTime start_time, gdouble rate)
    * the other thread wrote to it.) */
   STREAMS_LOCK (self);
   MEDIA_SOURCE_LOCK (self);
+  self->sought = TRUE;
+  self->ran_dry = FALSE;
   flush_all_streams (self, TRUE);
   if (self->media_source) {
     GST_DEBUG_OBJECT (self, "seeking on media source %" GST_PTR_FORMAT,
@@ -1608,15 +1622,15 @@ has_current_data (KwebMseSrc * self, GstClockTime position,
 }
 
 static gboolean
-has_future_data (KwebMseSrc * self, GstClockTime position, GstClockTime duration)
+has_future_data (KwebMseSrc * self, GstClockTime position,
+    GstClockTime duration, GstClockTime reserve)
 {
   /* kweb: a stream without a length (a live one, an MP4 that says none) never had enough
    * to play. No length is the largest time there is, so the lesser of the two is right. */
   if (!GST_CLOCK_TIME_IS_VALID (position)) {
     return FALSE;
   }
-  GstClockTime target_position = MIN (position + THRESHOLD_FUTURE_DATA,
-      duration);
+  GstClockTime target_position = MIN (position + reserve, duration);
   KwebSourceBufferList *active =
       kweb_media_source_get_active_source_buffers (self->media_source);
   gboolean has_data = TRUE;
@@ -1673,8 +1687,8 @@ has_enough_data (KwebMseSrc * self, GstClockTime position, GstClockTime duration
  * in). The element's own position is how far it has handed media on, which is ahead
  * of playback by what the queues after it hold: the ready state went by that, and so
  * said "nothing to play" while the last seconds of a stream were still to be played. */
-static GstClockTime
-playback_position (KwebMseSrc * self)
+static GstObject *
+top_of_pipeline (KwebMseSrc * self)
 {
   GstObject *top = gst_object_ref (GST_OBJECT (self));
   for (;;) {
@@ -1685,6 +1699,56 @@ playback_position (KwebMseSrc * self)
     gst_object_unref (top);
     top = parent;
   }
+  return top;
+}
+
+/* kweb: how much the decoders keep back: pictures that are not shown in the order they are
+ * decoded in, and those several threads work on, come out only when what follows them has
+ * gone in. They say so themselves (H.264 0.13 to 0.23 s; VP9 and AV1 nothing). Playback
+ * can't go on to the end of what there is, while there may be more, but to that much before
+ * it. (Not with the media source's lock held: the question goes through the pipeline.) */
+GstClockTime
+kweb_mse_src_get_decoder_delay (KwebMseSrc * self)
+{
+  g_return_val_if_fail (KWEB_IS_MSE_SRC (self), 0);
+  GstClockTime delay = 0;
+  GstObject *top = top_of_pipeline (self);
+  if (GST_IS_BIN (top)) {
+    GstIterator *it = gst_bin_iterate_recurse (GST_BIN (top));
+    GValue item = G_VALUE_INIT;
+    /* (The pipeline changes while it is gone through: what was found will do, it is asked
+     * again soon.) */
+    while (gst_iterator_next (it, &item) == GST_ITERATOR_OK) {
+      GstElement *element = g_value_get_object (&item);
+      GstElementFactory *factory = gst_element_get_factory (element);
+      GstPad *pad = factory != NULL && gst_element_factory_list_is_type (factory,
+          GST_ELEMENT_FACTORY_TYPE_DECODER) ?
+          gst_element_get_static_pad (element, "src") : NULL;
+      if (pad != NULL) {
+        GstQuery *query = gst_query_new_latency ();
+        if (gst_pad_query (pad, query)) {
+          GstClockTime least;
+          gst_query_parse_latency (query, NULL, &least, NULL);
+          if (GST_CLOCK_TIME_IS_VALID (least)) {
+            delay = MAX (delay, least);
+          }
+        }
+        gst_query_unref (query);
+        gst_object_unref (pad);
+      }
+      g_value_reset (&item);
+    }
+    g_value_unset (&item);
+    gst_iterator_free (it);
+  }
+  gst_object_unref (top);
+  return delay;
+}
+
+static GstClockTime
+playback_position (KwebMseSrc * self)
+{
+  GstObject *top = top_of_pipeline (self);
   gint64 position = -1;
   gboolean known = top != GST_OBJECT (self) && GST_IS_ELEMENT (top) &&
       gst_element_query_position (GST_ELEMENT (top), GST_FORMAT_TIME, &position)
@@ -1760,6 +1824,10 @@ has_all_there_will_be (KwebMseSrc * self, GstClockTime position)
 static void
 update_ready_state (KwebMseSrc * self)
 {
+  /* (Of no interest while there is plenty.) */
+  GstClockTime delay = self->ready_state == KWEB_MSE_SRC_READY_STATE_HAVE_ENOUGH_DATA
+      && !self->sought ? 0 : kweb_mse_src_get_decoder_delay (self);
+
   MEDIA_SOURCE_LOCK (self);
 
   if (self->media_source == NULL) {
@@ -1780,16 +1848,38 @@ update_ready_state (KwebMseSrc * self)
   gboolean ended = kweb_media_source_get_ready_state (self->media_source) ==
       KWEB_MEDIA_SOURCE_READY_STATE_ENDED;
 
+  /* kweb: how much there has to be ahead of the position for playback to go on, or to
+   * begin. It was a second always: a live stream with a second in reserve began that much
+   * later, stayed that much further behind, and one sent to half a second before its edge
+   * stood there. */
+  gboolean plays = !self->sought
+      && self->ready_state >= KWEB_MSE_SRC_READY_STATE_HAVE_FUTURE_DATA;
+  GstClockTime reserve = delay + THRESHOLD_MARGIN;
+  if (!plays) {
+    reserve = self->ran_dry ? THRESHOLD_FUTURE_DATA :
+        reserve + THRESHOLD_TO_BEGIN;
+  }
+  reserve = MIN (reserve, THRESHOLD_FUTURE_DATA);
+
   if (has_enough_data (self, position, duration)) {
     set_ready_state (self, KWEB_MSE_SRC_READY_STATE_HAVE_ENOUGH_DATA);
   } else if (ended && has_all_there_will_be (self, position)) {
     set_ready_state (self, KWEB_MSE_SRC_READY_STATE_HAVE_ENOUGH_DATA);
-  } else if (has_future_data (self, position, duration)) {
+  } else if (has_future_data (self, position, duration, reserve)) {
     set_ready_state (self, KWEB_MSE_SRC_READY_STATE_HAVE_FUTURE_DATA);
   } else if (has_current_data (self, position, duration)) {
     set_ready_state (self, KWEB_MSE_SRC_READY_STATE_HAVE_CURRENT_DATA);
   } else {
     set_ready_state (self, KWEB_MSE_SRC_READY_STATE_HAVE_METADATA);
+  }
+
+  if (self->ready_state >= KWEB_MSE_SRC_READY_STATE_HAVE_FUTURE_DATA) {
+    self->sought = FALSE;
+    if (self->ready_state == KWEB_MSE_SRC_READY_STATE_HAVE_ENOUGH_DATA) {
+      self->ran_dry = FALSE;
+    }
+  } else if (plays) {
+    self->ran_dry = TRUE;
   }
 
 done:

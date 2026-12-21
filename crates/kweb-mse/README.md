@@ -56,7 +56,7 @@ through it. They are written to be sent upstream.
 | A source buffer took 16 MB, half a minute of video at the sizes people watch | 100 MB | `gstsourcebuffer.c` |
 | Whether the playback position "has data" went by the frames one by one, and a time between two frames had none. A stream whose frames do not say how long they are (Opus in WebM; they are taken to be a sixtieth of a second) has a gap after each, the position was never in a frame, and the page was never told it can play | By the ranges the buffer says it has (`buffered`) | `gstsourcebuffer.c` (`is_within_buffered_unlocked`) |
 | The position that was asked about was how far the source element had handed media on, which is ahead of playback by what the queues after it hold | Where the pipeline's sinks are | `gstmsesrc.c` (`playback_position`) |
-| "Enough data" took 50 seconds ahead of the position and "future data" 5: players keep less ahead than that and were never told they could play through | 8 seconds and 1 | `gstmsesrc.c` |
+| "Enough data" took 50 seconds ahead of the position and "future data" 5: players keep less ahead than that and were never told they could play through | 3 seconds, as in Firefox (it was 8 at first: a live stream with less in reserve never began by `autoplay`), and for "future data" what the decoder keeps back and 0.15 s more while it plays, 0.35 s more to begin, a second once it has run dry. (A second always, at first: playback began late and stood that far before the end of what there was) | `gstmsesrc.c` (`update_ready_state`, `kweb_mse_src_get_decoder_delay`) |
 | After the stream had ended, its last seconds had "not enough data" wherever sound and picture did not end together | Once ended, what there is is enough | `gstmsesrc.c` (`update_ready_state`) |
 | The ready state was looked at once a second | Ten times a second | `gstmsesrc.c` |
 | A stream was made known to the player when its source buffer had said what is in it, each on its own. The player chose among the streams it knew of, was told of another a moment later, and now and then played on without the picture | The streams are made known together, once every source buffer has said what is in it. The tracks are asked for in the same pass that finds every source buffer ready (with sound and picture ready at the same moment on two threads, a list taken before that check had one buffer's tracks only) | `gstmsesrc.c` (`kweb_mse_src_emit_streams`) |
@@ -77,7 +77,7 @@ through it. They are written to be sent upstream.
 | A frame to be removed was looked for by its times, and another with the same ones taken out in its place now and then: a page that appends a stretch twice (another quality, a seek back) has two of each. The frame meant was never found again: it stayed in memory, and `buffered` went on naming it | The frame itself is taken out | `gstmediasourcesamplemap.c` (`remove_sample`) |
 | After the stream had ended, a position past the end of the shorter of sound and picture had "no data": the player was stopped to wait for more, and the video never ended (H.264 with AAC 45 ms shorter) | A buffer that has ended has all it will have (`has_all_there_will_be`; the standard has its last range go on to the end of the longest) | `gstmsesrc.c` (`update_ready_state`) |
 | The length of an MP4 in pieces that says none was that of its first piece (the demuxer's answer once that had gone through): a minute was two seconds long, for good, and a jump past them went to their end | Read from the header (`mvhd`, `mehd`); a header that says none gives none, not 0 | `gstappendpipeline.c` (`read_mp4_header`), `gstmediasource.c` (`on_duration_changed`) |
-| Without a length there was never "enough" or "future data": nothing played | No length is no limit | `gstmsesrc.c` (`has_future_data`, `has_enough_data`) |
+| Without a length there is never "enough" or "future data", and nothing would play. (Hidden by the fault above, which gave every MP4 stream a length, if a wrong one) | No length is no limit | `gstmsesrc.c` (`has_future_data`, `has_enough_data`) |
 
 ## What kweb adds
 
@@ -134,10 +134,10 @@ gives the same frames byte for byte as GStreamer's; players pick the copy alone.
 - After `endOfStream()` the library has ended its append pipelines; whether a later
   append (a page seeking back and filling a gap) is taken has not been tried.
 - A frame that does not say how long it is is taken to last a sixtieth of a second.
-- While more may come, playback stops a second before the end of what there is
-  (`THRESHOLD_FUTURE_DATA`), and a jump to that very end is done only when more has come or
-  the stream is complete: the decoder keeps its last pictures back until then. Firefox plays
-  and shows up to the last picture.
+- While more may come, playback stops short of the end of what there is by what the decoder
+  keeps back (H.264 0.13 to 0.23 s, VP9 and AV1 nothing) and 0.15 s; Firefox has its decoder
+  give that out and plays to the last picture. A jump into that stretch goes to just before
+  it (`short_of_the_edge` in the patched servo-media-gstreamer).
 
 ## Licence
 

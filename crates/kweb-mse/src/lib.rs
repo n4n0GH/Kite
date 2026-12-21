@@ -43,6 +43,8 @@ mod ffi {
         pub fn kweb_mse_src_get_type() -> GType;
         pub fn kweb_av1_parse_get_type() -> GType;
         pub fn kweb_mse_src_get_ready_state(element: *mut gst::ffi::GstElement) -> c_int;
+        pub fn kweb_mse_src_get_decoder_delay(element: *mut gst::ffi::GstElement) -> u64;
+        pub fn kweb_media_source_get_ready_state(source: *mut GObject) -> c_int;
 
         pub fn kweb_media_source_new() -> *mut GObject;
         pub fn kweb_media_source_is_type_supported(kind: *const c_char) -> gboolean;
@@ -135,6 +137,15 @@ pub fn source_ready_state(element: &gst::Element) -> u8 {
     // SAFETY: the library's function, with the C signature declared above, on an element of
     // its type (checked in debug builds), borrowed for the call.
     unsafe { ffi::kweb_mse_src_get_ready_state(element.to_glib_none().0) as u8 }
+}
+
+/// How much of what a source element hands on its pipeline's decoders keep back, in seconds:
+/// they show it when what follows it has come, or the stream has ended.
+pub fn decoder_delay(element: &gst::Element) -> f64 {
+    debug_assert!(is_source(element));
+    // SAFETY: the library's function, with the C signature declared above, on an element of
+    // its type (checked in debug builds), borrowed for the call.
+    seconds(unsafe { ffi::kweb_mse_src_get_decoder_delay(element.to_glib_none().0) })
 }
 
 /// Calls `callback` whenever [`source_ready_state`] of the element changes. From a
@@ -295,6 +306,15 @@ impl MediaSource {
             u64::MAX => f64::NAN,
             duration => seconds(duration),
         }
+    }
+
+    /// Whether the page has said that it has given all there is.
+    pub fn has_ended(&self) -> bool {
+        // (KWEB_MEDIA_SOURCE_READY_STATE_ENDED: closed, open, ended.)
+        const ENDED: c_int = 2;
+        // SAFETY: the library's function, with the C signature declared above; on this object's
+        // own GObject, a reference held while `self` lives.
+        unsafe { ffi::kweb_media_source_get_ready_state(self.raw()) == ENDED }
     }
 
     pub fn set_duration(&self, duration: f64) -> Result<(), Error> {

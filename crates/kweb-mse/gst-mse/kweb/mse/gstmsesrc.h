@@ -82,6 +82,10 @@ GstClockTime kweb_mse_src_get_duration (KwebMseSrc * self);
 KWEB_MSE_API
 KwebMseSrcReadyState kweb_mse_src_get_ready_state (KwebMseSrc * self);
 
+/* kweb */
+KWEB_MSE_API
+GstClockTime kweb_mse_src_get_decoder_delay (KwebMseSrc * self);
+
 KWEB_MSE_API
 guint kweb_mse_src_get_n_audio (KwebMseSrc * self);
 

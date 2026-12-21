@@ -1558,6 +1558,12 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   "seeking" for ever (GstPlay says "done" with the place it remembers when the pipeline can't
   tell; `connect_seek_done` in servo-media-gstreamer asks again). `kwebt/mseend.py`: 54
   answers of Firefox's.
+- **The live edge** (2026-12-21). A live stream with `autoplay` and less than 8 seconds in
+  reserve never began (3 now, as in Firefox); with a second in reserve playing began late and
+  stood a second before the edge (now what the decoder keeps back and a little: it is asked);
+  a jump to the edge, "go to live", had no picture and no "seeked" until the next piece came
+  (at once now; Firefox waits at the very edge as well). Pieces that come unevenly make it
+  stand less than before, and nothing is skipped. `kwebt/liveedge.py`.
 - **`KWEB_DOM_TRACE=<part of a script's address>`** writes to the standard error stream
   what a script with such an address asks of the DOM (getters, setters, methods, with
   what they gave or threw, and names the window does not have). The page is not changed and
