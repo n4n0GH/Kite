@@ -114,7 +114,12 @@ extern "C" void kite_cpp_print_dialog(const char *title)
         QJsonObject o{{QStringLiteral("path"), g_tempDir->filePath(QStringLiteral("page.pdf"))},
                       {QStringLiteral("margins"), QJsonArray{margins.top(), margins.right(), margins.bottom(), margins.left()}},
                       {QStringLiteral("pageSize"), int(size == QPageSize::Custom ? QPageSize::A4 : size)},
-                      {QStringLiteral("landscape"), layout.orientation() == QPageLayout::Landscape}};
+                      {QStringLiteral("landscape"), layout.orientation() == QPageLayout::Landscape},
+                      // (kweb takes the sheet as it is held, in millimetres; and a page may
+                      // have margins of its own where the user has chosen none.)
+                      {QStringLiteral("width"), layout.fullRect(QPageLayout::Millimeter).width()},
+                      {QStringLiteral("height"), layout.fullRect(QPageLayout::Millimeter).height()},
+                      {QStringLiteral("marginsChosen"), g_panelAccepted}};
         kite_print_chosen(QJsonDocument(o).toJson(QJsonDocument::Compact).constData());
     });
     dialog->winId();

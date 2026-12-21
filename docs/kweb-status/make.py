@@ -23,16 +23,13 @@ size-adjust speak-as src suffix symbols syntax system types unicode-range""".spl
 OK, PART, NO = "✅ Supported", "⚠ Partial", "❌ Not supported"
 # property (or a prefix ending in *) -> (status, note)
 NOTES = {
-    "break-after": (PART, "Between columns. kweb does not print, so not between pages."),
-    "break-before": (PART, "Between columns. kweb does not print, so not between pages."),
-    "break-inside": (PART, "Within columns. kweb does not print, so not within pages."),
-    "orphans": (PART, "In columns only: kweb does not print."),
-    "widows": (PART, "In columns only: kweb does not print."),
-    "page": (PART, "Taken, with nothing to do: kweb does not print."),
+    "break-after": (PART, "On paper; between columns, `avoid` and its like are not followed."),
+    "break-before": (PART, "On paper; between columns, `avoid` and its like are not followed."),
+    "break-inside": (PART, "On paper; within columns, a table, a flex or a grid container is never broken."),
+    "page": (PART, "A sheet begins where the name changes; sheets of a name have no size or margins of their own."),
     "page-break-after": (PART, "As `break-after`."),
     "page-break-before": (PART, "As `break-before`."),
     "page-break-inside": (PART, "As `break-inside`."),
-    "print-color-adjust": (PART, "Taken, with nothing to do: kweb does not print."),
     "appearance": (OK, "`none` leaves a control to the page; `auto` draws it as the desktop does (Kite's style sheet for controls)."),
     "accent-color": (OK, "Check boxes, radio buttons, sliders and progress bars."),
     "touch-action": (PART, "See docs/kweb.md (touch input)."),
@@ -150,7 +147,7 @@ w("")
 w("The list is every property that kweb or Chromium (QtWebEngine, Kite's other engine) knows, as the")
 w("engines themselves report them. A property kweb knows is listed as supported unless something is")
 w("known to be missing: it has not each been tested on its own. Tested, feature by feature, kweb has 69 %")
-w("of browserscore.dev (docs/kweb.md). kweb does not print, which the notes on page breaks are about.")
+w("of browserscore.dev (docs/kweb.md).")
 w("You can take it that a shorthand is supported where its longhands are, and the other way round.")
 w("")
 for title in [t for t, _ in GROUPS] + ["Other"]:

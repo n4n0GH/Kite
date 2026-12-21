@@ -688,6 +688,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        Some(Length::new(size.to_f32_px()))
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/Cargo.toml b/servo-layout/Cargo.toml
+--- a/servo-layout/Cargo.toml
++++ b/servo-layout/Cargo.toml
+@@ -107,6 +107,9 @@
+ version = "0.13.1"
+ features = ["euclid"]
+ 
++[dependencies.kweb-print]
++path = "../../../crates/kweb-print"
++
+ [dependencies.layout_api]
+ version = "=0.8.0"
+ package = "servo-layout-api"
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/construct_modern.rs b/servo-layout/construct_modern.rs
 --- a/servo-layout/construct_modern.rs
 +++ b/servo-layout/construct_modern.rs
@@ -750,7 +763,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl LayoutContext<'_> {
-@@ -108,10 +138,28 @@
+@@ -108,10 +138,30 @@
      LoadError,
  }
  
@@ -760,6 +773,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// The `data:` URL of the copy it was made from.
 +    pub url: Option<ServoUrl>,
 +    pub key: ImageKey,
++    /// The picture that this was drawn from, for paper.
++    pub image: PendingImageId,
 +    pub drawn_beyond: crate::geom::PhysicalSize<app_units::Au>,
 +}
 +
@@ -779,7 +794,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Reference to the script thread image cache.
      pub image_cache: Arc<dyn ImageCache>,
  
-@@ -129,6 +177,10 @@
+@@ -129,6 +179,10 @@
      /// background images).
      pub pending_svg_elements_for_serialization: Mutex<Vec<UntrustedNodeAddress>>,
  
@@ -790,7 +805,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A shared reference to script's map of DOM nodes with animated images. This is used
      /// to manage image animations in script and inform the script about newly animating
      /// nodes.
-@@ -295,6 +347,11 @@
+@@ -140,6 +194,9 @@
+ 
+     /// The current animation timeline value used to properly initialize animating images.
+     pub animation_timeline_value: f64,
++
++    /// (kweb) The pictures of a document that is laid out for paper (`print`).
++    pub print: Option<Arc<crate::print::Pictures>>,
+ }
+ 
+ impl Drop for ImageResolver {
+@@ -286,6 +343,20 @@
+         size: DeviceIntSize,
+         node: Option<OpaqueNode>,
+     ) -> Option<ImageKey> {
++        // (kweb) On paper a picture of shapes is drawn as shapes.
++        if let Some(print) = &self.print {
++            return match image {
++                CachedImage::Raster(raster_image) => Some(print.raster(raster_image)),
++                CachedImage::Vector(vector_image) => print
++                    .vector(
++                        &self.image_cache,
++                        vector_image.id,
++                        size,
++                        vector_image.svg_id.is_some(),
++                    )
++                    .map(|(key, _)| key),
++            };
++        }
+         match image {
+             CachedImage::Raster(raster_image) => raster_image.id,
+             CachedImage::Vector(vector_image) => node.and_then(|node| {
+@@ -295,6 +366,11 @@
          }
      }
  
@@ -2363,7 +2409,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A mapping from [`ClipId`] To WebRender [`ClipChainId`] used when building this WebRender
      /// display list.
      clip_map: Vec<ClipChainId>,
-@@ -151,9 +194,29 @@
+@@ -151,9 +194,32 @@
      /// and is the focused frame in the frame tree.
      frame_focused: bool,
  
@@ -2390,10 +2436,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// (kweb) What is far from the viewport is left out, see `cull.rs`. `None` where
 +    /// all is painted.
 +    cull: Option<cull::CullRects>,
++
++    /// (kweb) For a list that is for paper, what a PDF needs to know beyond it (`print`).
++    print: Option<&'a mut crate::print::Notes>,
  }
  
  struct InspectorHighlight {
-@@ -195,6 +258,16 @@
+@@ -195,6 +261,16 @@
  }
  
  impl DisplayListBuilder<'_> {
@@ -2410,7 +2459,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[expect(clippy::too_many_arguments)]
      pub(crate) fn build(
          stacking_context_tree: &mut StackingContextTree,
-@@ -206,7 +279,22 @@
+@@ -206,7 +282,23 @@
          paint_timing_handler: &mut PaintTimingHandler,
          reflow_statistics: &mut ReflowStatistics,
          frame_focused: bool,
@@ -2420,6 +2469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        highlights: &rustc_hash::FxHashMap<OpaqueNode, Vec<layout_api::HighlightSegment>>,
 +        stylist: &style::stylist::Stylist,
 +        culls: bool,
++        print: Option<&mut crate::print::Notes>,
      ) -> BuiltDisplayList {
 +        // (kweb) Culling, but not for a view transition, whose pictures are of boxes
 +        // wherever they are.
@@ -2433,7 +2483,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Build the rest of the display list which inclues all of the WebRender primitives.
          let paint_info = &mut stacking_context_tree.paint_info;
          let pipeline_id = paint_info.pipeline_id;
-@@ -236,12 +324,17 @@
+@@ -236,12 +328,17 @@
  
          let _span = profile_traits::trace_span!("DisplayListBuilder::build").entered();
          let mut builder = DisplayListBuilder {
@@ -2451,7 +2501,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              clip_map: Default::default(),
              image_resolver,
              device_pixel_ratio,
-@@ -251,7 +344,12 @@
+@@ -251,7 +348,13 @@
              container_timing_enabled: pref!(container_timing_enabled),
              shell_background_color,
              frame_focused,
@@ -2461,10 +2511,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              glyph_buffer: Vec::new(),
 +            frames_painted: Vec::new(),
 +            cull,
++            print,
          };
  
          // Clear any caret color from previous display list constructions.
-@@ -263,6 +361,12 @@
+@@ -263,6 +366,12 @@
              builder.add_clip_to_display_list(clip);
          }
  
@@ -2477,7 +2528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Add a single hit test that covers the entire viewport, so that WebRender knows
          // which pipeline it hits when doing hit testing.
          let pipeline_id = builder.paint_info.pipeline_id;
-@@ -276,16 +380,310 @@
+@@ -276,20 +385,323 @@
              (0, 0), /* tag */
          );
  
@@ -2788,7 +2839,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn pipeline_id(&self) -> wr::PipelineId {
          self.paint_info.pipeline_id
      }
-@@ -336,7 +734,14 @@
+ 
++    /// (kweb) For paper: the glyphs that are drawn next are of this font and are no letters
++    /// of the document's.
++    fn note_glyphs(&mut self, font: wr::FontInstanceKey) {
++        if let Some(print) = &mut self.print {
++            let font = print.font_context.font_with_instance_key(font);
++            print.glyphs(font.as_ref(), self.glyph_buffer.len());
++        }
++    }
++
+     fn mark_is_paintable(&mut self) {
+         self.paint_timing_handler.mark_document_is_paintable();
+     }
+@@ -336,7 +748,14 @@
                          info.origin,
                          *parent_spatial_node_id,
                          info.transform_style,
@@ -2804,7 +2868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          info.kind,
                      );
                      self.wr().pop_reference_frame();
-@@ -386,7 +791,33 @@
+@@ -386,7 +805,37 @@
          );
  
          let spatial_id = self.spatial_id(clip.parent_scroll_node_id);
@@ -2812,6 +2876,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        // (kweb) A clip path's polygon that is not convex, by a mask (`polygon_mask`).
 +        let scale = self.device_pixel_ratio.get();
 +        let mask = clip.polygon.as_ref().and_then(|polygon| {
++            if let Some(print) = &mut self.print {
++                let mask = print.mask(&polygon.corners, &clip.rect, polygon.evenodd);
++                return Some((mask, polygon.evenodd));
++            }
 +            self.polygon_masks
 +                .mask(&polygon.corners, clip.rect, polygon.evenodd, scale)
 +                .map(|image| (image, polygon.evenodd))
@@ -2839,7 +2907,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              self.wr().define_clip_rect(spatial_id, clip.rect)
          } else {
              self.wr().define_clip_rounded_rect(
-@@ -434,6 +865,8 @@
+@@ -434,6 +883,8 @@
              rect,
              parent_scroll_node_id: state.spatial_id,
              parent_clip_id: state.clip_id,
@@ -2848,7 +2916,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }))
      }
  
-@@ -499,10 +932,13 @@
+@@ -499,10 +950,13 @@
          let mix_blend_mode;
          let mut filters: Vec<_>;
          let mut stacking_context_flags = StackingContextFlags::empty();
@@ -2862,7 +2930,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  mix_blend_mode = effects.mix_blend_mode.to_webrender();
  
-@@ -516,7 +952,8 @@
+@@ -516,7 +970,8 @@
  
                  // WebRender only uses the stacking context to apply certain effects. If we don't
                  // actually need to create a stacking context, just avoid creating one.
@@ -2872,7 +2940,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      effects.filter.0.is_empty() &&
                      effects.backdrop_filter.0.is_empty() &&
                      effects.opacity == 1.0 &&
-@@ -535,11 +972,36 @@
+@@ -535,11 +990,36 @@
                      .map(|filter| FilterToWebRender::to_webrender(filter, current_color))
                      .collect();
                  if effects.opacity != 1.0 {
@@ -2910,7 +2978,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              // WebRender only needs a stacking context at the root when the root stacking
              // context itself is a blend container.
-@@ -574,7 +1036,7 @@
+@@ -574,7 +1054,7 @@
              &[], // filter_datas
              wr::RasterSpace::Screen,
              stacking_context_flags,
@@ -2919,7 +2987,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          true
-@@ -591,7 +1053,9 @@
+@@ -591,7 +1071,9 @@
          // for fragments that paint their entire border rectangle.
          wr::CommonItemProperties {
              clip_rect,
@@ -2930,7 +2998,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              clip_chain_id: self.clip_chain_id(state.clip_id),
              flags: style.webrender_primitive_flags(),
          }
-@@ -828,6 +1292,54 @@
+@@ -828,6 +1310,54 @@
  }
  
  impl PaintTraversalHandler for DisplayListBuilder<'_> {
@@ -2985,17 +3053,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A tuple composed of the number of real WebRender stacking contexts pushed
      /// and the previous `Self::current_reference_frame_scroll_node_id` value of
      /// the `DisplayListBuilder` when a stacking context was visited (or `None` if
-@@ -878,7 +1390,8 @@
+@@ -878,7 +1408,20 @@
              return;
          };
  
 -        BuilderForBoxFragment::new(fragment, state.origin).build(self, state)
++        if self.print.is_some() &&
++            let Some(tag) = fragment.base.tag
++        {
++            let space = self.spatial_id(state.spatial_id);
++            let rect = fragment
++                .border_rect()
++                .translate(state.origin.to_vector())
++                .to_webrender();
++            if let Some(print) = &mut self.print {
++                print.node(tag.node, space, rect);
++            }
++        }
 +        BuilderForBoxFragment::new(fragment, state.origin).build(self, state);
 +        self.paint_editing_caret_of_box(state, fragment);
      }
  
      fn visit_iframe(&mut self, state: &TraversalState, fragment: &Arc<IFrameFragment>) {
-@@ -901,6 +1414,24 @@
+@@ -901,6 +1444,24 @@
              fragment.pipeline_id.into(),
              true,
          );
@@ -3020,7 +3100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // From <https://www.w3.org/TR/paint-timing/#mark-paint-timing>:
          // > A parent frame should not be aware of the paint events from its
          // > child iframes, and vice versa. This means that a frame that
-@@ -924,26 +1455,46 @@
+@@ -924,26 +1485,46 @@
          }
  
          let image_rendering = style.get_inherited_box().image_rendering.to_webrender();
@@ -3075,7 +3155,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
              if self
                  .paint_timing_handler
-@@ -1003,7 +1554,7 @@
+@@ -987,7 +1568,7 @@
+             Fragment::build_display_list_for_broken_image_border(self, &containing_block, &common);
+         }
+ 
+-        if fragment.selected.load(Ordering::Relaxed) {
++        if fragment.selected.load(Ordering::Relaxed) && self.print.is_none() {
+             // If there is no selected style, just fall back to using the unfocused selection color,
+             // which is strictly better than not drawing a selection highlight.
+             let selected_style = fragment.selected_style.borrow();
+@@ -1003,7 +1584,7 @@
                  self.wr().push_rect(
                      &common,
                      containing_block.to_webrender(),
@@ -3084,7 +3173,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  );
              }
          }
-@@ -1022,10 +1573,51 @@
+@@ -1022,10 +1603,51 @@
              return;
          }
          Fragment::build_display_list_for_text_fragment(fragment, self, state, &line_box_rect);
@@ -3137,7 +3226,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// This is an implementation of step 3 from:
-@@ -1059,7 +1651,25 @@
+@@ -1059,7 +1681,34 @@
  
          // This can happen if the root fragment does not have a `<body>` child (either because it is
          // `display: none` or `display: contents`) or if the `<body>`'s background is transparent.
@@ -3160,19 +3249,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                };
 +                self.wr().push_rect(&common, painting_area, color);
 +            }
++            return;
++        }
++
++        // (kweb) On paper the canvas's colour is that of the whole sheet, its margins too.
++        if self
++            .print
++            .as_ref()
++            .is_some_and(|print| print.leaves_out_background(&source_style))
++        {
              return;
          }
  
-@@ -1079,7 +1689,7 @@
+@@ -1077,9 +1726,11 @@
+ 
+         let background_color =
              source_style.resolve_color(&source_style.get_background().background_color);
-         if background_color.alpha > 0.0 {
+-        if background_color.alpha > 0.0 {
++        if let Some(print) = &mut self.print {
++            print.canvas = Some(rgba(background_color));
++        } else if background_color.alpha > 0.0 {
              let common = self.common_properties(state, painting_area, &source_style);
 -            let color = rgba(background_color);
 +            let color = rgba_bg(background_color);
              self.wr().push_rect(&common, painting_area, color);
  
              // From <https://www.w3.org/TR/paint-timing/#sec-terminology>:
-@@ -1169,6 +1779,76 @@
+@@ -1169,6 +1820,76 @@
          state: &TraversalState,
          line_box_rect: &PhysicalRect<Au>,
      ) {
@@ -3249,16 +3352,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // NB: The order of painting text components (CSS Text Decoration Module Level 3) is:
          // shadows, underline, overline, text, text-emphasis, and then line-through.
          let rect = fragment.base.rect().translate(state.origin.to_vector());
-@@ -1187,7 +1867,7 @@
+@@ -1187,7 +1908,12 @@
          }
  
          let parent_style = fragment.style();
 -        let color = parent_style.slow_clone_color();
-+        let color = style_for_colors(&parent_style).slow_clone_color();
++        let mut color = style_for_colors(&parent_style).slow_clone_color();
++        // (kweb) On paper: the characters behind the glyphs, and a colour that is seen.
++        let letters = builder.print.as_mut().map(|print| {
++            color = print.ink(color, &parent_style);
++            print.letters(fragment)
++        });
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1199,6 +1879,21 @@
+@@ -1199,6 +1925,21 @@
              .to_webrender();
          let common = builder.common_properties(state, glyph_bounds, &parent_style);
  
@@ -3280,7 +3388,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
          // back).
          let shadows = &parent_style.get_inherited_text().text_shadow;
-@@ -1235,14 +1930,141 @@
+@@ -1235,14 +1976,149 @@
              );
          }
  
@@ -3305,6 +3413,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            .unwrap_or_default();
 +        match layered {
 +            Some(colors) => {
++                if let (Some(print), Some((text, parts))) = (&mut builder.print, &letters) {
++                    let parts = crate::print::Notes::layered(&builder.glyph_buffer, parts, colors);
++                    print.text(Some(&fragment.font), text.clone(), parts);
++                }
 +                for (glyphs, in_color) in
 +                    color_glyphs::stretches(&builder.glyph_buffer, colors, &palette)
 +                {
@@ -3319,6 +3431,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                }
 +            },
 +            None => {
++                if let (Some(print), Some((text, parts))) = (&mut builder.print, letters) {
++                    print.text(Some(&fragment.font), text, parts);
++                }
 +                builder.webrender_display_list_builder.push_text(
 +                    &common,
 +                    glyph_bounds,
@@ -3417,6 +3532,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                    .inflate(mark.advance, rect.size.height)
 +                    .to_webrender();
 +                let common = builder.common_properties(state, mark_bounds, &parent_style);
++                builder.note_glyphs(mark.font_key);
 +                builder.webrender_display_list_builder.push_text(
 +                    &common,
 +                    mark_bounds,
@@ -3430,7 +3546,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if builder
              .paint_timing_handler
-@@ -1338,10 +2160,17 @@
+@@ -1338,10 +2214,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -3449,7 +3565,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1420,7 +2249,7 @@
+@@ -1420,7 +2303,7 @@
                  &rect,
                  wavy_line_thickness,
                  wr::LineOrientation::Horizontal,
@@ -3458,7 +3574,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  style.to_webrender(),
              );
  
-@@ -1437,7 +2266,7 @@
+@@ -1437,7 +2320,7 @@
                      &rect,
                      wavy_line_thickness,
                      wr::LineOrientation::Horizontal,
@@ -3467,7 +3583,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      style.to_webrender(),
                  );
              }
-@@ -1468,6 +2297,86 @@
+@@ -1468,6 +2351,86 @@
          );
      }
  
@@ -3522,7 +3638,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        state: &TraversalState,
 +        line_box_rect: &PhysicalRect<Au>,
 +    ) -> Vec<(units::LayoutRect, layout_api::HighlightColors)> {
-+        if builder.highlights.is_empty() {
++        if builder.highlights.is_empty() || builder.print.is_some() {
 +            return Vec::new();
 +        }
 +        let Some(segments) = fragment
@@ -3554,12 +3670,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // TODO: This caret/text selection implementation currently does not account for vertical text
      // and RTL text properly.
      fn build_display_list_for_text_selection(
-@@ -1477,8 +2386,34 @@
+@@ -1476,9 +2439,39 @@
+         state: &TraversalState,
          line_box_rect: &PhysicalRect<Au>,
      ) {
-         let run_data = &fragment.run_data;
+-        let run_data = &fragment.run_data;
 -        let Some(selection) = *run_data.selection.borrow() else {
--            return;
++        // (kweb) Nothing is selected on paper.
++        if builder.print.is_some() {
+             return;
++        }
++        let run_data = &fragment.run_data;
 +        // (kweb) The caret of editable content in this text, see `EditingCaret`. Where
 +        // the text is broken into fragments, only the one before the caret (or the
 +        // first, for a caret at the start) paints it.
@@ -3591,7 +3712,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          // The selection character range is in pre-transformed character offsets, so use the
-@@ -1575,7 +2510,7 @@
+@@ -1575,7 +2568,7 @@
              return;
          }
  
@@ -3600,7 +3721,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return;
          }
  
-@@ -1594,32 +2529,7 @@
+@@ -1594,32 +2587,7 @@
          )
          .to_webrender();
  
@@ -3634,7 +3755,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  }
  
-@@ -1764,6 +2674,14 @@
+@@ -1764,6 +2732,14 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -3649,7 +3770,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2741,8 @@
+@@ -1823,7 +2799,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -3659,7 +3780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1833,7 +2752,7 @@
+@@ -1833,7 +2810,7 @@
              let common = painter.common_properties(self, builder, state, layer_index, bounds);
              builder
                  .wr()
@@ -3668,7 +3789,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
              // From <https://www.w3.org/TR/paint-timing/#sec-terminology>:
              // First paint ... includes non-default background paint and the enclosing box of an iframe.
-@@ -1866,12 +2785,21 @@
+@@ -1866,12 +2843,21 @@
          }
  
          let current_color = style.get_color();
@@ -3691,7 +3812,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut common = builder.common_properties(state, self.border_rect, style);
          if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
-@@ -1880,6 +2808,42 @@
+@@ -1880,6 +2866,43 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -3721,6 +3842,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        let bounds = content_rect.inflate(content_rect.width().max(8.0), content_rect.height());
 +        let common = builder.common_properties(state, bounds, &style);
 +        let color = style_for_colors(&style).slow_clone_color();
++        builder.note_glyphs(math.font_key);
 +        builder.webrender_display_list_builder.push_text(
 +            &common,
 +            bounds,
@@ -3734,7 +3856,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2888,184 @@
+@@ -1899,6 +2922,14 @@
+         if let BackgroundMode::None = self.fragment.background_mode {
+             return;
+         }
++        // (kweb) Paper without backgrounds, if the user wants it so.
++        if builder
++            .print
++            .as_ref()
++            .is_some_and(|print| print.leaves_out_background(self.fragment.style()))
++        {
++            return;
++        }
+ 
+         // Paint all extra backgrounds for this BoxFragment. These are painted first, as that's
+         // the order that they are expected to be painted for table cells (where this feature
+@@ -1924,9 +2955,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -3919,7 +4056,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2023,7 +3162,7 @@
+@@ -2023,7 +3229,7 @@
                              }
                          },
                          ResolvedImage::Color(color) => {
@@ -3928,7 +4065,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              builder.wr().push_rect(&layer.common, layer.bounds, color);
                          },
                          _ => {},
-@@ -2040,8 +3179,13 @@
+@@ -2040,8 +3246,13 @@
                  ResolvedImage::Image { image, size, url } => {
                      // FIXME: https://drafts.csswg.org/css-images-4/#the-image-resolution
                      let dppx = 1.0;
@@ -3944,7 +4081,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      let layer =
                          background::layout_layer(self, painter, builder, state, index, intrinsic);
  
-@@ -2141,7 +3285,7 @@
+@@ -2141,7 +3352,7 @@
  
      fn build_border_side(&self, style_color: BorderStyleColor) -> wr::BorderSide {
          wr::BorderSide {
@@ -3953,7 +4090,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              style: match style_color.style {
                  BorderStyle::None => wr::BorderStyle::None,
                  BorderStyle::Solid => wr::BorderStyle::Solid,
-@@ -2255,8 +3399,17 @@
+@@ -2255,8 +3466,17 @@
              return;
          }
  
@@ -3973,7 +4110,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2347,7 +3500,7 @@
+@@ -2347,7 +3567,7 @@
              Ok(ResolvedImage::Color(color)) => {
                  // NinePatchBorderSource doesn't support a lone color, so pretend that
                  // its a linear gradient.
@@ -3982,7 +4119,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  let gradient = builder.wr().create_gradient(
                      Point2D::zero(),
                      Point2D::zero(),
-@@ -2388,7 +3541,58 @@
+@@ -2388,7 +3608,58 @@
          true
      }
  
@@ -4041,7 +4178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.fragment.style();
          let outline = style.get_outline();
          if outline.outline_style.none_or_hidden() {
-@@ -2421,7 +3625,10 @@
+@@ -2421,7 +3692,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -4053,7 +4190,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2501,6 +3708,65 @@
+@@ -2501,6 +3775,65 @@
      }
  }
  
@@ -4119,7 +4256,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  fn rgba(color: AbsoluteColor) -> wr::ColorF {
      let rgba = color.to_color_space(ColorSpace::Srgb);
      wr::ColorF::new(
-@@ -2742,7 +4008,7 @@
+@@ -2742,7 +4075,7 @@
  }
  
  impl BoxFragment {
@@ -10943,7 +11080,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use style::font_face::FontLanguageOverride;
  use style::properties::ComputedValues;
  use style::values::computed::{
-@@ -261,37 +264,75 @@
+@@ -261,37 +264,79 @@
          self.byte_range.end = next_byte_index;
      }
  
@@ -10966,10 +11103,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              soft_wrap_policy = SegmentStartSoftWrapPolicy::Force;
          }
  
++        // (Asked of the text's own style: the inline box it is in may be of another mind, and
++        // what lies in between, as an `<i>` that may not wrap with a `<span>` in it, too.)
 +        let breaks_where_it_must = !for_first_line && from.is_none() && {
 +            let style = text_run.run_data.inline_styles.style.borrow();
 +            let text = style.get_inherited_text();
-+            text.overflow_wrap != OverflowWrap::Normal || text.word_break == WordBreak::BreakWord
++            text.text_wrap_mode == TextWrapMode::Wrap &&
++                (text.overflow_wrap != OverflowWrap::Normal ||
++                    text.word_break == WordBreak::BreakWord)
 +        };
 +
          let mut character_range_start = self.character_range.start;
@@ -10996,7 +11137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            // (kweb) `overflow-wrap`: a word too long for a line is broken where the
 +            // line ends. (Not in a block with a `::first-line` style, whose text is
 +            // laid out twice and counted piece by piece.)
-+            if breaks_where_it_must && ifc.text_wrap_mode == TextWrapMode::Wrap {
++            if breaks_where_it_must {
 +                ifc.push_shaped_text_slice_breaking_where_it_must(
 +                    run.clone(),
 +                    text_run,
@@ -11020,7 +11161,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      pub(crate) fn is_compatible_with_old_shaping_result(&self, old_segment: &Self) -> bool {
-@@ -443,6 +484,17 @@
+@@ -443,6 +488,17 @@
      /// by things such as font and script as well as separating out hard line breaks.
      /// segments, and shaped.
      pub items: Vec<TextRunItem>,
@@ -11038,7 +11179,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl TextRun {
-@@ -460,8 +512,10 @@
+@@ -460,8 +516,10 @@
              base_fragment_info,
              run_data,
              parent_box: None,
@@ -11049,7 +11190,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -475,15 +529,51 @@
+@@ -475,15 +533,51 @@
          formatting_context_text: &str,
          layout_context: &LayoutContext,
          bidi_levels: &BidiLevels,
@@ -11102,7 +11243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // If a previous box tree layout seeded this [`TextRun`] with old shaping results, use those
          // to try to prevent re-shaping.
          let mut old_text_run_items = std::mem::replace(&mut self.items, items).into_iter();
-@@ -498,6 +588,7 @@
+@@ -498,6 +592,7 @@
                      text_run_item,
                      index,
                      old_text_run_item,
@@ -11110,7 +11251,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  )
              })
              .collect()
-@@ -506,12 +597,18 @@
+@@ -506,12 +601,18 @@
      /// Take the [`TextRun`]'s text and turn it into [`TextRunSegment`]s. Each segment has a matched
      /// font and script. Fonts may differ when glyphs are found in fallback fonts.
      /// [`super::InlineFormattingContext`].
@@ -11129,7 +11270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> Vec<TextRunItem> {
          let font_style = parent_style.clone_font();
          let language = font_style._x_lang.0.parse().unwrap_or(Language::UNKNOWN);
-@@ -561,13 +658,20 @@
+@@ -561,13 +662,20 @@
                  }
              };
  
@@ -11153,7 +11294,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              // The current character index within the entire inline formatting context's text.
              let current_character_index = self.run_data.character_range_in_ifc_text.start +
                  Utf32CodeUnits(relative_character_index as u32);
-@@ -597,13 +701,13 @@
+@@ -597,13 +705,13 @@
                  // under `break-spaces`.
                  let break_at_start = *parent_style.get_white_space_collapse() ==
                      WhiteSpaceCollapse::BreakSpaces &&
@@ -11169,7 +11310,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      break_at_start,
                  });
                  continue;
-@@ -613,7 +717,7 @@
+@@ -613,7 +721,7 @@
                  (
                      None,
                      Script::Common,
@@ -11178,7 +11319,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  )
              } else {
                  (
-@@ -624,7 +728,7 @@
+@@ -624,7 +732,7 @@
                          language,
                      ),
                      Script::from(character),
@@ -11187,7 +11328,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  )
              };
  
-@@ -706,7 +810,40 @@
+@@ -706,7 +814,40 @@
              false => SegmentStartSoftWrapPolicy::FollowLinebreaker,
          };
  
@@ -11228,7 +11369,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              ifc.possibly_flush_deferred_forced_line_break();
  
              match item {
-@@ -721,13 +858,68 @@
+@@ -721,13 +862,68 @@
                      break_at_start,
                  } => self.process_preserved_tab(ifc, *bidi_level, *break_at_start),
                  TextRunItem::TextSegment(segment) => {
@@ -11298,7 +11439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn process_preserved_tab(
          &self,
          ifc_layout: &mut InlineFormattingContextLayout,
-@@ -737,6 +929,8 @@
+@@ -737,6 +933,8 @@
          if break_at_start {
              ifc_layout.process_soft_wrap_opportunity();
          }
@@ -14126,6 +14267,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/layout_impl.rs b/servo-layout/layout_impl.rs
 --- a/servo-layout/layout_impl.rs
 +++ b/servo-layout/layout_impl.rs
+@@ -25,7 +25,7 @@
+     AccessibilityActionRequest, AccessibilityDamage, AxesOverflow, BoxAreaType, CSSPixelRectVec,
+     ContainerTimingRecord, DangerousStyleNode, HitTestFlags, HitTestResult, IFrameSizes, Layout,
+     LayoutConfig, LayoutDamage, LayoutElement, LayoutFactory, LayoutNode, NodeRenderingType,
+-    OffsetParentResponse, PhysicalSides, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
++    OffsetParentResponse, PhysicalSides, PrintRequest, Printed, QueryMsg, ReflowGoal, ReflowPhasesRun, ReflowRequest,
+     ReflowRequestAccessibility, ReflowRequestRestyle, ReflowResult, ReflowStatistics,
+     ScrollContainerQueryFlags, ScrollContainerResponse, SegmentGranularity, TrustedNodeAddress,
+     with_layout_state,
 @@ -34,14 +34,16 @@
  use malloc_size_of::{MallocConditionalSizeOf, MallocSizeOf, MallocSizeOfOps};
  use net_traits::image_cache::ImageCache;
@@ -14299,7 +14449,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
      /// Handler for all Paint Timings
      paint_timing_handler: RefCell<Option<PaintTimingHandler>>,
-@@ -263,6 +365,16 @@
+@@ -251,6 +353,18 @@
+ 
+     /// A callback to run whenever a web font from a `@font-face` rule finishes loading.
+     web_font_finished_loading_callback: StylesheetWebFontLoadFinishedCallback,
++
++    /// (kweb) While the document is laid out for paper (`print`).
++    printing: Option<Printing>,
++}
++
++/// (kweb) See [`LayoutThread::printing`].
++struct Printing {
++    pictures: Arc<crate::print::Pictures>,
++    /// What the screen has, for afterwards.
++    viewport: Size2D<f32, CSSPixel>,
++    scroll_offsets: FxHashMap<ExternalScrollId, LayoutVector2D>,
++    theme: PrefersColorScheme,
+ }
+ 
+ pub struct LayoutFactoryImpl();
+@@ -263,6 +377,16 @@
  
  impl Drop for LayoutThread {
      fn drop(&mut self) {
@@ -14316,7 +14485,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let (keys, instance_keys) = self
              .font_context
              .collect_unused_webrender_resources(true /* all */);
-@@ -271,11 +383,58 @@
+@@ -271,11 +395,284 @@
      }
  }
  
@@ -14372,10 +14541,236 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        true
 +    }
 +
++    fn begin_printing(&mut self, size: Size2D<f32, CSSPixel>) {
++        let device = self.stylist.device_mut();
++        if self.printing.is_none() {
++            self.printing = Some(Printing {
++                pictures: Default::default(),
++                viewport: device.viewport_size(),
++                scroll_offsets: self.scroll_offsets_kept.borrow().clone(),
++                theme: device.color_scheme(),
++            });
++        }
++        device.set_media_type(MediaType::print());
++        device.set_printing(style::device::servo::Printing::Paper);
++        device.set_viewport_size(size);
++        device.set_color_scheme(PrefersColorScheme::Light);
++        self.start_over();
++    }
++
++    fn sheet_area(
++        &self,
++        document: TrustedNodeAddress,
++        settings: &kweb_print::Settings,
++    ) -> Size2D<f32, CSSPixel> {
++        with_layout_state(|| {
++            let Some(document) = Self::style_document(&document) else {
++                return Size2D::new(settings.width, settings.height);
++            };
++            let ((width, height), [top, right, bottom, left]) =
++                self.sheet(document, settings, None);
++            Size2D::new(width - left - right, height - top - bottom)
++        })
++    }
++
++    fn printed_width(&self) -> f32 {
++        with_layout_state(|| {
++            self.fragment_tree
++                .borrow()
++                .as_ref()
++                .map_or(0., |tree| tree.scrollable_overflow().max_x().to_f32_px())
++        })
++    }
++
++    fn print(&self, request: PrintRequest) -> Option<Printed> {
++        use crate::display_list::ToWebRender;
++        let printing = self.printing.as_ref()?;
++        let fragment_tree = self.fragment_tree.borrow().clone()?;
++        with_layout_state(|| {
++            let document = Self::style_document(&request.document)?;
++            printing.pictures.add(request.pixels);
++            let image_resolver = Arc::new(ImageResolver {
++                origin: request.origin,
++                image_cache: self.image_cache.clone(),
++                resolved_images_cache: self.resolved_images_cache.clone(),
++                svg_pictures: self.svg_pictures.clone(),
++                pending_images: Mutex::default(),
++                pending_rasterization_images: Mutex::default(),
++                pending_svg_elements_for_serialization: Mutex::default(),
++                pending_ua_widgets: Mutex::default(),
++                animating_images: request.animating_images,
++                animation_timeline_value: 0.,
++                print: Some(printing.pictures.clone()),
++            });
++            let size = self.device().viewport_size();
++            let viewport_details = ViewportDetails {
++                size,
++                ..self.viewport_details_for_queries.get()
++            };
++            let mut notes = crate::print::Notes::new(
++                self.font_context.clone(),
++                request.backgrounds,
++                request.links,
++                request.places,
++            );
++
++            // The trees of the screen are left alone: these are for once.
++            crate::query::ancestors_changed();
++            crate::display_list::forced_dark::set(false);
++            crate::display_list::bound::set_wanted(Default::default());
++            let mut tree = StackingContextTree::new(
++                &fragment_tree,
++                viewport_details,
++                self.id.into(),
++                false,
++                &self.debug,
++                &printing.scroll_offsets,
++                None,
++            );
++            tree.paint_info
++                .scroll_tree
++                .set_all_scroll_offsets(&printing.scroll_offsets);
++            let root_scroll = self.id.root_scroll_id();
++            let scrolled = tree
++                .paint_info
++                .scroll_tree
++                .scroll_offsets()
++                .into_iter()
++                // (The document itself is shown from its top.)
++                .filter(|(id, offset)| *id != root_scroll && *offset != LayoutVector2D::zero())
++                .collect();
++            let mut masks = crate::display_list::polygon_mask::PolygonMasks::new(
++                self.paint_api.clone(),
++                self.webview_id,
++            );
++            let list = DisplayListBuilder::build(
++                &mut tree,
++                &fragment_tree,
++                image_resolver.clone(),
++                self.device().device_pixel_ratio(),
++                None,
++                &self.debug,
++                &mut PaintTimingHandler::new(viewport_details.layout_size()),
++                &mut Default::default(),
++                false,
++                None,
++                &mut masks,
++                None,
++                &Default::default(),
++                &self.stylist,
++                false,
++                Some(&mut notes),
++            );
++            let pending_images = std::mem::take(&mut *image_resolver.pending_images.lock());
++            image_resolver.pending_rasterization_images.lock().clear();
++            image_resolver.pending_svg_elements_for_serialization.lock().clear();
++
++            let mut scale = 1.;
++            let mut sheets = vec![];
++            if let Some(settings) = &request.settings {
++                let ((width, _), [_, right, _, left]) = self.sheet(document, settings, None);
++                scale = (width - left - right) / size.width;
++                // (All sheets but the first are of two kinds.)
++                let kinds = [0, 1, 2].map(|number| self.sheet(document, settings, Some(number)));
++                let of = |number: usize| kinds[if number == 0 { 0 } else { 2 - number % 2 }];
++                let height = |number: usize| {
++                    let ((_, height), [top, _, bottom, _]) = of(number);
++                    Au::from_f32_px((height - top - bottom) / scale)
++                };
++                let boxes = [0, 1, 2].map(|number| self.margin_boxes(document, number));
++                let cuts = crate::print::pages::cut(&fragment_tree, height);
++                let count = cuts.len();
++                sheets = cuts
++                    .into_iter()
++                    .enumerate()
++                    .map(|(number, cut)| {
++                        let (size, margins) = of(number);
++                        let ((width, height), [top, _, _, left]) = (size, margins);
++                        let sheet = crate::print::labels::Sheet { size, margins };
++                        let labels = boxes[if number == 0 { 0 } else { 2 - number % 2 }]
++                            .iter()
++                            .flat_map(|(kind, style)| {
++                                crate::print::labels::set(
++                                    &mut notes,
++                                    &self.font_context,
++                                    *kind,
++                                    style,
++                                    &sheet,
++                                    (number + 1, count),
++                                )
++                            })
++                            .collect();
++                        let mut at = 0.;
++                        let again = cut
++                            .again
++                            .iter()
++                            .map(|area| {
++                                let part = area.to_webrender();
++                                let here = at;
++                                at += part.height();
++                                kweb_print::Again { part, at: here }
++                            })
++                            .collect();
++                        kweb_print::Sheet {
++                            width,
++                            height,
++                            left,
++                            top,
++                            from: cut.from.to_f32_px(),
++                            until: cut.until.to_f32_px(),
++                            at,
++                            again,
++                            lines: cut.lines.iter().map(|line| line.to_webrender()).collect(),
++                            labels,
++                        }
++                    })
++                    .collect();
++            }
++            Some(Printed {
++                pending_images,
++                scale,
++                sheets,
++                picture: kweb_print::Picture {
++                    list,
++                    pipeline: self.id.into(),
++                    texts: notes.texts,
++                    fonts: notes.fonts,
++                    images: printing.pictures.take(),
++                    masks: notes.masks,
++                    canvas: notes.canvas,
++                    scrolled,
++                    links: notes.links,
++                    places: notes.places,
++                    frames: Default::default(),
++                    awaited: vec![],
++                },
++            })
++        })
++    }
++
++    fn end_printing(&mut self) {
++        let Some(printing) = self.printing.take() else {
++            return;
++        };
++        let device = self.stylist.device_mut();
++        device.set_media_type(MediaType::screen());
++        device.set_printing(style::device::servo::Printing::Back);
++        device.set_viewport_size(printing.viewport);
++        device.set_color_scheme(printing.theme);
++        *self.scroll_offsets_kept.borrow_mut() = printing.scroll_offsets;
++        self.start_over();
++    }
++
++    fn printing_is_over(&mut self) {
++        self.stylist
++            .device_mut()
++            .set_printing(style::device::servo::Printing::No);
++    }
++
      fn set_theme(&mut self, theme: Theme) -> bool {
          let theme: PrefersColorScheme = theme.into();
          let device = self.stylist.device_mut();
-@@ -361,7 +520,14 @@
+@@ -361,7 +758,14 @@
              let Some(node) = node else {
                  return NodeRenderingType::NotRendered;
              };
@@ -14391,7 +14786,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          })
      }
  
-@@ -411,6 +577,116 @@
+@@ -411,6 +815,116 @@
      /// to implement `getBoundingClientRect()` and support many other API where the such query is
      /// required.
      ///
@@ -14508,7 +14903,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Part of <https://drafts.csswg.org/cssom-view-1/#element-get-the-bounding-box>.
      #[servo_tracing::instrument(skip_all)]
      fn query_box_area(
-@@ -427,44 +703,94 @@
+@@ -427,44 +941,94 @@
              }
  
              let node = unsafe { ServoLayoutNode::new(&node) };
@@ -14613,7 +15008,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel> {
          with_layout_state(|| {
-@@ -492,9 +818,33 @@
+@@ -492,9 +1056,33 @@
      fn query_offset_parent(&self, node: TrustedNodeAddress) -> OffsetParentResponse {
          with_layout_state(|| {
              let node = unsafe { ServoLayoutNode::new(&node) };
@@ -14649,7 +15044,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          })
          .unwrap_or_default()
      }
-@@ -550,6 +900,7 @@
+@@ -550,6 +1138,7 @@
                  node,
                  &pseudo,
                  &property_id,
@@ -14657,7 +15052,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              )
          })
      }
-@@ -563,6 +914,124 @@
+@@ -563,6 +1152,124 @@
          })
      }
  
@@ -14782,7 +15177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[servo_tracing::instrument(skip_all)]
      fn query_resolved_font_style(
          &self,
-@@ -658,6 +1127,16 @@
+@@ -658,6 +1365,16 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -14799,7 +15194,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_effective_overflow(&self, node: TrustedNodeAddress) -> Option<AxesOverflow> {
          with_layout_state(|| {
              let node = unsafe { ServoLayoutNode::new(&node) };
-@@ -665,7 +1144,16 @@
+@@ -665,7 +1382,16 @@
          })
      }
  
@@ -14817,7 +15212,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
      fn collect_reports(&self, reports: &mut Vec<Report>, ops: &mut MallocSizeOfOps) {
          // TODO: Measure more than just display list, stylist, and font context.
-@@ -754,6 +1242,7 @@
+@@ -754,6 +1480,7 @@
          &mut self,
          scroll_states: &FxHashMap<ExternalScrollId, LayoutVector2D>,
      ) {
@@ -14825,7 +15220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
          let Some(stacking_context_tree) = stacking_context_tree.as_mut() else {
              warn!("Received scroll offsets before finishing layout.");
-@@ -765,6 +1254,26 @@
+@@ -765,6 +1492,26 @@
              .scroll_tree
              .set_all_scroll_offsets(scroll_states);
  
@@ -14852,7 +15247,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Accessibility node bounds are relative to the viewport origin, so a renderer scroll
          // makes every one of them stale without any reflow occurring. Requesting an accessibility
          // update schedules a rendering update and prevents that update's reflow from being skipped,
-@@ -785,16 +1294,226 @@
+@@ -785,16 +1532,226 @@
              .borrow_mut()
              .as_mut()
              .and_then(|tree| tree.paint_info.scroll_tree.scroll_offset(id))
@@ -15080,7 +15475,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// <https://drafts.css-houdini.org/css-properties-values-api-1/#the-registerproperty-function>
      fn stylist_mut(&mut self) -> &mut Stylist {
          &mut self.stylist
-@@ -808,6 +1527,18 @@
+@@ -808,6 +1765,18 @@
              return;
          }
  
@@ -15099,7 +15494,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.set_force_accessibility_update_if_active();
          let mut accessibility_tree = self.accessibility_tree.borrow_mut();
          if accessibility_tree.is_none() {
-@@ -848,6 +1579,29 @@
+@@ -848,6 +1817,29 @@
      }
  }
  
@@ -15129,7 +15524,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  impl LayoutThread {
      fn new(config: LayoutConfig) -> LayoutThread {
          // Let webrender know about this pipeline by sending an empty display list.
-@@ -875,8 +1629,11 @@
+@@ -875,8 +1867,11 @@
                  device_size: config.viewport_details.device_size.cast_unit(),
                  device_pixel_ratio: Scale::new(config.viewport_details.hidpi_scale_factor.get()),
                  prefers_color_scheme: config.theme.into(),
@@ -15143,7 +15538,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
          );
  
-@@ -896,6 +1653,7 @@
+@@ -896,6 +1891,7 @@
              time_profiler_chan: config.time_profiler_chan,
              embedder_chan: config.embedder_chan.clone(),
              registered_painters: RegisteredPaintersImpl(Default::default()),
@@ -15151,7 +15546,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              image_cache: config.image_cache,
              font_context: config.font_context,
              have_added_user_agent_stylesheets: false,
-@@ -903,16 +1661,54 @@
+@@ -903,16 +1899,54 @@
              last_display_list_was_empty: Cell::new(true),
              device_has_changed: false,
              need_containing_block_calculation: Cell::new(false),
@@ -15206,7 +15601,202 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
              user_stylesheets: config.user_stylesheets,
-@@ -937,7 +1733,8 @@
+@@ -922,7 +1956,194 @@
+             pending_accessibility_actions: RefCell::new(vec![]),
+             web_font_finished_loading_callback: Arc::new(web_font_finished_loading_callback)
+                 as StylesheetWebFontLoadFinishedCallback,
++            printing: None,
++        }
++    }
++
++    /// (kweb) The document is styled and laid out anew, all of it, for another medium.
++    fn start_over(&mut self) {
++        self.device_has_changed = true;
++        // (The boxes keep what they were last laid out to, which another medium's pictures
++        // and sizes are not in.)
++        *self.box_tree.borrow_mut() = None;
++        *self.fragment_tree.borrow_mut() = None;
++        self.need_new_stacking_context_tree.set(true);
++        self.need_new_display_list.set(true);
++        self.need_containing_block_calculation.set(true);
++    }
++
++    /// (kweb) The style of a sheet of this name and kind by the `@page` rules, and which of
++    /// its margins (top, right, bottom, left) they say.
++    fn page_style(
++        &self,
++        document: ServoDangerousStyleDocument<'_>,
++        flags: style::stylesheets::PagePseudoClassFlags,
++    ) -> (ServoArc<ComputedValues>, [bool; 4]) {
++        let shared_locks = document.shared_style_locks();
++        let guards = StylesheetGuards {
++            author: &shared_locks.author.read(),
++            ua_or_user: &shared_locks.ua_or_user.read(),
++        };
++        let mut rules = vec![];
++        for (data, origin) in self.stylist.iter_extra_data_origins() {
++            data.pages.match_and_append_rules(
++                &mut rules,
++                origin,
++                &guards,
++                self.stylist.cascade_data(),
++                &None,
++                flags,
++            );
++        }
++        let says = |longhand: LonghandId| {
++            rules.iter().any(|rule| {
++                let guard = rule.cascade_priority.cascade_level().guard(&guards);
++                rule.source
++                    .read(guard)
++                    .contains(style::properties::PropertyDeclarationId::Longhand(longhand))
++            })
++        };
++        let said = [
++            says(LonghandId::MarginTop),
++            says(LonghandId::MarginRight),
++            says(LonghandId::MarginBottom),
++            says(LonghandId::MarginLeft),
++        ];
++        let pseudo = PseudoElement::ServoAnonymousBox;
++        let rule_node = self
++            .stylist
++            .rule_node_for_precomputed_pseudo(&guards, &pseudo, rules);
++        let style = self
++            .stylist
++            .precomputed_values_for_pseudo_with_rule_node::<ServoDangerousStyleElement>(
++                &guards,
++                &pseudo,
++                Some(self.device().default_computed_values()),
++                rule_node,
++            );
++        (style, said)
++    }
++
++    fn sheet_kind(number: Option<usize>) -> style::stylesheets::PagePseudoClassFlags {
++        use style::stylesheets::PagePseudoClassFlags;
++        match number {
++            Some(0) => PagePseudoClassFlags::FIRST | PagePseudoClassFlags::RIGHT,
++            Some(number) if number % 2 == 1 => PagePseudoClassFlags::LEFT,
++            Some(_) => PagePseudoClassFlags::RIGHT,
++            None => PagePseudoClassFlags::NONE,
++        }
++    }
++
++    /// (kweb) The styles of the boxes in the margins of a sheet of this number.
++    fn margin_boxes(
++        &self,
++        document: ServoDangerousStyleDocument<'_>,
++        number: usize,
++    ) -> Vec<(style::stylesheets::MarginRuleType, ServoArc<ComputedValues>)> {
++        let flags = Self::sheet_kind(Some(number));
++        let (page_style, _) = self.page_style(document, flags);
++        let shared_locks = document.shared_style_locks();
++        let guards = StylesheetGuards {
++            author: &shared_locks.author.read(),
++            ua_or_user: &shared_locks.ua_or_user.read(),
++        };
++        let pseudo = PseudoElement::ServoAnonymousBox;
++        crate::print::labels::boxes(&self.stylist, &guards, flags)
++            .into_iter()
++            .map(|(kind, blocks)| {
++                let rules = blocks
++                    .into_iter()
++                    .map(|block| {
++                        style::applicable_declarations::ApplicableDeclarationBlock::from_declarations(
++                            block,
++                            style::rule_tree::CascadeLevel::same_tree_author_normal(),
++                            style::stylesheets::layer_rule::LayerOrder::root(),
++                        )
++                    })
++                    .collect();
++                let rule_node = self
++                    .stylist
++                    .rule_node_for_precomputed_pseudo(&guards, &pseudo, rules);
++                let style = self
++                    .stylist
++                    .precomputed_values_for_pseudo_with_rule_node::<ServoDangerousStyleElement>(
++                        &guards,
++                        &pseudo,
++                        Some(&page_style),
++                        rule_node,
++                    );
++                (kind, style)
++            })
++            .collect()
++    }
++
++    /// (kweb) The sheet of this number (from 0): its width and height, and its margins (top,
++    /// right, bottom, left), in CSS pixels. `None` for sheets in general.
++    fn sheet(
++        &self,
++        document: ServoDangerousStyleDocument<'_>,
++        settings: &kweb_print::Settings,
++        number: Option<usize>,
++    ) -> ((f32, f32), [f32; 4]) {
++        use style::values::computed::page::{PageSize, PageSizeOrientation};
++        let (style, said) = self.page_style(document, Self::sheet_kind(number));
++        let mut size = (settings.width, settings.height);
++        let turned = |size: (f32, f32), wide: bool| {
++            if (size.0 > size.1) == wide {
++                size
++            } else {
++                (size.1, size.0)
++            }
++        };
++        // (What the user has turned stays so.)
++        match &style.get_column().size {
++            PageSize::Auto => {},
++            PageSize::Orientation(PageSizeOrientation::Landscape) => size = turned(size, true),
++            PageSize::Orientation(PageSizeOrientation::Portrait) => {},
++            PageSize::Size(own) => {
++                let own = (own.width.px(), own.height.px());
++                if settings.free_size && own.0 >= 10. && own.1 >= 10. {
++                    size = own;
++                } else if own.0 > own.1 {
++                    size = turned(size, true);
++                }
++            },
++        }
++        let mut margins = settings.margins;
++        if !settings.margins_chosen {
++            let margin = style.get_margin();
++            let own = [
++                (&margin.margin_top, size.1),
++                (&margin.margin_right, size.0),
++                (&margin.margin_bottom, size.1),
++                (&margin.margin_left, size.0),
++            ];
++            for (at, (margin, whole)) in own.into_iter().enumerate() {
++                if said[at] &&
++                    let style::values::generics::length::GenericMargin::LengthPercentage(
++                        margin,
++                    ) = margin
++                {
++                    margins[at] = margin.to_used_value(Au::from_f32_px(whole)).to_f32_px();
++                }
++            }
+         }
++        // (Something is left of the sheet, whatever they say.)
++        for (one, other, whole) in [(0, 2, size.1), (1, 3, size.0)] {
++            margins[one] = margins[one].max(0.);
++            margins[other] = margins[other].max(0.);
++            let both = margins[one] + margins[other];
++            if both > whole * 0.8 {
++                margins[one] *= whole * 0.8 / both;
++                margins[other] *= whole * 0.8 / both;
++            }
++        }
++        (size, margins)
++    }
++
++    fn style_document(document: &TrustedNodeAddress) -> Option<ServoDangerousStyleDocument<'_>> {
++        let document = unsafe { ServoLayoutNode::new(document) };
++        unsafe { document.dangerous_style_node() }.as_document()
+     }
+ 
+     fn build_shared_style_context<'a>(
+@@ -937,7 +2158,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
              guards,
@@ -15216,7 +15806,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              animations: animations.clone(),
              registered_speculative_painters: &self.registered_painters,
              current_time_for_animations: animation_timeline_value,
-@@ -983,7 +1780,8 @@
+@@ -983,7 +2205,8 @@
              necessary_phases,
              ReflowPhases::StackingContextTreeConstruction | ReflowPhases::DisplayListConstruction
          );
@@ -15226,7 +15816,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn maybe_print_reflow_event(&self, reflow_request: &ReflowRequest) {
-@@ -1098,6 +1896,8 @@
+@@ -1098,6 +2321,8 @@
      )]
      fn handle_reflow(&mut self, mut reflow_request: ReflowRequest) -> Option<ReflowResult> {
          self.maybe_print_reflow_event(&reflow_request);
@@ -15235,7 +15825,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if self.can_skip_reflow_request_entirely(&reflow_request) {
              // We can skip layout, but we might need to update a scroll node.
-@@ -1109,6 +1909,10 @@
+@@ -1109,6 +2334,10 @@
                  });
          }
  
@@ -15246,7 +15836,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let document = unsafe { ServoLayoutNode::new(&reflow_request.document) };
          let document = unsafe { document.dangerous_style_node() }
              .as_document()
-@@ -1122,9 +1926,11 @@
+@@ -1122,11 +2351,14 @@
              origin: reflow_request.origin.clone(),
              image_cache: self.image_cache.clone(),
              resolved_images_cache: self.resolved_images_cache.clone(),
@@ -15257,8 +15847,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            pending_ua_widgets: Mutex::default(),
              animating_images: reflow_request.animating_images.clone(),
              animation_timeline_value: reflow_request.animation_timeline_value,
++            print: self.printing.as_ref().map(|printing| printing.pictures.clone()),
          });
-@@ -1146,11 +1952,64 @@
+         let mut reflow_statistics = Default::default();
+ 
+@@ -1146,11 +2378,64 @@
                  accessibility_damage.as_mut(),
              );
  
@@ -15291,14 +15884,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        // shape that is another now moves its boxes anew.
 +        if crate::motion_path::find_shapes_for_urls(root_element.as_node(), self.url.as_url()) {
 +            self.need_new_stacking_context_tree.set(true);
-+        }
+         }
+-        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
+-            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
 +        // And `filter: url()`: the `<filter>` elements that boxes are drawn through.
 +        if crate::svg_filter::find_filters_for_urls(root_element.as_node(), self.url.as_url()) {
 +            self.need_new_stacking_context_tree.set(true);
 +            self.need_new_display_list.set(true);
-         }
--        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
--            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
++        }
 +        // (kweb) The cumulative rects the queries read are set by the stacking context
 +        // tree, and when that is not built (box-area queries no longer build it) by
 +        // `ensure_containing_block_calculation`.
@@ -15327,7 +15920,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
          if self.handle_update_scroll_node_request(&reflow_request) {
              reflow_phases_run.insert(ReflowPhasesRun::UpdatedScrollNodeOffset);
-@@ -1172,12 +2031,27 @@
+@@ -1172,12 +2457,27 @@
          {
              fragment_tree.print();
          }
@@ -15355,7 +15948,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let lcp_candidate = self
              .paint_timing_handler
-@@ -1187,10 +2061,13 @@
+@@ -1187,10 +2487,13 @@
              .unwrap_or_default();
  
          Some(ReflowResult {
@@ -15369,7 +15962,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              iframe_sizes: Some(iframe_sizes),
              reflow_statistics,
              changed_web_fonts,
-@@ -1203,6 +2080,30 @@
+@@ -1203,6 +2506,30 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -15400,7 +15993,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn prepare_stylist_for_reflow<'dom>(
          &mut self,
          reflow_request: &ReflowRequest,
-@@ -1245,6 +2146,33 @@
+@@ -1245,6 +2572,33 @@
              self.have_added_user_agent_stylesheets = true;
          }
  
@@ -15434,7 +16027,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if reflow_request.stylesheets_changed() {
              self.stylist
                  .force_stylesheet_origins_dirty(Origin::Author.into());
-@@ -1254,21 +2182,24 @@
+@@ -1254,21 +2608,24 @@
  
          let invalidation_set = self.stylist.flush(guards);
  
@@ -15474,7 +16067,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          StylistStylesheetUpdate {
              invalidation_set,
-@@ -1285,11 +2216,16 @@
+@@ -1285,11 +2642,16 @@
          image_resolver: &Arc<ImageResolver>,
          mut accessibility_damage: Option<&mut AccessibilityDamageMap<'dom>>,
      ) -> (ReflowPhasesRun, IFrameSizes, WebFontSetDifference) {
@@ -15491,7 +16084,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let shared_locks = document.shared_style_locks();
          let user_agent_stylesheets = get_ua_stylesheets(&shared_locks.ua_or_user);
-@@ -1326,12 +2262,53 @@
+@@ -1326,12 +2688,53 @@
              .invalidation_set
              .process_style(dangerous_root_element, Some(&snapshot_map));
  
@@ -15545,7 +16138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let layout_context = LayoutContext {
              style_context: self.build_shared_style_context(
                  guards,
-@@ -1351,6 +2328,14 @@
+@@ -1351,6 +2754,14 @@
              parallelism_job_count_minimum: pref!(layout_parallelism_job_count_minimum) as usize,
              parallelism_job_size_minimum: pref!(layout_parallelism_job_size_minimum) as usize,
              device_size: reflow_request.viewport_details.device_size.cast_unit(),
@@ -15560,7 +16153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          let restyle = reflow_request
-@@ -1360,6 +2345,7 @@
+@@ -1360,6 +2771,7 @@
  
          let recalc_style_traversal;
          let dirty_root;
@@ -15568,7 +16161,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          {
              let _span = profile_traits::trace_span!("Styling").entered();
  
-@@ -1384,10 +2370,16 @@
+@@ -1384,10 +2796,16 @@
              }
  
              dirty_root = driver::traverse_dom(&recalc_style_traversal, token, rayon_pool).as_node();
@@ -15586,7 +16179,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1415,12 +2407,56 @@
+@@ -1415,12 +2833,56 @@
              }
          };
  
@@ -15643,7 +16236,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut insert_accessibility_damage_if_necessary = |node: ServoLayoutNode<'dom>| {
              if let Some(map) = accessibility_damage.as_mut() {
-@@ -1534,16 +2570,180 @@
+@@ -1534,16 +2996,180 @@
          self.build_stacking_context_tree(reflow_request.viewport_details)
      }
  
@@ -15828,7 +16421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // This will be done during `StackingContextTree::new` below
          self.need_containing_block_calculation.set(false);
-@@ -1551,23 +2751,69 @@
+@@ -1551,23 +3177,69 @@
          // Build the StackingContextTree. This turns the `FragmentTree` into a
          // tree of fragments in CSS painting order and also creates all
          // applicable spatial and clip nodes.
@@ -15901,7 +16494,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if self.debug.is_enabled(DiagnosticsLoggingOption::ScrollTree) {
              new_stacking_context_tree
-@@ -1618,6 +2864,17 @@
+@@ -1618,6 +3290,17 @@
          // ensuring that the Epoch is passed to any method that can creates `StackingContextTree`.
          stacking_context_tree.paint_info.epoch = reflow_request.epoch;
  
@@ -15919,7 +16512,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut paint_timing_handler = self.paint_timing_handler.borrow_mut();
          // This ensures that we only create the PaintTimingHandler once per layout thread.
          let paint_timing_handler = match paint_timing_handler.as_mut() {
-@@ -1633,6 +2890,12 @@
+@@ -1633,6 +3316,12 @@
              },
          };
  
@@ -15932,7 +16525,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let built_display_list = DisplayListBuilder::build(
              stacking_context_tree,
              fragment_tree,
-@@ -1643,7 +2906,15 @@
+@@ -1643,7 +3332,16 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -15942,13 +16535,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            &self.highlights.borrow(),
 +            &self.stylist,
 +            culls,
++            None,
          );
 +        polygon_masks.end_build();
 +        drop(polygon_masks);
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
          stacking_context_tree.paint_info.paint_timing_report = paint_timing_handler
-@@ -1673,6 +2944,10 @@
+@@ -1673,6 +3371,10 @@
              &stacking_context_tree.paint_info,
              built_display_list,
          );
@@ -15959,7 +16553,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let (keys, instance_keys) = self
              .font_context
-@@ -1684,6 +2959,7 @@
+@@ -1684,6 +3386,7 @@
          self.need_new_display_list.set(false);
          self.previously_highlighted_dom_node
              .set(reflow_request.highlighted_dom_node);
@@ -15967,7 +16561,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          true
      }
  
-@@ -1692,6 +2968,19 @@
+@@ -1692,6 +3395,19 @@
          external_scroll_id: ExternalScrollId,
          offset: LayoutVector2D,
      ) -> bool {
@@ -15987,7 +16581,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
          let Some(stacking_context_tree) = stacking_context_tree.as_mut() else {
              return false;
-@@ -1713,6 +3002,24 @@
+@@ -1713,6 +3429,24 @@
                  external_scroll_id,
              );
  
@@ -16012,7 +16606,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1728,6 +3035,249 @@
+@@ -1728,6 +3462,249 @@
          }
      }
  
@@ -16262,7 +16856,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns profiling information which is passed to the time profiler.
      fn profiler_metadata(&self) -> Option<TimerMetadata> {
          Some(TimerMetadata {
-@@ -1788,17 +3338,114 @@
+@@ -1788,17 +3765,114 @@
          })
      }
  
@@ -16383,7 +16977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.need_containing_block_calculation.set(false)
      }
  }
-@@ -1816,6 +3463,44 @@
+@@ -1816,6 +3890,44 @@
      })
  }
  
@@ -16428,7 +17022,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  fn get_ua_stylesheets(shared_lock: &SharedRwLock) -> Rc<UserAgentStylesheets> {
      // There is an assumption here that there is only a single ScriptThread per thread, which
      // is currently the case in Servo. If this were to change, these user agent stylesheets
-@@ -1851,15 +3536,25 @@
+@@ -1851,15 +3963,25 @@
              .get_or_init(|| {
                  // FIXME: presentational-hints.css should be at author origin with zero specificity.
                  //        (Does it make a difference?)
@@ -16460,7 +17054,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  let html_mode_stylesheet =
                      parse_ua_stylesheet(shared_lock, "html-mode.css", HTML_MODE_CSS);
-@@ -1951,7 +3646,7 @@
+@@ -1951,7 +4073,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -16469,7 +17063,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +3686,46 @@
+@@ -1991,17 +4113,46 @@
              })
              .map(CSSPixelLength::from);
  
@@ -16518,7 +17112,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
          Length::new(match generic {
              GenericFontFamily::Monospace => pref!(fonts_default_monospace_size),
-@@ -2117,12 +3841,14 @@
+@@ -2117,12 +4268,14 @@
                  QueryMsg::NodesFromPointQuery => {
                      Self::StackingContextTreeConstruction | Self::DisplayListConstruction
                  },
@@ -16573,7 +17167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  mod fragment_tree;
  pub mod geom;
  mod layout_box_base;
-@@ -25,13 +29,18 @@
+@@ -25,13 +29,19 @@
  mod construct_modern;
  mod layout_root;
  mod lists;
@@ -16581,6 +17175,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +mod ruby;
 +mod motion_path;
  mod positioned;
++mod print;
  mod query;
  mod quotes;
  mod replaced;
@@ -20898,6 +21493,1132 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          if !positioning_context.is_empty() {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/print/labels.rs b/servo-layout/print/labels.rs
+--- a/servo-layout/print/labels.rs
++++ b/servo-layout/print/labels.rs
+@@ -0,0 +1,233 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) What a page has printed in the margins of its sheets
++//! (<https://drafts.csswg.org/css-page-3/#margin-boxes>): `@page { @bottom-center { content:
++//! counter(page) " of " counter(pages) } }`. Texts in their font and colour, one line for
++//! each in `content`; no backgrounds, borders or pictures.
++
++use app_units::Au;
++use kweb_print::cuts::number;
++use fonts::{FontContext, FontRef, ShapingFlags, ShapingOptions};
++use style::properties::ComputedValues;
++use style::shared_lock::StylesheetGuards;
++use style::stylesheets::{CssRule, MarginRuleType, Origin, PagePseudoClassFlags};
++use style::stylist::Stylist;
++use style::values::generics::counters::{Content, ContentItem};
++use servo_arc::Arc as ServoArc;
++use style_traits::ToCss;
++use unicode_script::Script;
++use webrender_api::ColorF;
++
++use super::Notes;
++
++/// The declarations of each margin box of a sheet of this kind, the ones that win last.
++pub(crate) fn boxes(
++    stylist: &Stylist,
++    guards: &StylesheetGuards,
++    flags: PagePseudoClassFlags,
++) -> Vec<(
++    MarginRuleType,
++    Vec<ServoArc<style::shared_lock::Locked<style::properties::PropertyDeclarationBlock>>>,
++)> {
++    let mut rules = vec![];
++    for (data, origin) in stylist.iter_extra_data_origins() {
++        let guard = match origin {
++            Origin::Author => guards.author,
++            _ => guards.ua_or_user,
++        };
++        // (Sheets with a name of their own are not told apart.)
++        for data in data.pages.rules.get(&style::Atom::from("")).into_iter().flatten() {
++            let rule = data.rule.read_with(guard);
++            let Some(specificity) = rule.match_specificity(flags) else {
++                continue;
++            };
++            for nested in rule.rules.read_with(guard).0.iter() {
++                if let CssRule::Margin(margin) = nested {
++                    rules.push((specificity, margin.rule_type, margin.block.clone()));
++                }
++            }
++        }
++    }
++    rules.sort_by_key(|(specificity, _, _)| *specificity);
++    let mut boxes: Vec<(MarginRuleType, Vec<_>)> = vec![];
++    for (_, kind, block) in rules {
++        match boxes.iter_mut().find(|(known, _)| *known == kind) {
++            Some((_, blocks)) => blocks.push(block),
++            None => boxes.push((kind, vec![block])),
++        }
++    }
++    boxes
++}
++
++/// The text of a margin box on the sheet of this number, of so many.
++fn text(style: &ComputedValues, page: usize, pages: usize) -> Option<String> {
++    let Content::Items(content) = &style.get_counters().content else {
++        return None;
++    };
++    let text: String = content
++        .items
++        .iter()
++        .take(content.alt_start)
++        .map(|item| match item {
++            ContentItem::String(text) => text.to_string(),
++            ContentItem::Counter(name, style) | ContentItem::Counters(name, _, style) => {
++                let value = match &*name.0 {
++                    "page" => page,
++                    "pages" => pages,
++                    _ => 0,
++                };
++                number(value, &style.to_css_string())
++            },
++            _ => String::new(),
++        })
++        .collect();
++    (!text.trim().is_empty()).then_some(text)
++}
++
++/// A sheet, in CSS pixels: how large it is, and its margins (top, right, bottom, left).
++pub(crate) struct Sheet {
++    pub size: (f32, f32),
++    pub margins: [f32; 4],
++}
++
++/// Sets the text of a margin box on a sheet.
++pub(crate) fn set(
++    notes: &mut Notes,
++    font_context: &FontContext,
++    kind: MarginRuleType,
++    style: &ServoArc<ComputedValues>,
++    sheet: &Sheet,
++    (page, pages): (usize, usize),
++) -> Vec<kweb_print::Label> {
++    use MarginRuleType::*;
++    let Some(text) = text(style, page, pages) else {
++        return vec![];
++    };
++    let ((width, height), [top, right, bottom, left]) = (sheet.size, sheet.margins);
++    // Its box, and where in it the text is: 0 at the left or the top, 1 at the other end.
++    let within = (left, width - right);
++    let beside = (top, height - bottom);
++    let (across, down, at_x, at_y) = match kind {
++        TopLeftCorner => ((0., left), (0., top), 1., 0.5),
++        TopLeft => (within, (0., top), 0., 0.5),
++        TopCenter => (within, (0., top), 0.5, 0.5),
++        TopRight => (within, (0., top), 1., 0.5),
++        TopRightCorner => ((width - right, width), (0., top), 0., 0.5),
++        BottomLeftCorner => ((0., left), (height - bottom, height), 1., 0.5),
++        BottomLeft => (within, (height - bottom, height), 0., 0.5),
++        BottomCenter => (within, (height - bottom, height), 0.5, 0.5),
++        BottomRight => (within, (height - bottom, height), 1., 0.5),
++        BottomRightCorner => ((width - right, width), (height - bottom, height), 0., 0.5),
++        LeftTop => ((0., left), beside, 0.5, 0.),
++        LeftMiddle => ((0., left), beside, 0.5, 0.5),
++        LeftBottom => ((0., left), beside, 0.5, 1.),
++        RightTop => ((width - right, width), beside, 0.5, 0.),
++        RightMiddle => ((width - right, width), beside, 0.5, 0.5),
++        RightBottom => ((width - right, width), beside, 0.5, 1.),
++    };
++
++    let font_style = style.clone_font();
++    let group = font_context.font_group(font_style.clone());
++    let Some(first) = group.first(font_context) else {
++        return vec![];
++    };
++    let language = icu_locale_core::subtags::Language::UNKNOWN;
++    let metrics = first.metrics().clone();
++    let line_height = metrics.line_gap.max(metrics.ascent + metrics.descent).to_f32_px();
++    let lines: Vec<&str> = text.split('\n').collect();
++    let tall = line_height * lines.len() as f32;
++    let color = style.get_inherited_text().color;
++    let color = color.to_color_space(style::color::ColorSpace::Srgb);
++    let color = ColorF::new(
++        color.components.0,
++        color.components.1,
++        color.components.2,
++        color.alpha,
++    );
++
++    let mut labels = vec![];
++    for (number, line) in lines.into_iter().enumerate() {
++        // Stretches of one font.
++        let mut stretches: Vec<(FontRef, String)> = vec![];
++        let mut characters = line.chars().peekable();
++        while let Some(character) = characters.next() {
++            let font = group
++                .find_by_codepoint(font_context, character, characters.peek().copied(), language)
++                .unwrap_or_else(|| first.clone());
++            match stretches.last_mut() {
++                Some((of_last, text))
++                    if std::sync::Arc::ptr_eq(of_last, &font) || character.is_whitespace() =>
++                {
++                    text.push(character)
++                },
++                _ => stretches.push((font, character.to_string())),
++            }
++        }
++        let shaped: Vec<_> = stretches
++            .into_iter()
++            .map(|(font, text)| {
++                let options = ShapingOptions {
++                    letter_spacing: Au(0),
++                    word_spacing: Au(0),
++                    script: text.chars().map(Script::from).find(|script| *script != Script::Common).unwrap_or(Script::Common),
++                    language,
++                    ligatures: font_style.font_variant_ligatures,
++                    numeric: font_style.font_variant_numeric,
++                    east_asian: font_style.font_variant_east_asian,
++                    feature_settings: font_style.font_feature_settings.clone(),
++                    position: font_style.font_variant_position,
++                    alternates: Default::default(),
++                    flags: ShapingFlags::empty(),
++                };
++                let glyphs = font.shape_text(&text, &options);
++                (font, text, glyphs)
++            })
++            .collect();
++        let wide: f32 = shaped
++            .iter()
++            .flat_map(|(_, _, glyphs)| glyphs.glyphs())
++            .map(|glyph| glyph.advance().to_f32_px())
++            .sum();
++        let mut x = across.0 + (across.1 - across.0 - wide) * at_x;
++        let y = down.0 + (down.1 - down.0 - tall) * at_y + line_height * number as f32 +
++            (line_height - (metrics.ascent + metrics.descent).to_f32_px()) / 2. +
++            metrics.ascent.to_f32_px();
++        for (font, text, shaped) in shaped {
++            let starts: Vec<usize> = text
++                .char_indices()
++                .map(|(at, _)| at)
++                .chain(std::iter::once(text.len()))
++                .collect();
++            let (mut at, mut part) = (0, 0..0);
++            let (mut glyphs, mut parts) = (vec![], vec![]);
++            for glyph in shaped.glyphs() {
++                let offset = glyph.offset().unwrap_or_default();
++                glyphs.push((
++                    glyph.id(),
++                    x + offset.x.to_f32_px(),
++                    y + offset.y.to_f32_px(),
++                ));
++                let count = glyph.character_count().0 as usize;
++                if count > 0 {
++                    let last = starts.len() - 1;
++                    part = starts[at.min(last)]..starts[(at + count).min(last)];
++                    at += count;
++                }
++                parts.push(part.clone());
++                x += glyph.advance().to_f32_px();
++            }
++            if glyphs.is_empty() {
++                continue;
++            }
++            notes.text(Some(&font), text, parts);
++            labels.push(kweb_print::Label {
++                text: notes.texts.len() - 1,
++                glyphs,
++                color,
++            });
++        }
++    }
++    labels
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/print/mod.rs b/servo-layout/print/mod.rs
+--- a/servo-layout/print/mod.rs
++++ b/servo-layout/print/mod.rs
+@@ -0,0 +1,369 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) A document on paper. Script lays it out for the medium `print` in the size a
++//! sheet has room for (`Layout::begin_printing`), and layout gives back what it draws, the
++//! same display list as for the screen, with where it is cut into sheets
++//! (`Layout::print`, [`pages`]). `kweb-print` makes the PDF of that.
++//!
++//! A display list says of a text only which glyphs of which font to draw, and of a picture
++//! only its number. What a PDF needs to know beyond that is noted here while the list is
++//! built ([`Notes`]): the characters, the fonts, the pictures' pixels or files or shapes,
++//! where links are and where they lead.
++
++pub(crate) mod labels;
++pub(crate) mod pages;
++
++use std::collections::HashMap;
++use std::ops::Range;
++use std::sync::Arc;
++use std::sync::atomic::{AtomicU32, Ordering};
++
++use fonts::FontRef;
++use kweb_print::{Font, Image, Link, LinkTo, Mask, Pixels, Text};
++use layout_api::PrintLink;
++use net_traits::image_cache::ImageCache;
++use parking_lot::Mutex;
++use pixels::{PixelFormat, RasterImage};
++use rustc_hash::FxHashMap;
++use servo_base::text::Utf32CodeUnits;
++use style::color::AbsoluteColor;
++use style::dom::OpaqueNode;
++use style::properties::ComputedValues;
++use style::values::computed::PrintColorAdjust;
++use webrender_api::units::{DeviceIntSize, LayoutPoint, LayoutRect};
++use webrender_api::{ColorF, GlyphInstance, IdNamespace, ImageKey, SpatialId};
++
++use crate::fragment_tree::TextFragment;
++
++/// The pictures of a document that is laid out for paper, by the keys they have in its
++/// display list. A picture of shapes gets a key of its own: the renderer has none for it at
++/// that size, and does not get one.
++#[derive(Default)]
++pub(crate) struct Pictures {
++    known: Mutex<FxHashMap<ImageKey, Image>>,
++    next: AtomicU32,
++}
++
++/// A key that is no picture's of the renderer.
++fn own_key(number: u32) -> ImageKey {
++    ImageKey::new(IdNamespace(u32::MAX), number)
++}
++
++impl Pictures {
++    pub(crate) fn raster(&self, image: &Arc<RasterImage>) -> ImageKey {
++        let key = image
++            .id
++            .unwrap_or_else(|| own_key(self.next.fetch_add(1, Ordering::Relaxed)));
++        self.known.lock().entry(key).or_insert_with(|| {
++            let still = !image.should_animate();
++            let drawn = image.clone();
++            Image::Raster {
++                pixels: Box::new(move || pixels_of(&drawn)),
++                file: still.then(|| image.bytes.encoded()).flatten(),
++            }
++        });
++        key
++    }
++
++    /// The key of a picture of shapes, and by how many pixels it is larger on each side
++    /// than was asked for.
++    pub(crate) fn vector(
++        &self,
++        cache: &Arc<dyn ImageCache>,
++        id: net_traits::image_cache::PendingImageId,
++        size: DeviceIntSize,
++        in_a_page: bool,
++    ) -> Option<(ImageKey, (u32, u32))> {
++        let picture = cache.vector_picture(id, size, in_a_page)?;
++        let key = own_key(self.next.fetch_add(1, Ordering::Relaxed));
++        let margins = picture.margins;
++        let transform = picture.transform;
++        let pixels = picture.pixels;
++        self.known.lock().insert(
++            key,
++            Image::Vector {
++                tree: picture.tree,
++                transform: [
++                    transform.sx,
++                    transform.ky,
++                    transform.kx,
++                    transform.sy,
++                    transform.tx,
++                    transform.ty,
++                ],
++                size: (
++                    (size.width.max(1) as u32 + 2 * margins.0) as f32,
++                    (size.height.max(1) as u32 + 2 * margins.1) as f32,
++                ),
++                is_whole: picture.is_whole,
++                pixels: Box::new(move |finer| {
++                    let (width, height, data) = pixels(finer)?;
++                    Some(Pixels {
++                        width,
++                        height,
++                        data,
++                        bgra: false,
++                    })
++                }),
++            },
++        );
++        Some((key, margins))
++    }
++
++    pub(crate) fn add(&self, images: Vec<(ImageKey, Image)>) {
++        self.known.lock().extend(images);
++    }
++
++    pub(crate) fn take(&self) -> HashMap<ImageKey, Image> {
++        std::mem::take(&mut *self.known.lock()).into_iter().collect()
++    }
++}
++
++fn pixels_of(image: &RasterImage) -> Option<Pixels> {
++    let frame = image.frames.first()?;
++    let (width, height) = (frame.width, frame.height);
++    let whole = image.bytes.get();
++    let bytes = whole.get(frame.byte_range.clone())?;
++    let count = width as usize * height as usize;
++    let (data, bgra) = match image.format {
++        PixelFormat::BGRA8 => (bytes.to_vec(), true),
++        PixelFormat::RGBA8 => (bytes.to_vec(), false),
++        PixelFormat::RGB8 => (
++            bytes
++                .as_chunks::<3>()
++                .0
++                .iter()
++                .flat_map(|[red, green, blue]| [*red, *green, *blue, 255])
++                .collect(),
++            false,
++        ),
++        PixelFormat::K8 => (
++            bytes.iter().flat_map(|gray| [*gray, *gray, *gray, 255]).collect(),
++            false,
++        ),
++        PixelFormat::KA8 => (
++            bytes
++                .as_chunks::<2>()
++                .0
++                .iter()
++                .flat_map(|[gray, alpha]| [*gray, *gray, *gray, *alpha])
++                .collect(),
++            false,
++        ),
++    };
++    (data.len() >= count * 4).then_some(Pixels {
++        width,
++        height,
++        data,
++        bgra,
++    })
++}
++
++/// What is noted of a display list while it is built for paper.
++pub(crate) struct Notes {
++    pub font_context: Arc<fonts::FontContext>,
++    /// Whether backgrounds are drawn (else only those of `print-color-adjust: exact`).
++    pub backgrounds: bool,
++    pub texts: Vec<Text>,
++    pub fonts: Vec<Font>,
++    font_numbers: FxHashMap<usize, Option<usize>>,
++    /// The bytes that the characters of the text last looked at begin at: a paragraph has
++    /// many pieces.
++    characters: Option<(*const String, Vec<usize>)>,
++    pub masks: HashMap<ImageKey, Mask>,
++    /// The colour of the canvas.
++    pub canvas: Option<ColorF>,
++    wanted_links: FxHashMap<OpaqueNode, PrintLink>,
++    wanted_places: rustc_hash::FxHashSet<OpaqueNode>,
++    pub links: Vec<Link>,
++    pub places: HashMap<usize, (SpatialId, LayoutPoint)>,
++}
++
++impl Notes {
++    pub(crate) fn new(
++        font_context: Arc<fonts::FontContext>,
++        backgrounds: bool,
++        links: Vec<(OpaqueNode, PrintLink)>,
++        places: Vec<OpaqueNode>,
++    ) -> Self {
++        Self {
++            font_context,
++            backgrounds,
++            texts: vec![],
++            fonts: vec![],
++            font_numbers: Default::default(),
++            characters: None,
++            masks: Default::default(),
++            canvas: None,
++            wanted_links: links.into_iter().collect(),
++            wanted_places: places.into_iter().collect(),
++            links: vec![],
++            places: Default::default(),
++        }
++    }
++
++    /// Whether the background of a box of this style is left out.
++    pub(crate) fn leaves_out_background(&self, style: &ComputedValues) -> bool {
++        !self.backgrounds &&
++            style.get_inherited_box().print_color_adjust != PrintColorAdjust::Exact
++    }
++
++    /// The colour of text whose background may be left out: light text would not be seen on
++    /// the paper.
++    pub(crate) fn ink(&self, color: AbsoluteColor, style: &ComputedValues) -> AbsoluteColor {
++        if !self.leaves_out_background(style) {
++            return color;
++        }
++        let mut lab = color.to_color_space(style::color::ColorSpace::Lab);
++        if lab.components.0 <= 60. {
++            return color;
++        }
++        lab.components.0 = 40.;
++        lab.to_color_space(style::color::ColorSpace::Srgb)
++    }
++
++    /// The shape of a clip that the renderer would be given a picture of.
++    pub(crate) fn mask(&mut self, corners: &[(f32, f32)], rect: &LayoutRect, evenodd: bool) -> ImageKey {
++        let key = own_key(u32::MAX - self.masks.len() as u32);
++        let corners = corners
++            .iter()
++            .map(|(x, y)| (x - rect.min.x, y - rect.min.y))
++            .collect();
++        self.masks.insert(key, Mask { corners, evenodd });
++        key
++    }
++
++    /// A text of glyphs that are no letters of the document's.
++    pub(crate) fn glyphs(&mut self, font: Option<&FontRef>, count: usize) {
++        self.text(font, String::new(), vec![0..0; count]);
++    }
++
++    /// The text that a display item comes for: its characters, and which of them each glyph
++    /// is of.
++    pub(crate) fn text(&mut self, font: Option<&FontRef>, text: String, parts: Vec<Range<usize>>) {
++        if parts.is_empty() {
++            return;
++        }
++        let number = font.and_then(|font| {
++            *self
++                .font_numbers
++                .entry(Arc::as_ptr(font) as usize)
++                .or_insert_with(|| {
++                    let font = font.for_paper()?;
++                    self.fonts.push(Font {
++                        data: Arc::new(font.data),
++                        index: font.index,
++                        variations: font.variations,
++                        bold: font.is_made_bold,
++                        slanted: font.is_made_slanted,
++                    });
++                    Some(self.fonts.len() - 1)
++                })
++        });
++        self.texts.push(Text {
++            // (One that cannot be read: its text is not drawn.)
++            font: number.unwrap_or(usize::MAX),
++            size: font.map_or(0., |font| font.descriptor.pt_size.to_f32_px()),
++            text,
++            parts,
++        });
++    }
++
++    /// The characters of a text fragment, and which of them each of its glyphs is of.
++    pub(crate) fn letters(&mut self, fragment: &TextFragment) -> (String, Vec<Range<usize>>) {
++        let Some(whole) = fragment.run_data.text_content.get() else {
++            let count = fragment.glyphs.iter().map(|slice| slice.glyph_count()).sum();
++            return (String::new(), vec![0..0; count]);
++        };
++        let pointer: *const String = whole;
++        if self.characters.as_ref().is_none_or(|(of, _)| *of != pointer) {
++            let mut starts: Vec<usize> = whole.char_indices().map(|(at, _)| at).collect();
++            starts.push(whole.len());
++            self.characters = Some((pointer, starts));
++        }
++        let starts = &self.characters.as_ref().expect("set just now").1;
++        let last = starts.len() - 1;
++        let first = fragment.run_data.character_range_in_ifc_text.start +
++            fragment.character_range_in_dom_node.start;
++        let first = (first.0 as usize).min(last);
++        let count: Utf32CodeUnits = fragment
++            .glyphs
++            .iter()
++            .fold(Utf32CodeUnits(0), |count, slice| count + slice.character_count());
++        let end = (first + count.0 as usize).min(last);
++        let begins = starts[first];
++        let text = whole[begins..starts[end]].to_owned();
++
++        // Glyphs are from left to right, characters in the order they are read. A glyph of
++        // no character is more of the one before it (or after, from right to left).
++        let backwards = fragment
++            .glyphs
++            .first()
++            .is_some_and(|slice| slice.is_right_to_left());
++        let glyphs: Vec<usize> = fragment
++            .glyphs
++            .iter()
++            .flat_map(|slice| slice.glyphs())
++            .map(|glyph| glyph.character_count().0 as usize)
++            .collect();
++        let mut parts = vec![0..0; glyphs.len()];
++        let mut at = first;
++        let mut part = 0..0;
++        let mut set = |index: usize, count: usize| {
++            if count > 0 {
++                let from = at.min(end);
++                at += count;
++                part = starts[from] - begins..starts[at.min(end)] - begins;
++            }
++            parts[index] = part.clone();
++        };
++        if backwards {
++            for (index, count) in glyphs.iter().enumerate().rev() {
++                set(index, *count);
++            }
++        } else {
++            for (index, count) in glyphs.iter().enumerate() {
++                set(index, *count);
++            }
++        }
++        (text, parts)
++    }
++
++    /// The parts for glyphs that a font of coloured layers draws in place of its own: the
++    /// first layer stands for the letter.
++    pub(crate) fn layered(
++        glyphs: &[GlyphInstance],
++        parts: &[Range<usize>],
++        colors: &fonts::ColorGlyphs,
++    ) -> Vec<Range<usize>> {
++        glyphs
++            .iter()
++            .zip(parts)
++            .flat_map(|(glyph, part)| {
++                let count = colors.layers.get(&glyph.index).map_or(1, |layers| layers.len());
++                std::iter::once(part.clone())
++                    .chain(std::iter::repeat_n(part.start..part.start, count.saturating_sub(1)))
++                    .take(count)
++            })
++            .collect()
++    }
++
++    /// A box that is painted, for the links of the document and the places they lead to.
++    pub(crate) fn node(&mut self, node: OpaqueNode, space: SpatialId, rect: LayoutRect) {
++        if self.wanted_places.contains(&node) {
++            self.places.entry(node.0).or_insert((space, rect.min));
++        }
++        if let Some(link) = self.wanted_links.get(&node) {
++            self.links.push(Link {
++                space,
++                rect,
++                to: match link {
++                    PrintLink::Address(address) => LinkTo::Address(address.clone()),
++                    PrintLink::Place(node) => LinkTo::Place(node.0),
++                },
++            });
++        }
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/print/pages.rs b/servo-layout/print/pages.rs
+--- a/servo-layout/print/pages.rs
++++ b/servo-layout/print/pages.rs
+@@ -0,0 +1,512 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Where a document is cut into sheets (<https://drafts.csswg.org/css-break/>).
++//!
++//! The document is laid out in one piece, as tall as it comes out, and is not laid out
++//! again for its sheets: each shows a stretch of it. So what there is to find is where one
++//! stretch ends. Where a break is forced (`break-before: page`), there. Else every place
++//! between two things is weighed: what of the sheet is left empty against what is cut
++//! through (`kweb_print::cuts`), a line of text, a picture, a table's row, a box with
++//! `break-inside: avoid`, the first or last lines of a paragraph (`orphans`, `widows`), two
++//! boxes with `break-after: avoid` between them (a heading and its text). What is between
++//! two things, their margins, is on neither sheet.
++//!
++//! It is weighed, and not that the first thing that may not be cut is always moved to the
++//! next sheet, because things lie beside one another: a figure that floats next to text
++//! begins half way down another's caption, that one beside a paragraph's first lines, and
++//! so on up to the top of the sheet. Lines that are not level with those beside them may
++//! leave no place between lines at all; each goes to the sheet that has its middle
++//! (`kweb-print`), so that cutting through one does little harm.
++
++use app_units::Au;
++use kweb_print::cuts::{Weight, best};
++use style::properties::ComputedValues;
++use style::values::specified::box_::{BreakBetween, BreakWithin, DisplayInside};
++use style::values::specified::page::PageName;
++use style::Zero;
++
++use crate::fragment_tree::{BoxFragment, Fragment, FragmentFlags, FragmentTree};
++use crate::geom::{PhysicalPoint, PhysicalRect};
++use crate::style_ext::ComputedValuesExt;
++
++type Stretch = (Au, Au);
++
++/// A stretch of the document for one sheet.
++#[derive(Debug, PartialEq)]
++pub(crate) struct Cut {
++    pub from: Au,
++    pub until: Au,
++    /// The headings of tables that go on in it, to be shown again above.
++    pub again: Vec<PhysicalRect<Au>>,
++    /// The lines it begins or ends within.
++    pub lines: Vec<PhysicalRect<Au>>,
++}
++
++/// The heading of a table.
++struct Heading {
++    area: PhysicalRect<Au>,
++    table_ends: Au,
++}
++
++#[derive(Default)]
++struct Content {
++    /// What is better not cut through, in app units.
++    whole: Vec<(kweb_print::cuts::Stretch, Weight)>,
++    /// Where there is anything to see.
++    material: Vec<Stretch>,
++    /// Where a sheet has to begin.
++    forced: Vec<Au>,
++    headings: Vec<Heading>,
++    lines: Vec<PhysicalRect<Au>>,
++    /// How tall a sheet is, for what is too large to be kept together.
++    sheet: Au,
++}
++
++fn forces(value: BreakBetween) -> bool {
++    matches!(
++        value,
++        BreakBetween::Always |
++            BreakBetween::Page |
++            BreakBetween::Left |
++            BreakBetween::Right |
++            BreakBetween::Recto |
++            BreakBetween::Verso
++    )
++}
++
++fn as_box(fragment: &Fragment) -> Option<std::sync::Arc<BoxFragment>> {
++    match fragment {
++        Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => Some(box_fragment.clone()),
++        Fragment::LayoutRoot(layout_root) => Some(layout_root.inner_box_fragment().clone()),
++        _ => None,
++    }
++}
++
++fn is_out_of_flow(box_fragment: &BoxFragment) -> bool {
++    box_fragment
++        .style()
++        .get_box()
++        .position
++        .is_absolutely_positioned()
++}
++
++/// Its children that breaks between boxes are about, one after the other.
++fn boxes_in_flow(children: &[Fragment]) -> impl DoubleEndedIterator<Item = std::sync::Arc<BoxFragment>> + '_ {
++    children.iter().filter_map(|child| match child {
++        Fragment::Box(box_fragment) => (!is_out_of_flow(box_fragment)).then(|| box_fragment.clone()),
++        _ => None,
++    })
++}
++
++/// Whether a break is forced before a box: by itself or by the first box in it.
++fn breaks_before(box_fragment: &BoxFragment) -> bool {
++    forces(box_fragment.style().slow_clone_break_before()) ||
++        first_and_only_start(box_fragment).is_some_and(|first| breaks_before(&first))
++}
++
++fn breaks_after(box_fragment: &BoxFragment) -> bool {
++    forces(box_fragment.style().slow_clone_break_after()) ||
++        boxes_in_flow(&box_fragment.children)
++            .next_back()
++            .is_some_and(|last| breaks_after(&last))
++}
++
++/// The first box in a box, if nothing is before it.
++fn first_and_only_start(box_fragment: &BoxFragment) -> Option<std::sync::Arc<BoxFragment>> {
++    let has_lines = box_fragment.children.iter().any(|child| {
++        matches!(child, Fragment::Positioning(positioning) if positioning.is_line_box())
++    });
++    (!has_lines)
++        .then(|| boxes_in_flow(&box_fragment.children).next())
++        .flatten()
++}
++
++/// Whether a picture or a control is in a line.
++fn has_picture(fragment: &Fragment) -> bool {
++    match fragment {
++        Fragment::Image(..) | Fragment::IFrame(..) => true,
++        Fragment::Positioning(positioning) => positioning.children.iter().any(has_picture),
++        _ => as_box(fragment).is_some_and(|box_fragment| {
++            box_fragment
++                .base
++                .flags
++                .intersects(FragmentFlags::IS_REPLACED | FragmentFlags::IS_WIDGET) ||
++                box_fragment.children.iter().any(has_picture)
++        }),
++    }
++}
++
++/// Where the first line in a box ends, or the top of the box if it has none at its start.
++fn first_line_ends(box_fragment: &BoxFragment, origin: PhysicalPoint<Au>) -> Au {
++    let content_rect = box_fragment.content_rect().translate(origin.to_vector());
++    for child in &box_fragment.children {
++        if let Fragment::Positioning(positioning) = child &&
++            positioning.is_line_box()
++        {
++            return positioning
++                .base
++                .rect()
++                .translate(content_rect.origin.to_vector())
++                .max_y();
++        }
++    }
++    match boxes_in_flow(&box_fragment.children).next() {
++        Some(first) => first_line_ends(&first, content_rect.origin),
++        None => content_rect.min_y(),
++    }
++}
++
++/// The page a box is on by its name, which is its first box's.
++fn page_name(box_fragment: &BoxFragment) -> PageName {
++    let own = box_fragment.style().get_column().page.clone();
++    if !own.is_auto() {
++        return own;
++    }
++    first_and_only_start(box_fragment).map_or(own, |first| page_name(&first))
++}
++
++impl Content {
++    /// Something to see.
++    fn add_solid(&mut self, top: Au, bottom: Au, weight: Weight) {
++        if bottom > top {
++            self.keep(top, bottom, weight);
++            self.material.push((top, bottom));
++        }
++    }
++
++    /// What a sheet has no room for is cut anywhere.
++    fn keep(&mut self, top: Au, bottom: Au, weight: Weight) {
++        if bottom > top && bottom - top <= self.sheet {
++            self.whole.push(((top.0, bottom.0), weight));
++        }
++    }
++
++    /// `origin` is where the content box that the fragment is in begins; `seen` is what of
++    /// that box is not cut off.
++    fn add(&mut self, fragment: &Fragment, origin: PhysicalPoint<Au>, seen: Stretch) {
++        if let Some(box_fragment) = as_box(fragment) {
++            return self.add_box(&box_fragment, origin, seen);
++        }
++        match fragment {
++            Fragment::Positioning(positioning) => {
++                let rect = positioning.base.rect().translate(origin.to_vector());
++                // (A line that a whole column of the page is in, as `inline-block`: its
++                // parts are looked at.)
++                if positioning.is_line_box() && rect.height() <= self.sheet / 2 {
++                    self.lines.push(rect);
++                    // (A line may be as tall as the picture in it.)
++                    let weight = if positioning.children.iter().any(has_picture) {
++                        Weight::PICTURE
++                    } else {
++                        Weight::line(rect.height().0, self.sheet.0)
++                    };
++                    return self.add_solid(
++                        rect.min_y().max(seen.0),
++                        rect.max_y().min(seen.1),
++                        weight,
++                    );
++                }
++                self.add_children(
++                    &positioning.children,
++                    rect.origin,
++                    &positioning.style.borrow(),
++                    seen,
++                );
++            },
++            Fragment::Text(..) | Fragment::Image(..) | Fragment::IFrame(..) => {
++                let rect = fragment
++                    .base()
++                    .expect("each of these has one")
++                    .rect()
++                    .translate(origin.to_vector());
++                let weight = match fragment {
++                    Fragment::Text(..) => Weight::line(rect.height().0, self.sheet.0),
++                    _ => Weight::PICTURE,
++                };
++                self.add_solid(rect.min_y().max(seen.0), rect.max_y().min(seen.1), weight);
++            },
++            _ => {},
++        }
++    }
++
++    fn add_box(&mut self, box_fragment: &BoxFragment, origin: PhysicalPoint<Au>, seen: Stretch) {
++        let border_rect = box_fragment.border_rect().translate(origin.to_vector());
++        let (top, bottom) = (border_rect.min_y().max(seen.0), border_rect.max_y().min(seen.1));
++        let flags = box_fragment.base.flags;
++        let style = box_fragment.style();
++        if flags.intersects(FragmentFlags::IS_REPLACED | FragmentFlags::IS_WIDGET) &&
++            border_rect.height() <= self.sheet
++        {
++            return self.add_solid(top, bottom, Weight::PICTURE);
++        }
++        let shows_itself = !style.background_is_transparent() ||
++            [
++                box_fragment.border.top,
++                box_fragment.border.right,
++                box_fragment.border.bottom,
++                box_fragment.border.left,
++            ]
++            .iter()
++            .any(|width| !width.is_zero());
++        let is_canvas = box_fragment.is_root_element() ||
++            box_fragment.is_body_element_of_html_element_root();
++        if shows_itself && !is_canvas && bottom > top {
++            self.material.push((top, bottom));
++        }
++        let content_rect = box_fragment.content_rect().translate(origin.to_vector());
++        let display = style.get_box().display;
++        if box_fragment.children.is_empty() {
++            // (A bar, a square of colour: in one piece, if it is not as large as a sheet.)
++            if bottom - top <= self.sheet / 3 {
++                self.keep(top, bottom, Weight::PLAIN);
++            }
++            return;
++        }
++        if matches!(
++            style.slow_clone_break_inside(),
++            BreakWithin::Avoid | BreakWithin::AvoidPage
++        ) {
++            self.keep(top, bottom, Weight::AVOID);
++        } else if display.inside() == DisplayInside::TableRow {
++            self.keep(top, bottom, Weight::ROW);
++        }
++        // Not between a box's edge and its content. (On into it, so that the two stretches
++        // are one.)
++        let edge = |edge: Au| edge > Au::zero() && edge <= self.sheet / 4;
++        let within = Au::from_px(1);
++        let (above, below) = (content_rect.min_y() - top, bottom - content_rect.max_y());
++        let (keeps_above, keeps_below) = (edge(above), edge(below));
++        if keeps_above {
++            self.keep(top, content_rect.min_y() + within, Weight::EDGE);
++        }
++        if keeps_below {
++            self.keep(content_rect.max_y() - within, bottom, Weight::EDGE);
++        }
++
++        let seen = if style.establishes_scroll_container(flags) && !is_canvas {
++            let padding_rect = box_fragment.padding_rect().translate(origin.to_vector());
++            (
++                seen.0.max(padding_rect.min_y()),
++                seen.1.min(padding_rect.max_y()),
++            )
++        } else {
++            seen
++        };
++        if seen.1 <= seen.0 {
++            return;
++        }
++        // The heading of a table, unless it takes a good part of the sheet.
++        if display.inside() == DisplayInside::Table {
++            for child in boxes_in_flow(&box_fragment.children) {
++                if child.style().get_box().display.inside() == DisplayInside::TableHeaderGroup {
++                    let area = child.border_rect().translate(content_rect.origin.to_vector());
++                    if area.height() > Au::zero() && area.height() <= self.sheet / 4 {
++                        self.headings.push(Heading {
++                            area,
++                            table_ends: bottom,
++                        });
++                    }
++                }
++            }
++        }
++        self.add_children(&box_fragment.children, content_rect.origin, &style, seen);
++    }
++
++    fn add_children(
++        &mut self,
++        children: &[Fragment],
++        origin: PhysicalPoint<Au>,
++        style: &ComputedValues,
++        seen: Stretch,
++    ) {
++        let within = Au::from_px(1);
++        let mut lines: Vec<Stretch> = vec![];
++        let mut before: Option<(Au, std::sync::Arc<BoxFragment>)> = None;
++        for child in children {
++            if let Fragment::Positioning(positioning) = child &&
++                positioning.is_line_box()
++            {
++                let rect = positioning.base.rect().translate(origin.to_vector());
++                lines.push((rect.min_y(), rect.max_y()));
++            }
++            if let Fragment::Box(box_fragment) = child &&
++                !is_out_of_flow(box_fragment) &&
++                !box_fragment
++                    .style()
++                    .is_inline_box(box_fragment.base.flags)
++            {
++                let rect = box_fragment.border_rect().translate(origin.to_vector());
++                if let Some((ends, before)) = &before &&
++                    rect.min_y() >= *ends
++                {
++                    if breaks_after(before) ||
++                        breaks_before(box_fragment) ||
++                        page_name(before) != page_name(box_fragment)
++                    {
++                        let margin = box_fragment.margin.top.max(Au::zero());
++                        self.forced.push((rect.min_y() - margin).max(*ends));
++                    } else if matches!(
++                        before.style().slow_clone_break_after(),
++                        BreakBetween::Avoid | BreakBetween::AvoidPage
++                    ) || matches!(
++                        box_fragment.style().slow_clone_break_before(),
++                        BreakBetween::Avoid | BreakBetween::AvoidPage
++                    ) {
++                        // (On to the end of its first line.)
++                        let first = first_line_ends(box_fragment, origin);
++                        self.keep(
++                            *ends - within,
++                            first.max(rect.min_y() + within),
++                            Weight::HEADING,
++                        );
++                    }
++                }
++                before = Some((rect.max_y(), box_fragment.clone()));
++            }
++            self.add(child, origin, seen);
++        }
++        // <https://drafts.csswg.org/css-break/#widows-orphans>
++        let orphans = (style.slow_clone_orphans().max(1)) as usize;
++        let widows = (style.slow_clone_widows().max(1)) as usize;
++        let count = lines.len();
++        if count >= 2 {
++            if count < orphans + widows {
++                self.keep(lines[0].0, lines[count - 1].1, Weight::FEW_LINES);
++            } else {
++                self.keep(lines[0].0, lines[orphans - 1].1, Weight::FEW_LINES);
++                self.keep(
++                    lines[count - widows].0,
++                    lines[count - 1].1,
++                    Weight::FEW_LINES,
++                );
++            }
++        }
++    }
++}
++
++/// The stretches from the top down, those that touch made one.
++fn merged(mut stretches: Vec<Stretch>) -> Vec<Stretch> {
++    stretches.sort();
++    let mut merged: Vec<Stretch> = vec![];
++    for (top, bottom) in stretches {
++        match merged.last_mut() {
++            Some(last) if top <= last.1 => last.1 = last.1.max(bottom),
++            _ => merged.push((top, bottom)),
++        }
++    }
++    merged
++}
++
++/// The stretch that a place is within.
++fn around(stretches: &[Stretch], at: Au) -> Option<Stretch> {
++    let after = stretches.partition_point(|(top, _)| *top < at);
++    stretches[..after].last().copied().filter(|(_, bottom)| *bottom > at)
++}
++
++/// The most sheets a document is cut into.
++const MOST_SHEETS: usize = 10_000;
++
++/// Cuts the document. `height` is how much room a sheet has, by its number from 0.
++pub(crate) fn cut(fragment_tree: &FragmentTree, height: impl Fn(usize) -> Au) -> Vec<Cut> {
++    let mut content = Content {
++        sheet: height(1).min(height(0)).max(Au::from_px(1)),
++        ..Default::default()
++    };
++    let origin = fragment_tree.initial_containing_block.origin;
++    let everything = (Au::zero(), Au(i32::MAX));
++    for fragment in &fragment_tree.root_fragments {
++        // What is held by the viewport is on every sheet.
++        let is_held = as_box(fragment).is_some_and(|box_fragment| {
++            !box_fragment.is_root_element() &&
++                box_fragment.style().get_box().position ==
++                    style::computed_values::position::T::Fixed
++        });
++        if !is_held {
++            content.add(fragment, origin, everything);
++        }
++    }
++
++    let Content {
++        mut whole,
++        material,
++        mut forced,
++        headings,
++        lines,
++        ..
++    } = content;
++    let within = |from: Au, until: Au| -> Vec<PhysicalRect<Au>> {
++        lines
++            .iter()
++            .copied()
++            .filter(|line| {
++                [from, until]
++                    .iter()
++                    .any(|at| line.min_y() < *at && *at < line.max_y())
++            })
++            .collect()
++    };
++    forced.sort();
++    let material = merged(material);
++    whole.sort_by_key(|(stretch, _)| *stretch);
++    let end = material.last().map_or(Au::zero(), |last| last.1);
++
++    let mut cuts = vec![];
++    let mut from = Au::zero();
++    while cuts.len() < MOST_SHEETS {
++        let again: Vec<PhysicalRect<Au>> = headings
++            .iter()
++            .filter(|heading| heading.area.max_y() <= from && from < heading.table_ends)
++            .map(|heading| heading.area)
++            .collect();
++        let taken = again
++            .iter()
++            .fold(Au::zero(), |taken, area| taken + area.height());
++        let sheet = height(cuts.len()).max(Au::from_px(1));
++        // (Headings that would fill the sheet are not repeated.)
++        let (again, taken) = if taken > sheet / 2 {
++            (vec![], Au::zero())
++        } else {
++            (again, taken)
++        };
++        let limit = Au(from.0.saturating_add((sheet - taken).0));
++        let forced = forced
++            .iter()
++            .copied()
++            .find(|at| *at > from && *at <= limit && *at < end);
++        let until = match forced {
++            Some(at) => at,
++            None if limit >= end => {
++                cuts.push(Cut {
++                    from,
++                    until: end.max(from),
++                    again,
++                    lines: within(from, from),
++                });
++                break;
++            },
++            None => Au(best(&whole, from.0, limit.0)),
++        };
++        cuts.push(Cut {
++            from,
++            until,
++            again,
++            lines: within(from, until),
++        });
++        // On from there, or from the next thing after it.
++        from = match forced {
++            Some(at) => at,
++            None if around(&material, until).is_some() => until,
++            None => {
++                let next = material.partition_point(|(top, _)| *top < until);
++                match material.get(next) {
++                    // (A forced break between the two keeps its margin.)
++                    Some((top, _)) => *top,
++                    None => break,
++                }
++            },
++        };
++    }
++    cuts
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/query.rs b/servo-layout/query.rs
 --- a/servo-layout/query.rs
 +++ b/servo-layout/query.rs
@@ -22204,7 +23925,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      image_key: Some(image_key),
                      showing_broken_image_icon: false,
                      url: None,
-@@ -621,14 +766,46 @@
+@@ -621,14 +766,92 @@
                      natural_width: self.natural_size.width,
                      natural_height: self.natural_size.height,
                      selected: self.selected.clone(),
@@ -22227,8 +23948,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                        .get(svg_id)
 +                        .map(|picture| (picture.key, picture.drawn_beyond))
 +                };
++                // (kweb) On paper, as shapes (`print`).
++                let scale = layout_context.style_context.device_pixel_ratio();
++                let on_paper = |base: BaseFragment, id| -> Vec<Fragment> {
++                    let resolver = &layout_context.image_resolver;
++                    let size = base.rect().size;
++                    let size = Size2D::new(
++                        size.width.scale_by(scale.0).to_px(),
++                        size.height.scale_by(scale.0).to_px(),
++                    );
++                    resolver
++                        .print
++                        .as_ref()
++                        .and_then(|print| print.vector(&resolver.image_cache, id, size, true))
++                        .map(|(image_key, margins)| {
++                            let beyond = |margin: u32| Au::from_f32_px(margin as f32 / scale.0);
++                            Fragment::Image(Arc::new(ImageFragment {
++                                base,
++                                style: style.clone().into(),
++                                selected_style: self.selected_style.clone(),
++                                clip,
++                                drawn_beyond: PhysicalSize::new(
++                                    beyond(margins.0),
++                                    beyond(margins.1),
++                                ),
++                                image_key: Some(image_key),
++                                showing_broken_image_icon: false,
++                                url: None,
++                                load_time: None,
++                                natural_width: self.natural_size.width,
++                                natural_height: self.natural_size.height,
++                                selected: self.selected.clone(),
++                                yuv: None,
++                            }))
++                        })
++                        .into_iter()
++                        .collect()
++                };
                  let Some(vector_image) = vector_image else {
 -                    return vec![];
++                    if layout_context.image_resolver.print.is_some() {
++                        let shown = layout_context
++                            .image_resolver
++                            .svg_pictures
++                            .lock()
++                            .get(svg_id)
++                            .map(|picture| picture.image);
++                        return shown.map_or_else(Vec::new, |id| on_paper(base, id));
++                    }
 +                    return last_drawn()
 +                        .map(|(image_key, drawn_beyond)| {
 +                            Fragment::Image(Arc::new(ImageFragment {
@@ -22252,7 +24019,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  };
  
                  if !has_viewbox {
-@@ -665,13 +842,47 @@
+@@ -649,13 +872,16 @@
+                     );
+                 }
+ 
+-                let scale = layout_context.style_context.device_pixel_ratio();
+                 let content_size = base.rect().size;
+                 let raster_size = Size2D::new(
+                     content_size.width.scale_by(scale.0).to_px(),
+                     content_size.height.scale_by(scale.0).to_px(),
+                 );
+ 
++                if layout_context.image_resolver.print.is_some() {
++                    return on_paper(base, vector_image.id);
++                }
++
+                 let tag = self.base_fragment_info.tag.unwrap();
+                 layout_context
+                     .image_resolver
+@@ -665,13 +891,48 @@
                          tag.node,
                          vector_image.svg_id,
                      )
@@ -22287,6 +24072,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                            crate::context::ShownSvgPicture {
 +                                url: source.clone(),
 +                                key: *image_key,
++                                image: vector_image.id,
 +                                drawn_beyond: *drawn_beyond,
 +                            },
 +                        );
@@ -22302,7 +24088,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              image_key: Some(image_key),
                              showing_broken_image_icon: false,
                              url: None,
-@@ -679,6 +890,7 @@
+@@ -679,6 +940,7 @@
                              natural_width: self.natural_size.width,
                              natural_height: self.natural_size.height,
                              selected: self.selected.clone(),
@@ -24298,6 +26084,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  iframe:fullscreen {
+@@ -445,3 +481,8 @@
+ {
+   user-select: none;
+ }
++
++/* (kweb) On paper a heading is not the last thing on a sheet, if it can be helped. */
++@media print {
++  h1, h2, h3, h4, h5, h6 { break-after: avoid; }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/svg_filter.rs b/servo-layout/svg_filter.rs
 --- a/servo-layout/svg_filter.rs
 +++ b/servo-layout/svg_filter.rs
@@ -25195,7 +26990,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/table/layout.rs b/servo-layout/table/layout.rs
 --- a/servo-layout/table/layout.rs
 +++ b/servo-layout/table/layout.rs
-@@ -1854,6 +1854,7 @@
+@@ -465,7 +465,20 @@
+                 let has_originating_cell =
+                     matches!(self.table.get_slot(coords), Some(TableSlot::Cell(_)));
+                 self.columns[column_index].has_originating_cells |= has_originating_cell;
+-                self.columns[column_index].constrained |= cell_constrained.inline;
++                // (kweb) In fixed mode the widths of the first row alone count, and one of a
++                // cell over several columns is theirs. (GitHub's table of files, whose first
++                // row is one cell over all columns, gave a column with a width in the second
++                // row no width at all, the others sharing the table.)
++                if !self.is_in_fixed_mode {
++                    self.columns[column_index].constrained |= cell_constrained.inline;
++                } else if row_index == 0 {
++                    self.columns[column_index].constrained |= self
++                        .table
++                        .resolve_first_cell(coords)
++                        .is_some_and(|cell| {
++                            is_length(&cell.context.base.style.box_size(writing_mode).inline)
++                        });
++                }
+             }
+         }
+     }
+@@ -1854,6 +1867,7 @@
              row_fragment_layout.fragments.reserve(self.table.size.width);
              for column_index in column_indices {
                  self.do_final_cell_layout(
@@ -25203,7 +27020,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      row_index,
                      column_index,
                      &table_and_track_dimensions,
-@@ -1984,6 +1985,7 @@
+@@ -1984,6 +1998,7 @@
      #[expect(clippy::too_many_arguments)]
      fn do_final_cell_layout(
          &mut self,
@@ -25211,7 +27028,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          row_index: usize,
          column_index: usize,
          dimensions: &TableAndTrackDimensions,
-@@ -2035,6 +2037,7 @@
+@@ -2035,6 +2050,7 @@
          );
          row_relative_cell_rect.start_corner -= row_fragment_layout.rect.start_corner;
          let mut fragment = cell.create_fragment(
@@ -25219,7 +27036,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              layout,
              row_relative_cell_rect,
              row_baseline,
-@@ -2876,8 +2879,10 @@
+@@ -2876,8 +2892,10 @@
      }
  
      #[expect(clippy::too_many_arguments)]
@@ -25230,7 +27047,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          mut layout: CellLayout,
          cell_rect: LogicalRect<Au>,
          cell_baseline: Au,
-@@ -2936,19 +2941,12 @@
+@@ -2936,19 +2954,12 @@
          // cell, but wrong for absolute fragments that are more deeply nested in the hierarchy of
          // fragments.
          let physical_cell_rect = cell_content_rect.as_physical(Some(containing_block));
@@ -25251,7 +27068,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              base_fragment_info,
              self.context.base.style.clone(),
              vec![Fragment::Positioning(vertical_align_fragment)],
-@@ -2958,7 +2956,43 @@
+@@ -2958,7 +2969,43 @@
              PhysicalSides::zero(), /* margin */
              specific_layout_info,
          )
@@ -25296,7 +27113,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  }
  
-@@ -2973,15 +3007,20 @@
+@@ -2973,15 +3020,20 @@
      // >    min(percentage width, percentage max-width).
      // > If the computed values are not percentages, then 0% is used for width, and an
      // > infinite percentage is used for max-width.

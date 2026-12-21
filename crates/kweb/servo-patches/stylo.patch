@@ -689,7 +689,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
      /// Gets the base size given a generic font family.
      fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length;
  }
-@@ -85,6 +90,9 @@
+@@ -60,6 +65,23 @@
+     /// An implementation of a trait which implements support for querying font metrics.
+     #[ignore_malloc_size_of = "Owned by embedder"]
+     font_metrics_provider: Box<dyn FontMetricsProvider>,
++    /// (kweb) See [`Printing`].
++    #[ignore_malloc_size_of = "Pure stack type"]
++    printing: Printing,
++}
++
++/// (kweb) Whether the document is styled for paper, or for the screen again after that.
++/// Neither is a change that anything moves for: no transition begins, and no animation.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub enum Printing {
++    /// Neither.
++    #[default]
++    No,
++    /// For paper. An animation that the styles for paper take away ends (`animation: none`
++    /// in them is how pages show what comes in as it is scrolled to).
++    Paper,
++    /// For the screen again: all is as it was.
++    Back,
+ }
+ 
+ #[derive(Debug, MallocSizeOf, Clone, PartialEq)]
+@@ -85,6 +107,9 @@
      /// The union of the capabilities of all pointer inputs
      #[ignore_malloc_size_of = "Pure stack type"]
      pub all_pointer_capabilities: PointerCapabilities,
@@ -699,7 +723,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
  }
  
  impl Device {
-@@ -129,8 +137,16 @@
+@@ -115,6 +140,7 @@
+             extra: ExtraDeviceData {
+                 media_data,
+                 font_metrics_provider,
++                printing: Printing::No,
+             },
+         }
+     }
+@@ -129,8 +155,16 @@
          _element: Option<()>,
      ) -> NonNegativeLength {
          (match font.line_height {
@@ -718,13 +750,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
              LineHeight::Number(number) => font.font_size.computed_size() * number.0,
              LineHeight::Length(length) => length.0,
          })
-@@ -358,20 +374,44 @@
+@@ -296,6 +330,16 @@
+         self.extra.media_data.media_type = media_type;
+     }
+ 
++    /// (kweb) See [`Printing`].
++    pub fn set_printing(&mut self, printing: Printing) {
++        self.extra.printing = printing;
++    }
++
++    /// (kweb) See [`Printing`].
++    pub fn printing(&self) -> Printing {
++        self.extra.printing
++    }
++
+     /// Return the media type of the current device.
+     pub fn media_type(&self) -> MediaType {
+         self.extra.media_data.media_type.clone()
+@@ -358,20 +402,48 @@
          self.extra.media_data.all_pointer_capabilities
      }
  
 -    pub(crate) fn is_dark_color_scheme(&self, color_scheme_flags: ColorSchemeFlags) -> bool {
 +    /// Whether elements of these colour-scheme flags are dark.
 +    pub fn is_dark_color_scheme(&self, color_scheme_flags: ColorSchemeFlags) -> bool {
++        // (kweb) Paper is white.
++        if self.extra.printing == Printing::Paper {
++            return false;
++        }
          // Inspired by
          // https://searchfox.org/firefox-main/rev/0a7f146ccac85b8f413264042dcd764028d419ec/widget/nsXPLookAndFeel.cpp#1296
 -        let supports_dark_mode = color_scheme_flags.contains(ColorSchemeFlags::DARK);
@@ -769,7 +822,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
      }
  
      pub(crate) fn system_color(
-@@ -448,14 +488,16 @@
+@@ -448,14 +520,16 @@
                  | SystemColor::Inactiveborder
                  | SystemColor::Threeddarkshadow
                  | SystemColor::Threedshadow
@@ -1435,7 +1488,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
              return;
          }
  
-@@ -715,6 +746,30 @@
+@@ -705,6 +736,22 @@
+         pseudo_element: Option<PseudoElement>,
+     ) -> bool {
+         use crate::animation::{AnimationSetKey, AnimationState};
++        use crate::device::servo::Printing;
++
++        // (kweb) Styled for paper, or for the screen again: see `Printing`.
++        match context.shared.stylist.device().printing() {
++            Printing::No => {},
++            Printing::Paper => {
++                let key = AnimationSetKey::new(self.as_node().opaque(), pseudo_element);
++                let mut sets = context.shared.animations.sets.write();
++                let Some(set) = sets.get_mut(&key) else {
++                    return false;
++                };
++                set.cancel_animations_not_in_new_style(new_values);
++                return std::mem::take(&mut set.dirty);
++            },
++            Printing::Back => return false,
++        }
+ 
+         // We need to call this before accessing the `ElementAnimationSet` from the
+         // map because this call will do a RwLock::read().
+@@ -715,6 +762,30 @@
              pseudo_element,
          );
  
@@ -1466,7 +1542,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
          let might_need_transitions_update = self.might_need_transitions_update(
              context,
              old_values.as_deref(),
-@@ -747,10 +802,35 @@
+@@ -747,10 +818,35 @@
                  PseudoElementResolution::IfApplicable,
              );
  
@@ -1502,7 +1578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
                  &mut resolver,
              );
          }
-@@ -768,9 +848,12 @@
+@@ -768,9 +864,12 @@
              .transitions
              .retain(|transition| transition.state != AnimationState::Finished);
  
@@ -1518,7 +1594,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
  
          // If the ElementAnimationSet is empty, and don't store it in order to
          // save memory and to avoid extra processing later.
-@@ -806,7 +889,37 @@
+@@ -806,7 +905,37 @@
  
          let difference = self.compute_style_difference(old_values, new_values, pseudo);
  
@@ -1557,7 +1633,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
  
          debug!(" > style difference: {:?}", difference);
  
-@@ -1161,6 +1274,13 @@
+@@ -1161,6 +1290,13 @@
                      // actually having a useful pseudo-element.  Check for that
                      // case.
                      let pseudo = PseudoElement::from_eager_index(i);
@@ -6759,8 +6835,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              .count()
              + self
                  .transitions
-@@ -1296,6 +1637,16 @@
+@@ -1294,13 +1635,37 @@
+     ) where
+         E: TElement,
      {
++        self.cancel_animations_not_in_new_style(new_style);
++        maybe_start_animations(element, &context, &new_style, self, resolver);
++    }
++
++    /// (kweb) A copy of its own for the document on paper: transitions are over there, and
++    /// what script asks for waits for the screen.
++    pub fn for_paper(&self) -> Self {
++        Self {
++            animations: self.animations.clone(),
++            ..Self::default()
++        }
++    }
++
++    /// (kweb) The part of [`Self::update_animations_for_new_style`] that ends animations,
++    /// which is all that is done for paper.
++    pub fn cancel_animations_not_in_new_style(&mut self, new_style: &Arc<ComputedValues>) {
          for animation in self.animations.iter_mut() {
              if animation.is_cancelled_in_new_style(new_style) {
 +                // (kweb) The element's style is worked out again without it: the
@@ -6776,7 +6870,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  animation.state = AnimationState::Canceled;
              }
          }
-@@ -1334,11 +1685,33 @@
+-
+-        maybe_start_animations(element, &context, &new_style, self, resolver);
+     }
+ 
+     /// Update our transitions given a new style, canceling or starting new animations
+@@ -1334,11 +1699,33 @@
              self.apply_active_animations(context, &mut before_change_style);
          }
  
@@ -6810,7 +6909,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          );
  
          // Cancel any non-finished transitions that have properties which no
-@@ -1388,6 +1761,19 @@
+@@ -1388,6 +1775,19 @@
          else {
              return;
          };
@@ -6830,7 +6929,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          let timing_function = style.transition_timing_function_mod(index);
          let duration = style.transition_duration_mod(index).seconds() as f64;
-@@ -1766,6 +2152,7 @@
+@@ -1659,6 +2059,19 @@
+ }
+ 
+ impl DocumentAnimationSet {
++    /// (kweb) See [`ElementAnimationSet::for_paper`].
++    pub fn for_paper(&self) -> Self {
++        let sets = self
++            .sets
++            .read()
++            .iter()
++            .map(|(key, set)| (key.clone(), set.for_paper()))
++            .collect();
++        Self {
++            sets: Arc::new(RwLock::new(sets)),
++        }
++    }
++
+     /// Return whether or not the provided node has active CSS animations.
+     pub fn has_active_animations(&self, key: &AnimationSetKey) -> bool {
+         self.sets
+@@ -1766,6 +2179,7 @@
      old_style: &ComputedValues,
      new_style: &Arc<ComputedValues>,
      animation_state: &mut ElementAnimationSet,
@@ -6838,7 +6957,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  ) -> PropertyDeclarationIdSet {
      // See <https://www.w3.org/TR/css-transitions-1/#transitions>
      // "If a property is specified multiple times in the value of transition-property
-@@ -1785,6 +2172,8 @@
+@@ -1785,6 +2199,8 @@
      transition_properties.reverse();
  
      let mut properties_that_transition = PropertyDeclarationIdSet::default();
@@ -6847,7 +6966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      for transition in transition_properties {
          let physical_property = transition
              .property
-@@ -1795,6 +2184,31 @@
+@@ -1795,6 +2211,31 @@
          }
  
          properties_that_transition.insert(physical_property);
@@ -6879,7 +6998,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          animation_state.start_transition_if_applicable(
              context,
              &physical_property,
-@@ -1807,6 +2221,101 @@
+@@ -1807,6 +2248,101 @@
      properties_that_transition
  }
  
@@ -6981,7 +7100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  /// Triggers animations for a given node looking at the animation property
  /// values.
  pub fn maybe_start_animations<E>(
-@@ -1826,7 +2335,16 @@
+@@ -1826,7 +2362,16 @@
          };
  
          debug!("maybe_start_animations: name={}", name);
@@ -6999,7 +7118,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if duration == 0. {
              continue;
          }
-@@ -1840,7 +2358,11 @@
+@@ -1840,7 +2385,11 @@
          // NB: This delay may be negative, meaning that the animation may be created
          // in a state where we have advanced one or more iterations or even that the
          // animation begins in a finished state.
@@ -7012,7 +7131,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          let iteration_count = style.animation_iteration_count_mod(i);
          let iteration_state = if iteration_count.0.is_infinite() {
-@@ -1864,9 +2386,19 @@
+@@ -1864,9 +2413,19 @@
          let started_at = now + delay;
          let starting_progress = (now - started_at) / duration;
          let state = match style.animation_play_state_mod(i) {
@@ -7034,7 +7153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          // Determine the set of animating properties. This is not equivalent to the set of changed properties
          // when one changed property overrides another. (For example, "block-size" with writing-mode: initial
-@@ -1893,6 +2425,7 @@
+@@ -1893,6 +2452,7 @@
              number_of_animating_properties,
          );
  
@@ -7042,7 +7161,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          let mut new_animation = Animation {
              name: name.clone(),
              properties_changed: keyframe_animation.properties_changed.clone(),
-@@ -1907,6 +2440,12 @@
+@@ -1907,6 +2467,12 @@
              current_direction: initial_direction,
              number_of_animating_properties,
              is_new: true,
@@ -7055,7 +7174,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          };
  
          // If we started with a negative delay, make sure we iterate the animation if
-@@ -1922,6 +2461,19 @@
+@@ -1922,6 +2488,19 @@
              }
  
              if new_animation.name == existing_animation.name {
@@ -12461,8 +12580,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/val
      Left,
      Right,
 +    // (kweb) The other values of CSS Fragmentation 3. They say where a page or a column
-+    // may end or has to. kweb has no pages: what is of pages is read and does nothing.
-+    // In a multi-column container, `column` and `always` end a column
++    // may end or has to: a sheet of paper (`servo-layout/print/pages.rs`), or in a
++    // multi-column container, for `column` and `always`, a column
 +    // (`servo-layout/flow/multicol.rs`).
 +    #[cfg(feature = "servo")]
 +    AvoidPage,

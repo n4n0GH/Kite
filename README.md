@@ -466,18 +466,14 @@ against.
   can be allowed in its details in the Extensions window. Taking that back leaves its content
   scripts in open private pages until they are reloaded, cut off from the extension.
 * Form autofill: no card autofill. In frames nested inside frames, suggestions open at the pointer.
-* Printing goes through CUPS' `lp` (`lpr` where that is missing, as in the Flatpak); a page's print button prints the whole page, also from a frame.
+* Printing goes through CUPS' `lp` (`lpr` where that is missing, as in the Flatpak). In QtWebEngine a frame's print button prints the whole page (in kweb the frame).
 * Picture-in-picture: videos inside frames (embedded players) are not offered, and pages'
   own picture-in-picture buttons (`requestPictureInPicture()`) don't work. On Wayland its
   window only stays on top under KDE Plasma, which is asked to keep it there.
 * Google refuses to sign in browsers it doesn't know, so on `accounts.google.com` alone Kite appears as
   Firefox (Settings → Privacy, on by default).
-* kweb is experimental: it lacks spell checking, printing,
-  forced dark mode and extensions' request blocking (listed under its switch in Settings), and some
-  sites refuse it or show it wrongly. YouTube plays videos in kweb only when you are signed in to
-  a Google account: signed out, a video stops with an error 20 to 60 seconds in. Sign in in the kweb
-  tab, or use "Copy QtWebEngine's cookies to kweb" if QtWebEngine is signed in. QtWebEngine stays
-  the default.
+* kweb is experimental: it lacks spell checking (listed under its switch in Settings), and some
+  sites refuse it or show it wrongly. QtWebEngine stays the default.
 * Translation (the Translate plugin) is of selected text only, not whole pages, and needs a
   processor with AVX2.
 * Not available: sync (settings and bookmarks can be exported to files to carry over), card autofill,

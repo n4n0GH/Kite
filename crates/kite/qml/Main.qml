@@ -616,6 +616,8 @@ QtObject {
     // The dialog first, as the page is laid out for the paper chosen there.
     property var _printingTab: null
     property string _printPdf: ""
+    // The question of the page that asked with window.print() and waits for its answer (kweb).
+    property string _printAsked: ""
     // The page as a PDF, with margins. printToPdf takes none and leaves the page
     // edge to edge, into what printers can't reach, and Chromium ignores @page
     // margins for it. So the page gets padding while it is made, which "clone"
@@ -625,15 +627,30 @@ QtObject {
         const add = "(() => { const s = document.createElement('style'); s.id = '__kite_print_margins'; s.textContent = " + JSON.stringify(css) + "; const h = document.head || document.documentElement; h.insertBefore(s, h.firstChild); })()"
         tab.view.runJavaScript(add, 1, () => tab.view.printToPdf(path, pageSize, landscape ? WebEngineView.Landscape : WebEngineView.Portrait))
     }
+    // The same of kweb, which takes the margins, and has a page say its own (@page). `paper`
+    // is in millimetres; `toFile`: no printer's paper, so the page may have another size too.
+    function makeKwebPdf(tab, path, paper, toFile, asked) {
+        const px = mm => mm * 96 / 25.4
+        tab.view.printToPdf(path, {width: px(paper.width), height: px(paper.height), margins: paper.margins.map(px), margins_chosen: !!paper.marginsChosen,
+                                   free_size: toFile, backgrounds: !!setting("web.printBackgrounds")}, asked || "")
+    }
     // (A page saved without asking for paper: half-inch margins on A4.)
-    function savePdf(tab, path) { makePdf(tab, path, WebEngineView.A4, false, [12.7, 12.7, 12.7, 12.7]) }
-    function printTab(tab) {
-        if (!tab || _printingTab) return
+    function savePdf(tab, path) {
+        const margins = [12.7, 12.7, 12.7, 12.7]
+        if (tab.shownByKweb) makeKwebPdf(tab, path, {width: 210, height: 297, margins: margins}, true)
+        else makePdf(tab, path, WebEngineView.A4, false, margins)
+    }
+    function printTab(tab, asked) {
+        if (!tab || _printingTab) {
+            if (tab && asked) tab.view.answerDialog(asked, false, "", false)
+            return
+        }
         _printingTab = tab
+        _printAsked = asked || ""
         Browser.printDialog(tab.title)
     }
     function pdfFinished(tab, path, ok) {
-        tab.view.runJavaScript("(() => { const s = document.getElementById('__kite_print_margins'); if (s) s.remove(); })()", 1)
+        if (!tab.shownByKweb) tab.view.runJavaScript("(() => { const s = document.getElementById('__kite_print_margins'); if (s) s.remove(); })()", 1)
         if (path === _printPdf && _printPdf !== "") {
             _printPdf = ""
             _printingTab = null
@@ -648,14 +665,18 @@ QtObject {
         target: Browser
         function onPrintChosen(json) {
             const t = app._printingTab
+            const asked = app._printAsked
+            app._printAsked = ""
             if (!json || !t) {
                 app._printingTab = null
                 if (json) Browser.printCancel()
+                else if (t && asked) t.view.answerDialog(asked, false, "", false)
                 return
             }
             const c = JSON.parse(json)
             app._printPdf = c.path
-            app.makePdf(t, c.path, c.pageSize, c.landscape, c.margins)
+            if (t.shownByKweb) app.makeKwebPdf(t, c.path, c, false, asked)
+            else app.makePdf(t, c.path, c.pageSize, c.landscape, c.margins)
         }
         function onPrintDone(ok, message) { if (app.activeWindow) app.activeWindow.toast(message, ok ? "document-print" : "dialog-error") }
     }

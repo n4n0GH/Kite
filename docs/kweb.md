@@ -66,6 +66,7 @@ which these are: what can go upstream is a report of each fault with a test page
 | `crates/kweb-mse/` | Media Source Extensions' machinery: GStreamer's Media Source library with kweb's fixes, built in (see "Sound and video" below) |
 | `crates/kweb-rtc/` | Calls and data between browsers (WebRTC): what two sides agree on (JSEP), the connection (by `str0m`), names in place of addresses, sound and pictures packed and unpacked by GStreamer |
 | `crates/kweb-capture/` | The camera and the microphone: which there are, opening one, and what it gives for all who want it at once, by GStreamer |
+| `crates/kweb-print/` | A page's drawing list as a PDF file, for printing, with the krilla library ("Printing" below) |
 | `crates/kite/src/kwebview.rs` | kweb for C++: one engine for the process, views as handles, events as JSON, Qt's keys turned into the web's. Hooks up Kite's content blocker and the clipboard. |
 | `crates/kite/cpp/kwebview.h`, `.cpp` | `KwebView`, the Qt Quick item: shows the newest picture, sends pointer, wheel and keys. Its properties and methods carry `WebEngineView`'s names. |
 | `crates/kite/qml/KwebPage.qml` | A tab's page while kweb shows it: tells the tab what the page does, and answers "not yet" for what kweb lacks. |
@@ -920,7 +921,8 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   binary), which also patches the viewer, each change checked to apply: its storage
   (preferences, the place last read, signatures) is kept in memory, not in the site's
   `localStorage`; a `file` parameter in the PDF's address is not followed; kweb's options
-  are set before it starts (its files, no PDF scripting, no printing, no model download).
+  are set before it starts (its files, no PDF scripting, no printing of its own: Kite
+  prints the PDF itself, no model download).
   Without third_party/pdfjs kweb builds without a viewer. Kite's "PDF documents: Show in
   the tab" turns it off (read when the engine starts). `navigator.pdfViewerEnabled` is
   then true and `navigator.plugins` and `mimeTypes` are the HTML standard's PDF viewer
@@ -1798,7 +1800,7 @@ walk through `WebTab.qml`):
 | Downloads | Done (below). Not paused: the response keeps coming. One that broke off is fetched again, the rest alone where the server allows. |
 | Save Page | Done (below): complete, HTML only, MHTML. |
 | Find in page | Done (2026-12-13, work.txt: "there is no find in page search in kweb yet"). The find bar searches the page's text as it is shown: its shadow trees (closed ones too) and the frames of its origin, not what `display: none` or `visibility` hides, nor the text in form controls. A match may run over inline elements (`fo<i>ob</i>ar`), white space is collapsed, and without "Match case" neither case nor diacritics are told apart ("cafe" finds "Café"). Every match is marked yellow and the one the bar is at orange, as in Chromium; the page sees nothing of it (no selection, no `CSS.highlights` entry) until the bar closes, which leaves that match selected and a link it is in focused. Enter and Shift+Enter step through the page's matches and then a frame's, as Chromium goes frame by frame; the match is brought to the middle of the window and of any box that scrolls it; typing on stays where the bar was. The search is in the engine (`dom/findinpage.rs`, drawn with the Custom Highlight API's marks; about 20 ms on a page of 900 KB), the stepping in Kite's script world (`KwebPage.qml`). `kwebt/findpage.py`. Not searched yet: frames of other origins, text fields and text areas. |
-| Print | Servo has none. |
+| Print | Done (2026-12-21, work.txt), see "Printing" below: Kite's print dialog and "Save Page as PDF", the page's own `print()`. |
 | PDF documents | Shown with pdf.js (below), also in an `<embed>` or `<object>`. A file is opened by QtWebEngine (Kite keeps files with it), with Chromium's viewer. |
 | Certificate warnings | Done (2026-12-20, work.txt): Kite's warning, as for QtWebEngine's pages, with what is wrong in plain words. Going on holds for that certificate (by its SHA-256) of that host, until Kite ends or for good; the exceptions in Settings → Privacy → Certificate Exceptions hold in both engines (`kweb::set_certificate_exceptions`, asked on the network's threads about certificates that are not in order alone). No going on where the server has said it is only to be reached with a certificate in order (HSTS), or the issuer has taken it back. What a page loads from such a server fails without a word, as in other browsers, unless it was accepted. The lock in the address bar does not say "secure" of a page reached this way. Servo's error page had a button of its own that accepted a certificate for every host: gone. Test `kwebt/certwarn.py`. |
 | HTTP sign-in (a server that asks for a name and a password itself) | Done (2026-12-20, work.txt): Kite's dialog, with the logins it keeps, for pages and frames; Basic and Digest (MD5 and SHA-256, which routers and cameras ask for; servo-net `signin.rs`), and what an address names (`https://user:password@…`). It is sent along to that origin until Kite ends, and is written nowhere but in Kite's password store, if asked to remember. Not: Negotiate and NTLM, and a proxy that asks (its login belongs in its address). What scripts load is not asked for, only signed in to once the page was. Test `kwebt/signin.py`. |
@@ -2025,6 +2027,74 @@ Tests: `kwebt/reqjudge.py` (an extension that does each of these, in either engi
 - Frames from another site are not reached by code Kite runs later (`runInFrames`);
   user scripts do run in them.
 - Vim keys' hints for links inside frames. Picture-in-picture.
+
+## Printing
+
+Since 2026-12-21 (work.txt, line 12) kweb's pages are printed as QtWebEngine's are: Kite's print
+dialog, or "Save Page as PDF", and a PDF that goes to CUPS or to a file. Before, "Print" said that
+it was not there yet, and a page's `print()` did nothing.
+
+**How it goes.** Script lays the document out for the medium `print`, as wide as the paper has
+room for, takes what it draws, and lays it out for the screen again (servo-script `printing.rs`);
+nothing of it is seen. Where the user prints, the page has a moment in between to adapt by script,
+as many do to their width: 80 ms, and as often again as it has changed meanwhile, before what it
+draws is taken, and once more before it is shown again. (React draws anew a turn of the event loop
+after `matchMedia` has told it; printed at once, such a page was as for the screen.) A page that
+prints itself stands still meanwhile, in other browsers too. No transition begins in either direction and running
+animations go on where they were; on paper there is a copy of them, which ends where the styles
+for paper take them away (`animation: none`, by which pages show what else would fade in). Boxes
+keep how far they are scrolled. What only the styles for paper ask for (a picture, a font) is
+waited for, six seconds at most, and the document laid out once more.
+
+**The sheets.** Servo has no layout in pages, and there is none now: the document is laid out as
+one page, as tall as it comes out, and where it is cut is found afterwards (servo-layout
+`print/pages.rs`). A sheet is that page moved up and cut off. So nothing is laid out twice for a
+long document, and boxes side by side are cut at one height. Every place between two things is
+weighed: how much of the sheet would be left empty against what would be cut through, a picture,
+a box with `break-inside: avoid`, a table's row, the first or last lines of a paragraph (`orphans`,
+`widows`), a heading and its text (`break-after: avoid`, which headings have here on paper). (It
+began as a rule, that the first thing that may not be cut goes to the next sheet; on Wikipedia,
+where figures float beside text and overlap one another, that went on from one to the next and
+left half a sheet empty.) `break-before` and `break-after` with `page` and its like, and another
+`page` name, begin a sheet. A table's heading is shown again on every sheet it goes on to, what is
+`position: fixed` on every sheet. In columns whose lines are not level there may be no height
+between lines: then a line is on the sheet that has its middle, whole, with its underlines and
+what stands above it.
+
+**`@page`** sets the margins and the size (`:first`, `:left`, `:right` too) and what is printed in
+the margins (`@bottom-center { content: counter(page) " of " counter(pages) }`; text in its font
+and colour, `servo-layout/print/labels.rs`). The margins the user chooses in the dialog come before the
+page's. A page can turn the paper in a printer (`size: landscape`), but not have another; a file
+is as large as the page says.
+
+**The PDF** is written by `crates/kweb-print` with the krilla library, from the same drawing list
+the renderer gets. Text stays text, with the characters behind the glyphs, so that it can be
+marked, searched and copied; fonts are embedded with the letters used. Borders, gradients and SVG
+pictures are shapes, a JPEG goes in as the file it came as, links work, also those to a place in
+the page. A page wider than the paper is laid out up to one and a half times as wide and made
+smaller, as Chromium does. Frames are printed at their size, those of other sites by their own
+threads, which the writing waits for (five seconds).
+
+**`print()`** waits for the user, as in other browsers, so that `print(); close()` works; before
+the page is loaded it waits for that. `beforeprint`, `afterprint` and `matchMedia('print')` tell the
+page. A frame's button prints the frame. A page that asks again and again is not heard after the
+second no, until its user does something in it. A tab with a PDF document prints that file.
+
+"Print backgrounds" (Settings → Browsing) leaves backgrounds out, but for those of
+`print-color-adjust: exact`, and makes text that was light dark enough to be read.
+
+Not done: a size or margins of their own for named pages (`@page wide`); blank sheets for
+`break-before: left` and `right`; backgrounds and borders of margin boxes; `blur()` and
+`backdrop-filter`, which a PDF has no word for; the page's styles for paper inside an `<svg>` of
+the page (it is printed as it is on the screen).
+
+Compared with QtWebEngine's PDFs of the test pages: the same number of sheets, cut at the same
+places; Wikipedia's article on kites is 16 sheets in a third of a second (debug build), Chromium's
+18. GitHub's page of a project showed two faults of the layout on paper that were there on the
+screen as well: a table of `table-layout: fixed` whose first row is one cell over all columns, and
+text that may not wrap two inline boxes deep. Tests: `kwebt/printing.py` (the engine, with
+poppler's tools), `kwebt/printkite.py` (the dialog, with stand-ins for `lp` and `lpr`),
+`kwebt/savepdf.py`, `cargo test -p kweb-print` (the weighing of cuts).
 
 ## Sound and video
 
@@ -2501,7 +2571,7 @@ What is missing, of what pages meet:
   parts of the 2D canvas (`filter`, conic gradients, `isPointInStroke`, the text
   properties `letterSpacing`, `wordSpacing`, `fontKerning` and their like); event handler properties on MathML and some on SVG elements;
   cross-origin isolation (COOP, COEP).
-- **CSS:** pages, and printing with them; of multi-column layout: columns in a
+- **CSS:** of printed pages, what "Printing" below says is left; of multi-column layout: columns in a
   vertical writing mode (one column, as before), a break within a table, a flex or
   grid container or a nested multi-column box (they go into a column whole),
   `column-span` on a box that is not a child of the container; of motion path:
@@ -2523,7 +2593,7 @@ What is missing, of what pages meet:
 One rule kweb keeps: a property, selector or interface is switched on when the engine
 does what it says, not to score. A page that asks "can you do this" (`@supports`,
 `'loading' in img`) and is told yes takes its own way out away. The one exception is
-what has no effect on this platform by its standard's own words (properties of print,
+what has no effect on this platform by its standard's own words (properties
 of forced colours, hints the browser may pass over): those are read and do nothing.
 
 ### What browserscore.dev marked as missing
@@ -2549,7 +2619,7 @@ in view transitions, filters of SVG, the objects of animations of the style,
 | Containment | `contain`, `content-visibility`, `contain-intrinsic-size`; query containers have their own formatting context | `content-visibility: auto` skips nothing (it may); overflow of a box with layout containment |
 | Counter styles | `@counter-style` and `CSSCounterStyleRule` | `speak-as`; symbols that are pictures |
 | Second round | `Animation.commitStyles()`, `AnimationTimeline.duration`, `window.viewport`, `pagereveal` and `PageRevealEvent`, `ContentVisibilityAutoStateChangeEvent`; read with no effect: `orphans`, `widows`, `overflow-anchor`, `color-rendering`, `break-before`/`-after` with `column`, `avoid-column`, `avoid-page`, `recto`, `verso`, `forced-color-adjust: preserve-parent-color`, `pointer-events: bounding-box` | Paint worklets (Servo loads them and draws nothing: left off); snap events |
-| Page rules | `@page` with its selectors, `size`, `page-orientation`, the rules for a page's margins (`@top-left` and the like), the `page` property, `CSSPageRule`, `CSSPageDescriptors`, `CSSMarginRule`: read, kept and shown to scripts, with no effect, since nothing is printed | `marks`, `bleed` |
+| Page rules | `@page` with its selectors, `size`, `page-orientation`, the rules for a page's margins (`@top-left` and the like), the `page` property, `CSSPageRule`, `CSSPageDescriptors`, `CSSMarginRule`: read, kept, shown to scripts, and followed on paper ("Printing" below) | `marks`, `bleed`; `page-orientation`; a size or margins for the sheets of a name |
 | Typed Object Model | `CSS.px(5)` and its like, `CSSUnitValue` and the `CSSMath*` classes with their arithmetic (`add`, `sub`, `mul`, `div`, `min`, `max`, `equals`, `to`, `toSum`, `type`), `CSSNumericValue.parse()`, `CSSKeywordValue`, `CSSUnparsedValue` and `CSSVariableReferenceValue`, `CSSTransformValue` with its functions and `toMatrix()`, `CSSStyleValue.parse()`; `element.attributeStyleMap`, `element.computedStyleMap()`, a style rule's `styleMap` (`typedom.html`) | The colour classes (`CSSRGB` and their like, which no browser has); a value that is none of the above (a shorthand, a list with spaces) is a plain `CSSStyleValue` that says its text; `CSSImageValue` says no more than that it is a picture |
 | Scroll-driven animations | `animation-timeline` with `scroll()`, `view()` and named timelines (`scroll-timeline`, `view-timeline`, `view-timeline-inset`, `timeline-scope`), `animation-range` with `cover`, `contain`, `entry`, `exit` and the crossing ranges, `animation-duration: auto`; `ScrollTimeline` and `ViewTimeline`, given to `element.animate()` with `rangeStart` and `rangeEnd` (`scrolldriven.html`, `sdwheel.html` with `kwebt/sd.py`) | `animation-play-state: paused` on such an animation, and its `animationstart`, `-iteration` and `-end` events; a timeline in the `animation` shorthand (the shorthand resets it, as in Firefox); `rangeStart` as an object and not as text; `startTime` of a script's animation on such a timeline still counts in milliseconds |
 | View transitions | `document.startViewTransition()` and `ViewTransition` with its three promises, `skipTransition()` and `types`; `document.activeViewTransition`; `view-transition-name`, `view-transition-class`; `:active-view-transition`, `:active-view-transition-type()`; the pseudo-elements `::view-transition`, `-group()`, `-image-pair()`, `-old()`, `-new()`, styled by the page, animated by CSS and by scripts, read with `getComputedStyle`; the standard's default animation; groups within groups (`view-transition-group`, `::view-transition-group-children()`) | `@view-transition` (transitions between documents) and `CSSViewTransitionRule`; animation events of the pseudo-elements; a group does not take up its element's own transform. While a transition runs, text is drawn without subpixel smoothing |
@@ -2590,7 +2660,7 @@ in view transitions, filters of SVG, the objects of animations of the style,
 | Counters | `counter()`, `counters()`, `counter-reset`, `counter-increment`, `counter-set` | `@counter-style` |
 | SVG in a page | `paint-order`, `clip-rule`, markers, `text-anchor`, `vector-effect`, `stop-color` and their like, as CSS and as attributes | `transform` set by CSS on what is in an `<svg>` |
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
-| No effect here | The properties of print (`break-*`, `print-color-adjust`), `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
+| No effect here | `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 | Selectors, 2026-12-14 | `:playing`, `:paused`, `:seeking`, `:buffering`, `:muted` (states the media element keeps), `:volume-locked` (matches nothing: nothing locks the volume here); `:unchecked`; `:heading` and `:heading(1, 3)`; a meter's `:low-value`, `:high-value`, `:optimal-value`; `:local-link` (through `pushState` and changes of `href` or `<base>`); `:lang()` with a list of ranges and wildcards (and a fault of the matching fixed: `"*-CH"` matched `zh-Hant-TW`) | `:stalled`: the engine does not tell when a download stalls. `:heading(2n)` (the draft takes whole numbers) |
 | Masks of boxes, 2026-12-14 | `mask-composite` (`add`, `subtract`, `intersect`, `exclude`) and `mask-clip` for masks whose layers are opaque fills (`linear-gradient(#fff 0 0)` and the like): what is shown, a box or a ring between two boxes, is clipped to, with the corners of `border-radius`. YouTube's ring round a live channel's picture is drawn so (it was a red disc) | Masks of pictures or of gradients that fade are as before: only a plain colour masked by pictures (icons) is masked; a mask that leaves two bands apart is not done |
 | Gap decorations, 2026-12-14 | Rules in the gaps of grids, flex containers and columns (CSS Gap Decorations): `column-rule-*` and `row-rule-*` colour, style and width as lists with `repeat(n, …)` and `repeat(auto, …)` (the colours going to the gaps in turn), `column-rule`, `row-rule`, `rule` as lists of rules; `*-rule-break` (`none`, `normal`, `intersection`: broken where an item spans the gap, or at every crossing), `*-rule-inset-cap-*` and `-junction-*` and their shorthands (where a segment stops short of the edge or of a crossing gap; percentages of that gap), `*-rule-visibility-items` (`all`, `around`, `between`: none beside empty cells), `rule-overlap` | Horizontal writing modes only. In a flex container, `visibility-items` changes nothing (every gap has items on both sides) and the rule between two lines is broken with `intersection` at the gaps between items of both lines. Lists separated by spaces, as earlier drafts had them (and browserscore.dev's tests), are read too; percentages in widths are not (no draft has them) |
@@ -2658,7 +2728,7 @@ KWEB_ACID3_RULES=1 cargo run -p kweb --example shot -- http://acid3.acidtests.or
    names apart. Content scripts, the extension API in them and plugins' page scripts
    work; passwords and forms do without the wall (above). Left: worlds that are one (a
    view of each object per world, as Chromium and Firefox have).
-6. **What Servo lacks outright:** downloads, find, printing, a sandbox, Media Source
+6. **What Servo lacks outright:** downloads, find, printing (all three done since), a sandbox, Media Source
    Extensions. Upstream or in kweb, one by one.
 7. **Replacing QtWebEngine** when a day's browsing no longer needs the switch back.
 

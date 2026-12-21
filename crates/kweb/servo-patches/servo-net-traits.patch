@@ -20,7 +20,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/image_cache.rs b/servo-net-traits/image_cache.rs
 --- a/servo-net-traits/image_cache.rs
 +++ b/servo-net-traits/image_cache.rs
-@@ -262,6 +262,17 @@
+@@ -61,6 +61,21 @@
+     pub load_time: Option<CrossProcessInstant>,
+ }
+ 
++/// (kweb) A vector picture for paper, where it is drawn as shapes and not as pixels
++/// ([`ImageCache::vector_picture`]).
++pub struct VectorPicture {
++    pub tree: Arc<resvg::usvg::Tree>,
++    /// From the tree's own space to that of the picture, whose size is the one asked for
++    /// and `margins` on both sides.
++    pub transform: resvg::tiny_skia::Transform,
++    pub margins: (u32, u32),
++    /// Its pixels, so many times as fine: the width, the height, and four bytes each, the
++    /// colours multiplied by the opacity.
++    pub pixels: Box<dyn Fn(f32) -> Option<(u32, u32, Vec<u8>)> + Send>,
++    /// Whether the tree is all there is to it (a `<foreignObject>` is not in it).
++    pub is_whole: bool,
++}
++
+ impl Image {
+     pub fn metadata(&self) -> ImageMetadata {
+         match self {
+@@ -262,6 +277,28 @@
      );
  
      /// Removes the rasterized image from the image_cache, identified by the id of the SVG
@@ -32,6 +54,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        _image_id: PendingImageId,
 +        _size: DeviceIntSize,
 +    ) -> Option<Arc<RasterImage>> {
++        None
++    }
++
++    /// (kweb) The vector image `image_id` as shapes, for the size `size` it is shown at;
++    /// `in_a_page` for an `<svg>` element's. `None` if it is not known.
++    fn vector_picture(
++        &self,
++        _image_id: PendingImageId,
++        _size: DeviceIntSize,
++        _in_a_page: bool,
++    ) -> Option<VectorPicture> {
 +        None
 +    }
 +

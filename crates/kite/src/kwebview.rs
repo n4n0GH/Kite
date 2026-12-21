@@ -1141,7 +1141,9 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                         kweb::DialogKind::Confirm => "confirm",
                         kweb::DialogKind::Prompt => "prompt",
                         kweb::DialogKind::Leave => "leave",
+                        kweb::DialogKind::Print => "print",
                     }, "origin": d.origin, "message": d.message, "value": d.value, "again": d.again}),
+                    kweb::Event::Printed { path, error } => json!({"t": "printed", "path": path.to_string_lossy(), "ok": error.is_none(), "error": error}),
                     kweb::Event::AsksToLeave(on) => json!({"t": "asksToLeave", "on": on}),
                     kweb::Event::SignIn(s) => json!({"t": "signin", "id": s.id.to_string(), "url": s.url, "realm": s.realm, "refused": s.refused}),
                     kweb::Event::TextField(None) => json!({"t": "field", "on": false}),
@@ -1576,6 +1578,27 @@ pub unsafe extern "C" fn kweb_view_answer_dialog(h: *mut KwebHandle, id: u64, ac
         unsafe {
             let text = if text.is_null() { String::new() } else { std::ffi::CStr::from_ptr(text).to_string_lossy().into_owned() };
             (*h).view.answer_dialog(id, accepted != 0, text, no_more != 0)
+        }
+    })
+}
+
+/// The page written to `path` as a PDF, for the paper that `settings` says
+/// (`kweb::PrintSettings` as JSON); `asked` is the page's own question (a dialog of the kind
+/// "print"), or 0. The event "printed" says when it is done, also if it could not be.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_print(h: *mut KwebHandle, path: *const c_char, settings: *const c_char, asked: u64) {
+    crate::ffi::guard("kweb_view_print", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); the strings are null or
+        // NUL-terminated, and kept by C++ for the call.
+        unsafe {
+            if path.is_null() || settings.is_null() {
+                return;
+            }
+            let path = std::path::PathBuf::from(std::ffi::CStr::from_ptr(path).to_string_lossy().into_owned());
+            match serde_json::from_slice(std::ffi::CStr::from_ptr(settings).to_bytes()) {
+                Ok(settings) => (*h).view.print(settings, path, (asked != 0).then_some(asked)),
+                Err(error) => log::error!("kweb: not the settings of a print: {error}"),
+            }
         }
     })
 }

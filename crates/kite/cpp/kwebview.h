@@ -208,6 +208,11 @@ public:
     // What became of a page's dialog (dialogRequested): whether it was accepted, with the
     // text of a prompt; `noMore`: the page's further dialogs are answered no unseen.
     Q_INVOKABLE void answerDialog(const QString &id, bool accepted, const QString &text, bool noMore);
+    // The page as a PDF in this file, then pdfPrintingFinished. `settings` is the paper, in CSS
+    // pixels: {width, height, margins: [top, right, bottom, left], margins_chosen, free_size,
+    // backgrounds} (kweb_print::Settings); `asked` the page's own question (dialogRequested
+    // with the kind "print"), which this answers, or nothing.
+    Q_INVOKABLE void printToPdf(const QString &path, const QVariantMap &settings, const QString &asked = QString());
     // The name and password for a server that asks (signInRequested); `given` false: none.
     Q_INVOKABLE void answerSignIn(const QString &id, bool given, const QString &name, const QString &password);
     // Whether the user lets the page read the clipboard (clipboardReadRequested).
@@ -296,6 +301,7 @@ Q_SIGNALS:
     // origin, message, value (a prompt's text to begin with), again (it has shown one
     // before)}.
     void dialogRequested(const QVariantMap &request);
+    void pdfPrintingFinished(const QString &path, bool ok);
     // A server asks for a name and a password itself (HTTP authentication), and the page
     // waits: {id, url, realm (the server's words), refused (what was given before)}. To be
     // answered with answerSignIn.

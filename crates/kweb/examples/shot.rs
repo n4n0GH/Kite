@@ -61,6 +61,17 @@ fn main() {
     let mut answered_at: Option<Instant> = None;
     let mut then_asked = false;
     let mut then_answered = then_script.is_none();
+    // (KWEB_PDF: the page is printed to this file at the end, on A4 with margins of half an
+    // inch, or as KWEB_PDF_SETTINGS says (kweb::PrintSettings as JSON); KWEB_PDF_ASKED=1:
+    // only if it asks for it, with window.print().)
+    let pdf = std::env::var("KWEB_PDF").ok().map(|path| {
+        let settings = std::env::var("KWEB_PDF_SETTINGS")
+            .unwrap_or_else(|_| r#"{"width": 793.7, "height": 1122.5, "margins": [48, 48, 48, 48], "free_size": true, "backgrounds": true}"#.into());
+        (path, serde_json::from_str::<kweb::PrintSettings>(&settings).expect("KWEB_PDF_SETTINGS"))
+    });
+    let only_if_asked = std::env::var_os("KWEB_PDF_ASKED").is_some();
+    let mut pdf_asked = false;
+    let mut pdf_done = pdf.is_none();
 
     // (KWEB_ACID3_RULES=1: with the older rules Acid3 tests, see `Config::acid3_rules`.)
     // (KWEB_RTC=open: the other side of a call sees this computer's address.)
@@ -382,6 +393,26 @@ fn main() {
                 }
                 // (KWEB_DIALOGS: what a page's dialogs are answered, "no" without it: "ok",
                 // "ok:text" for what a prompt is given, "none" to leave them open.)
+                // (KWEB_PDF is where a page is printed to that asks for it.)
+                kweb::Event::Dialog(d) if d.kind == kweb::DialogKind::Print => {
+                    println!("{at:>6} ms  asks to be printed ({})", d.origin);
+                    match &pdf {
+                        Some((path, settings)) if !pdf_asked => {
+                            pdf_asked = true;
+                            view.print(*settings, path.into(), Some(d.id));
+                        }
+                        _ => view.answer_dialog(d.id, false, String::new(), false),
+                    }
+                }
+                kweb::Event::Printed { path, error } => {
+                    println!(
+                        "{at:>6} ms  printed  {} ({} bytes){}",
+                        path.display(),
+                        std::fs::metadata(&path).map_or(0, |m| m.len()),
+                        error.map(|e| format!(": {e}")).unwrap_or_default()
+                    );
+                    pdf_done = true;
+                }
                 kweb::Event::Dialog(d) => {
                     println!("{at:>6} ms  dialog   {:?} of {} {:?} {:?}{}", d.kind, d.origin, d.message, d.value, if d.again { " (again)" } else { "" });
                     let answer = std::env::var("KWEB_DIALOGS").unwrap_or_default();
@@ -506,7 +537,13 @@ fn main() {
                 view.evaluate_in(world, all_frames, script);
             }
         }
-        if (settled && answered && then_answered) || started.elapsed() > wait + then_wait + Duration::from_secs(40) {
+        if settled && answered && then_answered && !pdf_asked && !only_if_asked {
+            if let Some((path, settings)) = &pdf {
+                pdf_asked = true;
+                view.print(*settings, path.into(), None);
+            }
+        }
+        if (settled && answered && then_answered && pdf_done) || started.elapsed() > wait + then_wait + Duration::from_secs(40) {
             break;
         }
     }

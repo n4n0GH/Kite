@@ -707,15 +707,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1458,6 +1821,7 @@
+@@ -1458,6 +1821,8 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
 +        'Navigation',
++        'Print',
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1836,7 @@
+@@ -1472,6 +1837,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -723,7 +724,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1498,6 +1863,18 @@
+@@ -1498,6 +1864,18 @@
          'TrustedTypes',
          'WebdriverException',
          'IndexedDB',
@@ -742,7 +743,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1521,7 +1898,7 @@
+@@ -1521,7 +1899,7 @@
  },
  
  'WorkerNavigator': {
@@ -751,7 +752,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
-@@ -1607,7 +1984,11 @@
+@@ -1607,7 +1985,11 @@
  
  'ReadableStream': {
      'realm': ['PipeTo', 'PipeThrough'],
@@ -764,7 +765,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  "ReadableStreamDefaultController": {
-@@ -1681,6 +2062,38 @@
+@@ -1681,6 +2063,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -803,7 +804,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CSPViolationReportBody': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -1807,6 +2220,26 @@
+@@ -1807,6 +2221,26 @@
  }
  
  Unions = {

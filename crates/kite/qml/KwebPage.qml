@@ -355,7 +355,6 @@ KwebView {
         const doctype = t ? '<!DOCTYPE ' + t.name + (t.publicId ? ' PUBLIC "' + t.publicId + '"' : '') + (t.systemId ? ' "' + t.systemId + '"' : '') + '>\\n' : '';
         return JSON.stringify({html: doctype + root.outerHTML, url: location.href, resources: resources});
     })()`
-    function printToPdf() { notYet("print") }
     function goBackOrForward(offset) { if (offset < 0) goBack(); else if (offset > 0) goForward() }
     function fullScreenCancelled() { exitFullScreen() }
     // What the menus ask of a WebEngineView, as far as kweb can do it.
@@ -525,7 +524,14 @@ KwebView {
     // closed or sent elsewhere meanwhile, and a tab behind shows its dialog once looked at.
     property var _dialog: null
     readonly property bool dialogOpen: _dialog !== null
+    onPdfPrintingFinished: (path, ok) => wt.app.pdfFinished(wt, path, ok)
     onDialogRequested: request => {
+        // window.print(): Kite's print dialog (Main.qml), which answers the page.
+        if (request.kind === "print") {
+            if (!wt.shownInPane) wt.activate()
+            wt.app.printTab(wt, request.id)
+            return
+        }
         closeDialog()
         hideTooltip()
         const dialog = dialogComponent.createObject(page, {request: request})

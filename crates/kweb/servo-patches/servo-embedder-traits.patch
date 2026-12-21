@@ -39,7 +39,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  }
  
  /// Request to present an IME to the user when an editable element is focused. If `type` is
-@@ -189,20 +206,26 @@
+@@ -189,24 +206,37 @@
  }
  
  /// Request from Servo to the embedder with the details of the simple dialog to be displayed.
@@ -66,6 +66,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
          message: String,
          default: String,
          response_sender: GenericSender<PromptResponse>,
+     },
++    /// (kweb) `window.print()`: the answer is the number of a job (`kweb_print::add`), or
++    /// `None` if the user would not.
++    Print {
++        id: EmbedderControlId,
++        origin: String,
++        response_sender: GenericSender<Option<u64>>,
++    },
+ }
+ 
+ /// The action selected by the user in the alert dialog.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-embedder-traits/input_events.rs b/servo-embedder-traits/input_events.rs
 --- a/servo-embedder-traits/input_events.rs
 +++ b/servo-embedder-traits/input_events.rs

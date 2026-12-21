@@ -1265,7 +1265,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  use webrender_api::units::DeviceIntSize;
  use webrender_api::{
      ImageDescriptor, ImageDescriptorFlags, ImageFormat as WebRenderImageFormat, ImageKey,
-@@ -297,6 +303,153 @@
+@@ -297,6 +303,158 @@
      pub is_opaque: bool,
  }
  
@@ -1344,6 +1344,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        *self.0.encoded.lock().unwrap_or_else(|e| e.into_inner()) = Some(encoded);
 +    }
 +
++    /// The file the pixels were decoded from, if it was kept.
++    pub fn encoded(&self) -> Option<Arc<Vec<u8>>> {
++        self.0.encoded.lock().unwrap_or_else(|e| e.into_inner()).clone()
++    }
++
 +    pub(crate) fn inner(&self) -> &Arc<PixelsInner> {
 +        &self.0
 +    }
@@ -1419,7 +1424,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  #[derive(Clone, MallocSizeOf)]
  pub struct RasterImage {
      pub metadata: ImageMetadata,
-@@ -304,8 +457,8 @@
+@@ -304,8 +462,8 @@
      pub id: Option<ImageKey>,
      pub cors_status: CorsStatus,
      pub load_time: Option<CrossProcessInstant>,
@@ -1430,7 +1435,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      pub frames: Vec<ImageFrame>,
      /// Whether or not all of the frames of this image are opaque.
      pub is_opaque: bool,
-@@ -344,12 +497,14 @@
+@@ -344,12 +502,14 @@
      }
  }
  
@@ -1447,7 +1452,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  impl ImageFrameView<'_> {
-@@ -366,9 +521,13 @@
+@@ -366,9 +526,13 @@
      fn frame_view<'image>(&'image self, frame: &ImageFrame) -> ImageFrameView<'image> {
          ImageFrameView {
              delay: frame.delay,
@@ -1462,7 +1467,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          }
      }
  
-@@ -399,7 +558,7 @@
+@@ -399,7 +563,7 @@
              size.cast(),
              format,
              alpha_mode,
@@ -1471,7 +1476,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              self.frames[0].byte_range.clone(),
          )
      }
-@@ -424,16 +583,19 @@
+@@ -424,16 +588,19 @@
          let (format, data, should_animate) = match self.format {
              PixelFormat::BGRA8 => (
                  WebRenderImageFormat::BGRA8,
@@ -1495,7 +1500,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
                  let mut bytes = Vec::with_capacity(frame_bytes.len() / 3 * 4);
                  for rgb in frame_bytes.chunks(3) {
                      bytes.extend_from_slice(&[rgb[2], rgb[1], rgb[0], 0xff]);
-@@ -503,7 +665,7 @@
+@@ -503,7 +670,7 @@
              format: self.format,
              id: self.id,
              cors_status: self.cors_status,
@@ -1504,7 +1509,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              frames: self.frames.clone(),
              is_opaque: self.is_opaque,
          })
-@@ -524,6 +686,14 @@
+@@ -524,6 +691,14 @@
  pub struct ImageMetadata {
      pub width: u32,
      pub height: u32,
@@ -1519,7 +1524,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  // FIXME: Images must not be copied every frame. Instead we should atomically
-@@ -546,10 +716,21 @@
+@@ -546,10 +721,21 @@
                  return None;
              };
  
@@ -1542,7 +1547,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              }
          },
      }
-@@ -569,6 +750,9 @@
+@@ -569,6 +755,9 @@
          Ok(ImageFormat::Bmp)
      } else if is_ico(buffer) {
          Ok(ImageFormat::Ico)

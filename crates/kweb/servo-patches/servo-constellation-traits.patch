@@ -55,7 +55,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Notification that this iframe should be removed.
      /// Returns a list of pipelines which were closed.
      RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
-@@ -920,3 +953,16 @@
+@@ -863,6 +896,10 @@
+     ForwardKeyboardScroll(PipelineId, KeyboardScroll),
+     /// Notify the Constellation of the screenshot readiness of a given pipeline.
+     RespondToScreenshotReadinessRequest(ScreenshotReadinessResponse),
++    /// (kweb) The document of a frame on another script thread is to be printed for the one
++    /// it is in: the frame's document, and the number of what waits for it
++    /// (`script::printing`).
++    PrintFrame(PipelineId, u64),
+     /// Request the constellation to force garbage collection in all `ScriptThread`'s.
+     TriggerGarbageCollection,
+     /// Request to acquire a wake lock of the given type. The constellation will track the
+@@ -920,3 +957,16 @@
      /// [`BrowsingContextId`] as the starting point and in the given direction.
      Sequential(SequentialFocusDirection, Option<BrowsingContextId>),
  }

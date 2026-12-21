@@ -99,6 +99,7 @@ void kweb_view_answer_sign_in(KwebHandle *view, quint64 id, const char *name, co
 void kweb_view_compose(KwebHandle *view, const char *text, quint32 caret, quint32 target_start, quint32 target_end);
 void kweb_view_commit_text(KwebHandle *view, const char *text);
 void kweb_view_answer_dialog(KwebHandle *view, quint64 id, int accepted, const char *text, int no_more);
+void kweb_view_print(KwebHandle *view, const char *path, const char *settings, quint64 asked);
 void kweb_set_accent(const char *color);
 void kweb_set_date_formats(const char *date, const char *time, const char *months, const char *am, const char *pm, const char *week);
 void kweb_view_answer_clipboard_read(KwebHandle *view, quint64 id, int allowed);
@@ -900,6 +901,13 @@ void KwebView::answerDialog(const QString &id, bool accepted, const QString &tex
     kweb_view_answer_dialog(m_view, id.toULongLong(), accepted ? 1 : 0, text.toUtf8().constData(), noMore ? 1 : 0);
 }
 
+void KwebView::printToPdf(const QString &path, const QVariantMap &settings, const QString &asked)
+{
+    if (!m_view) return;
+    const QByteArray to = path.toUtf8();
+    kweb_view_print(m_view, to.constData(), QJsonDocument(QJsonObject::fromVariantMap(settings)).toJson(QJsonDocument::Compact).constData(), asked.toULongLong());
+}
+
 void KwebView::answerSignIn(const QString &id, bool given, const QString &name, const QString &password)
 {
     if (!m_view) return;
@@ -1270,6 +1278,8 @@ void KwebView::pump()
             if (leave && m_leaveAsk) m_leaveDialog = e.value(QLatin1String("id")).toString();
             if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::dialogRequested))) Q_EMIT dialogRequested(e.toVariantMap());
             else answerDialog(e.value(QLatin1String("id")).toString(), leave, QString(), false);
+        } else if (t == QLatin1String("printed")) {
+            Q_EMIT pdfPrintingFinished(e.value(QLatin1String("path")).toString(), e.value(QLatin1String("ok")).toBool());
         } else if (t == QLatin1String("asksToLeave")) {
             const bool asks = e.value(QLatin1String("on")).toBool();
             if (asks != m_asksToLeave) { m_asksToLeave = asks; Q_EMIT asksToLeaveChanged(); }

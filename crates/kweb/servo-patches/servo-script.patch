@@ -465,7 +465,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [dependencies.keyboard-types]
  version = "0.8.3"
  features = [
-@@ -443,12 +449,21 @@
+@@ -443,12 +449,24 @@
  [dependencies.unicode-script]
  version = "0.5"
  
@@ -480,6 +480,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
 +[dependencies.kweb-capture]
 +path = "../../../crates/kweb-capture"
++
++[dependencies.kweb-print]
++path = "../../../crates/kweb-print"
 +
 +[dependencies.kweb-rtc]
 +path = "../../../crates/kweb-rtc"
@@ -17961,7 +17964,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Number of outstanding requests to prevent JS or layout from running.
      script_and_layout_blockers: Cell<u32>,
      /// List of tasks to execute as soon as last script/layout blocker is removed.
-@@ -673,6 +752,9 @@
+@@ -608,6 +687,8 @@
+     delayed_tasks: DomRefCell<Vec<Box<dyn NonSendTaskBox>>>,
+     /// <https://html.spec.whatwg.org/multipage/#completely-loaded>
+     completely_loaded: Cell<bool>,
++    /// (kweb) The PDF this document shows, if it is the viewer of one: it is printed itself.
++    shown_pdf: MutNullableDom<crate::dom::file::blob::Blob>,
+     /// Set of shadow roots connected to the document tree.
+     shadow_roots: DomRefCell<FxHashSet<Dom<ShadowRoot>>>,
+     /// Whether any of the shadow roots need the stylesheets flushed.
+@@ -673,6 +754,9 @@
      /// The lifetime of an intersection observer is specified at
      /// <https://github.com/w3c/IntersectionObserver/issues/525>.
      intersection_observers: DomRefCell<Vec<Dom<IntersectionObserver>>>,
@@ -17971,7 +17983,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The node that is currently highlighted by the devtools
      highlighted_dom_node: MutNullableDom<Node>,
      /// Resolved LCP candidate elements, keyed by their [LCPCandidateID].
-@@ -699,6 +781,8 @@
+@@ -699,6 +783,8 @@
      /// > Each Document has an associated list of pending scroll events, which stores
      /// > pairs of (EventTarget, DOMString), initially empty.
      pending_scroll_events: DomRefCell<Vec<PendingScrollEvent>>,
@@ -17980,7 +17992,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Other reasons that a rendering update might be required for this [`Document`].
      rendering_update_reasons: Cell<RenderingUpdateReason>,
      /// Whether or not this [`Document`] is waiting on canvas image updates. If it is
-@@ -737,6 +821,14 @@
+@@ -737,6 +823,14 @@
      /// All websockets created that are associated with this document.
      websockets: DOMTracker<WebSocket>,
  
@@ -17995,7 +18007,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
      /// Active media elements that are kept alive while playing or eligible for autoplay.
      active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
-@@ -791,6 +883,17 @@
+@@ -791,6 +885,17 @@
  
      /// <https://html.spec.whatwg.org/multipage/#doc-history>
      history: MutNullableDom<History>,
@@ -18013,7 +18025,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      /// Theme specific for this document, set by a meta element
      #[no_trace]
-@@ -826,6 +929,12 @@
+@@ -826,6 +931,12 @@
  }
  
  impl Document {
@@ -18026,7 +18038,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn module_map(
          &self,
      ) -> &DomRefCell<HashMapTracedValues<ModuleRequest, ModuleStatus>> {
-@@ -836,6 +945,38 @@
+@@ -836,6 +947,38 @@
          self.history.or_init(|| History::new(cx, &self.window))
      }
  
@@ -18065,7 +18077,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn image_cache(&self) -> StdArc<dyn ImageCache> {
          self.image_cache.clone()
      }
-@@ -880,6 +1021,30 @@
+@@ -880,6 +1023,30 @@
              self.salvageable.set(false);
          }
  
@@ -18096,7 +18108,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.clean_up_media_elements(cx.no_gc());
  
          // Step 3. For each WebTransport object transport whose relevant global object is window, run the context cleanup steps given transport.
-@@ -940,6 +1105,22 @@
+@@ -940,6 +1107,22 @@
          }
      }
  
@@ -18119,7 +18131,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn document_element_changed(&self) {
          if self.GetDocumentElement().is_some() {
              // This ensures that if the document element is removed in the future, it
-@@ -1100,6 +1281,16 @@
+@@ -1100,6 +1283,16 @@
  
      /// <https://html.spec.whatwg.org/multipage/#concept-document-bc>
      #[inline]
@@ -18136,7 +18148,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn browsing_context(&self) -> Option<DomRoot<WindowProxy>> {
          if self.has_browsing_context {
              self.window.undiscarded_window_proxy()
-@@ -1175,7 +1366,14 @@
+@@ -1175,7 +1368,14 @@
          if activity != DocumentActivity::FullyActive {
              if !self.window_detached() {
                  self.window().suspend(cx);
@@ -18151,7 +18163,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              media.suspend(&client_context_id);
              return;
          }
-@@ -1187,8 +1385,20 @@
+@@ -1187,8 +1387,21 @@
          self.title_changed();
          self.notify_embedder_favicon();
          self.dirty_all_nodes(cx.no_gc());
@@ -18165,6 +18177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            crate::leaving::tell(self.window().webview_id(), asks);
 +        }
          self.window().resume(cx);
++        crate::printing::gone_back_to(cx, self.window());
          media.resume(&client_context_id);
 +        if let Some(geolocation) = self.window().maybe_geolocation() {
 +            geolocation.handle_visibility_change(self.VisibilityState());
@@ -18172,7 +18185,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.ready_state.get() != DocumentReadyState::Complete {
              return;
-@@ -1211,7 +1421,8 @@
+@@ -1211,7 +1424,8 @@
                  // Step 4.6.2 Set document's page showing flag to true.
                  document.page_showing.set(true);
                  // Step 4.6.3 Update the visibility state of document to "visible".
@@ -18182,7 +18195,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 4.6.4 Fire a page transition event named pageshow at document's relevant
                  // global object with true.
                  let event = PageTransitionEvent::new(
-@@ -1268,7 +1479,27 @@
+@@ -1268,7 +1482,27 @@
      }
  
      pub(crate) fn set_url(&self, url: ServoUrl) {
@@ -18210,7 +18223,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn about_base_url(&self) -> Option<ServoUrl> {
-@@ -1286,9 +1517,12 @@
+@@ -1286,9 +1520,12 @@
          if document_url.as_str() == "about:srcdoc" {
              // Step 1.1: Assert: document's about base URL is non-null.
              // Step 1.2: Return document's about base URL.
@@ -18226,7 +18239,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2: If document's URL matches about:blank and document's about base URL is
-@@ -1383,6 +1617,8 @@
+@@ -1383,6 +1620,8 @@
              .next();
          self.target_base_element
              .set(new_target_base_element.as_deref());
@@ -18235,7 +18248,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn quirks_mode(&self) -> QuirksMode {
-@@ -1392,7 +1628,13 @@
+@@ -1392,7 +1631,13 @@
      pub(crate) fn set_quirks_mode(&self, new_mode: QuirksMode) {
          let old_mode = self.quirks_mode.replace(new_mode);
  
@@ -18250,7 +18263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.window.layout_mut().set_quirks_mode(new_mode);
          }
      }
-@@ -1418,25 +1660,25 @@
+@@ -1418,25 +1663,25 @@
      }
  
      /// Remove any existing association between the provided id and any elements in this document.
@@ -18283,7 +18296,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn register_form_id_listener<T: ?Sized + FormControl>(
-@@ -1622,6 +1864,10 @@
+@@ -1622,6 +1867,10 @@
                  LoadStatus::Started,
              ));
              self.send_to_embedder(EmbedderMsg::Status(webview_id, None));
@@ -18294,7 +18307,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.ready_state.set(DocumentReadyState::Loading);
-@@ -1677,6 +1923,8 @@
+@@ -1677,6 +1926,8 @@
      pub(crate) fn scripting_enabled(&self) -> bool {
          // Scripting is enabled for a node node if node's node document's browsing context is non-null,
          // and scripting is enabled for node's relevant settings object.
@@ -18303,7 +18316,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.has_browsing_context() &&
          // Either settings's global object is not a Window object,
          // or settings's global object's associated Document's active sandboxing flag
-@@ -1789,31 +2037,30 @@
+@@ -1789,31 +2040,30 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -18354,7 +18367,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2: For each item (target, type) in doc’s pending scroll events, in
-@@ -1823,16 +2070,29 @@
+@@ -1823,16 +2073,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -18392,7 +18405,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1843,6 +2103,32 @@
+@@ -1843,6 +2106,32 @@
          // Note: This is done above.
      }
  
@@ -18425,7 +18438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
      ///
      /// > Whenever a viewport gets scrolled (whether in response to user interaction or
-@@ -1886,7 +2172,110 @@
+@@ -1886,7 +2175,110 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
@@ -18536,7 +18549,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
-@@ -2376,27 +2765,35 @@
+@@ -2376,27 +2768,35 @@
              self.salvageable.set(false);
          }
          let mut can_unload = true;
@@ -18578,7 +18591,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  can_unload = document.check_if_unloading_is_cancelled(cx, true);
                  if !document.salvageable() {
                      self.salvageable.set(false);
-@@ -2577,6 +2974,15 @@
+@@ -2496,6 +2896,8 @@
+ 
+         // Step 2. Set document's completely loaded time to the current time.
+         self.completely_loaded.set(true);
++        // (kweb) `print()` while it was loading (`printing.rs`).
++        crate::printing::ask_when_loaded(&self.window);
+         // Step 3. Let container be document's node navigable's container.
+         // TODO
+ 
+@@ -2577,6 +2979,15 @@
                  );
                  load_event.set_trusted(true);
                  debug!("About to dispatch load for {:?}", document.url());
@@ -18594,7 +18616,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  window.dispatch_event_with_target_override(cx, &load_event);
  
                  // Step 9.6. Invoke WebDriver BiDi load complete with the Document's browsing context,
-@@ -2618,6 +3024,13 @@
+@@ -2618,6 +3029,13 @@
                  if let Some(fragment) = document.url().fragment() {
                      document.scroll_to_the_fragment(cx, fragment);
                  }
@@ -18608,7 +18630,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }));
  
          // Step 9.
-@@ -2832,7 +3245,11 @@
+@@ -2640,6 +3058,14 @@
+         }
+     }
+ 
++    pub(crate) fn set_shown_pdf(&self, pdf: &crate::dom::file::blob::Blob) {
++        self.shown_pdf.set(Some(pdf));
++    }
++
++    pub(crate) fn shown_pdf(&self) -> Option<DomRoot<crate::dom::file::blob::Blob>> {
++        self.shown_pdf.get()
++    }
++
+     pub(crate) fn completely_loaded(&self) -> bool {
+         self.completely_loaded.get()
+     }
+@@ -2832,7 +3258,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -18620,7 +18657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,16 +3807,27 @@
+@@ -3390,16 +3820,27 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -18650,7 +18687,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.current_rendering_epoch
-@@ -3411,7 +3839,10 @@
+@@ -3411,7 +3852,10 @@
              .dirty_canvases
              .borrow_mut()
              .drain(..)
@@ -18662,7 +18699,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .collect();
  
          // The renderer should wait to display the frame until all canvas images are
-@@ -3428,8 +3859,65 @@
+@@ -3428,8 +3872,65 @@
              );
          }
  
@@ -18730,7 +18767,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -3517,6 +4005,12 @@
+@@ -3517,6 +4018,12 @@
          cx: &mut JSContext,
          depth: &ResizeObservationDepth,
      ) -> bool {
@@ -18743,7 +18780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // As the interior of the loop can trigger garbage collection, we must clone the resize observers
          // before iterating them.
          let mut has_active_resize_observations = false;
-@@ -3605,7 +4099,7 @@
+@@ -3605,7 +4112,7 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#allowed-to-use>
@@ -18752,7 +18789,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. If document's browsing context is null, then return false.
          if !self.has_browsing_context {
              return false;
-@@ -3619,9 +4113,24 @@
+@@ -3619,9 +4126,24 @@
          // Step 3. If the result of running is feature enabled in document for origin on
          // feature, document, and document's origin is "Enabled", then return true.
          // Step 4. Return false.
@@ -18779,7 +18816,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Add an [`IntersectionObserver`] to the [`Document`], to be processed in the [`Document`]'s event loop.
-@@ -3657,12 +4166,77 @@
+@@ -3657,12 +4179,77 @@
          self.window()
              .reflow_for_non_flushing_update_the_rendering_queries(cx);
  
@@ -18857,7 +18894,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Step 2.1-2.2 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
      fn update_single_intersection_observer_steps(
          &self,
-@@ -4087,6 +4661,16 @@
+@@ -4087,6 +4674,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -18874,7 +18911,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4252,6 +4836,7 @@
+@@ -4252,6 +4849,7 @@
              document_or_shadow_root: DocumentOrShadowRoot::new(window),
              window: Dom::from_ref(window),
              has_browsing_context,
@@ -18882,7 +18919,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              implementation: Default::default(),
              content_type,
              last_modified,
-@@ -4275,6 +4860,7 @@
+@@ -4275,6 +4873,7 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -18890,7 +18927,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              anchors: Default::default(),
              applets: Default::default(),
              iframes: IFrameCollection::new(),
-@@ -4313,17 +4899,27 @@
+@@ -4313,18 +4912,29 @@
              ignore_opens_during_unload_counter: Default::default(),
              spurious_animation_frames: Cell::new(0),
              fullscreen_element: MutNullableDom::new(None),
@@ -18916,9 +18953,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              resource_fetch_timing: RefCell::new(None),
 +            navigation_kind: Cell::new(0),
              completely_loaded: Cell::new(false),
++            shown_pdf: Default::default(),
              script_and_layout_blockers: Cell::new(0),
              delayed_tasks: Default::default(),
-@@ -4350,6 +4946,7 @@
+             shadow_roots: Default::default(),
+@@ -4350,6 +4960,7 @@
              has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
              intersection_observer_task_queued: Cell::new(false),
              intersection_observers: Default::default(),
@@ -18926,7 +18965,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              highlighted_dom_node: Default::default(),
              lcp_candidates: DomRefCell::new(Default::default()),
              paint_timing_info: Cell::new(PaintTimingInfo::now()),
-@@ -4357,6 +4954,7 @@
+@@ -4357,6 +4968,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -18934,7 +18973,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4964,8 @@
+@@ -4366,6 +4978,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -18943,7 +18982,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +4986,9 @@
+@@ -4386,6 +5000,9 @@
              )),
              image_cache,
              history: Default::default(),
@@ -18953,7 +18992,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4582,6 +5185,44 @@
+@@ -4582,6 +5199,44 @@
          image_cache: StdArc<dyn ImageCache>,
      ) -> DomRoot<Document> {
          let timeline = DocumentTimeline::new(cx, window);
@@ -18998,7 +19037,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document = reflect_dom_object_with_proto(
              cx,
              Box::new(Document::new_inherited(
-@@ -4633,6 +5274,16 @@
+@@ -4633,6 +5288,16 @@
          self.resource_fetch_timing.borrow()
      }
  
@@ -19015,7 +19054,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn navigation_timing(&self) -> Rc<NavigationTiming> {
          self.navigation_timing.clone()
      }
-@@ -4665,6 +5316,43 @@
+@@ -4665,6 +5330,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -19059,7 +19098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4807,6 +5495,25 @@
+@@ -4807,6 +5509,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -19085,7 +19124,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5532,10 @@
+@@ -4825,6 +5546,10 @@
              return;
          }
  
@@ -19096,7 +19135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5046,15 +5757,10 @@
+@@ -5046,15 +5771,10 @@
          debug_assert!(cssom_stylesheet.is_constructed());
  
          let sheet = cssom_stylesheet.style_stylesheet().clone();
@@ -19116,7 +19155,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.has_browsing_context() {
              self.add_stylesheet_to_stylist(
-@@ -5152,6 +5858,14 @@
+@@ -5152,6 +5872,14 @@
              .current_time_in_seconds()
      }
  
@@ -19131,7 +19170,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5929,9 @@
+@@ -5215,6 +5943,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -19141,7 +19180,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5326,6 +6043,26 @@
+@@ -5326,6 +6057,26 @@
          *self.declarative_refresh.borrow_mut() = Some(refresh);
      }
  
@@ -19168,7 +19207,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#visibility-state>
      fn update_visibility_state(
          &self,
-@@ -5380,6 +6117,13 @@
+@@ -5380,6 +6131,13 @@
                  });
          }
  
@@ -19182,7 +19221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7 Fire an event named visibilitychange at document, with its bubbles attribute initialized to true.
          self.upcast::<EventTarget>()
              .fire_bubbling_event(cx, atom!("visibilitychange"));
-@@ -5399,9 +6143,13 @@
+@@ -5399,9 +6157,13 @@
          self.has_trustworthy_ancestor_origin.get()
      }
  
@@ -19198,7 +19237,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://fetch.spec.whatwg.org/#determine-the-network-partition-key>
-@@ -5490,6 +6238,149 @@
+@@ -5490,6 +6252,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -19348,7 +19387,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -5505,6 +6396,44 @@
+@@ -5505,6 +6410,44 @@
          self.favicon.borrow().clone()
      }
  
@@ -19393,7 +19432,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fullscreen_element(&self) -> Option<DomRoot<Element>> {
          self.fullscreen_element.get()
      }
-@@ -5579,6 +6508,14 @@
+@@ -5579,6 +6522,14 @@
          self.theme.get()
      }
  
@@ -19408,7 +19447,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_theme(&self, new_theme: Option<Theme>) {
          self.theme.set(new_theme);
          self.window.refresh_theme();
-@@ -6045,9 +6982,11 @@
+@@ -6045,9 +6996,11 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -19422,7 +19461,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )));
          }
  
-@@ -6682,6 +7621,12 @@
+@@ -6682,6 +7635,12 @@
          })
      }
  
@@ -19435,7 +19474,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -6791,6 +7736,10 @@
+@@ -6791,6 +7750,10 @@
          }
  
          let url = self.url();
@@ -19446,7 +19485,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (tx, rx) =
              profile_generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let _ = self
-@@ -6815,6 +7764,9 @@
+@@ -6815,6 +7778,9 @@
          if !cookie.is_valid_for_cookie() {
              return Ok(());
          }
@@ -19456,7 +19495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let cookies = if let Some(cookie) = Cookie::parse(cookie.to_string()).ok().map(Serde) {
              vec![cookie]
-@@ -6840,6 +7792,33 @@
+@@ -6840,6 +7806,33 @@
          self.set_body_attribute(cx, &local_name!("bgcolor"), value)
      }
  
@@ -19490,7 +19529,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-fgcolor>
      fn FgColor(&self) -> DOMString {
          self.get_body_attribute(&local_name!("text"))
-@@ -7019,6 +7998,39 @@
+@@ -7019,6 +8012,39 @@
          )
      }
  
@@ -19530,7 +19569,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7270,6 +8282,20 @@
+@@ -7270,6 +8296,20 @@
          _show_ui: bool,
          value: TrustedHTMLOrString,
      ) -> Fallible<bool> {
@@ -19551,7 +19590,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if command_id == "insertHTML" {
              TrustedHTML::get_trusted_type_compliant_string(
                  cx,
-@@ -7291,12 +8317,20 @@
+@@ -7291,12 +8331,20 @@
  
      /// <https://w3c.github.io/editing/docs/execCommand/#querycommandenabled()>
      fn QueryCommandEnabled(&self, cx: &mut JSContext, command_id: DOMString) -> bool {
@@ -19572,7 +19611,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // > When the queryCommandSupported(command) method on the Document interface is invoked,
          // the user agent must return true if command is supported and available
          // within the current script on the current site, and false otherwise.
-@@ -7328,6 +8362,64 @@
+@@ -7328,6 +8376,64 @@
          SetOnfullscreenchange
      );
  
@@ -19637,7 +19676,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreenenabled>
      fn FullscreenEnabled(&self) -> bool {
          self.get_allow_fullscreen()
-@@ -7469,6 +8561,60 @@
+@@ -7469,6 +8575,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -19698,7 +19737,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  fn update_with_current_instant(marker: &Cell<Option<CrossProcessInstant>>) {
-@@ -7677,3 +8823,15 @@
+@@ -7677,3 +8837,15 @@
          None
      }
  }
@@ -27542,7 +27581,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -427,6 +438,28 @@
+@@ -427,6 +438,33 @@
          }
      }
  
@@ -27568,10 +27607,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +
++    /// (kweb) The number the renderer knows its picture by.
++    pub(crate) fn image_key(&self) -> Option<ImageKey> {
++        self.image_key.get()
++    }
++
      pub(crate) fn update_rendering(&self, epoch: Epoch) -> Option<ImageKey> {
          let context = self.context()?;
          let image_key = self.image_key.get()?;
-@@ -563,6 +596,10 @@
+@@ -563,6 +601,10 @@
          let Some(mut snapshot) = self.get_image_data() else {
              return Ok(USVString("data:,".into()));
          };
@@ -27582,7 +27626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let image_type = EncodedImageType::from(&mime_type.str() as &str);
  
-@@ -609,6 +646,13 @@
+@@ -609,6 +651,13 @@
          } else {
              self.get_image_data()
          };
@@ -27596,7 +27640,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let this = Trusted::new(self);
          let callback_id = self.callback_id.get().wrapping_add(1);
-@@ -698,13 +742,28 @@
+@@ -698,13 +747,28 @@
      fn CaptureStream(
          &self,
          cx: &mut js::context::JSContext,
@@ -37556,6 +37600,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://w3c.github.io/mediasession/#dom-mediametadata-title>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediaquerylist.rs b/servo-script/dom/media/mediaquerylist.rs
+--- a/servo-script/dom/media/mediaquerylist.rs
++++ b/servo-script/dom/media/mediaquerylist.rs
+@@ -53,11 +53,15 @@
+         document: &Document,
+         media_query_list: MediaList,
+     ) -> DomRoot<MediaQueryList> {
+-        reflect_weak_referenceable_dom_object(
++        let list = reflect_weak_referenceable_dom_object(
+             cx,
+             Rc::new(MediaQueryList::new_inherited(document, media_query_list)),
+             document.window(),
+-        )
++        );
++        // (kweb) What it is now is not a change: a list told its listeners of one at the
++        // page's first resize, whatever it was of.
++        list.last_match_state.set(Some(list.evaluate()));
++        list
+     }
+ }
+ 
+@@ -97,10 +101,8 @@
+ 
+     /// <https://drafts.csswg.org/cssom-view/#dom-mediaquerylist-matches>
+     fn Matches(&self) -> bool {
+-        match self.last_match_state.get() {
+-            None => self.evaluate(),
+-            Some(state) => state,
+-        }
++        // (kweb) As it is, not as it was at the last rendering update.
++        self.evaluate()
+     }
+ 
+     /// <https://drafts.csswg.org/cssom-view/#dom-mediaquerylist-addlistener>
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediarecorder.rs b/servo-script/dom/media/mediarecorder.rs
 --- a/servo-script/dom/media/mediarecorder.rs
 +++ b/servo-script/dom/media/mediarecorder.rs
@@ -49541,7 +49619,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if !chunk.is_empty() {
                  self.push_tendril_input_chunk(chunk);
              }
-@@ -963,6 +992,46 @@
+@@ -963,6 +992,47 @@
  
  /// The context required for asynchronously fetching a document
  /// and parsing it progressively.
@@ -49572,6 +49650,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        servo_constellation_traits::BlobImpl::new_from_bytes(body, "application/pdf".to_owned()),
 +    );
 +    let address = crate::dom::url::url::URL::create_blob_url(global, &blob);
++    document.set_shown_pdf(&blob);
 +    if let Some(root) = document.GetDocumentElement() {
 +        root.set_string_attribute(cx, &LocalName::from("data-kweb-pdf"), address);
 +    }
@@ -49588,7 +49667,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) struct ParserContext {
      /// The parser that initiated the request.
      parser: Option<Trusted<ServoParser>>,
-@@ -978,6 +1047,11 @@
+@@ -978,6 +1048,11 @@
      url: ServoUrl,
      /// pushed entry index
      pushed_entry_index: Option<usize>,
@@ -49600,7 +49679,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// params required in document load algorithms
      navigation_params: NavigationParams,
      /// To report CSP violations to the global that initiated the navigation
-@@ -1011,6 +1085,8 @@
+@@ -1011,6 +1086,8 @@
              url,
              parent_info,
              pushed_entry_index: None,
@@ -49609,7 +49688,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              navigation_params: NavigationParams {
                  policy_container: Default::default(),
                  content_type: None,
-@@ -1034,6 +1110,11 @@
+@@ -1034,6 +1111,11 @@
          self.navigation_params.policy_container = policy_container;
      }
  
@@ -49621,7 +49700,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_about_base_url(&mut self, about_base_url: Option<ServoUrl>) {
          self.navigation_params.about_base_url = about_base_url;
      }
-@@ -1117,6 +1198,29 @@
+@@ -1117,6 +1199,29 @@
          }
      }
  
@@ -49651,7 +49730,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#loading-a-document>
      fn load_document(
          &mut self,
-@@ -1137,6 +1241,14 @@
+@@ -1137,6 +1242,14 @@
          );
          // Step 2. If the user agent has been configured to process resources of the given type using
          // some mechanism other than rendering the content in a navigable, then skip this step.
@@ -49666,7 +49745,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Otherwise, if the type is one of the following types:
          let Some(media_type) = MimeClassifier::get_media_type(&mime_type) else {
              let page = format!(
-@@ -1150,11 +1262,15 @@
+@@ -1150,11 +1263,15 @@
              );
              return;
          };
@@ -49682,7 +49761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Return the result of loading a text document given navigationParams and type.
              MediaType::JavaScript | MediaType::Text | MediaType::Css => {
                  self.load_text_document(cx, parser.expect("Must have a parser for text"))
-@@ -1262,7 +1378,25 @@
+@@ -1262,7 +1379,25 @@
          self.is_synthesized_document = true;
          parser.last_chunk_received.set(true);
          // Step 3. Populate with html/head/body given document.
@@ -49709,7 +49788,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          parser.push_string_input_chunk(page);
          parser.parse_sync(cx);
          // Step 2. Set document's mode to "no-quirks".
-@@ -1356,6 +1490,7 @@
+@@ -1356,6 +1491,7 @@
          }
  
          let document = &parser.document;
@@ -49717,7 +49796,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let performance_entry = PerformanceNavigationTiming::new(cx, &document.global(), document);
          self.pushed_entry_index = document
-@@ -1554,14 +1689,23 @@
+@@ -1554,14 +1690,23 @@
          // navigationParams's navigable, navigationParams's id, navigationParams's navigation timing type,
          // and navigationParams's user involvement.
          if let Some(error) = error {
@@ -49748,7 +49827,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  NetworkError::BlobURLStoreError(reason) |
                  NetworkError::WebsocketConnectionFailure(reason) |
                  NetworkError::HttpError(reason) |
-@@ -1606,6 +1750,16 @@
+@@ -1606,6 +1751,16 @@
                      return;
                  },
              };
@@ -49765,7 +49844,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parser = document
                  .get_current_parser()
                  .expect("Must have a parser for errors");
-@@ -1614,6 +1768,10 @@
+@@ -1614,6 +1769,10 @@
      }
  
      pub(crate) fn process_response_chunk(&mut self, cx: &mut JSContext, payload: Bytes) {
@@ -49776,7 +49855,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.is_synthesized_document {
              return;
          }
-@@ -1650,6 +1808,25 @@
+@@ -1650,6 +1809,25 @@
          timing: ResourceFetchTiming,
      ) {
          let parser = self.parser.as_ref().map(|parser| parser.root());
@@ -49802,7 +49881,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if parser.as_ref().is_some_and(|parser| parser.aborted.get()) ||
              self.is_synthesized_document
          {
-@@ -1842,8 +2019,21 @@
+@@ -1842,8 +2020,21 @@
      parsing_algorithm: ParsingAlgorithm,
      #[conditional_malloc_size_of]
      custom_element_reaction_stack: Rc<CustomElementReactionStack>,
@@ -49824,7 +49903,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl Sink {
      fn same_tree(&self, x: &Dom<Node>, y: &Dom<Node>) -> bool {
          let x = x.downcast::<Element>().expect("Element node expected");
-@@ -1998,6 +2188,9 @@
+@@ -1998,6 +2189,9 @@
      #[expect(unsafe_code)]
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      fn append_before_sibling(&self, sibling: &Dom<Node>, new_node: NodeOrText<Dom<Node>>) {
@@ -49834,7 +49913,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: https://github.com/servo/servo/issues/42839
          let mut cx = unsafe { temp_cx() };
          let cx = &mut cx;
-@@ -2018,6 +2211,11 @@
+@@ -2018,6 +2212,11 @@
  
      fn parse_error(&self, msg: Cow<'static, str>) {
          debug!("Parse error: {}", msg);
@@ -49846,7 +49925,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn set_quirks_mode(&self, mode: QuirksMode) {
-@@ -2032,6 +2230,18 @@
+@@ -2032,6 +2231,18 @@
      #[expect(unsafe_code)]
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      fn append(&self, parent: &Dom<Node>, child: NodeOrText<Dom<Node>>) {
@@ -49865,7 +49944,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: https://github.com/servo/servo/issues/42839
          let mut cx = unsafe { temp_cx() };
          let cx = &mut cx;
-@@ -2483,6 +2693,33 @@
+@@ -2483,6 +2694,33 @@
          output
      }
  
@@ -73416,6 +73495,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use euclid::{Point2D, Rect, Scale, Size2D, Vector2D};
  use fonts::{
+@@ -48,7 +48,7 @@
+ };
+ use layout_api::{
+     AccessibilityActionRequest, AxesOverflow, BoxAreaType, CSSPixelRectVec, ContainerTimingRecord,
+-    FragmentType, HitTestFlags, LCPCandidate, Layout, LayoutImageDestination, PendingImage,
++    FragmentType, HitTestFlags, IFrameSizes, LCPCandidate, Layout, LayoutImageDestination, PendingImage,
+     PendingImageState, PendingRasterizationImage, PhysicalSides, QueryMsg, ReflowGoal,
+     ReflowPhasesRun, ReflowRequest, ReflowRequestAccessibility, ReflowRequestRestyle,
+     ReflowStatistics, RestyleReason, ScrollContainerQueryFlags, ScrollContainerResponse,
 @@ -98,6 +98,7 @@
  use storage_traits::StorageThreads;
  use storage_traits::webstorage_thread::WebStorageType;
@@ -73446,7 +73534,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::utils::GlobalStaticData;
  use crate::dom::bindings::weakref::DOMTracker;
  #[cfg(feature = "bluetooth")]
-@@ -290,6 +294,42 @@
+@@ -290,6 +294,60 @@
      destination: LayoutImageDestination,
  }
  
@@ -73486,10 +73574,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    ("microphone", PermissionName::Microphone),
 +];
 +
++/// (kweb) See [`Window::printing`].
++struct PrintingState {
++    animations: style::animation::DocumentAnimationSet,
++    /// How large the frames in it are on paper.
++    frames: IFrameSizes,
++    /// The viewport for afterwards, on the screen.
++    screen: ViewportDetails,
++    /// Layout is back to the screen, but the page may still have to do with that: it is not
++    /// shown yet.
++    is_back: bool,
++}
++
++impl malloc_size_of::MallocSizeOf for PrintingState {
++    fn size_of(&self, _: &mut malloc_size_of::MallocSizeOfOps) -> usize {
++        0
++    }
++}
++
  #[dom_struct]
  pub(crate) struct Window {
      globalscope: GlobalScope,
-@@ -304,6 +344,10 @@
+@@ -304,6 +362,10 @@
      #[no_trace]
      #[conditional_malloc_size_of]
      webview_state: Rc<WebViewState>,
@@ -73500,7 +73606,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      script_chan: Sender<MainThreadScriptMsg>,
      #[no_trace]
      #[ignore_malloc_size_of = "TODO: Add MallocSizeOf support to layout"]
-@@ -357,6 +401,16 @@
+@@ -357,6 +419,16 @@
      #[no_trace]
      parent_info: Option<PipelineId>,
  
@@ -73517,7 +73623,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Global static data related to the DOM.
      dom_static: GlobalStaticData,
  
-@@ -382,6 +436,26 @@
+@@ -368,6 +440,10 @@
+     #[no_trace]
+     viewport_details: Cell<ViewportDetails>,
+ 
++    /// (kweb) While the document is laid out for paper (`printing.rs`).
++    #[no_trace]
++    printing: DomRefCell<Option<PrintingState>>,
++
+     /// A handle for communicating messages to the bluetooth thread.
+     #[no_trace]
+     #[cfg(feature = "bluetooth")]
+@@ -382,6 +458,26 @@
      #[no_trace]
      layout_blocker: Cell<LayoutBlocker>,
  
@@ -73544,7 +73661,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A channel to notify webdriver if there is a navigation
      #[no_trace]
      webdriver_load_status_sender: RefCell<Option<GenericSender<WebDriverLoadStatus>>>,
-@@ -412,6 +486,88 @@
+@@ -412,6 +508,88 @@
      /// layout, they also add an etry to [`Self::pending_layout_images`].
      #[no_trace]
      pending_image_callbacks: DomRefCell<FxHashMap<PendingImageId, Vec<PendingImageCallback>>>,
@@ -73633,7 +73750,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      /// All of the elements that have an outstanding image request that was
      /// initiated by layout during a reflow. They are stored in the [`ScriptThread`]
-@@ -428,6 +584,19 @@
+@@ -428,6 +606,19 @@
          HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
      >,
  
@@ -73653,7 +73770,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -440,6 +609,18 @@
+@@ -440,6 +631,18 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -73672,7 +73789,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -453,6 +634,16 @@
+@@ -453,6 +656,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -73689,7 +73806,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -462,6 +653,11 @@
+@@ -462,6 +675,11 @@
      /// no longer active or when the `WebView` that contains them is hidden.
      throttled: Cell<bool>,
  
@@ -73701,7 +73818,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A shared marker for the validity of any cached layout values. A value of true
      /// indicates that any such values remain valid; any new layout that invalidates
      /// those values will cause the marker to be set to false.
-@@ -492,6 +688,29 @@
+@@ -492,6 +710,29 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -73731,7 +73848,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +743,11 @@
+@@ -524,6 +765,11 @@
  }
  
  impl Window {
@@ -73743,7 +73860,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -533,6 +757,11 @@
+@@ -533,6 +779,11 @@
          self.webview_state.id
      }
  
@@ -73755,7 +73872,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -571,6 +800,10 @@
+@@ -571,6 +822,10 @@
          self.stop_geolocation_watches();
          self.as_global_scope()
              .remove_web_messaging_and_dedicated_workers_infra();
@@ -73766,7 +73883,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.current_state.set(WindowState::Zombie);
          self.as_global_scope()
              .task_manager()
-@@ -594,6 +827,34 @@
+@@ -594,6 +849,34 @@
          }
      }
  
@@ -73801,7 +73918,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The `Geolocation` object of this `Window`'s `Navigator`.
      pub(crate) fn maybe_geolocation(&self) -> Option<DomRoot<Geolocation>> {
          self.navigator.get()?.maybe_geolocation()
-@@ -818,6 +1079,14 @@
+@@ -818,6 +1101,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -73816,7 +73933,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +1099,30 @@
+@@ -830,6 +1121,30 @@
          nodes.remove();
      }
  
@@ -73847,7 +73964,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1156,23 @@
+@@ -863,6 +1178,23 @@
          &self.paint_api
      }
  
@@ -73871,7 +73988,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -904,6 +1214,11 @@
+@@ -904,6 +1236,11 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#nav-stop>
@@ -73883,7 +74000,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn stop_loading(&self, cx: &mut JSContext) {
          // 1. Let document be navigable's active document.
          let document = self.Document();
-@@ -981,19 +1296,34 @@
+@@ -981,19 +1318,34 @@
          // Step 2: If window's relevant settings object's origin and window's relevant settings
          // object's top-level origin are not same origin-domain, then return true.
          //
@@ -73924,7 +74041,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5: Return false.
          false
-@@ -1018,6 +1348,33 @@
+@@ -1018,6 +1370,33 @@
          &self.close_watcher_manager
      }
  
@@ -73958,7 +74075,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn perform_a_microtask_checkpoint(&self, cx: &mut JSContext) {
          self.script_thread().perform_a_microtask_checkpoint(cx);
      }
-@@ -1041,6 +1398,11 @@
+@@ -1041,6 +1420,11 @@
      }
  
      /// Part of <https://fetch.spec.whatwg.org/#populate-request-from-client>
@@ -73970,7 +74087,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn request_client(&self, no_gc: Option<&NoGC>) -> RequestClient {
          // Step 1.2.2. If global is a Window object and global’s navigable is not null,
          // then set request’s traversable for user prompts to global’s navigable’s traversable navigable.
-@@ -1274,23 +1636,14 @@
+@@ -1274,23 +1658,14 @@
          // Step 6: If userPromptHandler is "none", then:
          //  1. Show message to the user, treating U+000A LF as a line break.
          //  2. Optionally, pause while waiting for the user to acknowledge the message.
@@ -73997,7 +74114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1330,6 +1683,7 @@
+@@ -1330,6 +1705,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Confirm {
              id: self.Document().embedder_controls().next_control_id(),
@@ -74005,7 +74122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1381,6 +1735,7 @@
+@@ -1381,6 +1757,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Prompt {
              id: self.Document().embedder_controls().next_control_id(),
@@ -74013,7 +74130,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              default: String::from(default),
              response_sender: sender,
-@@ -1579,6 +1934,11 @@
+@@ -1536,6 +1913,10 @@
+         if window_proxy.is_closing() {
+             return;
+         }
++        // (kweb) `print(); close()`: once it is printed.
++        if crate::printing::puts_off_closing(self) {
++            return;
++        }
+         // Note: check the length of the "session history", as opposed to the joint session history?
+         // see https://github.com/whatwg/html/issues/3734
+         if let Ok(history_length) = self.History(cx).GetLength() {
+@@ -1579,6 +1960,11 @@
          self.Document().history(cx)
      }
  
@@ -74025,7 +74153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1633,11 +1993,15 @@
+@@ -1633,11 +2019,15 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-localstorage>
@@ -74043,7 +74171,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2. Let map be the result of running obtain a local storage bottle map
-@@ -1656,7 +2020,7 @@
+@@ -1656,7 +2046,7 @@
          self.local_storage.set(Some(&storage));
  
          // Step 6. Return storage.
@@ -74052,7 +74180,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://cookiestore.spec.whatwg.org/#Window>
-@@ -1692,7 +2056,15 @@
+@@ -1692,7 +2082,15 @@
              return None;
          }
          // Step 7.
@@ -74069,7 +74197,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1880,6 +2252,11 @@
+@@ -1880,6 +2278,11 @@
      // https://html.spec.whatwg.org/multipage/#windoweventhandlers
      window_event_handlers!();
  
@@ -74081,7 +74209,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://developer.mozilla.org/en-US/docs/Web/API/Window/screen>
      fn Screen(&self, cx: &mut JSContext) -> DomRoot<Screen> {
          self.screen.or_init(|| Screen::new(cx, self))
-@@ -1897,6 +2274,188 @@
+@@ -1897,6 +2300,188 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -74127,10 +74255,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .or_init(|| crate::dom::window::external::External::new(cx, self))
 +    }
 +
-+    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-print>: kweb has no print
-+    /// dialog of a page's own (Kite prints from its menu), so this does nothing, as
-+    /// the standard allows when printing isn't offered.
-+    fn Print(&self) {}
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#dom-print> (`printing.rs`)
++    fn Print(&self, cx: &mut JSContext) {
++        crate::printing::asked_by_page(cx, self);
++    }
 +
 +    /// (kweb) <https://w3c.github.io/requestidlecallback/#the-requestidlecallback-method>
 +    fn RequestIdleCallback(
@@ -74270,7 +74398,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2592,61 @@
+@@ -2033,10 +2618,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -74332,7 +74460,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2654,14 @@
+@@ -2044,6 +2680,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -74347,7 +74475,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2799,10 @@
+@@ -2181,7 +2825,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -74359,7 +74487,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2250,6 +2871,15 @@
+@@ -2250,6 +2897,15 @@
          self.client_window().min.x
      }
  
@@ -74375,7 +74503,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +2997,19 @@
+@@ -2367,6 +3023,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -74395,7 +74523,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2534,6 +3177,29 @@
+@@ -2534,6 +3203,29 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -74425,7 +74553,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +3297,493 @@
+@@ -2631,11 +3323,493 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -74921,7 +75049,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3809,8 @@
+@@ -2661,6 +3835,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -74930,7 +75058,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2800,7 +3950,7 @@
+@@ -2740,9 +3916,7 @@
+         // layouts (for queries and scrolling) are not blocked, as they do not display
+         // anything and script expects the layout to be up-to-date after they run.
+         let pipeline_id = self.pipeline_id();
+-        if reflow_goal == ReflowGoal::UpdateTheRendering &&
+-            self.layout_blocker.get().layout_blocked()
+-        {
++        if reflow_goal == ReflowGoal::UpdateTheRendering && self.layout_blocked() {
+             debug!("Suppressing pre-load-event reflow pipeline {pipeline_id}");
+             return Default::default();
+         }
+@@ -2800,7 +3974,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -74939,7 +75078,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +3977,7 @@
+@@ -2827,6 +4001,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -74947,7 +75086,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2840,6 +3991,9 @@
+@@ -2835,11 +4010,17 @@
+             origin: self.origin().immutable().clone(),
+             reflow_goal,
+             animation_timeline_value: document.current_animation_timeline_value(),
+-            animations: document.animation_manager().sets(),
++            animations: match &*self.printing.borrow() {
++                Some(printing) if !printing.is_back => printing.animations.clone(),
++                _ => document.animation_manager().sets(),
++            },
+             animating_images: document.animation_manager().animating_images(),
              highlighted_dom_node: document.highlighted_dom_node().map(|node| node.to_opaque()),
              frame_focused: self.webview_state().has_system_focus.get() &&
                  document.focus_handler().has_focus(),
@@ -74957,7 +75105,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2848,7 +4002,28 @@
+@@ -2848,7 +4029,28 @@
              accessibility,
          };
  
@@ -74987,7 +75135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +4038,35 @@
+@@ -2863,11 +4065,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -75025,7 +75173,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +4087,51 @@
+@@ -2880,7 +4106,17 @@
+             );
+         }
+ 
+-        if let Some(iframe_sizes) = reflow_result.iframe_sizes {
++        // (kweb) How large frames are on paper is no matter of theirs on the screen.
++        let iframe_sizes = reflow_result.iframe_sizes.filter(|sizes| {
++            let mut printing = self.printing.borrow_mut();
++            let on_paper = printing.as_mut().filter(|printing| !printing.is_back);
++            let on_screen = on_paper.is_none();
++            if let Some(printing) = on_paper {
++                printing.frames.extend(sizes.clone());
++            }
++            on_screen
++        });
++        if let Some(iframe_sizes) = iframe_sizes {
+             document
+                 .iframes()
+                 .handle_new_iframe_sizes_after_layout(cx, self, iframe_sizes);
+@@ -2888,6 +4124,51 @@
  
          document.update_animations_post_reflow();
  
@@ -75077,7 +75244,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +4311,28 @@
+@@ -3013,7 +4294,8 @@
+     }
+ 
+     pub(crate) fn layout_blocked(&self) -> bool {
+-        self.layout_blocker.get().layout_blocked()
++        // (kweb) Or it is laid out for paper, which is not shown.
++        self.layout_blocker.get().layout_blocked() || self.is_printing()
+     }
+ 
+     fn flush_ancestor_layouts_if_necessary(&self, cx: &mut JSContext) {
+@@ -3067,6 +4349,28 @@
          );
      }
  
@@ -75106,7 +75283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4390,26 @@
+@@ -3124,14 +4428,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -75134,7 +75311,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4440,41 @@
+@@ -3162,6 +4478,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -75176,7 +75353,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4565,9 @@
+@@ -3252,6 +4603,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -75186,7 +75363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3389,6 +4705,12 @@
+@@ -3389,6 +4743,12 @@
          self.layout().hit_test(flags, point)
      }
  
@@ -75199,7 +75376,88 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn query_effective_overflow(&self, node: &Node) -> Option<AxesOverflow> {
          self.layout_reflow_deprecated(QueryMsg::EffectiveOverflow);
          self.query_effective_overflow_without_reflow(node)
-@@ -3663,6 +4985,84 @@
+@@ -3505,6 +4865,13 @@
+     /// Handle a potential change to the [`ViewportDetails`] of this [`Window`],
+     /// triggering a reflow if any change occurred.
+     pub(crate) fn set_viewport_details(&self, viewport_details: ViewportDetails) {
++        // (kweb) The window was resized while the page is laid out for paper.
++        if let Some(printing) = self.printing.borrow_mut().as_mut() &&
++            !printing.is_back
++        {
++            printing.screen = viewport_details;
++            return;
++        }
+         self.viewport_details.set(viewport_details);
+         if !self.layout_mut().set_viewport_details(viewport_details) {
+             return;
+@@ -3517,6 +4884,66 @@
+         self.viewport_details.get()
+     }
+ 
++    /// (kweb) The document is laid out for paper from now on, until
++    /// [`Self::end_printing`]. Its animations go on where they are: on paper there is a
++    /// copy of them as they are now.
++    pub(crate) fn begin_printing(&self) {
++        *self.printing.borrow_mut() = Some(PrintingState {
++            animations: self.Document().animation_manager().sets().for_paper(),
++            frames: Default::default(),
++            screen: self.viewport_details(),
++            is_back: false,
++        });
++    }
++
++    pub(crate) fn is_printing(&self) -> bool {
++        self.printing.borrow().is_some()
++    }
++
++    /// (kweb) Whether it is laid out for paper now, and the viewport that the screen has.
++    pub(crate) fn screen_while_printing(&self) -> Option<ViewportDetails> {
++        self.printing
++            .borrow()
++            .as_ref()
++            .filter(|printing| !printing.is_back)
++            .map(|printing| printing.screen)
++    }
++
++    /// (kweb) Layout is back to the screen; what is shown waits for [`Self::end_printing`].
++    pub(crate) fn printing_is_back(&self) {
++        if let Some(printing) = self.printing.borrow_mut().as_mut() {
++            printing.is_back = true;
++        }
++    }
++
++    pub(crate) fn end_printing(&self) {
++        self.printing.borrow_mut().take();
++    }
++
++    /// (kweb) How large the frames of the document are on paper.
++    pub(crate) fn take_printed_frames(&self) -> IFrameSizes {
++        self.printing
++            .borrow_mut()
++            .as_mut()
++            .map(|printing| std::mem::take(&mut printing.frames))
++            .unwrap_or_default()
++    }
++
++    /// (kweb) The viewport is as large as this while the document is laid out, with
++    /// nobody told: layout knows already.
++    pub(crate) fn set_printing_viewport(&self, viewport_details: ViewportDetails) {
++        self.viewport_details.set(viewport_details);
++    }
++
++    /// (kweb) Pictures that only styles for paper have asked for.
++    pub(crate) fn request_pending_images(&self, pending_images: Vec<PendingImage>) {
++        self.handle_pending_images_post_reflow(pending_images, vec![]);
++    }
++
++    pub(crate) fn has_pending_layout_images(&self) -> bool {
++        !self.pending_layout_images.borrow().is_empty()
++    }
++
+     pub(crate) fn get_or_init_visual_viewport(
+         &self,
+         cx: &mut JSContext,
+@@ -3663,6 +5090,84 @@
          self.parent_info.is_none()
      }
  
@@ -75284,7 +75542,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +5178,28 @@
+@@ -3778,6 +5283,28 @@
          self.throttled.get()
      }
  
@@ -75313,7 +75571,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3794,6 +5216,11 @@
+@@ -3794,6 +5321,11 @@
          self.navigation_start.get()
      }
  
@@ -75325,7 +75583,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3859,14 +5286,26 @@
+@@ -3859,14 +5391,26 @@
  
          if !changed_web_fonts.added_font_faces.is_empty() {
              fonts.switch_to_loading(cx);
@@ -75357,7 +75615,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
-@@ -3924,10 +5363,8 @@
+@@ -3924,10 +5468,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -75368,7 +75626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +5426,114 @@
+@@ -3989,14 +5531,114 @@
              }
          }
  
@@ -75446,9 +75704,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            self.Document().add_rendering_update_reason(
 +                crate::dom::document::RenderingUpdateReason::SvgSerializationPending,
 +            );
-         }
-     }
- 
++        }
++    }
++
 +    /// (kweb) See `svgs_missing_references`.
 +    /// (kweb) An `<svg>` element is drawn from the picture at this address from now on.
 +    pub(crate) fn svg_picture_taken(&self, url: &ServoUrl) {
@@ -75470,9 +75728,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                users.remove(url);
 +                true
 +            },
-+        }
-+    }
-+
+         }
+     }
+ 
 +    pub(crate) fn watch_svg_missing_references(&self, svg: &SVGSVGElement) {
 +        let mut watched = self.svgs_missing_references.borrow_mut();
 +        if watched.iter().any(|other| **other == *svg) {
@@ -75488,7 +75746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(unsafe_code)]
      fn handle_accessibility_actions(
          &self,
-@@ -4150,8 +5687,14 @@
+@@ -4150,8 +5792,14 @@
              script_chan: control_chan,
          };
  
@@ -75503,7 +75761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5729,7 @@
+@@ -4186,6 +5834,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -75511,9 +75769,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4196,6 +5740,10 @@
+@@ -4195,7 +5844,12 @@
+             unhandled_resize_event: Default::default(),
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
++            printing: Default::default(),
              layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
 +            kweb_fullscreen_allowed: Cell::new(true),
 +            kweb_features_allowed: Default::default(),
@@ -75522,7 +75782,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4211,8 +5759,33 @@
+@@ -4211,8 +5865,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -75556,7 +75816,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5794,20 @@
+@@ -4221,11 +5900,20 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -75577,7 +75837,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5817,13 @@
+@@ -4235,6 +5923,13 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -75591,7 +75851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +6096,43 @@
+@@ -4507,6 +6202,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -75635,7 +75895,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HasOrigin for Window {
-@@ -4514,3 +6140,70 @@
+@@ -4514,3 +6246,70 @@
          Window::origin(self)
      }
  }
@@ -79286,13 +79546,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      if !res {
          ScriptThread::prepare_for_shutdown();
 +        return res;
-+    }
+     }
+-    res
 +    // (kweb) A Stop or Reload of a tab whose script kept the thread busy (busy_script.rs).
 +    if crate::event_loop::busy_script::should_stop() {
 +        warn!("kweb: a script that kept its page busy was ended for a Stop or Reload");
 +        return false;
-     }
--    res
++    }
 +    true
  }
  
@@ -80013,11 +80273,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let load = self.incomplete_loads.borrow_mut().remove(idx);
          metadata.map(|meta| self.load(cx, meta, load, origin))
      }
-@@ -3251,10 +3710,15 @@
+@@ -3251,10 +3710,16 @@
          discard_browsing_context: DiscardBrowsingContext,
      ) {
          debug!("{pipeline_id}: Starting pipeline exit.");
 +        self.kweb_frame_visible_pending.borrow_mut().remove(&pipeline_id);
++        crate::printing::forget(pipeline_id);
  
          // Abort the parser, if any,
          // to prevent any further incoming networking messages from being handled.
@@ -80029,7 +80290,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(document) = document {
              // We should never have a pipeline that's still an incomplete load, but also has a Document.
              debug_assert!(
-@@ -3269,11 +3733,34 @@
+@@ -3269,11 +3734,34 @@
                  parser.abort(cx, AbortReason::PipelineExited);
              }
  
@@ -80064,7 +80325,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Clear any active animations and unroot all of the associated DOM objects.
              debug!("{pipeline_id}: Clearing animations");
              document.animation_manager().clear();
-@@ -3326,9 +3813,89 @@
+@@ -3326,9 +3814,89 @@
          // or that have been dropped on other threads.
          LivePromiseReferences::expensive_prune_dropped_promises();
  
@@ -80154,7 +80415,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handles a request to exit the script thread and shut down layout.
      fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
          debug!("Exiting script thread.");
-@@ -3417,10 +3984,11 @@
+@@ -3417,10 +3985,11 @@
          };
  
          let storage = match storage_type {
@@ -80169,7 +80430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return;
          };
  
-@@ -3605,6 +4173,18 @@
+@@ -3605,6 +4174,18 @@
                  )
              },
          };
@@ -80188,7 +80449,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          #[cfg(feature = "devtools")]
          if self.senders.devtools_server_sender.is_some() {
              self.debugger_global.fire_add_debuggee(
-@@ -3615,6 +4195,13 @@
+@@ -3615,6 +4196,13 @@
              );
          }
  
@@ -80202,7 +80463,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut realm = enter_auto_realm(cx, &*window);
          let cx = &mut realm;
  
-@@ -3638,6 +4225,14 @@
+@@ -3638,6 +4226,14 @@
              Some(final_url.clone()),
          );
  
@@ -80217,7 +80478,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +4251,12 @@
+@@ -3656,6 +4252,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -80230,7 +80491,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -3702,6 +4303,20 @@
+@@ -3702,6 +4304,20 @@
              image_cache,
          );
  
@@ -80251,7 +80512,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 8. Let loadTimingInfo be a new document load timing info with its
          //   navigation start time set to navigationParams's response's timing
          //   info's start time.
-@@ -3873,6 +4488,9 @@
+@@ -3873,6 +4489,9 @@
  
          if incomplete.throttled {
              window.set_throttled(true);
@@ -80261,7 +80522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          document
-@@ -4149,14 +4767,19 @@
+@@ -4149,14 +4768,19 @@
              self.start_synchronous_page_load(cx, incomplete, source_origin);
              return;
          }
@@ -80283,7 +80544,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              incomplete.webview_id(),
              incomplete.pipeline_id,
              incomplete.load_data.url.clone(),
-@@ -4165,6 +4788,10 @@
+@@ -4165,6 +4789,10 @@
              incomplete.target_snapshot_params,
              source_origin,
          );
@@ -80294,7 +80555,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.incomplete_parser_contexts
              .0
              .borrow_mut()
-@@ -4192,6 +4819,18 @@
+@@ -4192,6 +4820,18 @@
              return;
          };
  
@@ -80313,7 +80574,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match message {
              FetchResponseMsg::ProcessResponse(_request_id, metadata) => {
                  self.handle_fetch_metadata(cx, pipeline_id, metadata)
-@@ -4210,6 +4849,37 @@
+@@ -4210,6 +4850,37 @@
          }
      }
  
@@ -80351,7 +80612,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_fetch_metadata(
          &self,
          cx: &mut JSContext,
-@@ -4231,6 +4901,10 @@
+@@ -4231,6 +4902,10 @@
          if let Some(&mut (_, ref mut ctxt)) = parser {
              ctxt.process_response(self, cx, fetch_metadata);
          }
@@ -80362,7 +80623,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_fetch_chunk(&self, cx: &mut JSContext, pipeline_id: PipelineId, chunk: Bytes) {
-@@ -4616,18 +5290,103 @@
+@@ -4616,18 +5291,121 @@
              return;
          };
  
@@ -80404,7 +80665,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            ));
 +            return;
 +        }
- 
++
++        // (kweb) Printing (`printing.rs`). (Another page's frame is not evaluated for the
++        // embedder, which waits for no answer.)
++        if script.starts_with(crate::printing::PRINT_FRAME) {
++            crate::printing::asked_by_browser(cx, &window, &script);
++            return;
++        }
++        if crate::printing::asked_by_browser(cx, &window, &script) {
++            let _ = self.senders.pipeline_to_constellation_sender.send((
++                webview_id,
++                pipeline_id,
++                ScriptToConstellationMessage::FinishJavaScriptEvaluation(
++                    evaluation_id,
++                    Ok(embedder_traits::JSValue::Undefined),
++                ),
++            ));
++            return;
++        }
++
 +        // (kweb) Saved logins and addresses for the fields of this document (`fill.rs`).
 +        if let Some(fields) = crate::fill::fields_of(&script) {
 +            let filled = crate::fill::fill(cx, &window, fields);
@@ -80435,7 +80714,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                let _ = crate::dom::worlds::run_in_world(cx, &frame, world, script, "", None);
 +            }
 +        }
-+
+ 
 +        let global_scope = window.as_global_scope();
          rooted!(&in(cx) let mut return_value = UndefinedValue());
 -        if let Err(err) = global_scope.evaluate_js_on_global(
@@ -80473,7 +80752,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4805,3 +5564,114 @@
+@@ -4805,3 +5583,114 @@
      // TODO
      Some(browsing_context)
  }
@@ -81985,7 +82264,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs
-@@ -28,10 +28,32 @@
+@@ -28,10 +28,33 @@
  
  pub(crate) mod conversions;
  mod css;
@@ -81997,6 +82276,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub mod ime;
 +pub mod fill;
 +pub mod leaving;
++pub mod printing;
 +pub mod pointer_lock;
 +pub mod view_sound;
 +pub mod wakelocks;
@@ -82018,7 +82298,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  mod drag;
  mod engine;
  mod event_loop;
-@@ -49,7 +71,23 @@
+@@ -49,7 +72,23 @@
  mod window_named_properties;
  mod xpath;
  
@@ -82042,7 +82322,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
  
-@@ -62,3 +100,15 @@
+@@ -62,3 +101,15 @@
  pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
  pub use crate::engine::handle::JSEngineSetup;
  pub use crate::engine::init::init;
@@ -82959,6 +83239,693 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            }
 +        }
 +    })
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/printing.rs b/servo-script/printing.rs
+--- a/servo-script/printing.rs
++++ b/servo-script/printing.rs
+@@ -0,0 +1,683 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Printing (<https://html.spec.whatwg.org/multipage/#printing>), by the page
++//! (`window.print()`) and by the browser.
++//!
++//! The browser shows its print dialog and makes a job of what the user chose
++//! (`kweb_print::add`), whose number comes here: as the answer that `window.print()` waits
++//! for, or by an "evaluate" of [`PRINT`]. The document is then laid out for paper, what it
++//! draws is taken, and it is laid out for the screen again. Nothing of that is seen. The PDF
++//! is written on a thread of its own.
++//!
++//! Many pages adapt to their width by script (GitHub's has no side bar where it is narrow).
++//! So when the user prints, the page is told of the paper (`matchMedia`) and has a moment
++//! to itself, a few turns of its event loop with nothing shown ([`SETTLE`]), before what it
++//! draws is taken, and once more before it is shown again. A page that prints itself stands
++//! still meanwhile, as in other browsers: there it is all done at once.
++//!
++//! What styles for paper need and the screen did not (a picture, a font) is asked for by
++//! the first layout. It is waited for, some seconds at most, and the document laid out
++//! once more.
++
++use std::cell::RefCell;
++use std::collections::HashMap;
++use std::sync::Mutex;
++use std::sync::mpsc::{Sender, channel};
++use std::time::{Duration, Instant};
++
++use content_security_policy::sandboxing_directive::SandboxingFlagSet;
++use embedder_traits::{EmbedderMsg, SimpleDialogRequest, ViewportDetails};
++use euclid::Size2D;
++use js::context::JSContext;
++use kweb_print::{Job, Picture, Pixels};
++use layout_api::{IFrameSize, PrintLink, PrintRequest, Printed, QueryMsg, ReflowGoal, RestyleReason};
++use pixels::{Snapshot, SnapshotAlphaMode, SnapshotPixelFormat};
++use profile_traits::generic_channel::channel as answer_channel;
++use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
++use script_bindings::codegen::GenericBindings::HTMLImageElementBinding::HTMLImageElementMethods;
++use servo_base::id::PipelineId;
++use servo_constellation_traits::ScriptToConstellationMessage;
++use style::dom::OpaqueNode;
++use style_traits::CSSPixel;
++use stylo_atoms::Atom;
++use timers::TimerEventRequest;
++use webrender_api::ImageKey;
++
++use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::element::Element;
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::html::embedded_content::htmlcanvaselement::HTMLCanvasElement;
++use crate::dom::html::embedded_content::htmlimageelement::HTMLImageElement;
++use crate::dom::html::embedded_content::htmlvideoelement::HTMLVideoElement;
++use crate::dom::html::links::htmlhyperlinkelementutils::{HyperlinkElement, HyperlinkElementTraits};
++use crate::dom::html::textual::htmlanchorelement::HTMLAnchorElement;
++use crate::dom::iterators::ShadowIncluding;
++use crate::dom::node::Node;
++use crate::dom::window::Window;
++use crate::event_loop::script_thread::ScriptThread;
++
++/// The browser prints the document: this, and the job's number.
++pub const PRINT: &str = "//kweb:print:";
++/// Another document prints this one, a frame in it: this, and the number of what it waits
++/// for ([`FRAMES`]). Said by the constellation, for `PrintFrame`.
++pub(crate) const PRINT_FRAME: &str = "//kweb:print-frame:";
++
++/// How long pictures and fonts are waited for.
++const WAIT: Duration = Duration::from_secs(6);
++/// How often it is looked whether they have come.
++const LOOK: Duration = Duration::from_millis(120);
++/// How long a page has to adapt to the paper, and back: this, and as often again as it has
++/// changed meanwhile, up to so many times.
++const SETTLE: Duration = Duration::from_millis(80);
++const MOST_SETTLING: usize = 8;
++/// How often a page may ask to print and be told no, before its user does something in it
++/// again.
++const MOST_REFUSED: usize = 2;
++/// How much wider than the sheet a page may be laid out, to be made smaller for it.
++const MOST_WIDER: f32 = 1.5;
++
++/// A frame that a document on another script thread waits for: how large it is on paper,
++/// and whether backgrounds are printed.
++struct FrameJob {
++    size: Size2D<f32, CSSPixel>,
++    backgrounds: bool,
++    done: Sender<Picture>,
++}
++
++static FRAMES: Mutex<Vec<(u64, FrameJob)>> = Mutex::new(Vec::new());
++
++/// What is known of a window's printing.
++#[derive(Default)]
++struct Known {
++    /// How often the user said no since they last did something in the page.
++    refused: usize,
++    /// It prints, and waits for something to load.
++    waits: bool,
++    /// The page has closed itself since.
++    closes: bool,
++    /// It asked before it was loaded.
++    when_loaded: bool,
++}
++
++thread_local! {
++    static KNOWN: RefCell<HashMap<PipelineId, Known>> = Default::default();
++}
++
++fn known<T>(window: &Window, with: impl FnOnce(&mut Known) -> T) -> T {
++    KNOWN.with_borrow_mut(|known| with(known.entry(window.pipeline_id()).or_default()))
++}
++
++/// The window's document goes.
++pub(crate) fn forget(window: PipelineId) {
++    KNOWN.with_borrow_mut(|known| known.remove(&window));
++}
++
++/// `window.close()`: whether it is put off, until the page has been printed (`print();
++/// close()`, in a window whose content was only just written).
++pub(crate) fn puts_off_closing(window: &Window) -> bool {
++    KNOWN.with_borrow_mut(|known| {
++        known.get_mut(&window.pipeline_id()).is_some_and(|known| {
++            let waits = known.waits || known.when_loaded;
++            known.closes |= waits;
++            waits
++        })
++    })
++}
++
++/// Closes the window if the page did meanwhile and nothing is waited for any more.
++fn close_if_put_off(cx: &mut JSContext, window: &Window) {
++    let closes = known(window, |known| !known.waits && std::mem::take(&mut known.closes));
++    if closes {
++        window.Close(cx);
++    }
++}
++
++/// The document is loaded: it asks to be printed now if it did before.
++pub(crate) fn ask_when_loaded(window: &Window) {
++    let asked = KNOWN.with_borrow_mut(|known| {
++        known
++            .get_mut(&window.pipeline_id())
++            .is_some_and(|known| std::mem::take(&mut known.when_loaded))
++    });
++    if asked {
++        let trusted = Trusted::new(window);
++        window
++            .global()
++            .task_manager()
++            .dom_manipulation_task_source()
++            .queue(task!(print_when_loaded: move |cx| {
++                let window = trusted.root();
++                asked_by_page(cx, &window);
++                close_if_put_off(cx, &window);
++            }));
++    }
++}
++
++/// <https://html.spec.whatwg.org/multipage/#dom-print>
++pub(crate) fn asked_by_page(cx: &mut JSContext, window: &Window) {
++    let document = window.Document();
++    if !document.is_fully_active() || document.is_prompting_or_unloading() {
++        return;
++    }
++    if !document.completely_loaded() {
++        known(window, |known| known.when_loaded = true);
++        return;
++    }
++    if document.has_active_sandboxing_flag(SandboxingFlagSet::SANDBOXED_MODALS_FLAG) ||
++        crate::dialogs::dialogs_refused(window.webview_id())
++    {
++        return;
++    }
++    // (A page that asks again and again, whatever the user says.)
++    let active = window.has_transient_activation();
++    let may_ask = known(window, |known| {
++        if active {
++            known.refused = 0;
++        }
++        known.refused < MOST_REFUSED && !known.waits
++    });
++    if !may_ask {
++        return;
++    }
++    let target = window.upcast::<EventTarget>();
++    target.fire_event(cx, Atom::from("beforeprint"));
++
++    let Some((sender, receiver)) = answer_channel(window.global().time_profiler_chan().clone())
++    else {
++        return;
++    };
++    window.send_to_embedder(EmbedderMsg::ShowSimpleDialog(
++        window.webview_id(),
++        SimpleDialogRequest::Print {
++            id: document.embedder_controls().next_control_id(),
++            origin: document.origin().immutable().ascii_serialization().into_owned(),
++            response_sender: sender,
++        },
++    ));
++    // The page stands still while the user is asked, as with other dialogs.
++    match receiver.recv().ok().flatten().and_then(kweb_print::take) {
++        Some(job) => {
++            known(window, |known| known.refused = 0);
++            print(cx, window, job, Asked::ByPage, Instant::now() + WAIT);
++        },
++        None => {
++            known(window, |known| known.refused += 1);
++            window
++                .upcast::<EventTarget>()
++                .fire_event(cx, Atom::from("afterprint"));
++        },
++    }
++}
++
++/// Whether an "evaluate" is one of those above, which is then done.
++pub(crate) fn asked_by_browser(cx: &mut JSContext, window: &Window, script: &str) -> bool {
++    let number = |start: &str| script.strip_prefix(start)?.trim_end().parse::<u64>().ok();
++    if let Some(job) = number(PRINT) {
++        if let Some(job) = kweb_print::take(job) {
++            window
++                .upcast::<EventTarget>()
++                .fire_event(cx, Atom::from("beforeprint"));
++            print(cx, window, job, Asked::ByUser, Instant::now() + WAIT);
++        }
++        return true;
++    }
++    if let Some(number) = number(PRINT_FRAME) {
++        let mut frames = FRAMES.lock().unwrap_or_else(|e| e.into_inner());
++        let at = frames.iter().position(|(known, _)| *known == number);
++        let frame = at.map(|at| frames.swap_remove(at).1);
++        drop(frames);
++        if let Some(frame) = frame {
++            let printed = lay_out(cx, window, On::Frame(frame.size, frame.backgrounds), 0);
++            window.end_printing();
++            if let Some(printed) = printed {
++                let _ = frame.done.send(printed.picture);
++            }
++        }
++        return true;
++    }
++    false
++}
++
++/// Whether something the document shows is not there yet.
++fn is_loading(cx: &mut JSContext, window: &Window) -> bool {
++    if window.font_context().web_fonts_still_loading() != 0 || window.has_pending_layout_images() {
++        return true;
++    }
++    let images = window.Document().Images(cx);
++    images.elements_iter(cx.no_gc()).any(|image| {
++        image
++            .downcast::<HTMLImageElement>()
++            .is_some_and(|image| !image.Complete())
++    })
++}
++
++/// Who prints.
++#[derive(Clone, Copy, PartialEq)]
++enum Asked {
++    ByPage,
++    ByUser,
++}
++
++/// Prints the document.
++fn print(cx: &mut JSContext, window: &Window, job: Job, asked: Asked, until: Instant) {
++    // A PDF that the browser's viewer shows is printed as it is, all its pages.
++    if let Some(pdf) = window.Document().shown_pdf() {
++        let _ = job.done.send(pdf.get_bytes().map_err(|()| "the PDF is not there".into()));
++        return;
++    }
++    if asked == Asked::ByUser && begin(cx, window, On::Sheets(&job.settings)) {
++        known(window, |known| known.waits = true);
++        let now = version(window);
++        settle(window, now, MOST_SETTLING, move |cx, window| {
++            print_now(cx, window, job, asked, until)
++        });
++    } else {
++        print_now(cx, window, job, asked, until);
++    }
++}
++
++/// Prints the document as it is, or begins again in a moment if it is not all there and
++/// `until` has not come.
++fn print_now(cx: &mut JSContext, window: &Window, job: Job, asked: Asked, until: Instant) {
++    let printed = lay_out(cx, window, On::Sheets(&job.settings), 0);
++    if printed.is_some() && Instant::now() < until && is_loading(cx, window) {
++        known(window, |known| known.waits = true);
++        window.end_printing();
++        look_again(window, job, asked, until);
++        return;
++    }
++    if asked == Asked::ByUser && printed.is_some() {
++        // (The page goes back to how it was before anything of it is seen.)
++        let now = version(window);
++        settle(window, now, MOST_SETTLING, |_, window| {
++            if window.screen_while_printing().is_none() {
++                window.end_printing();
++            }
++        });
++    } else {
++        window.end_printing();
++    }
++    match printed {
++        Some(printed) => write(window, job, printed),
++        None => {
++            let _ = job.done.send(Err("the document is not shown any more".into()));
++        },
++    }
++    known(window, |known| known.waits = false);
++    window
++        .upcast::<EventTarget>()
++        .fire_event(cx, Atom::from("afterprint"));
++    close_if_put_off(cx, window);
++}
++
++fn look_again(window: &Window, job: Job, asked: Asked, until: Instant) {
++    after(window, LOOK, move |cx, window| {
++        if Instant::now() < until && is_loading(cx, window) {
++            look_again(window, job, asked, until);
++        } else {
++            print(cx, window, job, asked, until);
++        }
++    });
++}
++
++/// A number that is another after any change of the document's tree.
++fn version(window: &Window) -> u64 {
++    window
++        .Document()
++        .upcast::<Node>()
++        .inclusive_descendants_version()
++}
++
++/// Does something once the page has not changed for a moment, since it was `before`.
++fn settle(
++    window: &Window,
++    before: u64,
++    rounds: usize,
++    then: impl FnOnce(&mut JSContext, &Window) + Send + 'static,
++) {
++    let then: Box<dyn FnOnce(&mut JSContext, &Window) + Send> = Box::new(then);
++    after(window, SETTLE, move |cx, window| {
++        let now = version(window);
++        if now != before && rounds > 0 {
++            settle(window, now, rounds - 1, then);
++        } else {
++            then(cx, window);
++        }
++    });
++}
++
++/// Does something in a while, on the page's thread.
++fn after(
++    window: &Window,
++    duration: Duration,
++    then: impl FnOnce(&mut JSContext, &Window) + Send + 'static,
++) {
++    // (The timer's callback has no context of the engine's: a task has. It is called once,
++    // but does not say so.)
++    let source = window
++        .global()
++        .task_manager()
++        .dom_manipulation_task_source()
++        .to_sendable();
++    let once = Mutex::new(Some((Trusted::new(window), then)));
++    window.global().schedule_timer(TimerEventRequest {
++        callback: Box::new(move || {
++            let once = once.lock().unwrap_or_else(|e| e.into_inner()).take();
++            let Some((window, then)) = once else {
++                return;
++            };
++            source.queue(task!(printing_goes_on: move |cx| {
++                then(cx, &window.root());
++            }));
++        }),
++        duration,
++    });
++}
++
++/// Writes the PDF, on a thread of its own.
++fn write(window: &Window, job: Job, printed: Printed) {
++    let document = window.Document();
++    let language = document
++        .GetDocumentElement()
++        .and_then(|root| root.get_attribute_string_value(&html5ever::local_name!("lang")))
++        .filter(|language| !language.is_empty());
++    let mut document = kweb_print::Document {
++        title: String::from(document.Title()),
++        language,
++        picture: printed.picture,
++        sheets: printed.sheets,
++        scale: printed.scale,
++    };
++    let done = job.done.clone();
++    let writing = std::thread::Builder::new()
++        .name("kweb-print".into())
++        .spawn(move || {
++            let _ = job.done.send(kweb_print::write(&mut document));
++        });
++    if let Err(error) = writing {
++        let _ = done.send(Err(error.to_string()));
++    }
++}
++
++#[derive(Clone, Copy)]
++enum On<'a> {
++    Sheets(&'a kweb_print::Settings),
++    /// The document is in a frame of this size; and whether backgrounds are printed.
++    Frame(Size2D<f32, CSSPixel>, bool),
++}
++
++/// The pixels of a canvas or a video, for a PDF.
++fn picture_of(snapshot: Snapshot) -> kweb_print::Image {
++    kweb_print::Image::Raster {
++        pixels: Box::new(move || {
++            let mut snapshot = snapshot.clone();
++            snapshot.transform(
++                SnapshotAlphaMode::Transparent {
++                    premultiplied: true,
++                },
++                SnapshotPixelFormat::RGBA,
++            );
++            let size = snapshot.size();
++            Some(Pixels {
++                width: size.width,
++                height: size.height,
++                data: snapshot.as_raw_bytes().to_vec(),
++                bgra: false,
++            })
++        }),
++        file: None,
++    }
++}
++
++/// What of the document only script knows.
++#[derive(Default)]
++struct Gathered {
++    links: Vec<(OpaqueNode, PrintLink)>,
++    places: Vec<OpaqueNode>,
++    pixels: Vec<(ImageKey, kweb_print::Image)>,
++}
++
++fn gather(cx: &mut JSContext, window: &Window) -> Gathered {
++    let document = window.Document();
++    let mut gathered = Gathered::default();
++    let mut own = document.url();
++    own.as_mut_url().set_fragment(None);
++    let elements: Vec<DomRoot<Element>> = document
++        .upcast::<Node>()
++        .traverse_preorder(ShadowIncluding::Yes)
++        .filter_map(DomRoot::downcast::<Element>)
++        .filter(|element| {
++            element.is::<HTMLAnchorElement>() ||
++                element.is::<HTMLCanvasElement>() ||
++                element.is::<HTMLVideoElement>()
++        })
++        .collect();
++    for element in elements {
++        let node = element.upcast::<Node>().to_opaque();
++        if let Some(canvas) = element.downcast::<HTMLCanvasElement>() {
++            if let Some(key) = canvas.image_key() &&
++                let Some(snapshot) = canvas.get_image_data()
++            {
++                gathered.pixels.push((key, picture_of(snapshot)));
++            }
++        } else if let Some(video) = element.downcast::<HTMLVideoElement>() {
++            if let Some(frame) = video.upcast::<crate::dom::html::embedded_content::htmlmediaelement::HTMLMediaElement>().get_current_frame_to_present() &&
++                let Some(snapshot) = video.get_current_frame_data()
++            {
++                gathered.pixels.push((frame.image_key, picture_of(snapshot)));
++            }
++        } else if let Some(link) = element.downcast::<HTMLAnchorElement>() {
++            if !element.has_attribute(&html5ever::local_name!("href")) {
++                continue;
++            }
++            link.set_url(cx.no_gc());
++            let Some(url) = link.get_url().borrow().as_ref().map(|url| url.url()) else {
++                continue;
++            };
++            let mut elsewhere = url.clone();
++            elsewhere.as_mut_url().set_fragment(None);
++            if elsewhere == own && let Some(fragment) = url.fragment() {
++                let name = percent_encoding::percent_decode_str(fragment).decode_utf8_lossy();
++                if let Some(place) = document.get_element_by_id(cx.no_gc(), &Atom::from(&*name)) {
++                    let place = place.upcast::<Node>().to_opaque();
++                    gathered.places.push(place);
++                    gathered.links.push((node, PrintLink::Place(place)));
++                }
++            } else if matches!(url.scheme(), "http" | "https" | "mailto" | "tel" | "ftp") {
++                gathered
++                    .links
++                    .push((node, PrintLink::Address(url.as_str().to_owned())));
++            }
++        }
++    }
++    gathered
++}
++
++/// How large the area for the document is, as far as is known before it is laid out.
++fn first_size(on: On<'_>) -> Size2D<f32, CSSPixel> {
++    match on {
++        On::Sheets(settings) => {
++            let [top, right, bottom, left] = settings.margins;
++            Size2D::new(
++                (settings.width - left - right).max(1.),
++                (settings.height - top - bottom).max(1.),
++            )
++        },
++        On::Frame(size, _) => size,
++    }
++}
++
++/// What layouts here are for: all of the document, and nothing shown.
++fn goal() -> ReflowGoal {
++    ReflowGoal::LayoutQuery(QueryMsg::BoxArea)
++}
++
++/// The document is laid out for paper from now on, in this size.
++fn lay_out_as(cx: &mut JSContext, window: &Window, size: Size2D<f32, CSSPixel>) {
++    let document = window.Document();
++    window.layout_mut().begin_printing(size);
++    let screen = window
++        .screen_while_printing()
++        .unwrap_or_else(|| window.viewport_details());
++    window.set_printing_viewport(ViewportDetails { size, ..screen });
++    document.add_restyle_reason(RestyleReason::ViewportChanged);
++    document.dirty_all_nodes(cx.no_gc());
++}
++
++/// The document goes from the screen to paper, and hears of it. Whether it could.
++fn begin(cx: &mut JSContext, window: &Window, on: On<'_>) -> bool {
++    if !window.Document().is_fully_active() || window.screen_while_printing().is_some() {
++        return false;
++    }
++    // (Printed just before, and not shown again yet.)
++    window.end_printing();
++    // (What script has changed is styled for the screen first: it may move there.)
++    window.reflow(cx, goal());
++    window.begin_printing();
++    lay_out_as(cx, window, first_size(on));
++    window.evaluate_media_queries_and_report_changes(cx);
++    true
++}
++
++/// The document goes back to the screen, and hears of it. It is shown again from
++/// `Window::end_printing` on.
++fn back(cx: &mut JSContext, window: &Window) {
++    let Some(screen) = window.screen_while_printing() else {
++        return;
++    };
++    let document = window.Document();
++    window.layout_mut().end_printing();
++    window.printing_is_back();
++    window.set_viewport_details(screen);
++    document.add_restyle_reason(RestyleReason::ViewportChanged);
++    document.dirty_all_nodes(cx.no_gc());
++    window.reflow(cx, goal());
++    window.layout_mut().printing_is_over();
++    window.evaluate_media_queries_and_report_changes(cx);
++}
++
++/// The document is gone back to: if it was left while it was laid out for paper, what was to
++/// come of that has not.
++pub(crate) fn gone_back_to(cx: &mut JSContext, window: &Window) {
++    KNOWN.with_borrow_mut(|known| {
++        if let Some(known) = known.get_mut(&window.pipeline_id()) {
++            known.waits = false;
++        }
++    });
++    if window.is_printing() {
++        back(cx, window);
++        window.end_printing();
++    }
++}
++
++/// Lays the document out for paper, takes what it draws, and lays it out for the screen
++/// again. After [`begin`] or without; `Window::end_printing` is the caller's.
++fn lay_out(cx: &mut JSContext, window: &Window, on: On<'_>, depth: usize) -> Option<Printed> {
++    let begun = window.screen_while_printing().is_some();
++    if !begun && !begin(cx, window, on) {
++        return None;
++    }
++    let document = window.Document();
++    if !document.is_fully_active() {
++        back(cx, window);
++        return None;
++    }
++    let first_size = first_size(on);
++    window.reflow(cx, goal());
++
++    if let On::Sheets(settings) = on {
++        // Now the `@page` rules are known, which may be for paper alone.
++        let address = || document.upcast::<Node>().to_trusted_node_address();
++        let area = window.layout().sheet_area(address(), settings);
++        if (area - first_size).to_vector().length() > 0.05 {
++            lay_out_as(cx, window, area);
++            window.reflow(cx, goal());
++        }
++        // A page that is wider is made smaller, as far as that can still be read.
++        let width = window.layout().printed_width();
++        if width > area.width + 1. {
++            let by = (width / area.width).min(MOST_WIDER);
++            lay_out_as(cx, window, area * by);
++            window.reflow(cx, goal());
++        }
++    }
++
++    let backgrounds = match on {
++        On::Sheets(settings) => settings.backgrounds,
++        On::Frame(_, backgrounds) => backgrounds,
++    };
++    let gathered = gather(cx, window);
++    let animations = document.animation_manager();
++    let request = PrintRequest {
++        document: document.upcast::<Node>().to_trusted_node_address(),
++        settings: match on {
++            On::Sheets(settings) => Some(*settings),
++            On::Frame(..) => None,
++        },
++        backgrounds,
++        links: gathered.links,
++        places: gathered.places,
++        pixels: gathered.pixels,
++        origin: window.origin().immutable().clone(),
++        animating_images: animations.animating_images(),
++    };
++    let mut printed = window.layout().print(request);
++    let frames = window.take_printed_frames();
++    if let Some(printed) = &mut printed {
++        window.request_pending_images(std::mem::take(&mut printed.pending_images));
++    }
++
++    back(cx, window);
++
++    let mut printed = printed?;
++    if depth < 8 {
++        for frame in frames.into_values() {
++            add_frame(cx, window, &mut printed.picture, frame, backgrounds, depth);
++        }
++    }
++    Some(printed)
++}
++
++/// Has the document of a frame printed into the picture of the one it is in.
++fn add_frame(
++    cx: &mut JSContext,
++    window: &Window,
++    picture: &mut Picture,
++    frame: IFrameSize,
++    backgrounds: bool,
++    depth: usize,
++) {
++    let size = frame.viewport_details.size;
++    if size.width < 1. || size.height < 1. {
++        return;
++    }
++    let id = frame.pipeline_id;
++    if let Some(frame) = ScriptThread::find_window(id) {
++        let printed = lay_out(cx, &frame, On::Frame(size, backgrounds), depth + 1);
++        frame.end_printing();
++        if let Some(printed) = printed {
++            picture.frames.insert(id.into(), printed.picture);
++        }
++        return;
++    }
++    // (On another thread, which is told by the constellation; the thread that writes the
++    // PDF waits for it, so that none of the two stands still for the other.)
++    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
++    let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++    let (done, waited) = channel();
++    let mut frames = FRAMES.lock().unwrap_or_else(|e| e.into_inner());
++    // (Those of frames that never answered are not kept.)
++    if frames.len() > 64 {
++        frames.remove(0);
++    }
++    frames.push((number, FrameJob { size, backgrounds, done }));
++    drop(frames);
++    window.send_to_constellation(ScriptToConstellationMessage::PrintFrame(id, number));
++    picture.awaited.push((id.into(), waited));
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/resources/image-document.html b/servo-script/resources/image-document.html
 --- a/servo-script/resources/image-document.html

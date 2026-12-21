@@ -46,6 +46,8 @@ servo-media-gstreamer = { version = "0.8.0", optional = true }
 servo-net = "0.8.0"
 servo-base = "0.8.0"
 kweb-capture = { path = "../kweb-capture" }
+# (Pages as PDF files, for printing.)
+kweb-print = { path = "../kweb-print" }
 # (Servo's cookie type, for cookies handed in: set_cookies.)
 cookie = "0.18"
 http = "1"

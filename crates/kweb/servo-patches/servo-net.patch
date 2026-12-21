@@ -2350,7 +2350,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/image_cache.rs b/servo-net/image_cache.rs
 --- a/servo-net/image_cache.rs
 +++ b/servo-net/image_cache.rs
-@@ -93,6 +93,202 @@
+@@ -19,6 +19,7 @@
+     FontResolver, Image, ImageCache, ImageCacheFactory, ImageCacheResponseCallback,
+     ImageCacheResponseMessage, ImageCacheResult, ImageLoadListener, ImageOrMetadataAvailable,
+     ImageResponse, PendingImageId, RasterizationCompleteResponse, RasterizationResult, VectorImage,
++    VectorPicture,
+ };
+ use net_traits::request::CorsSettings;
+ use net_traits::{FetchResponseMsg, Metadata, NetworkError};
+@@ -93,6 +94,202 @@
          .map_err(|_| "Not a valid SVG document")
  }
  
@@ -2553,7 +2561,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  fn decode_bytes_sync(
      key: LoadKey,
      bytes: &[u8],
-@@ -112,9 +308,19 @@
+@@ -112,9 +309,19 @@
          parse_svg_document_in_memory(bytes, usvg_options)
              .ok()
              .map(|svg_tree| {
@@ -2573,7 +2581,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  })
              })
      } else {
-@@ -250,6 +456,11 @@
+@@ -250,6 +457,11 @@
      #[conditional_malloc_size_of]
      svg_tree: Arc<usvg::Tree>,
      cors_status: CorsStatus,
@@ -2585,7 +2593,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  impl std::fmt::Debug for VectorImageData {
-@@ -671,6 +882,57 @@
+@@ -671,6 +883,57 @@
          }
      }
  
@@ -2643,7 +2651,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// The rest of complete load. This requires that images have a valid `WebRenderImageKey`.
      fn complete_load(&mut self, key: LoadKey, load_result: LoadResult) {
          debug!("Completed decoding for {:?}", load_result);
-@@ -683,14 +945,19 @@
+@@ -683,14 +946,19 @@
              LoadResult::LoadedRasterImage(mut raster_image) => {
                  assert!(raster_image.id.is_some());
                  raster_image.load_time = pending_load.response_end;
@@ -2664,7 +2672,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  };
  
                  let vector_image = VectorImage {
-@@ -732,6 +999,7 @@
+@@ -732,6 +1000,7 @@
              let ImageResponse::Loaded(Image::Raster(image), _) = loaded_image.image_response &&
              let Some(id) = image.id
          {
@@ -2672,7 +2680,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              self.paint_api.update_images(
                  self.webview_id.into(),
                  vec![ImageUpdate::DeleteImage(id)].into(),
-@@ -739,6 +1007,23 @@
+@@ -739,6 +1008,23 @@
          }
      }
  
@@ -2696,7 +2704,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      fn remove_rasterized_vector_image(
          &mut self,
          image_id: &PendingImageId,
-@@ -867,6 +1152,7 @@
+@@ -867,6 +1153,7 @@
                  svg_rasterization_task_store: SvgRasterizationTaskStore::default(),
              })),
              svg_id_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
@@ -2704,7 +2712,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              broken_image_icon_data: self.broken_image_icon_data.clone(),
              thread_pool: self.thread_pool.clone(),
              usvg_options: Arc::new(opt),
-@@ -880,6 +1166,10 @@
+@@ -880,6 +1167,10 @@
      store: Arc<Mutex<ImageCacheStore>>,
      /// Maps an SVGElement uuid to a pending image id in the store
      svg_id_image_id_map: Arc<Mutex<FxHashMap<Uuid, PendingImageId>>>,
@@ -2715,7 +2723,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// The data to use for the broken image icon used when images cannot load.
      broken_image_icon_data: Arc<Vec<u8>>,
      /// Thread pool for image decoding. This is shared with other [`ImageCache`]s in the
-@@ -893,7 +1183,87 @@
+@@ -893,7 +1184,135 @@
      usvg_font_resolver: Arc<dyn FontResolver>,
  }
  
@@ -2734,6 +2742,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +}
 +
  impl ImageCache for ImageCacheImpl {
++    fn vector_picture(
++        &self,
++        image_id: PendingImageId,
++        size: DeviceIntSize,
++        in_a_page: bool,
++    ) -> Option<VectorPicture> {
++        let vector_image = self.store.lock().vector_images.get(&image_id).cloned()?;
++        let natural = vector_image.svg_tree.size().to_int_size();
++        let width = size.width.max(1) as u32;
++        let height = size.height.max(1) as u32;
++        let transform = vector_image.fit.transform(
++            (natural.width() as f32, natural.height() as f32),
++            (width as f32, height as f32),
++            in_a_page,
++        );
++        let margins = if in_a_page && vector_image.fit.overflow_visible {
++            ink_margins(&vector_image.svg_tree, transform, width, height)
++        } else {
++            (0, 0)
++        };
++        let transform = transform.post_translate(margins.0 as f32, margins.1 as f32);
++        let whole = (width + 2 * margins.0, height + 2 * margins.1);
++        let drawn = vector_image.clone();
++        Some(VectorPicture {
++            tree: vector_image.svg_tree.clone(),
++            transform,
++            margins,
++            pixels: Box::new(move |finer| {
++                let most = MAX_SVG_PIXMAP_DIMENSION as f32 / whole.0.max(whole.1) as f32;
++                let finer = finer.min(most);
++                let mut pixmap = tiny_skia::Pixmap::new(
++                    ((whole.0 as f32 * finer).round() as u32).max(1),
++                    ((whole.1 as f32 * finer).round() as u32).max(1),
++                )?;
++                let transform = transform.post_scale(finer, finer);
++                SUPPRESS_ABORT_IN_PANIC_HOOK.set(true);
++                let done = std::panic::catch_unwind(AssertUnwindSafe(|| {
++                    resvg::render(&drawn.svg_tree, transform, &mut pixmap.as_mut())
++                }));
++                SUPPRESS_ABORT_IN_PANIC_HOOK.set(false);
++                done.ok()?;
++                crate::svg_foreign::draw(&drawn.foreign, &mut pixmap, transform);
++                Some((pixmap.width(), pixmap.height(), pixmap.take()))
++            }),
++            is_whole: vector_image.foreign.is_empty(),
++        })
++    }
++
 +    fn rasterize_vector_image_now(
 +        &self,
 +        image_id: PendingImageId,
@@ -2803,7 +2859,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      fn memory_reports(&self, prefix: &str, ops: &mut MallocSizeOfOps) -> Vec<Report> {
          let store_size = self.store.lock().size_of(ops);
          let fontdb_size = self.usvg_options.conditional_size_of(ops);
-@@ -1075,18 +1445,28 @@
+@@ -1075,18 +1494,28 @@
              return RasterizationResult::Image(result.clone());
          }
  
@@ -2844,7 +2900,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
  
          let natural_size = vector_image.svg_tree.size().to_int_size();
-@@ -1130,10 +1510,31 @@
+@@ -1130,10 +1559,31 @@
  
          let store = self.store.clone();
          self.thread_pool.spawn(move || {
@@ -2879,7 +2935,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              let mut pixmap = tiny_skia::Pixmap::new(
                  tinyskia_requested_size.width(),
                  tinyskia_requested_size.height(),
-@@ -1155,6 +1556,7 @@
+@@ -1155,6 +1605,7 @@
              SUPPRESS_ABORT_IN_PANIC_HOOK.set(true);
              let resvg_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                  resvg::render(&vector_image.svg_tree, transform, &mut pixmap.as_mut());
@@ -2887,7 +2943,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
                  let bytes = pixmap.take();
                  let frame = ImageFrame {
-@@ -1168,10 +1570,11 @@
+@@ -1168,10 +1619,11 @@
                      metadata: ImageMetadata {
                          width: tinyskia_requested_size.width(),
                          height: tinyskia_requested_size.height(),
@@ -2900,7 +2956,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      id: None,
                      cors_status: vector_image.cors_status,
                      load_time: None,
-@@ -1227,22 +1630,34 @@
+@@ -1227,22 +1679,34 @@
          cors_setting: &Option<CorsSettings>,
      ) {
          let mut store = self.store.lock();
@@ -2946,7 +3002,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              }
          }
      }
-@@ -1290,6 +1705,7 @@
+@@ -1290,6 +1754,7 @@
                              let img_metadata = ImageMetadata {
                                  width: info.width as u32,
                                  height: info.height as u32,
@@ -2954,7 +3010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                              };
                              for listener in &pending_load.listeners {
                                  listener.respond(ImageResponse::MetadataLoaded(img_metadata));
-@@ -1334,6 +1750,23 @@
+@@ -1334,6 +1799,23 @@
                                  content_type,
                                  usvg_options,
                              );
@@ -2978,7 +3034,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                              local_store.lock().handle_decoder(msg);
                          });
                      },
-@@ -1371,6 +1804,7 @@
+@@ -1371,6 +1853,7 @@
      fn clear(&self) {
          self.store.lock().clear();
          *self.svg_id_image_id_map.lock() = Default::default();

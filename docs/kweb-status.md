@@ -36,7 +36,7 @@ takes all of it away. (Settings → Browsing: "In kweb, draw buttons, fields and
 | `list` with `<datalist>` | ⚠ Partial | `input.list` is there; suggestions are not shown under the field. |
 | `popovertarget`, `popovertargetaction` | ✅ Supported | Since 2026-12-16, with the popover API. `popover="hint"` is read as "manual", as in Firefox. |
 | `:default` on a form's default button | ❌ Not supported | Matches boxes that start out ticked only. |
-| `autocomplete` | ✅ Supported | Read as the standard has it; Kite's saved logins and addresses go by it. |
+| `autocomplete` | ⚠ Partial | Read as the standard has it; kweb fills nothing in (Kite's own form fill does not reach kweb's pages yet). |
 | `showPicker()` | ✅ Supported | For colour, file, date and time inputs, after something the user did. |
 | `<select multiple>`, `<select size>` | ⚠ Partial | Shown as a drop-down list that takes several, not as a list box in the page. |
 
@@ -47,12 +47,12 @@ rows above and `webkitdirectory`.
 
 ## CSS properties
 
-503 properties: 468 supported, 11 partial, 24 not supported.
+503 properties: 471 supported, 8 partial, 24 not supported.
 
 The list is every property that kweb or Chromium (QtWebEngine, Kite's other engine) knows, as the
 engines themselves report them. A property kweb knows is listed as supported unless something is
 known to be missing: it has not each been tested on its own. Tested, feature by feature, kweb has 69 %
-of browserscore.dev (docs/kweb.md). kweb does not print, which the notes on page breaks are about.
+of browserscore.dev (docs/kweb.md).
 You can take it that a shorthand is supported where its longhands are, and the other way round.
 
 ### Display and position
@@ -274,7 +274,7 @@ You can take it that a shorthand is supported where its longhands are, and the o
 | `mask-type` | ✅ Supported |  |
 | `mix-blend-mode` | ✅ Supported |  |
 | `opacity` | ✅ Supported |  |
-| `print-color-adjust` | ⚠ Partial | Taken, with nothing to do: kweb does not print. |
+| `print-color-adjust` | ✅ Supported |  |
 
 ### Fonts
 
@@ -428,9 +428,9 @@ You can take it that a shorthand is supported where its longhands are, and the o
 
 | Property | Status | |
 |---|---|---|
-| `break-after` | ⚠ Partial | Between columns. kweb does not print, so not between pages. |
-| `break-before` | ⚠ Partial | Between columns. kweb does not print, so not between pages. |
-| `break-inside` | ⚠ Partial | Within columns. kweb does not print, so not within pages. |
+| `break-after` | ⚠ Partial | On paper; between columns, `avoid` and its like are not followed. |
+| `break-before` | ⚠ Partial | On paper; between columns, `avoid` and its like are not followed. |
+| `break-inside` | ⚠ Partial | On paper; within columns, a table, a flex or a grid container is never broken. |
 | `column-count` | ✅ Supported |  |
 | `column-fill` | ✅ Supported |  |
 | `column-rule` | ✅ Supported |  |
@@ -440,8 +440,8 @@ You can take it that a shorthand is supported where its longhands are, and the o
 | `column-span` | ✅ Supported |  |
 | `column-width` | ✅ Supported |  |
 | `columns` | ✅ Supported |  |
-| `orphans` | ⚠ Partial | In columns only: kweb does not print. |
-| `widows` | ⚠ Partial | In columns only: kweb does not print. |
+| `orphans` | ✅ Supported |  |
+| `widows` | ✅ Supported |  |
 
 ### Tables
 
@@ -647,7 +647,7 @@ You can take it that a shorthand is supported where its longhands are, and the o
 
 | Property | Status | |
 |---|---|---|
-| `page` | ⚠ Partial | Taken, with nothing to do: kweb does not print. |
+| `page` | ⚠ Partial | A sheet begins where the name changes; sheets of a name have no size or margins of their own. |
 | `page-break-after` | ⚠ Partial | As `break-after`. |
 | `page-break-before` | ⚠ Partial | As `break-before`. |
 | `page-break-inside` | ⚠ Partial | As `break-inside`. |

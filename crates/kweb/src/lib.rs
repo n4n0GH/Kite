@@ -310,6 +310,11 @@ pub enum Load {
 pub enum Event {
     /// A new picture is ready: [`View::take_frame`].
     Frame,
+    /// [`View::print`] has written its file, or could not, for this reason.
+    Printed {
+        path: PathBuf,
+        error: Option<String>,
+    },
     Url(String),
     Title(String),
     Load(Load),
@@ -565,6 +570,9 @@ pub struct SelectRequest {
     pub multiple: bool,
 }
 
+/// The paper that a page is printed on ([`View::print`]).
+pub use kweb_print::Settings as PrintSettings;
+
 /// What a page's dialog is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DialogKind {
@@ -577,6 +585,9 @@ pub enum DialogKind {
     /// The page is being left, and says that what was done in it would be lost
     /// (`beforeunload`): accepted, it goes. It has no words of its own for it.
     Leave,
+    /// The page asks to be printed (`print`): answered with [`View::print`] and this
+    /// number, or not accepted.
+    Print,
 }
 
 /// What the user is about to do to a page ([`View::ask_to_leave`]).
@@ -1024,6 +1035,11 @@ pub(crate) enum ViewCmd {
         no_more: bool,
     },
     AnswerClipboardRead(u64, bool),
+    Print {
+        asked: Option<u64>,
+        settings: PrintSettings,
+        path: PathBuf,
+    },
     WatchNetwork(bool),
     Close,
 }
@@ -1858,6 +1874,12 @@ impl View {
     /// further dialogs are answered no unseen, until it has gone.
     pub fn answer_dialog(&self, id: u64, accepted: bool, text: String, no_more: bool) {
         self.send(ViewCmd::AnswerDialog { id, accepted, text, no_more })
+    }
+    /// Writes the page as a PDF to a file, laid out for this paper: [`Event::Printed`] says
+    /// when it is there. `asked` is the page's own question ([`DialogKind::Print`]), which
+    /// this answers: then it is the document that asked, a frame's maybe.
+    pub fn print(&self, settings: PrintSettings, path: PathBuf, asked: Option<u64>) {
+        self.send(ViewCmd::Print { asked, settings, path })
     }
     /// The name and password for a server that asks ([`Event::SignIn`]), kept for its origin
     /// until the engine ends; or None, and the server's own page for strangers is shown.

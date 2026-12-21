@@ -279,7 +279,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  self.system_font_service_proxy.find_matching_font_templates(
                      Some(descriptor_to_match),
                      &family_descriptor.family,
-@@ -598,6 +685,38 @@
+@@ -375,6 +462,16 @@
+         )?)))
+     }
+ 
++    /// (kweb) The font that WebRender knows by this key.
++    pub fn font_with_instance_key(&self, key: FontInstanceKey) -> Option<FontRef> {
++        self.fonts
++            .read()
++            .values()
++            .flatten()
++            .find(|font| font.has_instance_key(key))
++            .cloned()
++    }
++
+     pub(crate) fn create_font_instance_key(
+         &self,
+         font: &Font,
+@@ -598,6 +695,38 @@
              .fetch_sub(1, Ordering::SeqCst);
      }
  
@@ -318,7 +335,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Returns true iff a `@font-face` rule is part of the active set.
      ///
      /// A font face rule might be removed from this set if its stylesheet is removed for example.
-@@ -671,6 +790,11 @@
+@@ -671,6 +800,11 @@
                      .add_new_template(family_name, new_template);
                  self.font_context
                      .invalidate_font_groups_after_web_font_load();
@@ -330,7 +347,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
                  // Note: We intentionally do not call decrement_count_of_loading_fonts_by_one here.
                  // That is handled in the callback, which avoids document.fonts.ready being resolved
-@@ -689,16 +813,39 @@
+@@ -689,16 +823,39 @@
          let family_name = self.css_font_face_descriptors.family_name.clone();
          match self.initiator {
              WebFontLoadInitiator::Stylesheet(initiator) => {
@@ -378,7 +395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
              },
              WebFontLoadInitiator::Script(callback) => {
                  self.font_context.decrement_count_of_loading_fonts_by_one();
-@@ -748,6 +895,10 @@
+@@ -748,6 +905,10 @@
          };
  
          let css_font_face_descriptors = CSSFontFaceDescriptors::from(&font_face_rule.descriptors);
@@ -389,7 +406,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
          let initiator = FontFaceRuleInitiator {
              font_face_rule: font_face_rule.clone(),
-@@ -944,6 +1095,31 @@
+@@ -944,6 +1105,31 @@
          true
      }
  
@@ -421,7 +438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      pub fn add_template_to_font_context(
          &self,
          family_name: LowercaseFontFamilyName,
-@@ -1359,7 +1535,14 @@
+@@ -1359,7 +1545,14 @@
          );
  
          let font_data = match fontsan::process(&font_data) {
@@ -437,7 +454,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
              Err(error) => {
                  debug!(
                      "Sanitiser rejected web font url={:?} with {error:?}",
-@@ -1476,6 +1659,14 @@
+@@ -1476,6 +1669,14 @@
      #[conditional_malloc_size_of]
      font_face_rule_entry: ServoArc<FontFaceRuleInfo>,
      generation: bool,
@@ -452,7 +469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  #[derive(Clone, MallocSizeOf)]
-@@ -1563,6 +1754,10 @@
+@@ -1563,6 +1764,10 @@
                      // has lower priority than the one currently being inserted.
                      continue;
                  }
@@ -463,7 +480,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  if font_face_rules_conflict(
                      &known_font_face.font_face_rule_entry.descriptors,
                      &borrowed_rule.descriptors,
-@@ -1577,13 +1772,32 @@
+@@ -1577,13 +1782,32 @@
                  // This @font-face rule was already present in the cascade prior to this update.
                  // But if during this update we inserted a rule with higher priority that overrides this one
                  // then we should not update its generation so it will be dropped at the end.
@@ -501,7 +518,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                      number_of_unchanged_rules += 1;
  
                      let previous_cascade_index_of_this_rule = known_font_faces_for_family
-@@ -1598,7 +1812,24 @@
+@@ -1598,7 +1822,24 @@
                  }
              } else if conflicting_declaration_with_higher_priority_exists {
                  // This (new) rule does not apply to the document because another rule with higher cascade priority
@@ -527,7 +544,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  continue;
              } else {
                  // This is a new rule that does not conflict with anything that previously existed, so insert it.
-@@ -1606,6 +1837,7 @@
+@@ -1606,6 +1847,7 @@
                      cascade_index: AtomicUsize::new(cascade_index),
                      descriptors: borrowed_rule.descriptors.clone(),
                      rule: rule_with_origin.rule,
@@ -535,7 +552,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  });
                  difference
                      .added_font_faces
-@@ -1613,6 +1845,8 @@
+@@ -1613,6 +1855,8 @@
                  known_font_faces_for_family.push(KnownFontFaceRule {
                      font_face_rule_entry,
                      generation: self.generation,
@@ -826,7 +843,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  
      pub(crate) fn webrender_font_instance_platform_options(&self) -> FontInstancePlatformOptions {
-@@ -462,6 +646,16 @@
+@@ -451,6 +635,38 @@
+     pub(crate) fn variations(&self) -> &[FontVariation] {
+         self.handle.variations()
+     }
++
++    /// (kweb) The font as a PDF takes it in: `None` if its file cannot be read.
++    pub fn for_paper(&self) -> Option<FontForPaper> {
++        let FontDataAndIndex { data, index } = self.font_data_and_index().ok()?;
++        let flags = self.webrender_font_instance_flags();
++        Some(FontForPaper {
++            data: data.clone(),
++            index: *index,
++            variations: self
++                .variations()
++                .iter()
++                .map(|variation| (variation.tag.to_be_bytes(), variation.value))
++                .collect(),
++            is_made_bold: flags.contains(FontInstanceFlags::SYNTHETIC_BOLD),
++            is_made_slanted: flags.contains(paint_api::SYNTHETIC_OBLIQUE),
++        })
++    }
++
++    /// (kweb) Whether this is the font that WebRender knows by this key.
++    pub(crate) fn has_instance_key(&self, key: FontInstanceKey) -> bool {
++        self.font_instance_key.read().values().any(|known| *known == key)
++    }
++}
++
++/// (kweb) See [`Font::for_paper`].
++pub struct FontForPaper {
++    pub data: FontData,
++    pub index: u32,
++    pub variations: Vec<([u8; 4], f32)>,
++    /// The font has no such face, and its letters are drawn thicker or slanted.
++    pub is_made_bold: bool,
++    pub is_made_slanted: bool,
+ }
+ 
+ bitflags! {
+@@ -462,6 +678,16 @@
          const RTL_FLAG = 1 << 4;
          /// Set if word-break is set to keep-all.
          const KEEP_ALL_FLAG = 1 << 5;
@@ -843,7 +899,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  }
  
-@@ -522,9 +716,16 @@
+@@ -522,9 +748,16 @@
  impl Font {
      #[servo_tracing::instrument(name = "Font::shape_text", skip_all)]
      pub fn shape_text(&self, text: &str, options: &ShapingOptions) -> Arc<ShapedText> {
@@ -863,7 +919,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          let lookup_key = ShapeCacheEntry {
              text: text.to_owned(),
              letter_spacing: options.letter_spacing,
-@@ -629,18 +830,15 @@
+@@ -629,18 +862,15 @@
                  return *glyph;
              }
          }
@@ -890,7 +946,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
          let mut cache = self.cached_shape_data.write();
          cache.glyph_indices.insert(codepoint, glyph_index);
-@@ -680,6 +878,15 @@
+@@ -680,6 +910,15 @@
          self.handle.typographic_bounds(glyph_id)
      }
  
@@ -906,7 +962,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Get the [`FontBaseline`] for this font.
      pub fn baseline(&self) -> Option<FontBaseline> {
          self.shaper.get_or_init(|| Shaper::new(self)).baseline()
-@@ -733,6 +940,94 @@
+@@ -733,6 +972,94 @@
              .ok_or(NoUsableFamilyName)
      }
  
@@ -1001,7 +1057,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Return the font's declared family name:
      ///  - Platform: fonts: A value from OpenType `name` table, or `None` if either the platform
      ///    does not support that query or the font does not have a usable name.
-@@ -753,6 +1048,39 @@
+@@ -753,6 +1080,39 @@
      }
  }
  
@@ -1041,7 +1097,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  #[derive(Clone, Debug, MallocSizeOf)]
  pub struct FontRef(#[conditional_malloc_size_of] pub(crate) Arc<Font>);
  
-@@ -802,6 +1130,22 @@
+@@ -802,6 +1162,22 @@
      /// It's unclear if this is the right thing to do. Perhaps fallbacks should
      /// always be stored here as it's quite likely that they will be used again.
      fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
@@ -1064,7 +1120,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  impl FontGroup {
-@@ -817,6 +1161,9 @@
+@@ -817,6 +1193,9 @@
              descriptor,
              families,
              fallbacks: Default::default(),
@@ -1074,7 +1130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
      }
  
-@@ -824,6 +1171,19 @@
+@@ -824,6 +1203,19 @@
      /// `codepoint`. If no such font is found, returns the first available font or fallback font
      /// (which will cause a "glyph not found" character to be rendered). If no font at all can be
      /// found, returns None.
@@ -1094,7 +1150,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      pub fn find_by_codepoint(
          &self,
          font_context: &FontContext,
-@@ -839,12 +1199,27 @@
+@@ -839,12 +1231,27 @@
              _ => codepoint,
          };
  
@@ -1107,12 +1163,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +        if plain_ascii && let Some(font) = self.found_ascii[codepoint as usize].get() {
 +            return self.small_caps_for(font.clone(), codepoint);
 +        }
++
++        let mut options = FallbackFontSelectionOptions::new(codepoint, next_codepoint, language);
++        options.apply_font_variant_emoji(next_codepoint, self.variant_emoji);
  
 -        let should_look_for_small_caps = self.descriptor.variant == font_variant_caps::T::SmallCaps &&
 -            options.character.is_ascii_lowercase();
-+        let mut options = FallbackFontSelectionOptions::new(codepoint, next_codepoint, language);
-+        options.apply_font_variant_emoji(next_codepoint, self.variant_emoji);
-+
 +        // (kweb) A font that makes up small capitals hands the letters concerned to
 +        // its smaller font.
 +        let is_small_letter = capital_of(options.character).is_some();
@@ -1126,7 +1182,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  return font.synthesized_small_caps.clone();
              }
              Some(font)
-@@ -867,11 +1242,36 @@
+@@ -867,11 +1274,36 @@
          let char_in_template =
              |template: FontTemplateRef| template.char_in_unicode_range(options.character);
  
@@ -1168,7 +1224,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
              return font_or_synthesized_small_caps(font);
          }
  
-@@ -889,11 +1289,11 @@
+@@ -889,11 +1321,11 @@
              &char_in_template,
              &font_has_glyph_and_presentation,
          ) {
@@ -1394,10 +1450,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Whether or not the text that created this slice was entirely white space.
      all_white_space: bool,
  }
-@@ -608,6 +747,12 @@
+@@ -608,6 +747,18 @@
          self.character_count
      }
  
++    /// (kweb) Whether the first of its glyphs, which are from left to right, is that of
++    /// its last character.
++    pub fn is_right_to_left(&self) -> bool {
++        self.shaped_text.is_rtl
++    }
++
 +    /// (kweb) Whether a line that ends with this slice ends within a word, and shows a
 +    /// hyphen.
 +    pub fn ends_at_hyphenation_point(&self) -> bool {
@@ -1407,7 +1469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// The total advance of the characters represented by this [`ShapedTextSlice`].
      #[inline]
      pub fn total_advance(&self) -> Au {
-@@ -733,9 +878,88 @@
+@@ -733,9 +884,88 @@
              // white space. Once that changes this should be calculated based on what is
              // split off.
              all_white_space: true,
@@ -1496,7 +1558,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Produce a new [`ShapedTextSlice`] that includes all of the glyphs that `self`
      /// does except for the removable portion of the slice.
      pub fn without_removable_white_space(&self) -> Arc<Self> {
-@@ -767,6 +991,23 @@
+@@ -767,6 +997,23 @@
          }
      }
  
@@ -1520,7 +1582,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Given a desired character offset, consume glyphs until that character offset
      /// is reached (inclusive of glyphs that come from zero characters). Return those
      /// glyphs as a [`ShapedTextSlice`] tagged with the given whitespace-related
-@@ -866,6 +1107,7 @@
+@@ -866,6 +1113,7 @@
                  removable: GlyphCountAndAdvance::new(removable_glyph_count, removable_advance),
              },
              all_white_space,

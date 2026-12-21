@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kite-core", "crates/kite", "crates/kweb", "crates/kweb-mse", "crates/kweb-capture", "crates/kweb-rtc"]
+members = ["crates/kite-core", "crates/kite", "crates/kweb", "crates/kweb-mse", "crates/kweb-capture", "crates/kweb-rtc", "crates/kweb-print"]
 # (Servo's crates as kweb patches them: dependencies, not parts of Kite.)
 exclude = ["third_party"]
 

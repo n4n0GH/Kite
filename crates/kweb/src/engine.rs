@@ -1309,6 +1309,8 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                     script::refuse_dialogs(webview.id(), true);
                 }
                 match dialog {
+                    // (Accepted, it is answered by `ViewCmd::Print`.)
+                    SimpleDialog::Print(_) => {}
                     SimpleDialog::Prompt(mut prompt) if accepted => {
                         prompt.set_current_value(&text);
                         prompt.confirm();
@@ -1319,6 +1321,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
             }
         }
         ViewCmd::AnswerClipboardRead(id, allowed) => answer_page_read(id, allowed),
+        ViewCmd::Print { asked, settings, path } => print(webview, shared, controls, asked, settings, path),
         ViewCmd::AnswerFiles(id, paths) => {
             let control = controls.borrow_mut().remove(&id);
             if let Some(EmbedderControl::FilePicker(mut picker)) = control {
@@ -1333,6 +1336,45 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
         }
         ViewCmd::WatchNetwork(watch) => watch_network(webview.id(), watch.then(|| shared.clone())),
         ViewCmd::Close => {}
+    }
+}
+
+/// The longest a page is waited for to be laid out and written.
+const PRINT_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Has the page written to a file as a PDF: by its script thread, for a job whose file comes
+/// out on another thread.
+fn print(webview: &WebView, shared: &Arc<Shared>, controls: &Controls, asked: Option<u64>, settings: crate::PrintSettings, path: std::path::PathBuf) {
+    let (job, file) = kweb_print::add(settings);
+    match asked {
+        Some(id) => {
+            let control = controls.borrow_mut().remove(&id);
+            match control {
+                Some(EmbedderControl::SimpleDialog(SimpleDialog::Print(dialog))) => dialog.print(job),
+                // (The page has gone meanwhile. Let go of, the job says so.)
+                _ => drop(kweb_print::take(job)),
+            }
+        }
+        None => webview.evaluate_javascript(format!("{}{job}", script::printing::PRINT), move |result| {
+            if result.is_err() {
+                drop(kweb_print::take(job));
+            }
+        }),
+    }
+    let shared = shared.clone();
+    let write = move || {
+        let error = match file.recv_timeout(PRINT_WAIT) {
+            Ok(Ok(pdf)) => std::fs::write(&path, pdf).err().map(|error| error.to_string()),
+            Ok(Err(error)) => Some(error),
+            Err(_) => Some("the page is not there any more".into()),
+        };
+        if let Some(error) = &error {
+            log::warn!("kweb: a page could not be printed: {error}");
+        }
+        shared.push(Event::Printed { path, error });
+    };
+    if let Err(error) = std::thread::Builder::new().name("kweb-print-file".into()).spawn(write) {
+        log::error!("kweb: no thread to print on: {error}");
     }
 }
 
@@ -1868,6 +1910,7 @@ impl WebViewDelegate for Delegate {
                     SimpleDialog::Alert(_) => (crate::DialogKind::Alert, String::new()),
                     SimpleDialog::Confirm(_) => (crate::DialogKind::Confirm, String::new()),
                     SimpleDialog::Prompt(prompt) => (crate::DialogKind::Prompt, cut(prompt.current_value())),
+                    SimpleDialog::Print(_) => (crate::DialogKind::Print, String::new()),
                 };
                 Event::Dialog(crate::DialogRequest {
                     id,
@@ -1875,7 +1918,8 @@ impl WebViewDelegate for Delegate {
                     origin: dialog.origin().to_owned(),
                     message: cut(dialog.message()),
                     value,
-                    again: self.shared.dialog_shown.swap(true, Ordering::Relaxed),
+                    // (Printing is no message of the page's.)
+                    again: kind != crate::DialogKind::Print && self.shared.dialog_shown.swap(true, Ordering::Relaxed),
                 })
             }
             // (An input method's field is told by `Event::TextField`.)

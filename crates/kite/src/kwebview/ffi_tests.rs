@@ -172,6 +172,8 @@ fn in_a_process_of_its_own() {
         kweb_view_answer_files(h, u64::MAX, std::ptr::null());
         kweb_view_answer_pick(h, u64::MAX, std::ptr::null());
         kweb_view_answer_dialog(h, u64::MAX, 1, std::ptr::null(), 1);
+        kweb_view_print(h, std::ptr::null(), std::ptr::null(), 0);
+        kweb_view_print(h, not_utf8.as_ptr(), not_utf8.as_ptr(), u64::MAX);
         kweb_view_answer_sign_in(h, u64::MAX, std::ptr::null(), std::ptr::null());
         // (Nothing has the focus: nothing to compose in.)
         kweb_view_compose(h, std::ptr::null(), 7, 9, 3);
