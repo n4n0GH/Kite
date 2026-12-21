@@ -70334,7 +70334,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/windowproxy.rs b/servo-script/dom/window/windowproxy.rs
 --- a/servo-script/dom/window/windowproxy.rs
 +++ b/servo-script/dom/window/windowproxy.rs
-@@ -600,10 +600,12 @@
+@@ -395,6 +395,7 @@
+                 theme: Cell::new(window.webview_theme()),
+                 // WebViews start focused by default for now.
+                 has_system_focus: Cell::new(true),
++                forced_dark: Cell::new(false),
+             },
+             parent_info: None,
+             new_pipeline_id: response.new_pipeline_id,
+@@ -600,10 +601,12 @@
          //
          // This happened in the constellation as part of creating the auxiliary browsing context.
          if !url_record.matches_about_blank() {
@@ -70348,7 +70356,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              };
              // Propagate CSP list and about-base-url from opener to new document
              let csp_list = source_document.get_csp_list().clone();
-@@ -940,14 +942,17 @@
+@@ -940,14 +943,17 @@
              }
              Some((
                  parent_document.origin().snapshot(),
@@ -70371,7 +70379,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              parent_proxy.document_origin_and_internal_ancestor_origin_objects_list()
          } else {
              None
-@@ -1962,15 +1967,21 @@
+@@ -1962,15 +1968,21 @@
          cx: &mut CurrentRealm,
          id: HandleId,
      ) -> Option<DomRoot<WindowProxy>> {
@@ -76843,7 +76851,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          window
              .Document()
              .event_handler()
-@@ -2862,11 +3249,20 @@
+@@ -2756,8 +3143,10 @@
+         let new_has_system_focus = new_state.has_system_focus.get();
+         let system_focus_changed =
+             webview_state.has_system_focus.replace(new_has_system_focus) != new_has_system_focus;
++        let new_forced_dark = new_state.forced_dark.get();
++        let forced_dark_changed = webview_state.forced_dark.replace(new_forced_dark) != new_forced_dark;
+ 
+-        if !theme_changed && !system_focus_changed {
++        if !theme_changed && !system_focus_changed && !forced_dark_changed {
+             return;
+         }
+ 
+@@ -2781,6 +3170,11 @@
+             if system_focus_changed {
+                 document.gained_or_lost_system_focus(cx, new_has_system_focus);
+             }
++            // (kweb) Painted anew: the colours are chosen as the display list is built.
++            if forced_dark_changed {
++                document.window().layout().set_needs_new_display_list();
++                document.add_restyle_reason(layout_api::RestyleReason::ThemeChanged);
++            }
+         }
+     }
+ 
+@@ -2862,11 +3256,20 @@
          reports_chan.send(ProcessReports::new(reports));
      }
  
@@ -76865,7 +76897,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              },
              None => {
-@@ -3230,6 +3626,62 @@
+@@ -3230,6 +3633,62 @@
              return None;
          };
  
@@ -76928,7 +76960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let load = self.incomplete_loads.borrow_mut().remove(idx);
          metadata.map(|meta| self.load(cx, meta, load, origin))
      }
-@@ -3251,10 +3703,15 @@
+@@ -3251,10 +3710,15 @@
          discard_browsing_context: DiscardBrowsingContext,
      ) {
          debug!("{pipeline_id}: Starting pipeline exit.");
@@ -76944,7 +76976,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(document) = document {
              // We should never have a pipeline that's still an incomplete load, but also has a Document.
              debug_assert!(
-@@ -3269,11 +3726,34 @@
+@@ -3269,11 +3733,34 @@
                  parser.abort(cx, AbortReason::PipelineExited);
              }
  
@@ -76979,7 +77011,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Clear any active animations and unroot all of the associated DOM objects.
              debug!("{pipeline_id}: Clearing animations");
              document.animation_manager().clear();
-@@ -3326,9 +3806,89 @@
+@@ -3326,9 +3813,89 @@
          // or that have been dropped on other threads.
          LivePromiseReferences::expensive_prune_dropped_promises();
  
@@ -77069,7 +77101,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handles a request to exit the script thread and shut down layout.
      fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
          debug!("Exiting script thread.");
-@@ -3417,10 +3977,11 @@
+@@ -3417,10 +3984,11 @@
          };
  
          let storage = match storage_type {
@@ -77084,7 +77116,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return;
          };
  
-@@ -3605,6 +4166,18 @@
+@@ -3605,6 +4173,18 @@
                  )
              },
          };
@@ -77103,7 +77135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          #[cfg(feature = "devtools")]
          if self.senders.devtools_server_sender.is_some() {
              self.debugger_global.fire_add_debuggee(
-@@ -3615,6 +4188,13 @@
+@@ -3615,6 +4195,13 @@
              );
          }
  
@@ -77117,7 +77149,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut realm = enter_auto_realm(cx, &*window);
          let cx = &mut realm;
  
-@@ -3638,6 +4218,14 @@
+@@ -3638,6 +4225,14 @@
              Some(final_url.clone()),
          );
  
@@ -77132,7 +77164,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +4244,12 @@
+@@ -3656,6 +4251,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -77145,7 +77177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -3702,6 +4296,20 @@
+@@ -3702,6 +4303,20 @@
              image_cache,
          );
  
@@ -77166,7 +77198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 8. Let loadTimingInfo be a new document load timing info with its
          //   navigation start time set to navigationParams's response's timing
          //   info's start time.
-@@ -3873,6 +4481,9 @@
+@@ -3873,6 +4488,9 @@
  
          if incomplete.throttled {
              window.set_throttled(true);
@@ -77176,7 +77208,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          document
-@@ -4149,14 +4760,19 @@
+@@ -4149,14 +4767,19 @@
              self.start_synchronous_page_load(cx, incomplete, source_origin);
              return;
          }
@@ -77198,7 +77230,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              incomplete.webview_id(),
              incomplete.pipeline_id,
              incomplete.load_data.url.clone(),
-@@ -4165,6 +4781,10 @@
+@@ -4165,6 +4788,10 @@
              incomplete.target_snapshot_params,
              source_origin,
          );
@@ -77209,7 +77241,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.incomplete_parser_contexts
              .0
              .borrow_mut()
-@@ -4192,6 +4812,18 @@
+@@ -4192,6 +4819,18 @@
              return;
          };
  
@@ -77228,7 +77260,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match message {
              FetchResponseMsg::ProcessResponse(_request_id, metadata) => {
                  self.handle_fetch_metadata(cx, pipeline_id, metadata)
-@@ -4210,6 +4842,37 @@
+@@ -4210,6 +4849,37 @@
          }
      }
  
@@ -77266,7 +77298,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_fetch_metadata(
          &self,
          cx: &mut JSContext,
-@@ -4231,6 +4894,10 @@
+@@ -4231,6 +4901,10 @@
          if let Some(&mut (_, ref mut ctxt)) = parser {
              ctxt.process_response(self, cx, fetch_metadata);
          }
@@ -77277,7 +77309,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_fetch_chunk(&self, cx: &mut JSContext, pipeline_id: PipelineId, chunk: Bytes) {
-@@ -4616,18 +5283,89 @@
+@@ -4616,18 +5290,89 @@
              return;
          };
  
@@ -77319,7 +77351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            ));
 +            return;
 +        }
-+
+ 
 +        // kweb: the script may name a world and ask for the frames as well (dom/worlds.rs).
 +        let (world, all_frames, format, script) = crate::dom::worlds::evaluation_target(&script);
 +        if all_frames {
@@ -77336,7 +77368,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                let _ = crate::dom::worlds::run_in_world(cx, &frame, world, script, "", None);
 +            }
 +        }
- 
++
 +        let global_scope = window.as_global_scope();
          rooted!(&in(cx) let mut return_value = UndefinedValue());
 -        if let Err(err) = global_scope.evaluate_js_on_global(
@@ -77374,7 +77406,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4805,3 +5543,114 @@
+@@ -4805,3 +5550,114 @@
      // TODO
      Some(browsing_context)
  }

@@ -2030,6 +2030,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    }
 +    outset
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/gradient.rs b/servo-layout/display_list/gradient.rs
+--- a/servo-layout/display_list/gradient.rs
++++ b/servo-layout/display_list/gradient.rs
+@@ -425,7 +425,7 @@
+     stops
+         .iter()
+         .map(|stop| wr::GradientStop {
+-            color: super::rgba(stop.color),
++            color: super::rgba_bg(stop.color),
+             offset: stop.position,
+         })
+         .collect()
+@@ -603,7 +603,7 @@
+             );
+ 
+             output.push(wr::GradientStop {
+-                color: super::rgba(color),
++                color: super::rgba_bg(color),
+                 offset: position,
+             });
+         }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/hit_test.rs b/servo-layout/display_list/hit_test.rs
 --- a/servo-layout/display_list/hit_test.rs
 +++ b/servo-layout/display_list/hit_test.rs
@@ -2369,7 +2390,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        let insertion_point_common =
 +            builder.common_properties(state, insertion_point_rect, parent_style);
 +
-+        let caret_color = rgba(caret_color);
++        let caret_color = rgba_fg(caret_color);
 +        // (kweb) <https://drafts.csswg.org/css-ui-4/#caret-animation>: with `manual`
 +        // the caret does not blink (the page moves or fades it itself).
 +        let blinks = parent_style.get_inherited_ui().caret_animation ==
@@ -2836,6 +2857,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
              if self
                  .paint_timing_handler
+@@ -1003,7 +1501,7 @@
+                 self.wr().push_rect(
+                     &common,
+                     containing_block.to_webrender(),
+-                    rgba(background_color),
++                    rgba_bg(background_color),
+                 );
+             }
+         }
 @@ -1024,8 +1522,25 @@
          Fragment::build_display_list_for_text_fragment(fragment, self, state, &line_box_rect);
      }
@@ -2858,12 +2888,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            let origin = state.origin.to_vector() + fragment.base.rect().origin.to_vector();
 +            let area = area.translate(origin).to_webrender();
 +            let common = self.common_properties(state, area, &style);
-+            self.wr().push_rect(&common, area, rgba(color));
++            self.wr().push_rect(&common, area, rgba_bg(color));
 +        }
      }
  
      /// This is an implementation of step 3 from:
-@@ -1059,7 +1574,21 @@
+@@ -1059,7 +1574,25 @@
  
          // This can happen if the root fragment does not have a `<body>` child (either because it is
          // `display: none` or `display: contents`) or if the `<body>`'s background is transparent.
@@ -2872,20 +2902,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if source_style.background_is_transparent() {
 +            let flags = fragment.style().get_inherited_ui().color_scheme.bits;
 +            let device = self.stylist.device();
-+            if device.is_dark_color_scheme(flags) {
++            if forced_dark::on() || device.is_dark_color_scheme(flags) {
 +                let painting_area = self
 +                    .fragment_tree
 +                    .initial_containing_block
 +                    .union(&self.fragment_tree.scrollable_overflow())
 +                    .to_webrender();
 +                let common = self.common_properties(state, painting_area, &fragment.style());
-+                let color = rgba(device.canvas_color(flags));
++                let color = if forced_dark::on() && !device.is_dark_color_scheme(flags) {
++                    rgba(forced_dark::canvas())
++                } else {
++                    rgba(device.canvas_color(flags))
++                };
 +                self.wr().push_rect(&common, painting_area, color);
 +            }
              return;
          }
  
-@@ -1169,6 +1698,76 @@
+@@ -1079,7 +1612,7 @@
+             source_style.resolve_color(&source_style.get_background().background_color);
+         if background_color.alpha > 0.0 {
+             let common = self.common_properties(state, painting_area, &source_style);
+-            let color = rgba(background_color);
++            let color = rgba_bg(background_color);
+             self.wr().push_rect(&common, painting_area, color);
+ 
+             // From <https://www.w3.org/TR/paint-timing/#sec-terminology>:
+@@ -1169,6 +1702,76 @@
          state: &TraversalState,
          line_box_rect: &PhysicalRect<Au>,
      ) {
@@ -2962,7 +3005,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // NB: The order of painting text components (CSS Text Decoration Module Level 3) is:
          // shadows, underline, overline, text, text-emphasis, and then line-through.
          let rect = fragment.base.rect().translate(state.origin.to_vector());
-@@ -1187,7 +1786,7 @@
+@@ -1187,7 +1790,7 @@
          }
  
          let parent_style = fragment.style();
@@ -2971,7 +3014,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1199,6 +1798,21 @@
+@@ -1199,6 +1802,21 @@
              .to_webrender();
          let common = builder.common_properties(state, glyph_bounds, &parent_style);
  
@@ -2985,7 +3028,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                builder.wr().push_rect(
 +                    &highlight_common,
 +                    *highlight_rect,
-+                    rgba(colors.background),
++                    rgba_bg(colors.background),
 +                );
 +            }
 +        }
@@ -2993,7 +3036,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
          // back).
          let shadows = &parent_style.get_inherited_text().text_shadow;
-@@ -1235,14 +1849,141 @@
+@@ -1235,14 +1853,141 @@
              );
          }
  
@@ -3026,7 +3069,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                        glyph_bounds,
 +                        &glyphs,
 +                        fragment.font_key,
-+                        rgba(in_color.unwrap_or(color)),
++                        rgba_fg(in_color.unwrap_or(color)),
 +                        None,
 +                    );
 +                }
@@ -3037,7 +3080,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                    glyph_bounds,
 +                    &builder.glyph_buffer,
 +                    fragment.font_key,
-+                    rgba(color),
++                    rgba_fg(color),
 +                    None,
 +                );
 +            },
@@ -3054,7 +3097,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                    units::LayoutSize::new(highlight_rect.width(), thickness),
 +                );
 +                let line_common = builder.common_properties(state, line, &parent_style);
-+                builder.wr().push_rect(&line_common, line, rgba(color));
++                builder.wr().push_rect(&line_common, line, rgba_fg(color));
 +            }
 +        }
 +
@@ -3080,7 +3123,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                            glyph_bounds,
 +                            &glyphs,
 +                            fragment.font_key,
-+                            rgba(text_color),
++                            rgba_fg(text_color),
 +                            None,
 +                        );
 +                    }
@@ -3092,7 +3135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                glyph_bounds,
 +                &builder.glyph_buffer,
 +                fragment.font_key,
-+                rgba(text_color),
++                rgba_fg(text_color),
 +                None,
 +            );
 +        }
@@ -3135,7 +3178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                    mark_bounds,
 +                    &builder.glyph_buffer,
 +                    mark.font_key,
-+                    rgba(mark_color),
++                    rgba_fg(mark_color),
 +                    None,
 +                );
 +            }
@@ -3143,7 +3186,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if builder
              .paint_timing_handler
-@@ -1338,10 +2079,17 @@
+@@ -1338,10 +2083,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -3162,7 +3205,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1468,6 +2216,86 @@
+@@ -1420,7 +2172,7 @@
+                 &rect,
+                 wavy_line_thickness,
+                 wr::LineOrientation::Horizontal,
+-                &rgba(color),
++                &rgba_fg(color),
+                 style.to_webrender(),
+             );
+ 
+@@ -1437,7 +2189,7 @@
+                     &rect,
+                     wavy_line_thickness,
+                     wr::LineOrientation::Horizontal,
+-                    &rgba(color),
++                    &rgba_fg(color),
+                     style.to_webrender(),
+                 );
+             }
+@@ -1468,6 +2220,86 @@
          );
      }
  
@@ -3249,7 +3310,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // TODO: This caret/text selection implementation currently does not account for vertical text
      // and RTL text properly.
      fn build_display_list_for_text_selection(
-@@ -1477,8 +2305,34 @@
+@@ -1477,8 +2309,34 @@
          line_box_rect: &PhysicalRect<Au>,
      ) {
          let run_data = &fragment.run_data;
@@ -3286,7 +3347,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          // The selection character range is in pre-transformed character offsets, so use the
-@@ -1575,7 +2429,7 @@
+@@ -1575,7 +2433,7 @@
              return;
          }
  
@@ -3295,7 +3356,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return;
          }
  
-@@ -1594,32 +2448,7 @@
+@@ -1594,32 +2452,7 @@
          )
          .to_webrender();
  
@@ -3329,7 +3390,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  }
  
-@@ -1764,6 +2593,7 @@
+@@ -1764,6 +2597,7 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -3337,7 +3398,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1823,7 +2653,8 @@
+@@ -1823,7 +2657,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -3347,7 +3408,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1866,12 +2697,21 @@
+@@ -1833,7 +2668,7 @@
+             let common = painter.common_properties(self, builder, state, layer_index, bounds);
+             builder
+                 .wr()
+-                .push_rect(&common, bounds, rgba(background_color));
++                .push_rect(&common, bounds, rgba_bg(background_color));
+ 
+             // From <https://www.w3.org/TR/paint-timing/#sec-terminology>:
+             // First paint ... includes non-default background paint and the enclosing box of an iframe.
+@@ -1866,12 +2701,21 @@
          }
  
          let current_color = style.get_color();
@@ -3370,7 +3440,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut common = builder.common_properties(state, self.border_rect, style);
          if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
-@@ -1880,6 +2720,42 @@
+@@ -1880,6 +2724,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -3405,7 +3475,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            bounds,
 +            &builder.glyph_buffer,
 +            math.font_key,
-+            rgba(color),
++            rgba_fg(color),
 +            None,
 +        );
 +    }
@@ -3413,7 +3483,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2800,184 @@
+@@ -1924,9 +2804,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -3477,7 +3547,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        // The filter: every pixel becomes the background's colour, with the picture's
 +        // alpha times the colour's. (Columns are what red, green, blue and alpha of the
 +        // picture add to the result, then what is added to all.)
-+        let tint = rgba(color);
++        let tint = rgba_bg(color);
 +        #[rustfmt::skip]
 +        let filter = wr::FilterOp::ColorMatrix([
 +            0.0, 0.0, 0.0, 0.0,
@@ -3598,7 +3668,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2040,8 +3091,13 @@
+@@ -2023,7 +3078,7 @@
+                             }
+                         },
+                         ResolvedImage::Color(color) => {
+-                            let color = rgba(style.resolve_color(color));
++                            let color = rgba_bg(style.resolve_color(color));
+                             builder.wr().push_rect(&layer.common, layer.bounds, color);
+                         },
+                         _ => {},
+@@ -2040,8 +3095,13 @@
                  ResolvedImage::Image { image, size, url } => {
                      // FIXME: https://drafts.csswg.org/css-images-4/#the-image-resolution
                      let dppx = 1.0;
@@ -3614,7 +3693,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      let layer =
                          background::layout_layer(self, painter, builder, state, index, intrinsic);
  
-@@ -2255,8 +3311,17 @@
+@@ -2141,7 +3201,7 @@
+ 
+     fn build_border_side(&self, style_color: BorderStyleColor) -> wr::BorderSide {
+         wr::BorderSide {
+-            color: rgba(style_color.color),
++            color: rgba_fg(style_color.color),
+             style: match style_color.style {
+                 BorderStyle::None => wr::BorderStyle::None,
+                 BorderStyle::Solid => wr::BorderStyle::Solid,
+@@ -2255,8 +3315,17 @@
              return;
          }
  
@@ -3634,7 +3722,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2388,7 +3453,58 @@
+@@ -2347,7 +3416,7 @@
+             Ok(ResolvedImage::Color(color)) => {
+                 // NinePatchBorderSource doesn't support a lone color, so pretend that
+                 // its a linear gradient.
+-                let color = rgba(style.resolve_color(color));
++                let color = rgba_fg(style.resolve_color(color));
+                 let gradient = builder.wr().create_gradient(
+                     Point2D::zero(),
+                     Point2D::zero(),
+@@ -2388,7 +3457,58 @@
          true
      }
  
@@ -3662,7 +3759,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            return;
 +        }
 +        let at_left = !style.writing_mode.is_bidi_ltr();
-+        let color = rgba(style.get_inherited_text().color);
++        let color = rgba_fg(style.get_inherited_text().color);
 +        let color = wr::ColorF::new(color.r, color.g, color.b, color.a * 0.45);
 +        let bottom = padding_rect.max.y;
 +        // Dots of two pixels, four pixels apart, in a triangle whose right angle is
@@ -3693,7 +3790,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.fragment.style();
          let outline = style.get_outline();
          if outline.outline_style.none_or_hidden() {
-@@ -2421,7 +3537,10 @@
+@@ -2421,7 +3541,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -3705,7 +3802,73 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2742,7 +3861,7 @@
+@@ -2501,6 +3624,65 @@
+     }
+ }
+ 
++/// (kweb) Forced dark mode (`net_traits::site_rules::is_forced_dark`), for the display list being
++/// built on this thread: as Chromium's, light backgrounds and dark text (and borders) have their
++/// lightness turned round, their hue kept; pictures are left as they are.
++pub(crate) mod forced_dark {
++    use std::cell::Cell;
++
++    use style::color::{AbsoluteColor, ColorSpace};
++
++    thread_local!(static ON: Cell<bool> = const { Cell::new(false) });
++
++    pub(crate) fn set(on: bool) {
++        ON.with(|it| it.set(on));
++    }
++
++    pub(crate) fn on() -> bool {
++        ON.with(Cell::get)
++    }
++
++    /// The colour with its lightness (CIE Lab) as `lightness` makes it.
++    fn relit(color: AbsoluteColor, lightness: impl Fn(f32) -> f32) -> AbsoluteColor {
++        let mut lab = color.to_color_space(ColorSpace::Lab);
++        lab.components.0 = lightness(lab.components.0).clamp(0., 100.);
++        lab.to_color_space(ColorSpace::Srgb)
++    }
++
++    fn lightness(color: &AbsoluteColor) -> f32 {
++        color.to_color_space(ColorSpace::Lab).components.0
++    }
++
++    /// A background lighter than the middle becomes as dark (white: a near black, #141414).
++    pub(crate) fn background(color: AbsoluteColor) -> AbsoluteColor {
++        if !on() || color.alpha == 0. || lightness(&color) <= 50. {
++            return color;
++        }
++        relit(color, |l| 7. + (100. - l) * 0.93)
++    }
++
++    /// Text, borders and lines darker than the middle become as light (black: #e8e8e8).
++    pub(crate) fn foreground(color: AbsoluteColor) -> AbsoluteColor {
++        if !on() || color.alpha == 0. || lightness(&color) >= 50. {
++            return color;
++        }
++        relit(color, |l| 92. - l * 0.92)
++    }
++
++    /// The canvas of a page that paints none.
++    pub(crate) fn canvas() -> AbsoluteColor {
++        AbsoluteColor::srgb_legacy(20, 20, 20, 1.)
++    }
++}
++
++fn rgba_bg(color: AbsoluteColor) -> wr::ColorF {
++    rgba(forced_dark::background(color))
++}
++
++fn rgba_fg(color: AbsoluteColor) -> wr::ColorF {
++    rgba(forced_dark::foreground(color))
++}
++
+ fn rgba(color: AbsoluteColor) -> wr::ColorF {
+     let rgba = color.to_color_space(ColorSpace::Srgb);
+     wr::ColorF::new(
+@@ -2742,7 +3924,7 @@
  }
  
  impl BoxFragment {
@@ -15286,16 +15449,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut paint_timing_handler = self.paint_timing_handler.borrow_mut();
          // This ensures that we only create the PaintTimingHandler once per layout thread.
          let paint_timing_handler = match paint_timing_handler.as_mut() {
-@@ -1633,6 +2713,8 @@
+@@ -1633,6 +2713,10 @@
              },
          };
  
 +        let mut polygon_masks = self.polygon_masks.borrow_mut();
 +        polygon_masks.begin_build();
++        // (kweb) Forced dark mode, for this view's pages.
++        crate::display_list::forced_dark::set(net_traits::site_rules::is_forced_dark(self.webview_id));
          let built_display_list = DisplayListBuilder::build(
              stacking_context_tree,
              fragment_tree,
-@@ -1643,7 +2725,15 @@
+@@ -1643,7 +2727,15 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -15311,7 +15476,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
          stacking_context_tree.paint_info.paint_timing_report = paint_timing_handler
-@@ -1684,6 +2774,7 @@
+@@ -1684,6 +2776,7 @@
          self.need_new_display_list.set(false);
          self.previously_highlighted_dom_node
              .set(reflow_request.highlighted_dom_node);
@@ -15319,7 +15484,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          true
      }
  
-@@ -1692,6 +2783,19 @@
+@@ -1692,6 +2785,19 @@
          external_scroll_id: ExternalScrollId,
          offset: LayoutVector2D,
      ) -> bool {
@@ -15339,7 +15504,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
          let Some(stacking_context_tree) = stacking_context_tree.as_mut() else {
              return false;
-@@ -1713,6 +2817,24 @@
+@@ -1713,6 +2819,24 @@
                  external_scroll_id,
              );
  
@@ -15364,7 +15529,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1728,6 +2850,249 @@
+@@ -1728,6 +2852,249 @@
          }
      }
  
@@ -15614,7 +15779,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns profiling information which is passed to the time profiler.
      fn profiler_metadata(&self) -> Option<TimerMetadata> {
          Some(TimerMetadata {
-@@ -1788,17 +3153,114 @@
+@@ -1788,17 +3155,114 @@
          })
      }
  
@@ -15735,7 +15900,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.need_containing_block_calculation.set(false)
      }
  }
-@@ -1816,6 +3278,44 @@
+@@ -1816,6 +3280,44 @@
      })
  }
  
@@ -15780,7 +15945,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  fn get_ua_stylesheets(shared_lock: &SharedRwLock) -> Rc<UserAgentStylesheets> {
      // There is an assumption here that there is only a single ScriptThread per thread, which
      // is currently the case in Servo. If this were to change, these user agent stylesheets
-@@ -1851,15 +3351,25 @@
+@@ -1851,15 +3353,25 @@
              .get_or_init(|| {
                  // FIXME: presentational-hints.css should be at author origin with zero specificity.
                  //        (Does it make a difference?)
@@ -15812,7 +15977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  let html_mode_stylesheet =
                      parse_ua_stylesheet(shared_lock, "html-mode.css", HTML_MODE_CSS);
-@@ -1951,7 +3461,7 @@
+@@ -1951,7 +3463,7 @@
          _vertical: bool,
          font: &Font,
          base_size: CSSPixelLength,
@@ -15821,7 +15986,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> FontMetrics {
          let font_context = &self.0;
          let font_group = self
-@@ -1991,17 +3501,46 @@
+@@ -1991,17 +3503,46 @@
              })
              .map(CSSPixelLength::from);
  
@@ -15870,7 +16035,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length {
          Length::new(match generic {
              GenericFontFamily::Monospace => pref!(fonts_default_monospace_size),
-@@ -2117,12 +3656,14 @@
+@@ -2117,12 +3658,14 @@
                  QueryMsg::NodesFromPointQuery => {
                      Self::StackingContextTreeConstruction | Self::DisplayListConstruction
                  },

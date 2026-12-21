@@ -167,6 +167,10 @@ fn main() {
     // (KWEB_DARK=1: the page is told that the user prefers a dark look.)
     let dark = std::env::var_os("KWEB_DARK").map(|_| true);
     let view = engine.new_view(width, height, scale, &url, dark, std::env::var_os("KWEB_PRIVATE").is_some(), container.as_deref());
+    // (KWEB_FORCED_DARK=1: forced dark mode.)
+    if std::env::var_os("KWEB_FORCED_DARK").is_some() {
+        view.set_forced_dark(true);
+    }
     // (For tracing a site's scripts, read by the engine itself: KWEB_JS_DUMP=<folder> for
     // every script compiled and every string made into code, a file each; KWEB_WORKER_PRELUDE=
     // <file> run in every worker before its own script, and what workers are sent and post
@@ -278,6 +282,7 @@ fn main() {
                 // ("mute" and "unmute": the tab's sound; "leave", "leaveback", "leaveforward": may
                 // the page be left? its answer comes as a script's.)
                 "mute" | "unmute" => view.set_muted(what == "mute"),
+                "forcedark" | "forcelight" => view.set_forced_dark(what == "forcedark"),
                 // ("plmove" dx dy: the mouse while the pointer is held; "plfree": it is no longer.)
                 "plmove" => view.pointer_moved(point.0 as f64, point.1 as f64),
                 "plfree" => view.pointer_free(""),

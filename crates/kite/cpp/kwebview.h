@@ -48,6 +48,8 @@ class KwebView : public QQuickItem
     Q_PROPERTY(QUrl icon READ icon NOTIFY iconChanged)
     // What the page is told the user prefers (prefers-color-scheme).
     Q_PROPERTY(bool dark READ dark WRITE setDark NOTIFY darkChanged)
+    // Forced dark mode for its pages (Settings → "force dark", or the site's own choice).
+    Q_PROPERTY(bool forcedDark READ forcedDark WRITE setForcedDark NOTIFY forcedDarkChanged)
     // A view a page opened itself (the token of newViewRequested), to show here instead
     // of a new one. Set before the item is complete.
     Q_PROPERTY(QString adopt READ adopt WRITE setAdopt)
@@ -102,6 +104,7 @@ public:
     void setZoomFactor(qreal zoom);
     QUrl icon() const { return m_icon; }
     bool dark() const { return m_dark; }
+    bool forcedDark() const { return m_forcedDark; }
     bool smoothScrolling() const { return m_smoothScrolling; }
     bool privateBrowsing() const { return m_private; }
     void setPrivateBrowsing(bool on) { m_private = on; }
@@ -117,6 +120,7 @@ public:
     void setContainer(const QString &id) { m_container = id; }
     void setSmoothScrolling(bool smooth);
     void setDark(bool dark);
+    void setForcedDark(bool on);
     QString adopt() const { return m_adopt; }
     void setAdopt(const QString &token) { m_adopt = token; }
     bool crashed() const { return m_crashed; }
@@ -225,6 +229,7 @@ Q_SIGNALS:
     void zoomFactorChanged();
     void iconChanged();
     void darkChanged();
+    void forcedDarkChanged();
     void crashedChanged();
     void tabIdChanged();
     void audioMutedChanged();
@@ -401,6 +406,7 @@ private:
     qreal m_zoom = 1;
     QUrl m_icon;
     bool m_dark = false;
+    bool m_forcedDark = false;
     bool m_crashed = false;
     QString m_crashReason;
     // A load the engine said has failed, to be told (loadFailed) when the load of the

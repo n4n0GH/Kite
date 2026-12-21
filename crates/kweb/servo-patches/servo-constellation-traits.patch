@@ -75,7 +75,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/lib.rs b/servo-constellation-traits/lib.rs
 --- a/servo-constellation-traits/lib.rs
 +++ b/servo-constellation-traits/lib.rs
-@@ -69,6 +69,9 @@
+@@ -58,6 +58,8 @@
+     ChangeViewportDetails(WebViewId, ViewportDetails, WindowSizeType),
+     /// Inform the constellation of a theme change.
+     ThemeChange(WebViewId, Theme),
++    /// (kweb) Forced dark mode for a `WebView`'s pages, on or off.
++    ForcedDark(WebViewId, bool),
+     /// Requests that the constellation instruct script/layout to try to layout again and tick
+     /// animations.
+     TickAnimation(Vec<WebViewId>),
+@@ -69,6 +71,9 @@
      WebDriverCommand(WebDriverCommandMsg),
      /// Reload a top-level browsing context.
      Reload(WebViewId),

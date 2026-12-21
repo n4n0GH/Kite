@@ -596,6 +596,7 @@ void KwebView::start()
     kweb_view_set(m_view, 3, m_smoothScrolling);
     if (m_watchNetwork) kweb_view_watch_network(m_view, 1);
     if (m_audioMuted) kweb_view_set(m_view, 4, 1);
+    if (m_forcedDark) kweb_view_set(m_view, 6, 1);
     kweb_view_set_tab(m_view, m_tabId);
 }
 
@@ -790,6 +791,14 @@ void KwebView::setSmoothScrolling(bool smooth)
 {
     m_smoothScrolling = smooth;
     if (m_view) kweb_view_set(m_view, 3, smooth);
+}
+
+void KwebView::setForcedDark(bool on)
+{
+    if (on == m_forcedDark) return;
+    m_forcedDark = on;
+    if (m_view) kweb_view_set(m_view, 6, on);
+    Q_EMIT forcedDarkChanged();
 }
 
 void KwebView::setDark(bool dark)

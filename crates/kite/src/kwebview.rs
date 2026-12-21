@@ -1314,7 +1314,7 @@ pub unsafe extern "C" fn kweb_view_set_screen(h: *mut KwebHandle, screen: *const
 }
 
 /// 0 focused, 1 visible, 2 dark, 3 smooth scrolling (of every view: whether a scroll
-/// that a page asks to be smooth is), 4 muted.
+/// that a page asks to be smooth is), 4 muted, 6 forced dark.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_int) {
     crate::ffi::guard("kweb_view_set", || {
@@ -1331,6 +1331,7 @@ pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_in
                 3 => kweb::set_smooth_scrolling(on != 0),
                 4 => view.set_muted(on != 0),
                 5 => view.stop_capturing(),
+                6 => view.set_forced_dark(on != 0),
                 _ => {}
             }
         }

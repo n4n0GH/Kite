@@ -1,7 +1,16 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-traits/lib.rs b/servo-script-traits/lib.rs
 --- a/servo-script-traits/lib.rs
 +++ b/servo-script-traits/lib.rs
-@@ -183,6 +183,14 @@
+@@ -75,6 +75,8 @@
+     /// Whether or not the `WebView` has system focus. More than one `WebView` may have
+     /// system focus at one time.
+     pub has_system_focus: Cell<bool>,
++    /// (kweb) Whether its pages are painted in forced dark mode (`net_traits::site_rules`).
++    pub forced_dark: Cell<bool>,
+ }
+ 
+ /// The initial data required to create a new `Pipeline` attached to an existing `ScriptThread`.
+@@ -183,6 +185,14 @@
      ResizeInactive(PipelineId, ViewportDetails),
      /// Window switched from fullscreen mode.
      ExitFullScreen(PipelineId),

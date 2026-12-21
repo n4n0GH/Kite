@@ -1228,6 +1228,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
         ViewCmd::Zoom(zoom) => webview.set_page_zoom(zoom),
         ViewCmd::Device { user_agent, touch } => net_traits::user_agents::set_device(webview.id(), Some(net_traits::user_agents::Device { user_agent, touch })),
         ViewCmd::Dark(dark) => webview.notify_theme_change(if dark { Theme::Dark } else { Theme::Light }),
+        ViewCmd::ForcedDark(on) => webview.set_forced_dark(on),
         ViewCmd::Evaluate(id, script) => {
             let shared = shared.clone();
             webview.evaluate_javascript(script, move |result| {

@@ -407,7 +407,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_rules.rs b/servo-net-traits/site_rules.rs
 --- a/servo-net-traits/site_rules.rs
 +++ b/servo-net-traits/site_rules.rs
-@@ -0,0 +1,221 @@
+@@ -0,0 +1,239 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -568,6 +568,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +
 +pub fn fingerprint_seed(host: &str) -> Option<u32> {
 +    FINGERPRINT_SITES.read().unwrap_or_else(|e| e.into_inner()).get(host).copied()
++}
++
++static FORCED_DARK: LazyLock<RwLock<std::collections::HashSet<WebViewId>>> = LazyLock::new(Default::default);
++
++/// (kweb) Forced dark mode for a view's pages (the embedder's "force dark", as Chromium's):
++/// their light backgrounds and dark text are painted the other way round (servo-layout's display
++/// list). Set by `WebView::set_forced_dark`, which has the view's documents painted anew.
++pub fn set_forced_dark(webview: WebViewId, on: bool) {
++    let mut set = FORCED_DARK.write().unwrap_or_else(|e| e.into_inner());
++    if on {
++        set.insert(webview);
++    } else {
++        set.remove(&webview);
++    }
++}
++
++pub fn is_forced_dark(webview: WebViewId) -> bool {
++    FORCED_DARK.read().unwrap_or_else(|e| e.into_inner()).contains(&webview)
 +}
 +
 +static LOCAL_STORAGE_OFF: AtomicBool = AtomicBool::new(false);

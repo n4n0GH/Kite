@@ -21,6 +21,9 @@ KwebView {
     // names no colour scheme of its own stays light (2026-12-21; Servo turned its text light on
     // a white canvas). (Qt::ColorScheme::Dark is 2.)
     dark: Application.styleHints.colorScheme === 2
+    // Forced dark mode, as QtWebEngine's pages have it (Settings → Appearance, or the site's
+    // own choice in Site Settings; "Always force light" is a page script, for both engines).
+    forcedDark: wt.siteDarkMode === 1 || (wt.siteDarkMode === 0 && wt.app.liveSettings["appearance.forceDarkMode"] === true)
 
     // (A tab's page, for the mouse gestures' input filter: bootstrap.cpp.)
     readonly property bool kiteTabPage: true

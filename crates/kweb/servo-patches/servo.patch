@@ -452,7 +452,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
          // There are two possibilities here. Either the WebView is a new toplevel
          // WebView in which case `Self::create_new_webview_responder` is `None` or this
          // is the response to a `WebViewDelegate::request_create_new` method in which
-@@ -548,6 +556,19 @@
+@@ -511,6 +519,15 @@
+             .expect("BUG: invalid WebView instance");
+     }
+ 
++    /// (kweb) Forced dark mode for this [`WebView`]'s pages: light backgrounds and dark text
++    /// painted the other way round (as Chromium's "force dark"). Pages are painted anew.
++    pub fn set_forced_dark(&self, on: bool) {
++        net_traits::site_rules::set_forced_dark(self.id(), on);
++        self.servo()
++            .constellation_proxy()
++            .send(EmbedderToConstellationMessage::ForcedDark(self.id(), on))
++    }
++
+     /// Notify this [`WebView`] of a change to the system theme (e.g. light or dark mode).
+     pub fn notify_theme_change(&self, theme: Theme) {
+         self.servo()
+@@ -548,6 +565,19 @@
      }
  
      /// Reload the currently loaded page in this [`WebView`].
@@ -472,7 +488,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
      pub fn reload(&self) {
          self.inner_mut().load_status = LoadStatus::Started;
          self.servo()
-@@ -1112,6 +1133,10 @@
+@@ -1112,6 +1142,10 @@
      #[cfg(feature = "gamepad")]
      gamepad_delegate: Option<Rc<dyn GamepadDelegate>>,
      geolocation_delegate: Option<Rc<dyn GeolocationDelegate>>,
@@ -483,7 +499,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
  }
  
  impl WebViewBuilder {
-@@ -1132,6 +1157,8 @@
+@@ -1132,6 +1166,8 @@
              #[cfg(feature = "gamepad")]
              gamepad_delegate: None,
              geolocation_delegate: None,
@@ -492,7 +508,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
          }
      }
  
-@@ -1200,6 +1227,22 @@
+@@ -1200,6 +1236,22 @@
          self
      }
  

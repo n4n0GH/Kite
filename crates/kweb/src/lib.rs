@@ -993,6 +993,7 @@ pub(crate) enum ViewCmd {
         touch: bool,
     },
     Dark(bool),
+    ForcedDark(bool),
     Evaluate(u64, String),
     ExitFullScreen,
     AnswerMenu(u64, Option<MenuAction>),
@@ -1756,6 +1757,11 @@ impl View {
     /// What the page is told the user prefers: a dark or a light look.
     pub fn set_dark(&self, dark: bool) {
         self.send(ViewCmd::Dark(dark))
+    }
+    /// Forced dark mode for the view's pages (as Chromium's "force dark"): light backgrounds
+    /// and dark text painted the other way round, pictures as they are. Pages are painted anew.
+    pub fn set_forced_dark(&self, on: bool) {
+        self.send(ViewCmd::ForcedDark(on))
     }
     /// Whether the network's doings for this view are told ([`Event::Network`]): for
     /// each request that goes out over the network, the headers sent, the answer's
