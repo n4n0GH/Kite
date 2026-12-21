@@ -124,6 +124,21 @@ const whenUsed = (() => {
     }
   }
 
+  // For kweb, where no login comes to this script (kweb_forms.js): which fields `fill` would
+  // write into, and what for. `at` is a field's place among the document's.
+  globalThis.__kiteLoginPlan = () => {
+    const every = Array.from(document.querySelectorAll('input, select, textarea'));
+    const field = (el, use) => ({ use, at: every.indexOf(el), name: el.name, id: el.id, empty: !el.value });
+    const inputs = inputsOf(document);
+    const plan = inputs.filter((i) => i.name && i.type.toLowerCase() !== 'password').map((i) => field(i, 'named'));
+    const pws = inputs.filter((i) => i.type.toLowerCase() === 'password');
+    const pw = pws.find(visible) || pws[0];
+    const user = pw ? findUsername(inputsOf(scopeOf(pw)), pw) : inputs.find((i) => /username|email/.test(i.autocomplete || '') || i.type === 'email');
+    if (user) plan.push(field(user, 'username'));
+    if (pw) plan.push(field(pw, 'password'));
+    return JSON.stringify(plan);
+  };
+
   // Tell the browser when a login form is present (to autofill and show the key icon).
   let announced = false;
   function scan() {
@@ -147,6 +162,8 @@ const whenUsed = (() => {
     wait *= 1.4;
   }
   const start = () => { scan(); later(); };
+  // (A document that was kept for Back and is shown again: told anew, kweb_forms.js.)
+  globalThis.__kiteLoginAgain = () => { announced = false; scan(); };
   document.readyState === 'loading' ? document.addEventListener('DOMContentLoaded', start, { once: true }) : start();
   let looking = false;
   const lookSoon = (e) => {
@@ -347,17 +364,44 @@ const whenUsed = (() => {
     menuOpen = false;
   }
 
-  function fillPassword(pw) {
-    const start = current;
-    if (!pw || !isPassword(start)) return;
+  // The fields for a new password, with `start` among them: it and its repetition.
+  function passwordTargets(start) {
     const pws = Array.from(scopeOf(start).querySelectorAll('input[type=password]')).filter((p) => visible(p) && !p.disabled && !p.readOnly);
     const marked = pws.filter((p) => (p.getAttribute('autocomplete') || '').includes('new-password'));
     const targets = marked.length ? marked : pws.length >= 3 ? pws.slice(1) : pws;
+    return targets.includes(start) ? targets : [start];
+  }
+
+  function fillPassword(pw) {
+    const start = current;
+    if (!pw || !isPassword(start)) return;
     filling = true;
-    try { for (const p of targets.includes(start) ? targets : [start]) setValue(p, pw); } finally { filling = false; }
+    try { for (const p of passwordTargets(start)) setValue(p, pw); } finally { filling = false; }
     start.focus();
     menuOpen = false;
   }
+
+  // For kweb, as __kiteLoginPlan above: the fields `fillAddress` would go through, and those
+  // `fillPassword` would. What the browser fills in then is not taken for typing.
+  const planned = (els) => {
+    const every = Array.from(document.querySelectorAll('input, select, textarea'));
+    filling = true;
+    setTimeout(() => { filling = false; }, 1000);
+    return els.map((el) => ({ el, at: every.indexOf(el), name: el.name, id: el.id }));
+  };
+  globalThis.__kiteAddressPlan = () => {
+    if (!current) return '[]';
+    const fields = fieldsOf(scopeOf(current));
+    const second = fields.some((f) => f.k.kind === 'address-line2');
+    const kinds = new Map(fields.map((f) => [f.el, f.k.kind]));
+    const els = fields.map((f) => f.el).filter((el) => el === current || el.tagName === 'SELECT' || (!el.value && shown(el)));
+    return JSON.stringify(planned(els).map(({ el, ...f }) => ({ ...f, use: kinds.get(el), lines: el.tagName === 'TEXTAREA', max: el.maxLength > 0 ? el.maxLength : 0, second })));
+  };
+  globalThis.__kitePasswordPlan = () => {
+    if (!isPassword(current)) return '[]';
+    return JSON.stringify(planned(passwordTargets(current)).map(({ el, ...f }) => f));
+  };
+  globalThis.__kiteFilled = () => { filling = false; menuOpen = false; };
 
   // Report addresses typed into submitted forms (the browser offers to save).
   let lastSent = '';

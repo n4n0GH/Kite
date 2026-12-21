@@ -968,6 +968,14 @@ KwebView {
             boxBarColor = c.length === 4 && c.every(isFinite) && c[3] > 0 ? Qt.rgba(c[0] / 255, c[1] / 255, c[2] / 255, c[3] / 255) : null
             return
         }
+        // Logins and form autofill (webext/js/kweb_forms.js).
+        if (level === "kite-forms") {
+            if (world !== 1) return
+            let said = null
+            try { said = JSON.parse(text) } catch (e) {}
+            if (said && Array.isArray(said.a)) formSaid(String(said.m), said.a, top, url, document)
+            return
+        }
         // Web MIDI (kweb's own, servo-script dom/midi): what Kite's script says for QtWebEngine's
         // pages through the bridge (js/webmidi.js); answers go back by WebTab.midiToPage.
         if (level === "kite-midi") {
@@ -1014,6 +1022,85 @@ KwebView {
         else if (level === "warn") console.warn(log, line)
         else console.info(log, line)
     }
+    // ---- saved logins, addresses and new passwords (the same for QtWebEngine: WebTab) ----
+    // Whose document it is, the engine says. Nothing saved is handed to a script in the
+    // page: Kite's says which fields there are, and the engine writes into them
+    // (kite_core::fillfields, servo-script's fill.rs).
+    property string formPage: ""        // the page's own document, as it last said it is there
+    function formSaid(what, args, top, url, document) {
+        // (Going elsewhere from the address bar gives the page before the keyboard back while
+        // the next one comes, and it may say so when that has said it is here already: its
+        // suggestions would stand over the new page. What was sent off is heard all the same.)
+        if (top && document !== formPage && !["here", "formSubmitted", "autofillSubmit"].includes(what)) return
+        switch (what) {
+        case "here":
+            if (top) { formPage = document; wt.kwebFormsGone() }
+            else wt.kwebFormsGone(document)
+            break
+        case "loginFormFound":
+            wt.kwebLoginForm(document, url, top, args[0] === true)
+            break
+        case "formSubmitted": {
+            const r = JSON.parse(Passwords.formSubmitted(url, wt.window.privateMode, String(args[0])))
+            if (r) wt.savePrompt = r
+            break
+        }
+        case "autofillSubmit": {
+            const r = JSON.parse(FormFill.formSubmitted(url, wt.window.privateMode, String(args[0])))
+            if (r) wt.addressPrompt = r
+            break
+        }
+        case "autofillFocus": {
+            const f = JSON.parse(String(args[0]))
+            f.url = url
+            const shown = () => { formBridge.document = document; formBridge.url = url; wt.showAutofill(formBridge, f) }
+            if (top) shown()
+            else formFrameOffset(url, Number(args[1]), Number(args[2]), at => {
+                if (at) { f.x += at.x; f.y += at.y }
+                else {
+                    const zoom = page.zoomFactor || 1
+                    f.x = wt.pointer.x / zoom; f.y = wt.pointer.y / zoom; f.w = 0; f.h = 0
+                }
+                shown()
+            })
+            break
+        }
+        case "autofillBlur": wt.closeAutofill(); break
+        case "autofillKey": wt.autofillKey(String(args[0])); break
+        }
+    }
+    // Where a frame is in the page, if the page can tell which it is (as WebTab.frameOffset).
+    function formFrameOffset(url, width, height, then) {
+        const list = "JSON.stringify(Array.from(document.querySelectorAll('iframe, frame')).map(e => { const r = e.getBoundingClientRect(); return {src: e.src, x: r.left + e.clientLeft, y: r.top + e.clientTop, w: e.clientWidth, h: e.clientHeight} }))"
+        page.runJavaScript(list, 1, json => {
+            let all = []
+            try { all = JSON.parse(json || "[]") } catch (e) {}
+            let hits = all.filter(e => e.src === url)
+            if (hits.length !== 1) hits = all.filter(e => e.w === width && e.h === height)
+            then(hits.length === 1 ? hits[0] : null)
+        })
+    }
+    // Has the page's script say which fields there are, and the engine write what `values`
+    // makes of that.
+    function fillForm(document, plan, values) {
+        page.runInDocument("globalThis." + plan + " ? " + plan + "() : '[]'", 1, document, said => {
+            const fields = values(typeof said === "string" ? said : "[]")
+            const done = () => page.runInDocument("globalThis.__kiteFilled && __kiteFilled()", 1, document)
+            if (fields === "[]") done()
+            else page.fillFields(document, fields, done)
+        })
+    }
+    function fillLogin(document, url, id) { fillForm(document, "__kiteLoginPlan", plan => Passwords.fillFields(url, id, plan)) }
+    // What the suggestions call, as WebTab's bridges.
+    QtObject {
+        id: formBridge
+        property string document: ""
+        property string url: ""
+        function autofillMenu(open) { page.runInDocument("globalThis.__kiteFormsMenu && __kiteFormsMenu(" + (open ? "true" : "false") + ")", 1, document) }
+        function fillAddressOf(id) { const u = url; page.fillForm(document, "__kiteAddressPlan", plan => FormFill.fillFields(u, id, plan)) }
+        function fillPassword(password) { page.fillForm(document, "__kitePasswordPlan", plan => FormFill.passwordFields(password, plan)) }
+    }
+
     // Runs code in the document of one of those contexts, a frame's as may be: in its own
     // world (-1), or another. `then` hears the outcome; false if there is no such context.
     function hasContext(ctx) { return ctx in _extWorlds }

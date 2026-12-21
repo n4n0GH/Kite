@@ -70,6 +70,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "fillData"]
         fn fill_data(self: &Passwords, page_url: &QString, id: i32) -> QString;
+        // (For kweb's pages: into which fields what goes, `kite_core::fillfields`.)
+        #[qinvokable]
+        #[cxx_name = "fillFields"]
+        fn fill_fields(self: &Passwords, page_url: &QString, id: i32, plan: &QString) -> QString;
         #[qinvokable]
         #[cxx_name = "autofillEnabled"]
         fn autofill_enabled(self: &Passwords) -> bool;
@@ -140,6 +144,19 @@ fn with_store<T>(f: impl FnOnce(&mut PasswordStore, &mut kite_core::rusqlite::Co
     let mut store = a.passwords.lock().unwrap_or_else(|e| e.into_inner());
     let mut db = a.shared.db();
     f(&mut store, &mut db)
+}
+
+/// The login with this number, if it is one of the page's site.
+fn entry_for(url: &str, id: i32) -> Option<Entry> {
+    if !eligible(url) {
+        return None;
+    }
+    with_store(|s, db| {
+        let found = s.entries_for(db, url).ok()?.into_iter().find(|e| e.id == id as i64)?;
+        let _ = s.touch(db, found.id);
+        Some(found)
+    })
+    .filter(|e| e.host == create_host(url))
 }
 
 fn entry_json(e: &Entry, with_password: bool) -> Value {
@@ -381,22 +398,16 @@ impl qobject::Passwords {
     /// the page's own host.
     fn fill_data(&self, page_url: &QString, id: i32) -> QString {
         let url = page_url.to_string();
-        if !eligible(&url) {
-            return q("null");
-        }
-        let entry = with_store(|s, db| {
-            let found = s.entries_for(db, &url).ok()?.into_iter().find(|e| e.id == id as i64)?;
-            let _ = s.touch(db, found.id);
-            Some(found)
-        });
-        match entry {
+        match entry_for(&url, id) {
             // (`origin`: whose login it is. The page it reaches fills it in only if that
             // is the page's own, forms.js: the tab may be on its way to another by then.)
-            Some(e) if e.host == create_host(&url) => {
-                js(&json!({"username": e.username, "password": e.password, "data": e.data, "origin": kite_core::util::origin_of(&url)}))
-            }
-            _ => q("null"),
+            Some(e) => js(&json!({"username": e.username, "password": e.password, "data": e.data, "origin": kite_core::util::origin_of(&url)})),
+            None => q("null"),
         }
+    }
+
+    fn fill_fields(&self, page_url: &QString, id: i32, plan: &QString) -> QString {
+        q(entry_for(&page_url.to_string(), id).map_or("[]".to_owned(), |e| kite_core::fillfields::login(&e, &plan.to_string())))
     }
 
     fn autofill_enabled(&self) -> bool {

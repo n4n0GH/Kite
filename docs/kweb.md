@@ -1890,7 +1890,7 @@ walk through `WebTab.qml`):
 | Unloading tabs | Done (2026-12-08): a tab kweb shows is unloaded by letting its page go and keeping its address, title and icon, as a restored tab that hasn't loaded yet (`WebTab.unload`); shown again, it loads anew. What Chromium keeps of a discarded page is lost: the way back and forward, and how far the page was scrolled. Sound playing and typed, unsent text keep a tab loaded as for QtWebEngine's pages; the page says of both through a script of its own (`js/kweb_keep.js`, "kite-keep"), which also gives kweb's tabs their sound mark. Sound made without a media element (Web Audio) is not seen. |
 | Picture-in-picture, tabs moving between windows | Not done. |
 | Proxy settings, DNS over HTTPS, User-Agent and language settings | Not passed on. Servo has HTTP proxies only. |
-| Passwords, form fill | They talk to Kite through QtWebEngine's web channel, which a kweb page doesn't have. See below. |
+| Passwords, form fill | Done (2026-12-21, work.txt): saved logins, addresses and new passwords as in QtWebEngine's pages, by the same script, suggestions and questions, but nothing saved is given to a script: see "Logins and addresses" below. `kwebt/logins.py` does all of it in both engines. |
 | Web MIDI (`navigator.requestMIDIAccess`) | Done (2026-12-21): the engine's own objects (`MIDIAccess`, the ports and their maps, both events; `dom/midi/` in servo-script), on Kite's MIDI as QtWebEngine's pages have it: the same questions, the same answers kept for the site (plain access and SysEx apart, also for `navigator.permissions.query`), the same devices and hot-plugging. The page's side speaks Kite's protocol for QtWebEngine's script (`js/webmidi.js`) through Kite's world: "kite-midi" world messages out, `__kwebMidi` in. For the page itself, not its frames, as before. A page with MIDI devices is not kept for Back, and lets them go when it unloads (as in Chromium). A time given to `send()` is not waited for: the message goes at once. Test `kwebt/kwebmidi.py`, with a synth of the test's own. |
 | Screen Wake Lock (`navigator.wakeLock`) | Done (2026-12-20, work.txt). Servo had `request()`, with no way to release and nothing behind it. The page asks, Kite asks the user as for QtWebEngine's pages ("wants to keep your screen on", remembered for the site until Kite ends), and the desktop keeps the screen on while the page has a lock and is shown: a tab that is hidden or left lets go. For the page and frames of its site. `wakelocks.rs` in servo-script. Test `kwebt/holds.py`. |
 | Pointer lock (`requestPointerLock()`) | Done (2026-12-20, work.txt), on Wayland, where Kite has the desktop hold the pointer (`cpp/pointerlock.cpp`, as for QtWebEngine's pages). In kweb it is the engine's own, not a page script: mouse events go to the element that has it, with `movementX` and `movementY` in whole pixels and `unadjustedMovement`; Esc, another tab or window, the page itself or the element's removal end it. The moves go straight to the page's thread, added up until it takes them. `pointer_lock.rs` and `dom/document/pointerlock.rs` in servo-script. Tests `kwebt/holds.py`, and `wl/steps-holds.sh` under a KWin. |
@@ -1933,6 +1933,19 @@ That is why extensions in kweb pages have a switch of their own,
 "In kweb, let extensions run their scripts in pages" (`engine.kwebExtensions`, on by
 default as kweb itself is opt-in), and why passwords and form fill are not brought to
 kweb through a world.
+
+**Logins and addresses** (2026-12-21). `forms.js` runs in Kite's world of every document, as
+it does in QtWebEngine's, with `kweb_forms.js` in place of the web channel. What it is not
+given is anything saved. It says that there is a login form, what was sent off, which field
+has the focus; and, asked, which fields there are and what for (`__kiteLoginPlan`,
+`__kiteAddressPlan`: a list of places in the document). Which value goes where is worked out
+in Rust (`kite_core::fillfields`) by the address of the document as the engine has it, and
+the engine writes them (`View::fill_fields`, servo-script's `fill.rs`), with its own `input`
+and `change`, each field once, and what is of an address only where a field can be seen (a
+list of choices excepted). So a page that has worked its way into the world can lie about its
+fields and comes by no more than what it shows: `kwebt/logins.py` has one that does
+(`site/logins-evil.js`). QtWebEngine fills in a field the user has clicked even where nobody
+sees it; kweb does not.
 
 **A page's own policy is not for them** (2026-12-20). A page can forbid inline styles and
 plain text as markup (`Content-Security-Policy`, Trusted Types; GitHub does). kweb held the
@@ -2000,7 +2013,6 @@ Tests: `kwebt/reqjudge.py` (an extension that does each of these, in either engi
 
 **Not there in a kweb page:**
 
-- Passwords and form fill (the web channel's).
 - An extension's own pages inside a page (a frame such as a password manager's inline
   menu): they would have no line to the runtime, so `moz-extension:` serves files
   only (style sheets, pictures, fonts that the manifest lets the site load). Unlike
@@ -2644,8 +2656,8 @@ KWEB_ACID3_RULES=1 cargo run -p kweb --example shot -- http://acid3.acidtests.or
    protocol registry; redirects and header changes; extensions' say on requests.
 5. **Script worlds and the channel**, in Servo: done as a patch, with worlds that keep
    names apart. Content scripts, the extension API in them and plugins' page scripts
-   work. Left: worlds that are a wall (a view of each object per world, as Chromium
-   and Firefox have), and with them passwords and forms.
+   work; passwords and forms do without the wall (above). Left: worlds that are one (a
+   view of each object per world, as Chromium and Firefox have).
 6. **What Servo lacks outright:** downloads, find, printing, a sandbox, Media Source
    Extensions. Upstream or in kweb, one by one.
 7. **Replacing QtWebEngine** when a day's browsing no longer needs the switch back.

@@ -20,6 +20,7 @@ pub const TRUSTED_TYPES: &str = include_str!("js/trusted_types.js");
 pub const BRIDGE: &str = include_str!("js/bridge.js");
 pub const FORMS: &str = include_str!("js/forms.js");
 pub const FRAME_TRANSPORT: &str = include_str!("js/frame_transport.js");
+pub const KWEB_FORMS: &str = include_str!("js/kweb_forms.js");
 pub const CORS_SHIM: &str = include_str!("js/cors_shim.js");
 pub const FIREFOX_NAVIGATOR: &str = include_str!("js/firefox_navigator.js");
 /// Loaded right after Qt's qwebchannel.js (see the file).
@@ -97,6 +98,16 @@ pub fn bridge_js(tokens: &[String], qwebchannel_js: &str) -> String {
 /// frames but the main one, which has the bridge). `secret` marks its messages.
 pub fn frame_forms_js(secret: &str) -> String {
     format!("(function(){{\nif (window === top) return;\n{FORMS}\n{}\n}})();", FRAME_TRANSPORT.replace("__KITE_FRAME_SECRET__", secret))
+}
+
+/// The same for the pages kweb shows, in every document of them (world CONTENT_WORLD).
+///
+/// (A world has the page's timers there. As they are before the page's own scripts: later on
+/// they may be the page's functions, which would be handed those of this script, and with
+/// Angular's in their place each of its timers has the app look for changes.)
+pub fn kweb_forms_js() -> String {
+    const TIMERS: &str = "const setTimeout = window.setTimeout.bind(window), requestAnimationFrame = window.requestAnimationFrame.bind(window);";
+    format!("(function(){{\n{TIMERS}\n{FORMS}\n{KWEB_FORMS}\n}})();")
 }
 
 /// Convert a match pattern into a Greasemonkey glob (for exclude_matches).

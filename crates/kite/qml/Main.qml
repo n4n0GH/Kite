@@ -941,7 +941,8 @@ QtObject {
     // The same for the pages kweb shows (KwebPage.qml), which takes one list for all of
     // them: kweb only shows pages of the profile's own, not private or container ones.
     // What leans on QtWebEngine stays out: the bridge world and what talks through it
-    // (forms, wake lock, MIDI), and what makes up for something QtWebEngine lacks.
+    // (wake lock, MIDI; forms have a script of their own), and what makes up for something
+    // QtWebEngine lacks.
     // The content blocker's are not here: kweb asks for them as each document starts, a
     // frame's too (kwebview.rs, site_scripts).
     function installKwebScripts(sites, fromPlugins) {
@@ -963,6 +964,8 @@ QtObject {
         wanted.push({name: "kite:kwebScroll", worldId: 1, runsOnSubFrames: false, injectionPoint: 0, sourceCode: Browser.kwebScrollScript()})
         // Sound playing and typed, unsent text, which keep a tab from being unloaded.
         wanted.push({name: "kite:kwebKeep", worldId: 1, runsOnSubFrames: true, injectionPoint: 0, sourceCode: Browser.kwebKeepScript()})
+        // Saved logins and addresses (KwebPage.qml, "forms"), in every frame.
+        wanted.push({name: "kite:kwebForms", worldId: 1, runsOnSubFrames: true, injectionPoint: 0, sourceCode: Browser.kwebFormsScript()})
         for (const s of sites) if (!/^kite:site-(ua|fp):/.test(s.name)) wanted.push(s)
         // Fingerprint protection is kweb's own, not js/fingerprint.js (whose replaced
         // functions checks for tampering see): the sites and their seeds.

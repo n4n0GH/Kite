@@ -694,6 +694,9 @@ pub mod qobject {
         #[cxx_name = "frameFormsScript"]
         fn frame_forms_script(self: &Browser) -> QString;
         #[qinvokable]
+        #[cxx_name = "kwebFormsScript"]
+        fn kweb_forms_script(self: &Browser) -> QString;
+        #[qinvokable]
         #[cxx_name = "frameSecret"]
         fn frame_secret(self: &Browser) -> QString;
         #[qinvokable]
@@ -2274,6 +2277,10 @@ impl qobject::Browser {
 
     fn is_external_url(&self, url: &QString) -> bool {
         search::is_external_url(&url.to_string())
+    }
+
+    fn kweb_forms_script(&self) -> QString {
+        q(kite_core::webext::scripts::kweb_forms_js())
     }
 
     fn frame_forms_script(&self) -> QString {

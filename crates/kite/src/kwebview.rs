@@ -1680,6 +1680,17 @@ pub unsafe extern "C" fn kweb_view_evaluate_in_document(h: *mut KwebHandle, scri
     })
 }
 
+/// Puts saved values into the fields of one document (see [`kweb::View::fill_fields`]); the
+/// answer is the "evaluated" event with the returned id.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_fill_fields(h: *mut KwebHandle, document: *const c_char, fields: *const c_char) -> u64 {
+    crate::ffi::guard("kweb_view_fill_fields", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `document` and `fields`
+        // are null or NUL-terminated strings C++ keeps for the call.
+        unsafe { (*h).view.fill_fields(text(&document), text(&fields)) }
+    })
+}
+
 /// Runs a script in the page's own world; what it evaluates to, or the error, goes
 /// through `__kwebFormat` of the world `format`, whose answer is the answer.
 #[no_mangle]

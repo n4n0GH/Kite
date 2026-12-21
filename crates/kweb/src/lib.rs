@@ -1822,6 +1822,19 @@ impl View {
         self.send(ViewCmd::Evaluate(id, format!("//kweb:{world}:d{document}\n{script}")));
         id
     }
+    /// Puts values into the fields of one document (as [`Self::evaluate_in_document`]), as if
+    /// the user had typed them: saved logins and addresses. `fields` is a JSON list of
+    /// `{at, name, id, value, seen}`: which of the document's `input`, `select` and
+    /// `textarea` elements, in its order, with its name and id; `seen`: only if it is one
+    /// that somebody can see. The engine writes them itself: no script in the page, not the
+    /// browser's own either, comes to know a value that is not in a field. The answer is how
+    /// many were filled.
+    pub fn fill_fields(&self, document: &str, fields: &str) -> u64 {
+        let id = next_id();
+        let document: String = document.chars().filter(|c| c.is_ascii_digit() || "(),".contains(*c)).collect();
+        self.send(ViewCmd::Evaluate(id, format!("{}{document}\n{fields}", script::fill::FILL)));
+        id
+    }
     pub fn exit_full_screen(&self) {
         self.send(ViewCmd::ExitFullScreen)
     }

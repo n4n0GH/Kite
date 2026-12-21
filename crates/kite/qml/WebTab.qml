@@ -197,7 +197,46 @@ Item {
     function shownUrl() { return ExtCall.documentOf(web) }
     // The same of the page that is shown, whichever engine shows it.
     function pageUrl() { return ExtCall.documentOf(view) }
+    // The documents of a page kweb shows that have a login form (KwebPage.formSaid): the
+    // page's own, and frames' by the engine's name for each.
+    property var kwebLogin: null        // {document, url}
+    property var kwebLoginFrames: ({})  // document → url
+    function kwebFormsGone(document) {
+        if (document !== undefined) {
+            if (!(document in kwebLoginFrames)) return
+            const left = Object.assign({}, kwebLoginFrames)
+            delete left[document]
+            kwebLoginFrames = left
+        } else {
+            kwebLogin = null
+            kwebLoginFrames = ({})
+            loginForm = false
+            closeAutofill()
+        }
+        frameLoginForm = Object.keys(kwebLoginFrames).length > 0
+        refreshLogins()
+    }
+    function kwebLoginForm(document, url, top, emptyPassword) {
+        if (top) { kwebLogin = {document: document, url: url}; loginForm = true }
+        else { kwebLoginFrames = Object.assign({}, kwebLoginFrames, {[document]: url}); frameLoginForm = true }
+        refreshLogins()
+        // (By itself only over https, and in a frame only one of the page's own site: see
+        // autofillHere and loginFrames.)
+        const own = logins.find(l => top ? l.frameId === undefined : l.frameId === document && !l.frameHost)
+        if (emptyPassword && own && Passwords.autofillEnabled() && url.startsWith("https://") && pageUrl().startsWith("https://"))
+            fillLogin(own.id, own.frameId)
+    }
     function refreshLogins() {
+        if (shownByKweb) {
+            const list = kwebLogin ? JSON.parse(Passwords.logins(kwebLogin.url)) : []
+            const top = originOf(pageUrl())
+            for (const id in kwebLoginFrames) {
+                const url = kwebLoginFrames[id]
+                for (const l of JSON.parse(Passwords.logins(url))) list.push(Object.assign({}, l, {frameId: id, frameHost: originOf(url) === top ? "" : Browser.hostOf(url)}))
+            }
+            logins = list
+            return
+        }
         const list = loginForm ? JSON.parse(Passwords.logins(shownUrl())) : []
         const top = originOf(shownUrl())
         for (const id in loginFrames) {
@@ -219,6 +258,11 @@ Item {
     }
 
     function fillLogin(id, frameId) {
+        if (shownByKweb) {
+            const url = frameId === undefined ? kwebLogin && kwebLogin.url : kwebLoginFrames[frameId]
+            if (url) view.fillLogin(frameId === undefined ? kwebLogin.document : frameId, url, id)
+            return
+        }
         if (frameId === undefined) {
             // (The page checks the login is for it: see forms.js.)
             const data = Passwords.fillData(shownUrl(), id)
@@ -2161,6 +2205,7 @@ Item {
         AutofillPopup {
             id: autofillPopup
             onPickedAddress: id => {
+                if (autofillPopup.bridge.fillAddressOf) { autofillPopup.bridge.fillAddressOf(id); return }
                 const data = FormFill.fillData((autofillPopup.field && autofillPopup.field.url) || wt.shownUrl(), id)
                 if (data !== "null") autofillPopup.bridge.fillAddress(data)
             }
@@ -2174,7 +2219,9 @@ Item {
     }
     // Under a form field, for `fieldBridge` (the page's, or a frame's): shown, or told what was typed.
     function showAutofill(fieldBridge, field) {
-        if (!_autofillPopup) _autofillPopup = autofillComponent.createObject(wt, {tab: wt, view: web, bridge: fieldBridge})
+        if (!_autofillPopup) _autofillPopup = autofillComponent.createObject(wt, {tab: wt, view: view, bridge: fieldBridge})
+        // (The tab's other engine may have shown the page before.)
+        if (_autofillPopup.view !== view) { _autofillPopup.close(); _autofillPopup.view = view }
         _autofillPopup.bridge = fieldBridge
         _autofillPopup.show(field)
     }

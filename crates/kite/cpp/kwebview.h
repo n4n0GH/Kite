@@ -179,6 +179,9 @@ public:
     // In one document, the page's own or a frame's, as worldMessage named it.
     Q_INVOKABLE void runInDocument(const QString &code, int world, const QString &document, const QJSValue &callback = QJSValue());
     Q_INVOKABLE void runInFrames(const QString &code, int world = 0, const QJSValue &callback = QJSValue());
+    // Saved logins and addresses into the fields of one document, by the engine and not by a
+    // script (kweb::View::fill_fields); how many were filled goes to `callback`.
+    Q_INVOKABLE void fillFields(const QString &document, const QString &fields, const QJSValue &callback = QJSValue());
     // How many pictures of the page the engine has handed over so far: the
     // developer tools' frames per second count them (KwebDevPerformance.qml). A page
     // that changes nothing hands over none.

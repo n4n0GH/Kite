@@ -88,6 +88,7 @@ void kweb_view_watch_network(KwebHandle *view, int on);
 KiteBuf kweb_view_net_content(KwebHandle *view, uint64_t id);
 quint64 kweb_view_evaluate(KwebHandle *view, const char *script, quint32 world, int frames);
 quint64 kweb_view_evaluate_in_document(KwebHandle *view, const char *script, quint32 world, const char *document);
+quint64 kweb_view_fill_fields(KwebHandle *view, const char *document, const char *fields);
 quint64 kweb_view_evaluate_formatted(KwebHandle *view, const char *script, quint32 format);
 void kweb_view_answer_menu(KwebHandle *view, quint64 id, int action);
 void kweb_view_answer_select(KwebHandle *view, quint64 id, const quint32 *options, size_t count, int keep);
@@ -945,6 +946,13 @@ void KwebView::runInDocument(const QString &code, int world, const QString &docu
 {
     if (!m_view) return;
     const quint64 id = kweb_view_evaluate_in_document(m_view, code.toUtf8().constData(), quint32(qMax(0, world)), document.toUtf8().constData());
+    if (callback.isCallable()) m_callbacks.insert(id, callback);
+}
+
+void KwebView::fillFields(const QString &document, const QString &fields, const QJSValue &callback)
+{
+    if (!m_view) return;
+    const quint64 id = kweb_view_fill_fields(m_view, document.toUtf8().constData(), fields.toUtf8().constData());
     if (callback.isCallable()) m_callbacks.insert(id, callback);
 }
 

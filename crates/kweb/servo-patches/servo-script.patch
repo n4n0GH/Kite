@@ -80362,7 +80362,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_fetch_chunk(&self, cx: &mut JSContext, pipeline_id: PipelineId, chunk: Bytes) {
-@@ -4616,18 +5290,89 @@
+@@ -4616,18 +5290,103 @@
              return;
          };
  
@@ -80405,6 +80405,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            return;
 +        }
  
++        // (kweb) Saved logins and addresses for the fields of this document (`fill.rs`).
++        if let Some(fields) = crate::fill::fields_of(&script) {
++            let filled = crate::fill::fill(cx, &window, fields);
++            let _ = self.senders.pipeline_to_constellation_sender.send((
++                webview_id,
++                pipeline_id,
++                ScriptToConstellationMessage::FinishJavaScriptEvaluation(
++                    evaluation_id,
++                    Ok(embedder_traits::JSValue::Number(filled as f64)),
++                ),
++            ));
++            return;
++        }
++
 +        // kweb: the script may name a world and ask for the frames as well (dom/worlds.rs).
 +        let (world, all_frames, format, script) = crate::dom::worlds::evaluation_target(&script);
 +        if all_frames {
@@ -80459,7 +80473,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4805,3 +5550,114 @@
+@@ -4805,3 +5564,114 @@
      // TODO
      Some(browsing_context)
  }
@@ -81124,6 +81138,216 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.response.set_type(cx, DOMResponseType::Error);
                  self.response
                      .error_stream(cx, Error::Type(c"Network error occurred".to_owned()));
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/fill.rs b/servo-script/fill.rs
+--- a/servo-script/fill.rs
++++ b/servo-script/fill.rs
+@@ -0,0 +1,206 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The browser's saved logins and addresses, put into the fields of a document.
++//!
++//! The engine does it itself and no script of the browser's in the page: a world
++//! (`dom/worlds.rs`) keeps names apart and is no wall, and a page that got into one would
++//! come by all of an address where the user meant to give it a name and a town. So a script
++//! says which fields there are and what for, the browser which value goes where, and the
++//! values are never anywhere in the page but in the fields themselves: each field once, an
++//! address only where it is to be seen (`seen`).
++//!
++//! It is asked for by the "evaluate" with a script that begins with [`FILL`] (a page cannot
++//! send that), and goes to one document like others (`worlds::evaluation_target`).
++
++use js::context::JSContext;
++use script_bindings::codegen::GenericBindings::ElementBinding::{
++    CheckVisibilityOptions, ElementMethods,
++};
++use script_bindings::codegen::GenericBindings::HTMLInputElementBinding::HTMLInputElementMethods;
++use script_bindings::codegen::GenericBindings::HTMLOptionElementBinding::HTMLOptionElementMethods;
++use script_bindings::codegen::GenericBindings::HTMLSelectElementBinding::HTMLSelectElementMethods;
++use script_bindings::codegen::GenericBindings::HTMLTextAreaElementBinding::HTMLTextAreaElementMethods;
++use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
++use serde::Deserialize;
++use stylo_atoms::atom;
++
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::element::Element;
++use crate::dom::event::{EventBubbles, EventCancelable, EventComposed};
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
++use crate::dom::html::form_controls::input_type::ValueChangeEvents;
++use crate::dom::html::form_controls::htmlselectelement::HTMLSelectElement;
++use crate::dom::html::form_controls::htmltextareaelement::HTMLTextAreaElement;
++use crate::dom::iterators::ShadowIncluding;
++use crate::dom::node::Node;
++use crate::dom::window::Window;
++
++/// What such a script begins with; the document follows, and on the next line the fields.
++pub const FILL: &str = "//kweb:fill:d";
++
++#[derive(Deserialize)]
++struct Field {
++    /// Which of the document's `input`, `select` and `textarea` elements, in its order.
++    at: usize,
++    /// What it is called: not another one that has come to that place meanwhile.
++    #[serde(default)]
++    name: String,
++    #[serde(default)]
++    id: String,
++    value: String,
++    /// Only if it is one that somebody can see.
++    #[serde(default)]
++    seen: bool,
++}
++
++/// The fields of a script that begins with [`FILL`].
++pub(crate) fn fields_of(script: &str) -> Option<&str> {
++    Some(script.strip_prefix(FILL)?.split_once('\n')?.1)
++}
++
++/// Fills in `fields`; how many it were.
++pub(crate) fn fill(cx: &mut JSContext, window: &Window, fields: &str) -> usize {
++    let Ok(fields) = serde_json::from_str::<Vec<Field>>(fields) else {
++        return 0;
++    };
++    // (All of them looked up first: filling one may have the page make its form anew.)
++    let all: Vec<DomRoot<Element>> = window
++        .Document()
++        .upcast::<Node>()
++        .traverse_preorder(ShadowIncluding::No)
++        .filter_map(DomRoot::downcast::<Element>)
++        .filter(|element| {
++            element.is::<HTMLInputElement>() ||
++                element.is::<HTMLSelectElement>() ||
++                element.is::<HTMLTextAreaElement>()
++        })
++        .collect();
++    let mut done: Vec<usize> = vec![];
++    for field in fields {
++        let Some(element) = all.get(field.at) else {
++            continue;
++        };
++        // (Once each: a page that says one field is for this, and then for that, would be
++        // told all there is by the only one the user sees.)
++        if done.contains(&field.at) ||
++            attribute(element, "name") != field.name ||
++            attribute(element, "id") != field.id ||
++            !element.upcast::<Node>().is_connected()
++        {
++            continue;
++        }
++        // (A list of choices may be a see-through one under the page's own drawing of it,
++        // and gives away only which of the page's choices was made.)
++        if field.seen && !element.is::<HTMLSelectElement>() && !is_seen(cx, window, element) {
++            continue;
++        }
++        if fill_one(cx, element, &field.value) {
++            done.push(field.at);
++        }
++    }
++    done.len()
++}
++
++fn attribute(element: &Element, name: &str) -> String {
++    element
++        .get_attribute_string_value(&name.into())
++        .unwrap_or_default()
++}
++
++/// Not made invisible, see-through or tiny, nor put off the page.
++fn is_seen(cx: &mut JSContext, window: &Window, element: &Element) -> bool {
++    let options = CheckVisibilityOptions {
++        checkOpacity: true,
++        checkVisibilityCSS: true,
++        contentVisibilityAuto: false,
++        opacityProperty: true,
++        visibilityProperty: true,
++    };
++    if !element.CheckVisibility(cx, &options) {
++        return false;
++    }
++    let Some(area) = element.upcast::<Node>().border_box(cx) else {
++        return false;
++    };
++    let scrolled = window.scroll_offset();
++    area.size.width.to_f32_px() >= 4. &&
++        area.size.height.to_f32_px() >= 4. &&
++        area.max_x().to_f32_px() + scrolled.x > 0. &&
++        area.max_y().to_f32_px() + scrolled.y > 0.
++}
++
++/// As if the user had typed or chosen it.
++fn fill_one(cx: &mut JSContext, element: &Element, value: &str) -> bool {
++    if let Some(input) = element.downcast::<HTMLInputElement>() {
++        let takes_text = matches!(
++            &*String::from(input.Type()),
++            "text" | "email" | "tel" | "password" | "search" | "url"
++        );
++        if !takes_text ||
++            !input.is_mutable() ||
++            input.SetValue(cx, DOMString::from(value)).is_err()
++        {
++            return false;
++        }
++        input.fire_value_change_events(cx, ValueChangeEvents::Input | ValueChangeEvents::Change);
++        return true;
++    }
++    if let Some(area) = element.downcast::<HTMLTextAreaElement>() {
++        if !area.is_mutable() {
++            return false;
++        }
++        area.SetValue(cx, DOMString::from(value));
++        let target = element.upcast::<EventTarget>();
++        target.fire_event_with_params(
++            cx,
++            atom!("input"),
++            EventBubbles::Bubbles,
++            EventCancelable::NotCancelable,
++            EventComposed::Composed,
++        );
++        target.fire_bubbling_event(cx, atom!("change"));
++        return true;
++    }
++    let Some(select) = element.downcast::<HTMLSelectElement>() else {
++        return false;
++    };
++    // The choice that is it, by its value or its text; or one that begins so, or that it
++    // begins with ("Germany" and "Germany (+49)").
++    let wanted = value.trim().to_lowercase();
++    let choices: Vec<(String, String)> = select
++        .list_of_options(cx.no_gc())
++        .map(|option| {
++            (
++                String::from(option.Value()).to_lowercase(),
++                String::from(option.Text()).trim().to_lowercase(),
++            )
++        })
++        .collect();
++    let long = |text: &str| text.chars().count() > 2;
++    let choice = choices
++        .iter()
++        .position(|(value, text)| *value == wanted || *text == wanted)
++        .or_else(|| {
++            choices
++                .iter()
++                .position(|(_, text)| long(&wanted) && text.starts_with(&wanted))
++        })
++        .or_else(|| {
++            choices
++                .iter()
++                .position(|(_, text)| long(text) && wanted.starts_with(text.as_str()))
++        });
++    let Some(choice) = choice else {
++        return false;
++    };
++    if select.Multiple() || element.disabled_state() {
++        return false;
++    }
++    select.handle_embedder_response(cx, vec![choice]);
++    true
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/fingerprint.rs b/servo-script/fingerprint.rs
 --- a/servo-script/fingerprint.rs
 +++ b/servo-script/fingerprint.rs
@@ -81761,7 +81985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs
-@@ -28,10 +28,31 @@
+@@ -28,10 +28,32 @@
  
  pub(crate) mod conversions;
  mod css;
@@ -81771,6 +81995,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub mod pickers;
 +pub mod tooltips;
 +pub mod ime;
++pub mod fill;
 +pub mod leaving;
 +pub mod pointer_lock;
 +pub mod view_sound;
@@ -81793,7 +82018,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  mod drag;
  mod engine;
  mod event_loop;
-@@ -49,7 +70,23 @@
+@@ -49,7 +71,23 @@
  mod window_named_properties;
  mod xpath;
  
@@ -81817,7 +82042,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
  
-@@ -62,3 +99,15 @@
+@@ -62,3 +100,15 @@
  pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
  pub use crate::engine::handle::JSEngineSetup;
  pub use crate::engine::init::init;

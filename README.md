@@ -390,6 +390,8 @@ saved or update an existing entry; never from private windows.
   reports it). Logins fill by themselves only in frames of the page's site; for another site's
   frame, which could be hidden or misleading, they wait to be picked from the key menu, which
   names that site.
+* **In kweb's pages:** Kite's scripts are not walled off from the page there, so none of them is given
+  a login or an address: they say which fields there are, and the engine fills in those that can be seen.
 * **Import/export:** Firefox/Chrome/Bitwarden CSV and Falkon XML; exports are 0600.
 
 ## Private windows
@@ -470,7 +472,7 @@ against.
   window only stays on top under KDE Plasma, which is asked to keep it there.
 * Google refuses to sign in browsers it doesn't know, so on `accounts.google.com` alone Kite appears as
   Firefox (Settings → Privacy, on by default).
-* kweb is experimental: it lacks saved logins and address filling, spell checking, WebRTC, printing,
+* kweb is experimental: it lacks spell checking, printing,
   forced dark mode and extensions' request blocking (listed under its switch in Settings), and some
   sites refuse it or show it wrongly. YouTube plays videos in kweb only when you are signed in to
   a Google account: signed out, a video stops with an error 20 to 60 seconds in. Sign in in the kweb

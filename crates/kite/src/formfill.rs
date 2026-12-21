@@ -45,6 +45,13 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "fillData"]
         fn fill_data(self: &FormFill, page_url: &QString, id: i32) -> QString;
+        // (For kweb's pages: into which fields what goes, `kite_core::fillfields`.)
+        #[qinvokable]
+        #[cxx_name = "fillFields"]
+        fn fill_fields(self: &FormFill, page_url: &QString, id: i32, plan: &QString) -> QString;
+        #[qinvokable]
+        #[cxx_name = "passwordFields"]
+        fn password_fields(self: &FormFill, password: &QString, plan: &QString) -> QString;
         #[qinvokable]
         #[cxx_name = "formSubmitted"]
         fn form_submitted(self: Pin<&mut FormFill>, page_url: &QString, private_mode: bool, json: &QString) -> QString;
@@ -191,16 +198,28 @@ impl qobject::FormFill {
     }
 
     /// `{kind: value}` for every kind the entry has a value for.
-    fn fill_data(&self, page_url: &QString, id: i32) -> QString {
+    /// The address with this number, for a page that may have it.
+    fn picked(&self, page_url: &QString, id: i32) -> Option<Address> {
         if !eligible(&page_url.to_string()) || !self.enabled() {
-            return q("null");
+            return None;
         }
-        let a = with_store(|s, db| {
+        with_store(|s, db| {
             let a = s.get(db, id as i64).ok().flatten()?;
             let _ = s.touch(db, a.id);
             Some(a)
-        });
-        match a {
+        })
+    }
+
+    fn fill_fields(&self, page_url: &QString, id: i32, plan: &QString) -> QString {
+        q(self.picked(page_url, id).map_or("[]".to_owned(), |a| kite_core::fillfields::address(&a, &plan.to_string())))
+    }
+
+    fn password_fields(&self, password: &QString, plan: &QString) -> QString {
+        q(kite_core::fillfields::new_password(&password.to_string(), &plan.to_string()))
+    }
+
+    fn fill_data(&self, page_url: &QString, id: i32) -> QString {
+        match self.picked(page_url, id) {
             // (`origin`: the page it was asked for, which forms.js holds it to.)
             Some(a) => {
                 let mut values = json!(a.values());
