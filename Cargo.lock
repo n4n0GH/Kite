@@ -4797,6 +4797,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "kweb-editing"
+version = "1.1.8"
+
+[[package]]
 name = "kweb-mse"
 version = "1.1.8"
 dependencies = [
@@ -8558,6 +8562,7 @@ dependencies = [
  "keyboard-types",
  "kurbo",
  "kweb-capture",
+ "kweb-editing",
  "kweb-print",
  "kweb-rtc",
  "kweb-spelling",

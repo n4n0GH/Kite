@@ -288,6 +288,8 @@ fn main() {
                 "cut" => view.edit(kweb::Edit::Cut),
                 "paste" => view.edit(kweb::Edit::Paste),
                 "pasteastext" => view.edit(kweb::Edit::PasteAsText),
+                "undo" => view.edit(kweb::Edit::Undo),
+                "redo" => view.edit(kweb::Edit::Redo),
                 "escape" => {
                     for down in [true, false] {
                         view.key(kweb::KeyInput {
@@ -300,24 +302,42 @@ fn main() {
                         });
                     }
                 }
-                // ("key - Enter": a key by its name, down and up; "key - Shift+Enter" with Shift.)
+                // ("key - Enter": a key by its name, down and up; "key - Shift+Enter" with Shift,
+                // "key - Ctrl+z", "key - Ctrl+Shift+z" with Control; a letter, F2, the arrows.)
                 "key" => {
-                    let (shift, name) = words.strip_prefix("Shift+").map_or((false, &*words), |name| (true, name));
-                    let named = match name {
-                        "Enter" => (kweb::keys::NamedKey::Enter, kweb::keys::Code::Enter),
-                        "Backspace" => (kweb::keys::NamedKey::Backspace, kweb::keys::Code::Backspace),
-                        "Delete" => (kweb::keys::NamedKey::Delete, kweb::keys::Code::Delete),
+                    let mut modifiers = kweb::keys::Modifiers::empty();
+                    let mut name = &*words;
+                    loop {
+                        if let Some(rest) = name.strip_prefix("Shift+") {
+                            modifiers |= kweb::keys::Modifiers::SHIFT;
+                            name = rest;
+                        } else if let Some(rest) = name.strip_prefix("Ctrl+") {
+                            modifiers |= kweb::keys::Modifiers::CONTROL;
+                            name = rest;
+                        } else {
+                            break;
+                        }
+                    }
+                    use kweb::keys::{Code, Key, NamedKey};
+                    let (key, code) = match name {
+                        "Enter" => (Key::Named(NamedKey::Enter), Code::Enter),
+                        "Backspace" => (Key::Named(NamedKey::Backspace), Code::Backspace),
+                        "Delete" => (Key::Named(NamedKey::Delete), Code::Delete),
+                        "Left" => (Key::Named(NamedKey::ArrowLeft), Code::ArrowLeft),
+                        "Right" => (Key::Named(NamedKey::ArrowRight), Code::ArrowRight),
+                        "Home" => (Key::Named(NamedKey::Home), Code::Home),
+                        "End" => (Key::Named(NamedKey::End), Code::End),
+                        "F2" => (Key::Named(NamedKey::F2), Code::F2),
+                        "F8" => (Key::Named(NamedKey::F8), Code::F8),
+                        letter if letter.len() == 1 && letter.chars().all(|c| c.is_ascii_alphabetic()) => {
+                            let shifted = modifiers.contains(kweb::keys::Modifiers::SHIFT);
+                            let code = format!("Key{}", letter.to_ascii_uppercase()).parse().expect("a letter's key");
+                            (Key::Character(if shifted { letter.to_ascii_uppercase() } else { letter.to_ascii_lowercase() }), code)
+                        }
                         other => panic!("no such key here: {other}"),
                     };
                     for down in [true, false] {
-                        view.key(kweb::KeyInput {
-                            down,
-                            key: kweb::keys::Key::Named(named.0),
-                            code: named.1,
-                            location: kweb::keys::Location::Standard,
-                            modifiers: if shift { kweb::keys::Modifiers::SHIFT } else { kweb::keys::Modifiers::empty() },
-                            repeat: false,
-                        });
+                        view.key(kweb::KeyInput { down, key: key.clone(), code, location: kweb::keys::Location::Standard, modifiers, repeat: false });
                     }
                 }
                 // ("compose 2 text": what an input method composes, with the caret at 2;

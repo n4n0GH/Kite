@@ -1311,7 +1311,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  Self::LogEntry(..) => target!("LogEntry"),
                  Self::NewWebView(..) => target!("NewWebView"),
                  Self::CloseWebView(..) => target!("CloseWebView"),
-@@ -178,6 +180,10 @@
+@@ -97,6 +99,7 @@
+             }
+             match self.event {
+                 InputEvent::EditingAction(..) => target_variant!("EditingAction"),
++                InputEvent::Undo { .. } => target_variant!("Undo"),
+                 #[cfg(feature = "gamepad")]
+                 InputEvent::Gamepad(..) => target_variant!("Gamepad"),
+                 InputEvent::Ime(..) => target_variant!("Ime"),
+@@ -178,6 +181,10 @@
                  Self::PushHistoryState(..) => target!("PushHistoryState"),
                  Self::ReplaceHistoryState(..) => target!("ReplaceHistoryState"),
                  Self::JointSessionHistoryLength(..) => target!("JointSessionHistoryLength"),
@@ -1322,7 +1330,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  Self::RemoveIFrame(..) => target!("RemoveIFrame"),
                  Self::ScriptLoadedURLInIFrame(..) => target!("ScriptLoadedURLInIFrame"),
                  Self::ScriptNewIFrame(..) => target!("ScriptNewIFrame"),
-@@ -202,6 +208,7 @@
+@@ -202,6 +209,7 @@
                  Self::RespondToScreenshotReadinessRequest(..) => {
                      target!("RespondToScreenshotReadinessRequest")
                  },

@@ -1797,7 +1797,7 @@ walk through `WebTab.qml`):
 |---|---|
 | `alert`/`confirm`/`prompt` | Done (2026-12-20, work.txt: "they are dismissed unseen"). A dialog of Kite's over the page (`KwebDialog.qml`), with the page's host over what it says; the rest of the window goes on, and a tab behind shows its dialog once looked at. The page's script stands still until it is answered. Going elsewhere, Back, Stop, Reload and closing the tab answer it no and end the script, so a page cannot hold a tab with a row of them; from a page's second dialog on there is "Don't let this page show more dialogs", until the page has gone. As in other browsers, a frame of another site's and a page that is being left (`beforeunload`, `pagehide`, `unload`) ask nothing: `confirm` is false at once. Test `kwebt/pagedialog.py`. |
 | "Leave this page?" (`beforeunload`) | Done (2026-12-20, work.txt). A page that has a listener for it, and in which the user has done something, is asked before it is left: by a link or a script and by a reload (Servo asks there), for an address typed, Back and Forward (not where the step stays in the page), a tab closed (its tab comes to the front), a window closed and Kite quit, one page after the other. The words are Kite's: "What you have done on it may not be saved." A shortcut of Kite's is not "doing something": a modifier key alone does not count. A page whose script is busy with something else for 0.8 s is left without its say. Not asked: a frame of another site's; `history.back()` by a script; a tab that is moved to another window, which loads its page anew. Test `kwebt/leaving.py`. |
-| Context menu entries | Cut, copy, paste, select all, the link and picture addresses, opening in tabs and windows, searching for the selection work. Block Element too, and on a video or sound: Play / Pause, Loop, Show Controls, its address. Undo, saving a link or picture and copying a picture do not. Servo says that text is selected somewhere in the page, not whether the click was on it. |
+| Context menu entries | Cut, copy, paste, select all, the link and picture addresses, opening in tabs and windows, searching for the selection work. Block Element too, and on a video or sound: Play / Pause, Loop, Show Controls, its address. Undo and Redo (2026-12-21). Saving a link or picture and copying a picture are done by Kite, which fetches them. Servo says that text is selected somewhere in the page, not whether the click was on it. |
 | Downloads | Done (below). Not paused: the response keeps coming. One that broke off is fetched again, the rest alone where the server allows. |
 | Save Page | Done (below): complete, HTML only, MHTML. |
 | Find in page | Done (2026-12-13, work.txt: "there is no find in page search in kweb yet"). The find bar searches the page's text as it is shown: its shadow trees (closed ones too) and the frames of its origin, not what `display: none` or `visibility` hides, nor the text in form controls. A match may run over inline elements (`fo<i>ob</i>ar`), white space is collapsed, and without "Match case" neither case nor diacritics are told apart ("cafe" finds "Café"). Every match is marked yellow and the one the bar is at orange, as in Chromium; the page sees nothing of it (no selection, no `CSS.highlights` entry) until the bar closes, which leaves that match selected and a link it is in focused. Enter and Shift+Enter step through the page's matches and then a frame's, as Chromium goes frame by frame; the match is brought to the middle of the window and of any box that scrolls it; typing on stays where the bar was. The search is in the engine (`dom/findinpage.rs`, drawn with the Custom Highlight API's marks; about 20 ms on a page of 900 KB), the stepping in Kite's script world (`KwebPage.qml`). `kwebt/findpage.py`. Not searched yet: frames of other origins, text fields and text areas. |
@@ -2187,9 +2187,47 @@ was compared with the selection, which counts its siblings. What is asked now st
 selection (0.3 s and 0.02 s). Apart from editing, a text of 20,000 lines with `<br>` took 1.5 s to lay out,
 as each line went through all inline boxes before it, and takes 0.1 s.
 
-**What is left:** there is no undo in editable content (nor `execCommand("undo")`), and of the commands
-`formatBlock`, the lists' (`insertOrderedList`, `insertUnorderedList`, `outdent`) and `justify…` are missing;
-editors with a history of their own have both. Text dragged into editable content is not dropped there.
+**What is left:** of the commands `formatBlock`, the lists' (`insertOrderedList`, `insertUnorderedList`,
+`outdent`) and `justify…` are missing; editors with a history of their own have them. Text dragged into editable
+content is not dropped there.
+
+## Undo and redo
+
+Servo had none: Ctrl+Z did nothing in a text field or in editable content, the menus' Undo said that kweb can't,
+and `execCommand("undo")` was not there. Now Ctrl+Z undoes, Ctrl+Shift+Z and Ctrl+Y redo (KDE's keys and the
+other browsers'), and so do Undo and Redo in the page menu and the Edit menu. What was compared with Firefox 162
+(`kwebt/undoref/`: the same keys in each, `site/undo1.html` with the cases of `site/undocases.js`):
+
+- **Steps.** Typing is one step until the caret is put elsewhere (a click, an arrow key) or something else is
+  done; Enter and Shift+Enter are part of it, as in Firefox and Chromium. A run of Backspace is one, of Delete one;
+  a paste, a cut, a word from the spelling menu, a command of the page's (`execCommand("bold")`) each one of
+  its own. What an input method composes is one with what it becomes.
+- **Where the selection goes.** As it was before the step that is undone, or after the one that is redone: a
+  deleted selection comes back selected.
+- **Events.** Before it, `beforeinput` with `inputType` `historyUndo` or `historyRedo`, which the page can
+  cancel; after it, `input`, at the editable element the selection is in. With nothing to undo, nothing is
+  said. An editor with a history of its own (Lexical, ProseMirror) takes Ctrl+Z or that `beforeinput` and does
+  its own.
+- **The page's commands.** `execCommand("undo")` and `("redo")` undo where the focus is (also in a text field),
+  with an `input` event and no `beforeinput`, as in Firefox; `queryCommandEnabled("undo")` says whether there is
+  something to undo there.
+- **Text fields** have a history each, of what the user did; a value set by a script ends it (as in the other
+  browsers). **Editable content** has one for the document, as in Firefox: Ctrl+Z in one editable element can
+  undo what was typed in another before.
+
+How: in a text field each edit of the user's is kept as the text it took out and put in, with the selection
+before and after (`crates/kweb-editing`, with tests). In editable content every change an edit makes to the
+page while it is done is noted where the page's mutation records are made: nodes that came and went, a text as it
+was, an attribute as it was (`servo-script` `dom/document/undo.rs`). Undoing does them backwards. If the page
+has changed what a step left (a script replaced the text), it does nothing and the history is forgotten; steps
+of content that is no longer in the page are passed over, so that Ctrl+Z does not seem to do nothing. What is
+done to new nodes before they go into the page (the paragraphs of a paste, as they are built) is not noted: the
+nodes are taken out and put back whole. Undoing a paste of 10,000 paragraphs takes 1.6 s, as long as the paste
+did; redoing too (it was 3 s, when the nodes went back one by one, and 80,000 changes were noted before).
+Kept are the last 100 steps of a document, 200 of a text field. `kwebt/undo.py`.
+
+What is not done: Chromium's answers could not be read for this (its key events were lost in the driver);
+Firefox's history goes on through content a page replaced, kweb's passes over such steps.
 
 ## Sound and video
 

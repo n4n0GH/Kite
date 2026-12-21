@@ -560,6 +560,8 @@ pub enum MenuAction {
     MediaControls,
     /// This word in the place of the misspelled one.
     Replace(String),
+    Undo,
+    Redo,
 }
 
 /// A drop-down list (`<select>`) was opened: what it offers, and where the element is.
@@ -800,6 +802,10 @@ pub enum Edit {
     Paste,
     /// Its text alone, without the look it has.
     PasteAsText,
+    /// The last edit undone where the focus is (a text field, editable content), or what was
+    /// undone redone.
+    Undo,
+    Redo,
 }
 
 /// A page's drag, for the embedder to carry ([`Event::DragStart`]).

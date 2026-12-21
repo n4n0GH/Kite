@@ -1255,6 +1255,8 @@ pub unsafe extern "C" fn kweb_view_do(h: *mut KwebHandle, what: c_int) {
                 6 => view.edit(kweb::Edit::Paste),
                 7 => view.stop(),
                 8 => view.edit(kweb::Edit::PasteAsText),
+                9 => view.edit(kweb::Edit::Undo),
+                10 => view.edit(kweb::Edit::Redo),
                 _ => {}
             }
         }
@@ -1479,6 +1481,8 @@ pub unsafe extern "C" fn kweb_view_answer_menu(h: *mut KwebHandle, id: u64, acti
                 6 => Some(kweb::MenuAction::MediaLoop),
                 7 => Some(kweb::MenuAction::MediaControls),
                 8 => Some(kweb::MenuAction::PasteAsText),
+                9 => Some(kweb::MenuAction::Undo),
+                10 => Some(kweb::MenuAction::Redo),
                 _ => None,
             };
             (*h).view.answer_menu(id, action)

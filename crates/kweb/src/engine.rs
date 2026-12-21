@@ -1221,13 +1221,15 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
             webview.notify_input_event(InputEvent::Ime(servo::ImeEvent::Finish));
         }
         ViewCmd::Edit(edit) => {
-            let action = match edit {
-                Edit::Copy => ClipboardAction::Copy,
-                Edit::Cut => ClipboardAction::Cut,
-                Edit::Paste => ClipboardAction::Paste,
-                Edit::PasteAsText => ClipboardAction::PasteAsText,
+            let event = match edit {
+                Edit::Copy => InputEvent::EditingAction(ClipboardAction::Copy),
+                Edit::Cut => InputEvent::EditingAction(ClipboardAction::Cut),
+                Edit::Paste => InputEvent::EditingAction(ClipboardAction::Paste),
+                Edit::PasteAsText => InputEvent::EditingAction(ClipboardAction::PasteAsText),
+                Edit::Undo => InputEvent::Undo { redo: false },
+                Edit::Redo => InputEvent::Undo { redo: true },
             };
-            webview.notify_input_event(InputEvent::EditingAction(action));
+            webview.notify_input_event(event);
         }
         ViewCmd::Focus(focused) => webview.set_focused(focused),
         ViewCmd::Visible(visible) => {
@@ -1264,6 +1266,8 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                     Some(MenuAction::MediaLoop) => menu.select(ContextMenuAction::ToggleMediaLoop),
                     Some(MenuAction::MediaControls) => menu.select(ContextMenuAction::ToggleMediaControls),
                     Some(MenuAction::Replace(word)) => menu.select(ContextMenuAction::ReplaceMisspelledWord(word)),
+                    Some(MenuAction::Undo) => menu.select(ContextMenuAction::Undo),
+                    Some(MenuAction::Redo) => menu.select(ContextMenuAction::Redo),
                     None => menu.dismiss(),
                 }
             }

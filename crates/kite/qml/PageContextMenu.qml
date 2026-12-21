@@ -156,6 +156,7 @@ QQC2.Menu {
 
     // Editing / selection
     QQC2.MenuItem { visible: menu.editable; height: visible ? implicitHeight : 0; text: "Undo"; icon.name: "edit-undo"; onTriggered: menu.act(WebEngineView.Undo) }
+    QQC2.MenuItem { visible: menu.editable; height: visible ? implicitHeight : 0; text: "Redo"; icon.name: "edit-redo"; onTriggered: menu.act(WebEngineView.Redo) }
     QQC2.MenuItem { visible: menu.editable; height: visible ? implicitHeight : 0; text: "Cut"; icon.name: "edit-cut"; onTriggered: menu.act(WebEngineView.Cut) }
     QQC2.MenuItem { visible: menu.editable || !!menu.selection; height: visible ? implicitHeight : 0; text: "Copy"; icon.name: "edit-copy"; onTriggered: menu.act(WebEngineView.Copy) }
     QQC2.MenuItem { visible: menu.editable; height: visible ? implicitHeight : 0; text: "Paste"; icon.name: "edit-paste"; onTriggered: menu.act(WebEngineView.Paste) }

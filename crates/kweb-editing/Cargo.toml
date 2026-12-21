@@ -1,0 +1,9 @@
+[package]
+name = "kweb-editing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+description = "What kweb keeps of edits in pages: the history of a text field, for undo and redo"

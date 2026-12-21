@@ -155,6 +155,8 @@ public:
     Q_INVOKABLE void paste();
     // Without the look it has.
     Q_INVOKABLE void pasteAsText();
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
     Q_INVOKABLE void exitFullScreen();
     // For the developer tools, while they are open: what the network does for this
     // view is told (networkEvent), and what an answer held can be asked for by the

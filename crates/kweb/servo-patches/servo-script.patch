@@ -465,7 +465,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [dependencies.keyboard-types]
  version = "0.8.3"
  features = [
-@@ -443,12 +449,27 @@
+@@ -443,12 +449,30 @@
  [dependencies.unicode-script]
  version = "0.5"
  
@@ -483,6 +483,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +[dependencies.kweb-print]
 +path = "../../../crates/kweb-print"
++
++[dependencies.kweb-editing]
++path = "../../../crates/kweb-editing"
 +
 +[dependencies.kweb-spelling]
 +path = "../../../crates/kweb-spelling"
@@ -16497,7 +16500,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
              },
              ContextMenuAction::Cut => {
-@@ -489,10 +630,49 @@
+@@ -489,10 +630,58 @@
                  let editing_context = document.editing_context(cx.no_gc(), &self.node);
                  document.handle_clipboard_action(cx, &editing_context, ClipboardAction::Paste);
              },
@@ -16509,6 +16512,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  let editing_context = document.editing_context(cx.no_gc(), &self.node);
                  editing_context.select_all(cx);
              },
++            ContextMenuAction::Undo | ContextMenuAction::Redo => {
++                let editing_context = document.editing_context(cx.no_gc(), &self.node);
++                let action = if matches!(action, ContextMenuAction::Redo) {
++                    embedder_traits::EditingAction::Redo
++                } else {
++                    embedder_traits::EditingAction::Undo
++                };
++                editing_context.perform_editing_action(cx, action);
++            },
 +            ContextMenuAction::ToggleMediaPlayPause => {
 +                let Some(media_element) = &self.media_element else {
 +                    return;
@@ -16555,7 +16567,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  use embedder_traits::{
 -    Cursor, EmbedderMsg, ImeEvent, InputEvent, InputEventId, InputEventOutcome, InputEventResult,
-+    Cursor, EmbedderMsg, InputEvent, InputEventId, InputEventOutcome, InputEventResult,
++    Cursor, EditingAction, EmbedderMsg, InputEvent, InputEventId, InputEventOutcome, InputEventResult,
      KeyboardEvent as EmbedderKeyboardEvent, MouseButton, MouseButtonAction, MouseButtonEvent,
      MouseLeftViewportEvent, MouseMoveEvent, TouchEvent as EmbedderTouchEvent, TouchEventType,
      TouchId, TouchPointerType, UntrustedNodeAddress, WheelEvent as EmbedderWheelEvent,
@@ -16715,7 +16727,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  #[cfg(feature = "gamepad")]
                  InputEvent::Gamepad(gamepad_event) => {
                      self.handle_gamepad_event(gamepad_event);
-@@ -504,23 +571,52 @@
+@@ -437,6 +504,20 @@
+                     let editing_context = document.editing_context(cx.no_gc(), &focused_node);
+                     document.handle_clipboard_action(cx, &editing_context, clipboard_action)
+                 },
++                InputEvent::Undo { redo } => {
++                    let document = self.window.Document();
++                    let focused_node = document
++                        .focus_handler()
++                        .focused_area()
++                        .dom_anchor(&document);
++                    let editing_context = document.editing_context(cx.no_gc(), &focused_node);
++                    let action = if redo { EditingAction::Redo } else { EditingAction::Undo };
++                    if editing_context.perform_editing_action(cx, action) {
++                        InputEventResult::Consumed
++                    } else {
++                        InputEventResult::default()
++                    }
++                },
+             };
+ 
+             input_event_outcomes.push(InputEventOutcome {
+@@ -504,23 +585,52 @@
          ));
      }
  
@@ -16774,7 +16807,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      self.window
                          .hit_test_from_point_in_viewport(HitTestFlags::empty(), point)
                  })
-@@ -564,6 +660,7 @@
+@@ -564,6 +674,7 @@
              // then clear it.
              self.window
                  .send_to_embedder(EmbedderMsg::Status(self.window.webview_id(), None));
@@ -16782,7 +16815,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.set_cursor(None);
          } else {
              self.current_cursor.set(None);
-@@ -571,6 +668,7 @@
+@@ -571,6 +682,7 @@
  
          self.current_hover_target.set(None);
          self.most_recent_mousemove_point.set(None);
@@ -16790,7 +16823,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_mouse_enter_leave_event(
-@@ -589,19 +687,25 @@
+@@ -589,19 +701,25 @@
  
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -16823,7 +16856,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .collect();
  
          // The order for dispatching mouseenter/pointerenter events starts from the topmost
-@@ -641,6 +745,190 @@
+@@ -641,6 +759,190 @@
          }
      }
  
@@ -17014,7 +17047,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/uievents/#handle-native-mouse-move>
      fn handle_native_mouse_move_event(
          &self,
-@@ -649,6 +937,14 @@
+@@ -649,6 +951,14 @@
      ) {
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -17029,7 +17062,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // First check if the capture target is disconnected and release it if so.
          // This must happen before any pointer event fires.
          let pointer_id = PointerId::Mouse as i32;
-@@ -677,6 +973,14 @@
+@@ -677,6 +987,14 @@
              return;
          };
  
@@ -17044,7 +17077,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          {
              let mut maybe_drag_gesture = self.drag_gesture.borrow_mut();
              if maybe_drag_gesture.as_mut().is_some_and(|drag_gesture| {
-@@ -686,9 +990,24 @@
+@@ -686,9 +1004,24 @@
              }
          }
  
@@ -17069,7 +17102,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Always dispatch compatibility `mousemove` events, even at the same
          // point as the previous one.
          if !is_compatibility_event_for_touch &&
-@@ -698,12 +1017,13 @@
+@@ -698,12 +1031,13 @@
          }
  
          // Update the cursor when the mouse moves, if it has changed.
@@ -17088,7 +17121,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return;
          };
-@@ -718,109 +1038,13 @@
+@@ -718,109 +1052,13 @@
          // Here we know the target has changed, so we must update the state,
          // dispatch mouseout to the previous one, mouseover to the new one.
          if target_has_changed {
@@ -17205,7 +17238,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Send mousemove event to topmost target, unless it's an iframe, in which case
-@@ -874,6 +1098,13 @@
+@@ -874,6 +1112,13 @@
          let previous_hover_target = self.current_hover_target.get();
          self.current_hover_target.set(new_hover_target.as_deref());
  
@@ -17219,7 +17252,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // If the new hover target is an anchor with a status value, inform the embedder
          // of the new value.
          if let Some(target) = self.current_hover_target.get() &&
-@@ -975,6 +1206,57 @@
+@@ -975,6 +1220,57 @@
      ) {
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -17277,7 +17310,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          {
              let mut maybe_drag_gesture = self.drag_gesture.borrow_mut();
              if maybe_drag_gesture
-@@ -1012,10 +1294,9 @@
+@@ -1012,10 +1308,9 @@
                  .set_sequential_focus_navigation_starting_point(&hit_test_result.node);
          }
  
@@ -17291,7 +17324,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return;
          };
-@@ -1023,6 +1304,20 @@
+@@ -1023,6 +1318,20 @@
          let node = element.upcast::<Node>();
          debug!("{:?} on {:?}", mouse_button_event.action, node.debug_str());
  
@@ -17312,7 +17345,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // <https://html.spec.whatwg.org/multipage/#selector-active>
          // > If the element is being actively pointed at the element is being activated.
          // Disabled elements can also be activated, so this must happen before the
-@@ -1077,6 +1372,14 @@
+@@ -1077,6 +1386,14 @@
              click_count,
          );
  
@@ -17327,7 +17360,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match mouse_button_event.action {
              MouseButtonAction::Down => {
                  // Step 6. Dispatch pointerdown event.
-@@ -1136,15 +1439,48 @@
+@@ -1136,15 +1453,48 @@
                  // If neither the `mousedown` nor the `pointerdown` event had `preventDefault()`
                  // called on them, call the default mousdown handler on retargeted node
                  // (`mouse_event.target` is mutated by `dispatch` above).
@@ -17382,7 +17415,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
  
                  // Step 8. If result is true and target is a focusable area
-@@ -1168,6 +1504,23 @@
+@@ -1168,6 +1518,23 @@
              },
              // https://w3c.github.io/pointerevents/#dfn-handle-native-mouse-up
              MouseButtonAction::Up => {
@@ -17406,7 +17439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  if !is_compatibility_event_for_touch {
                      // Step 6. Dispatch pointerup event.
                      let mouse_button_state = self.mouse_button_state.get();
-@@ -1222,10 +1575,16 @@
+@@ -1222,10 +1589,16 @@
                  }
  
                  // Step 7. dispatch event at target.
@@ -17424,7 +17457,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Click counts should still work for other buttons even though they
                  // do not trigger "click" and "dblclick" events, so we increment
                  // even when those events are not fired.
-@@ -1240,6 +1599,18 @@
+@@ -1240,6 +1613,18 @@
                      &hit_test_result,
                      &element,
                  );
@@ -17443,7 +17476,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
          }
      }
-@@ -1279,7 +1650,15 @@
+@@ -1279,7 +1664,15 @@
                  input_event.active_keyboard_modifiers,
                  click_count,
              );
@@ -17460,7 +17493,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              event.dispatch(cx, element.upcast(), false);
              event.flags()
          };
-@@ -1319,7 +1698,10 @@
+@@ -1319,7 +1712,10 @@
              // > depends upon the pointer device and the environment configuration, e.g., it
              // > MAY depend on the screen location or the delay between the press and
              // > release of the pointing device button.
@@ -17471,7 +17504,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              MouseButton::Back |
              MouseButton::Forward |
              MouseButton::Other(..) => {
-@@ -1327,7 +1709,13 @@
+@@ -1327,7 +1723,13 @@
                  if !event_flags.intersects(EventFlags::Canceled | EventFlags::Handled) &&
                      event.button == MouseButton::Auxiliary
                  {
@@ -17486,7 +17519,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
              },
              _ => {},
-@@ -1350,8 +1738,13 @@
+@@ -1350,8 +1752,13 @@
              EventBubbles::Bubbles,       // can_bubble
              EventCancelable::Cancelable, // cancelable
              Some(&self.window),          // view
@@ -17502,7 +17535,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              hit_test_result.point_in_frame.to_i32(),
              hit_test_result
                  .point_relative_to_initial_containing_block
-@@ -1364,7 +1757,7 @@
+@@ -1364,7 +1771,7 @@
              PointerId::Mouse as i32,         // pointer_id
              1,                               // width
              1,                               // height
@@ -17511,7 +17544,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              0.0,                             // tangential_pressure
              0,                               // tilt_x
              0,                               // tilt_y
-@@ -1377,6 +1770,7 @@
+@@ -1377,6 +1784,7 @@
              vec![],                          // predicted_events
          );
          menu_event.upcast::<Event>().set_composed(true);
@@ -17519,7 +17552,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 3. Let result = dispatch menuevent at target.
          let result = menu_event.upcast::<Event>().fire(cx, target);
-@@ -1406,10 +1800,7 @@
+@@ -1406,10 +1814,7 @@
  
          let TouchId(identifier) = event.touch_id;
  
@@ -17531,7 +17564,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              self.update_active_touch_points_when_early_return(event);
              return Default::default();
-@@ -1771,7 +2162,7 @@
+@@ -1771,7 +2176,7 @@
      }
  
      /// The entry point for all key processing for web content
@@ -17540,7 +17573,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          &self,
          cx: &mut JSContext,
          keyboard_event: EmbedderKeyboardEvent,
-@@ -1788,6 +2179,17 @@
+@@ -1788,6 +2193,17 @@
          event.set_composed(true);
          event.fire(cx, target);
  
@@ -17558,7 +17591,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // From https://w3c.github.io/uievents/#keys-cancelable-keys:
          // > Canceling the default action of a keydown event MUST NOT affect its
          // > respective keyup event, but it MUST prevent the respective beforeinput and
-@@ -1823,60 +2225,6 @@
+@@ -1823,60 +2239,6 @@
          self.run_default_keydown_handler(cx, target, &keyboard_event, flags.into())
      }
  
@@ -17619,7 +17652,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_wheel_event(
          &self,
          cx: &mut JSContext,
-@@ -1890,10 +2238,8 @@
+@@ -1890,10 +2252,8 @@
              return Default::default();
          };
  
@@ -17632,7 +17665,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return Default::default();
          };
-@@ -1927,7 +2273,11 @@
+@@ -1927,7 +2287,11 @@
              cancelable,
              Some(&self.window),
              0i32,
@@ -17645,7 +17678,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              hit_test_result.point_in_frame.to_i32(),
              hit_test_result
                  .point_relative_to_initial_containing_block
-@@ -2186,10 +2536,7 @@
+@@ -2186,10 +2550,7 @@
              let node = unsafe {
                  node::from_untrusted_node_address(UntrustedNodeAddress::from_id(node_id))
              };
@@ -17657,7 +17690,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              };
  
-@@ -2321,6 +2668,20 @@
+@@ -2321,6 +2682,20 @@
              if scrolling_box.is_viewport() {
                  break;
              }
@@ -17678,7 +17711,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parent = scrolling_box.parent().unwrap_or_else(|| {
                  document.viewport_scrolling_box(ScrollContainerQueryFlags::Inclusive)
              });
-@@ -2357,11 +2718,27 @@
+@@ -2357,11 +2732,27 @@
              )
          };
  
@@ -17707,7 +17740,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let (_, delta) = calculate_current_scroll_offset_and_delta();
              self.window
                  .paint_api()
-@@ -2396,7 +2773,39 @@
+@@ -2396,7 +2787,39 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
@@ -17748,7 +17781,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Get or create a pointer ID for the given touch identifier.
-@@ -3036,6 +3445,88 @@
+@@ -3036,6 +3459,88 @@
          }
      }
  
@@ -17837,7 +17870,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      pub(crate) fn install_drag_gesture(&self, drag_gesture: DragGesture) {
          *self.drag_gesture.borrow_mut() = Some(drag_gesture);
-@@ -3043,7 +3534,12 @@
+@@ -3043,7 +3548,12 @@
  
      /// Maybe activate a link in this node or one of its ancestors when it is the target
      /// of an auxiliary click.
@@ -17851,7 +17884,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let no_gc = cx.no_gc();
          let Some(url) = node
              .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
-@@ -3059,17 +3555,21 @@
+@@ -3059,17 +3569,21 @@
          else {
              return;
          };
@@ -20171,7 +20204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          // Step 1.2.2 If data is of a type listed in the mandatory data types list, then
                          // Step 1.2.2.1 Place part on clipboard with the appropriate OS clipboard format description
                          // Step 1.2.3 Else this is left to the implementation
-@@ -394,8 +472,36 @@
+@@ -394,10 +472,43 @@
          // This function does not do any checks for whether or not we are actually inside an
          // editing host, since those checks are performed by exec_command_for_command_id either way.
          let (command, argument) = match editing_action {
@@ -20199,6 +20232,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                {
 +                    return false;
 +                }
++                // (What is typed then is a step of its own to undo.)
++                self.window().undo_history().close_step();
 +                return selection.move_focus(
 +                    cx,
 +                    matches!(modify_selection, ModifySelection::Yes),
@@ -20209,8 +20244,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            // (kweb) (What is composed: `composition.rs`.)
              EditingAction::StartComposition |
              EditingAction::EndComposition(..) => return false,
++            // (kweb: `undo.rs`.)
++            EditingAction::Undo => return self.undo_in_content(cx, false, false),
++            EditingAction::Redo => return self.undo_in_content(cx, true, false),
              EditingAction::SelectAll | EditingAction::Clipboard(_) => {
-@@ -434,7 +540,6 @@
+                 unreachable!("Should have been handled before this point.")
+             },
+@@ -434,7 +545,6 @@
              // > with value equal to the text the user provided. If the user inserts multiple
              // > characters at once or in quick succession, this specification does not define
              // > whether it is treated as one insertion or several consecutive insertions.
@@ -20218,7 +20258,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              EditingAction::InsertText(text) | EditingAction::InsertCompositionText(text) => (
                  DOMString::from_static("inserttext"),
                  DOMString::from(text.as_str()),
-@@ -523,7 +628,7 @@
+@@ -451,6 +561,8 @@
+         hit_test_result: &HitTestResult,
+     ) {
+         assert_eq!(mouse_event.upcast::<Event>().type_(), atom!("mousedown"));
++        // (kweb) What is typed after a click is a step of its own to undo.
++        self.window().undo_history().close_step();
+ 
+         let Some(selection) = self.GetSelection(cx) else {
+             return;
+@@ -523,7 +635,7 @@
  }
  
  impl TextControlElementEditingContext {
@@ -20227,7 +20276,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match self {
              TextControlElementEditingContext::TextArea(text_area) => &**text_area,
              TextControlElementEditingContext::Input(input) => &**input,
-@@ -606,6 +711,51 @@
+@@ -606,6 +718,51 @@
          }
      }
  
@@ -20279,7 +20328,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn has_uncollapsed_selection(&self) -> bool {
          match self {
              EditingContext::TextControl(element) => {
-@@ -719,6 +869,22 @@
+@@ -719,6 +876,22 @@
          }
      }
  
@@ -20302,7 +20351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fire_paste_events(&self, text_content: &str) {
          match self {
              EditingContext::TextControl(element) => {
-@@ -738,9 +904,11 @@
+@@ -738,9 +911,11 @@
                  let Some(selection) = document.GetSelection(cx) else {
                      return;
                  };
@@ -20317,7 +20366,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .or_else(|| document.GetDocumentElement().map(DomRoot::upcast::<Node>))
                  {
                      let _ = selection.SelectAllChildren(cx, &node);
-@@ -780,7 +948,13 @@
+@@ -780,7 +955,13 @@
              EditingContext::TextControl(element) => element
                  .text_control_element()
                  .perform_editing_action(cx, action),
@@ -20332,7 +20381,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -816,6 +990,10 @@
+@@ -816,6 +997,14 @@
          .shortcut(CMD_OR_CONTROL, 'V', || {
              Some(EditingAction::Clipboard(ClipboardAction::Paste))
          })
@@ -20340,10 +20389,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        .shortcut(CMD_OR_CONTROL | Modifiers::SHIFT, 'V', || {
 +            Some(EditingAction::Clipboard(ClipboardAction::PasteAsText))
 +        })
++        // (kweb) Undo and redo, by the keys of KDE and of other browsers.
++        .shortcut(CMD_OR_CONTROL, 'Z', || Some(EditingAction::Undo))
++        .shortcut(CMD_OR_CONTROL | Modifiers::SHIFT, 'Z', || Some(EditingAction::Redo))
++        .shortcut(CMD_OR_CONTROL, 'Y', || Some(EditingAction::Redo))
          // TODO: Figure out if the bit about Option+Enter works and whether or not this
          //       ends up providing the correct behavior on Mac. (i.e. whether or not
          //       Shift should be accepted in addition to Option.)
-@@ -895,6 +1073,22 @@
+@@ -895,6 +1084,22 @@
                  update_selection,
              ))
          })
@@ -20366,7 +20419,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          .shortcut(Modifiers::empty(), Key::Named(NamedKey::Home), || {
              Some(EditingAction::MoveCursor(
                  EditingDirection::Backward,
-@@ -985,10 +1179,150 @@
+@@ -985,10 +1190,150 @@
          .flatten()
  }
  
@@ -20563,7 +20616,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/mod.rs b/servo-script/dom/document/mod.rs
 --- a/servo-script/dom/document/mod.rs
 +++ b/servo-script/dom/document/mod.rs
-@@ -8,15 +8,19 @@
+@@ -8,15 +8,20 @@
  pub(crate) mod document;
  pub(crate) mod document_embedder_controls;
  pub(crate) mod document_event_handler;
@@ -20580,6 +20633,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  mod interactive_element_command;
 +pub(crate) mod pasting; // (kweb)
 +pub(crate) mod spelling; // (kweb)
++pub(crate) mod undo; // (kweb)
  mod tree_ordered_index_map;
  pub(crate) mod visibilitystateentry;
  pub(crate) mod websocket;
@@ -21047,7 +21101,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/spelling.rs b/servo-script/dom/document/spelling.rs
 --- a/servo-script/dom/document/spelling.rs
 +++ b/servo-script/dom/document/spelling.rs
-@@ -0,0 +1,811 @@
+@@ -0,0 +1,812 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -21830,6 +21884,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            if control.fire_beforeinput_event(cx, Some(with), kind) {
 +                return;
 +            }
++            control.text_input_mut().begin_user_edit(kweb_editing::EditKind::Other);
 +            control.text_input_mut().insert(with);
 +            control.handle_key_reaction(cx, KeyReaction::DispatchInput(Some(with.into()), kind));
 +            return;
@@ -21986,6 +22041,568 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if !occupied_entry.get_mut().remove() {
              occupied_entry.remove();
          } else {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/undo.rs b/servo-script/dom/document/undo.rs
+--- a/servo-script/dom/document/undo.rs
++++ b/servo-script/dom/document/undo.rs
+@@ -0,0 +1,558 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Undo and redo in editable content (`contenteditable`). Servo had none: Ctrl+Z did
++//! nothing, `execCommand("undo")` was not there.
++//!
++//! An edit of the user's (typing, deleting, pasting, cutting, a command of the page's) is run
++//! by `run_edit` (`execcommands.rs`); while it runs, every change it makes to the DOM is
++//! noted here, from where mutation records are made (`MutationObserver::
++//! queue_a_mutation_record`): nodes that came and went, text and attributes as they were.
++//! Undoing does those backwards, redoing forwards, and the selection is put back as it was
++//! before or after. A run of typing (or of Backspace, or of Delete) with the caret going on
++//! from where the last ended is one step, as in other browsers. What a page did to the content
++//! meanwhile can make a step not fit any more (a node that was put in is gone): then nothing of
++//! it is done, and the history is forgotten. One history for a document's editable content,
++//! as in Firefox; a text field has its own (`kweb-editing`).
++
++use std::cell::Cell;
++
++use rustc_hash::FxHashMap;
++
++use html5ever::{LocalName, Namespace, Prefix};
++use js::context::JSContext;
++use script_bindings::cell::DomRefCell;
++use script_bindings::codegen::GenericBindings::CharacterDataBinding::CharacterDataMethods;
++use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
++use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
++use script_bindings::inheritance::Castable;
++
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::characterdata::CharacterData;
++use crate::dom::element::Element;
++use crate::dom::mutationobserver::Mutation;
++use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
++use crate::dom::node::{Node, NodeTraits};
++use crate::dom::selection::Selection;
++
++/// How many steps are kept.
++const MOST_STEPS: usize = 100;
++
++thread_local! {
++    /// An edit is being noted (asked for each change of every node: no more than a flag).
++    static NOTING: Cell<bool> = const { Cell::new(false) };
++}
++
++/// Whether the changes being made now are to be noted.
++pub(crate) fn noting() -> bool {
++    NOTING.with(Cell::get)
++}
++
++/// What kind of edit a step is: runs of one kind are one step.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub(crate) enum EditKind {
++    Typing,
++    DeleteBackward,
++    DeleteForward,
++    Composing,
++    Other,
++}
++
++#[derive(JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++enum Change {
++    /// Nodes came, or went, between `previous` and `next` in `parent`.
++    Children {
++        parent: Dom<Node>,
++        added: Vec<Dom<Node>>,
++        removed: Vec<Dom<Node>>,
++        next: Option<Dom<Node>>,
++    },
++    Text {
++        node: Dom<CharacterData>,
++        old: String,
++        /// What it was made, filled in as the step ends.
++        new: String,
++    },
++    Attribute {
++        element: Dom<Element>,
++        #[no_trace]
++        #[ignore_malloc_size_of = "an atom"]
++        name: LocalName,
++        #[no_trace]
++        #[ignore_malloc_size_of = "an atom"]
++        namespace: Namespace,
++        old: Option<String>,
++        new: Option<String>,
++    },
++}
++
++/// Where the selection was: its anchor and its focus.
++#[derive(JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++struct Place {
++    anchor: Option<(Dom<Node>, u32)>,
++    focus: Option<(Dom<Node>, u32)>,
++}
++
++impl Place {
++    fn of(cx: &mut JSContext, selection: &Selection) -> Self {
++        let anchor = selection.GetAnchorNode(cx).map(|node| (Dom::from_ref(&*node), selection.AnchorOffset(cx)));
++        let focus = selection.GetFocusNode(cx).map(|node| (Dom::from_ref(&*node), selection.FocusOffset(cx)));
++        Self { anchor, focus }
++    }
++
++    fn same(&self, other: &Place) -> bool {
++        let same = |one: &Option<(Dom<Node>, u32)>, other: &Option<(Dom<Node>, u32)>| match (one, other) {
++            (Some((a, x)), Some((b, y))) => **a == **b && x == y,
++            (None, None) => true,
++            _ => false,
++        };
++        same(&self.anchor, &other.anchor) && same(&self.focus, &other.focus)
++    }
++
++    fn is_collapsed(&self) -> bool {
++        self.same(&Place { anchor: self.focus.as_ref().map(|(n, o)| (n.clone(), *o)), focus: self.focus.as_ref().map(|(n, o)| (n.clone(), *o)) })
++    }
++
++    /// The selection put there, if it still can be.
++    fn put(&self, cx: &mut JSContext, selection: &Selection) -> bool {
++        fn usable(place: &Option<(Dom<Node>, u32)>) -> Option<&(Dom<Node>, u32)> {
++            place.as_ref().filter(|(node, offset)| node.is_connected() && *offset <= node.len())
++        }
++        if let (Some((anchor, at)), Some((focus, to))) = (usable(&self.anchor), usable(&self.focus)) {
++            return selection.SetBaseAndExtent(cx, anchor, *at, focus, *to).is_ok();
++        }
++        false
++    }
++}
++
++#[derive(JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++struct Step {
++    #[no_trace]
++    #[ignore_malloc_size_of = "a kind"]
++    kind: EditKind,
++    changes: Vec<Change>,
++    before: Place,
++    after: Place,
++}
++
++/// A document's history of edits in its editable content.
++#[derive(Default, JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++pub(crate) struct UndoHistory {
++    undo: DomRefCell<Vec<Step>>,
++    redo: DomRefCell<Vec<Step>>,
++    /// The step being noted now.
++    current: DomRefCell<Option<Step>>,
++    /// The last step takes no more (the selection was moved by other means).
++    closed: Cell<bool>,
++    /// Nodes that the step being noted took out of the page, by where they are: what is done to
++    /// them while they are out is noted too, as they can be put back.
++    #[ignore_malloc_size_of = "addresses"]
++    taken_out: DomRefCell<rustc_hash::FxHashSet<usize>>,
++}
++
++impl UndoHistory {
++    /// An edit begins: what it changes is noted from now on (and nothing while one is undone).
++    pub(crate) fn begin(&self, cx: &mut JSContext, kind: EditKind, selection: &Selection) {
++        if noting() {
++            return;
++        }
++        *self.current.borrow_mut() = Some(Step { kind, changes: Vec::new(), before: Place::of(cx, selection), after: Place { anchor: None, focus: None } });
++        NOTING.with(|noting| noting.set(true));
++    }
++
++    /// A change is made: noted, if an edit is being noted. (Not what is done to new nodes
++    /// before they go into the page, as what is pasted is built: undoing takes them out whole,
++    /// redoing puts them back as they were. A paste of 10000 paragraphs noted 80000 changes.)
++    pub(crate) fn note(&self, target: &Node, mutation: &Mutation) {
++        let mut current = self.current.borrow_mut();
++        let Some(step) = current.as_mut() else {
++            return;
++        };
++        // (In the page; or out of it, in what an edit took out, or moving such nodes into new
++        // ones. Whatever is taken out by a change that is noted is followed from then on.)
++        let address = |node: &Node| node as *const Node as usize;
++        let noted = target.is_connected() || {
++            let taken_out = self.taken_out.borrow();
++            let followed = |node: &Node| {
++                node.inclusive_ancestors(crate::dom::iterators::ShadowIncluding::No)
++                    .any(|node| taken_out.contains(&address(&node)))
++            };
++            !taken_out.is_empty() &&
++                (followed(target) ||
++                    matches!(mutation, Mutation::ChildList { added, removed, .. }
++                        if added.unwrap_or_default().iter().chain(removed.unwrap_or_default()).any(|node| followed(node))))
++        };
++        if !noted {
++            return;
++        }
++        if let Mutation::ChildList { removed: Some(removed), .. } = mutation {
++            self.taken_out.borrow_mut().extend(removed.iter().map(|node| address(node)));
++        }
++        let change = match mutation {
++            Mutation::ChildList { added, removed, next, .. } => Change::Children {
++                parent: Dom::from_ref(target),
++                added: added.unwrap_or_default().iter().map(|node| Dom::from_ref(*node)).collect(),
++                removed: removed.unwrap_or_default().iter().map(|node| Dom::from_ref(*node)).collect(),
++                next: next.map(Dom::from_ref),
++            },
++            Mutation::CharacterData { old_value } => {
++                let Some(node) = target.downcast::<CharacterData>() else {
++                    return;
++                };
++                // (Of a text changed again and again, as it is typed into, the first is enough:
++                // what it is made is found when the step ends.)
++                if let Some(Change::Text { node: last, .. }) = step.changes.last() &&
++                    **last == *node
++                {
++                    return;
++                }
++                Change::Text { node: Dom::from_ref(node), old: old_value.clone(), new: String::new() }
++            },
++            Mutation::Attribute { name, namespace, old_value } => {
++                let Some(element) = target.downcast::<Element>() else {
++                    return;
++                };
++                Change::Attribute {
++                    element: Dom::from_ref(element),
++                    name: name.clone(),
++                    namespace: namespace.clone(),
++                    old: old_value.as_ref().map(|value| value.to_string()),
++                    new: None,
++                }
++            },
++        };
++        step.changes.push(change);
++    }
++
++    /// The edit has ended: its step is kept, or goes on from the last of its kind.
++    pub(crate) fn end(&self, cx: &mut JSContext, selection: &Selection) {
++        if self.current.borrow().is_none() {
++            return;
++        }
++        NOTING.with(|noting| noting.set(false));
++        self.taken_out.borrow_mut().clear();
++        let Some(mut step) = self.current.borrow_mut().take() else {
++            return;
++        };
++        if step.changes.is_empty() {
++            return;
++        }
++        step.after = Place::of(cx, selection);
++        // What each text and attribute was made: what the next change of it found, or what it
++        // is now. (From the last change back, with what each found by where it was.)
++        let mut texts: FxHashMap<usize, String> = FxHashMap::default();
++        let mut attributes: FxHashMap<(usize, LocalName, Namespace), Option<String>> = FxHashMap::default();
++        for change in step.changes.iter_mut().rev() {
++            match change {
++                Change::Text { node, old, new } => {
++                    let key = &**node as *const CharacterData as usize;
++                    *new = texts.remove(&key).unwrap_or_else(|| node.data().clone());
++                    texts.insert(key, old.clone());
++                },
++                Change::Attribute { element, name, namespace, old, new } => {
++                    let key = (&**element as *const Element as usize, name.clone(), namespace.clone());
++                    *new = match attributes.remove(&key) {
++                        Some(value) => value,
++                        None => attribute_of(cx, element, namespace, name),
++                    };
++                    attributes.insert(key, old.clone());
++                },
++                Change::Children { .. } => {},
++            }
++        }
++        self.redo.borrow_mut().clear();
++        let mut undo = self.undo.borrow_mut();
++        let goes_on = !self.closed.replace(false) &&
++            undo.last().is_some_and(|last| {
++                last.kind == step.kind &&
++                    step.kind != EditKind::Other &&
++                    (step.kind == EditKind::Composing || (last.after.same(&step.before) && step.before.is_collapsed()))
++            });
++        if goes_on && let Some(last) = undo.last_mut() {
++            let mut changes = step.changes.into_iter().peekable();
++            if let (Some(Change::Text { node, new, .. }), Some(Change::Text { node: next, old, .. })) =
++                (last.changes.last_mut(), changes.peek()) &&
++                **node == **next &&
++                new == old &&
++                let Some(Change::Text { new: made, .. }) = changes.next()
++            {
++                *new = made;
++            }
++            last.changes.extend(changes);
++            last.after = step.after;
++        } else {
++            undo.push(step);
++            if undo.len() > MOST_STEPS {
++                undo.remove(0);
++            }
++        }
++    }
++
++    /// The next edit is a step of its own.
++    pub(crate) fn close_step(&self) {
++        self.closed.set(true);
++    }
++
++    /// Whether there is a step to undo (or redo) in content that is in the page.
++    pub(crate) fn can(&self, redo: bool) -> bool {
++        let steps = if redo { self.redo.borrow() } else { self.undo.borrow() };
++        steps.iter().any(|step| step.changes.iter().any(Change::in_page))
++    }
++
++    /// Undoes the last step, or redoes what was undone last. `false` if there is none, or if it
++    /// no longer fits what is there; then the whole history is forgotten.
++    pub(crate) fn undo_or_redo(&self, cx: &mut JSContext, selection: &Selection, redo: bool) -> bool {
++        // (Steps of content that is no longer in the page, all of whose nodes are gone, are
++        // passed over: undoing them would change nothing that is seen.)
++        let step = loop {
++            let step = if redo { self.redo.borrow_mut().pop() } else { self.undo.borrow_mut().pop() };
++            match step {
++                None => return false,
++                Some(step) if step.changes.iter().any(Change::in_page) => break step,
++                Some(_) => continue,
++            }
++        };
++        // (Nothing of it is noted: it is no new edit.)
++        let done = if redo {
++            let mut done = 0;
++            for change in &step.changes {
++                if !change.apply(cx, true) {
++                    break;
++                }
++                done += 1;
++            }
++            let fits = done == step.changes.len();
++            if !fits {
++                for change in step.changes[..done].iter().rev() {
++                    change.apply(cx, false);
++                }
++            }
++            fits
++        } else {
++            let mut done = 0;
++            for change in step.changes.iter().rev() {
++                if !change.apply(cx, false) {
++                    break;
++                }
++                done += 1;
++            }
++            let fits = done == step.changes.len();
++            if !fits {
++                for change in step.changes[step.changes.len() - done..].iter() {
++                    change.apply(cx, true);
++                }
++            }
++            fits
++        };
++        if !done {
++            self.undo.borrow_mut().clear();
++            self.redo.borrow_mut().clear();
++            return false;
++        }
++        // (Where the selection was; or, if that is gone, where the last change was made.)
++        if !if redo { &step.after } else { &step.before }.put(cx, selection) {
++            let place = step.changes.iter().rev().find(|change| change.in_page()).map(Change::place);
++            if let Some((node, offset)) = place {
++                let _ = selection.Collapse(cx, Some(&node), offset);
++            }
++        }
++        self.closed.set(true);
++        if redo { self.undo.borrow_mut().push(step) } else { self.redo.borrow_mut().push(step) }
++        true
++    }
++}
++
++fn attribute_of(cx: &mut JSContext, element: &Element, namespace: &Namespace, name: &LocalName) -> Option<String> {
++    element
++        .get_attribute_with_namespace(cx, namespace, name)
++        .map(|attr| attr.value().to_string())
++}
++
++impl Change {
++    /// A place where it was made: after what came, or in the text.
++    fn place(&self) -> (DomRoot<Node>, u32) {
++        match self {
++            Change::Children { parent, next, .. } => {
++                let offset = next
++                    .as_ref()
++                    .filter(|next| next.GetParentNode().is_some_and(|there| *there == **parent))
++                    .map_or(parent.len(), |next| next.index());
++                (DomRoot::from_ref(&**parent), offset)
++            },
++            Change::Text { node, .. } => {
++                let node = node.upcast::<Node>();
++                (DomRoot::from_ref(node), node.len())
++            },
++            Change::Attribute { element, .. } => {
++                let node = element.upcast::<Node>();
++                (DomRoot::from_ref(node), node.len())
++            },
++        }
++    }
++
++    /// Whether what it changed is in a document still.
++    fn in_page(&self) -> bool {
++        match self {
++            Change::Children { parent, .. } => parent.is_connected(),
++            Change::Text { node, .. } => node.upcast::<Node>().is_connected(),
++            Change::Attribute { element, .. } => element.upcast::<Node>().is_connected(),
++        }
++    }
++
++    /// Does it again (`forward`) or undoes it, if what is there is as it left it, or found it.
++    fn apply(&self, cx: &mut JSContext, forward: bool) -> bool {
++        match self {
++            Change::Children { parent, added, removed, next } => {
++                let (going, coming) = if forward { (removed, added) } else { (added, removed) };
++                let is_child = |node: &Node| node.GetParentNode().is_some_and(|there| *there == **parent);
++                if !going.iter().all(|node| is_child(node)) {
++                    return false;
++                }
++                if let Some(next) = next &&
++                    !is_child(next) &&
++                    !going.iter().any(|node| **node == **next)
++                {
++                    return false;
++                }
++                for node in going {
++                    if parent.RemoveChild(cx, node).is_err() {
++                        return false;
++                    }
++                }
++                let next = next.as_ref().filter(|next| is_child(next)).map(|next| DomRoot::from_ref(&**next));
++                // (Many at once, as they came: in a fragment, put in in one go.)
++                if coming.len() > 1 {
++                    let fragment = parent.owner_doc().CreateDocumentFragment(cx);
++                    for node in coming {
++                        if fragment.upcast::<Node>().AppendChild(cx, node).is_err() {
++                            return false;
++                        }
++                    }
++                    return parent.InsertBefore(cx, fragment.upcast(), next.as_deref()).is_ok();
++                }
++                for node in coming {
++                    if parent.InsertBefore(cx, node, next.as_deref()).is_err() {
++                        return false;
++                    }
++                }
++                true
++            },
++            Change::Text { node, old, new } => {
++                let (from, to) = if forward { (old, new) } else { (new, old) };
++                if *node.data() != *from {
++                    return false;
++                }
++                node.SetData(cx, DOMString::from(to.as_str()));
++                true
++            },
++            Change::Attribute { element, name, namespace, old, new } => {
++                let (from, to) = if forward { (old, new) } else { (new, old) };
++                if attribute_of(cx, element, namespace, name) != *from {
++                    return false;
++                }
++                match to {
++                    None => {
++                        element.remove_attribute(cx, namespace, name);
++                    },
++                    Some(value) => {
++                        let parsed = element.parse_attribute(namespace, name, DOMString::from(value.as_str()));
++                        element.set_attribute_with_namespace(cx, name.clone(), parsed, name.clone(), namespace.clone(), None::<Prefix>);
++                    },
++                }
++                true
++            },
++        }
++    }
++}
++
++impl crate::dom::document::Document {
++    /// (kweb) Undo, or redo, in the editable content the selection is in: by the user
++    /// (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, the menus) or by the page (`execCommand`), which is told
++    /// of it by an `input` event (`historyUndo`, `historyRedo`), as in other browsers; the user's
++    /// with a `beforeinput` first, which the page can cancel. `false` if there was none to do.
++    pub(crate) fn undo_in_content(&self, cx: &mut JSContext, redo: bool, by_page: bool) -> bool {
++        use crate::dom::event::Event;
++        use crate::dom::event::inputevent::{InputEvent, InputEventFlags};
++        let window = self.window();
++        let history = window.undo_history();
++        // (The page's command where the focus is in a text field: that one's edit, told by an
++        // `input` event alone, as in Firefox and Chromium.)
++        if by_page {
++            let focused = self.focus_handler().focused_area().dom_anchor(self);
++            if let crate::dom::document::editing::EditingContext::TextControl(element) =
++                self.editing_context(cx.no_gc(), &focused)
++            {
++                use crate::dom::text_control::TextControlElement;
++                use crate::dom::text_input::{InputEventType, KeyReaction};
++                let control = element.text_control_element();
++                if control.read_only_or_disabled() || !control.text_input_mut().undo_or_redo(redo) {
++                    return false;
++                }
++                let input_type = if redo { InputEventType::HistoryRedo } else { InputEventType::HistoryUndo };
++                control.handle_key_reaction(cx, KeyReaction::DispatchInput(None, input_type));
++                return true;
++            }
++        }
++        let Some(host) = self.editing_host_of_selection(cx) else {
++            return false;
++        };
++        if !history.can(redo) {
++            return false;
++        }
++        let input_type = || DOMString::from_static(if redo { "historyRedo" } else { "historyUndo" });
++        if !by_page {
++            let event = InputEvent::new(
++                cx,
++                window,
++                None,
++                atom!("beforeinput"),
++                InputEventFlags::BUBBLES | InputEventFlags::CANCELABLE,
++                Some(window),
++                0,
++                None,
++                input_type(),
++            );
++            let event = event.upcast::<Event>();
++            event.set_trusted(true);
++            if !event.fire(cx, host.upcast()) {
++                return true;
++            }
++        }
++        let Some(selection) = self.selection() else {
++            return false;
++        };
++        if !history.undo_or_redo(cx, &selection, redo) {
++            return false;
++        }
++        // (Told where the selection is now: the content that was changed.)
++        let host = self.editing_host_of_selection(cx).unwrap_or(host);
++        let event = InputEvent::new(cx, window, None, atom!("input"), InputEventFlags::BUBBLES, Some(window), 0, None, input_type());
++        let event = event.upcast::<Event>();
++        event.set_trusted(true);
++        event.fire(cx, host.upcast());
++        true
++    }
++
++    /// (kweb) Whether there is anything to undo (or redo) where the focus is: in the text field
++    /// that has it, or in the document's editable content. (`queryCommandEnabled`, as Firefox
++    /// answers it.)
++    pub(crate) fn can_undo(&self, cx: &mut JSContext, redo: bool) -> bool {
++        use crate::dom::text_control::TextControlElement;
++        let focused = self.focus_handler().focused_area().dom_anchor(self);
++        match self.editing_context(cx.no_gc(), &focused) {
++            crate::dom::document::editing::EditingContext::TextControl(element) => {
++                let control = element.text_control_element();
++                !control.read_only_or_disabled() && control.text_input().has_history(redo)
++            },
++            crate::dom::document::editing::EditingContext::Document(_) => {
++                self.window().undo_history().can(redo)
++            },
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/domexception.rs b/servo-script/dom/domexception.rs
 --- a/servo-script/dom/domexception.rs
 +++ b/servo-script/dom/domexception.rs
@@ -25367,6 +25984,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              CommandName::InsertImage => {
                  execute_insert_image_command(cx, document, selection, value)
              },
+@@ -770,6 +776,9 @@
+             CommandName::Superscript => execute_superscript_command(cx, document, selection),
+             CommandName::Underline => execute_underline_command(cx, document, selection),
+             CommandName::Unlink => execute_unlink_command(cx, selection),
++            // (kweb: `dom/document/undo.rs`.)
++            CommandName::Undo => document.undo_in_content(cx, false, true),
++            CommandName::Redo => document.undo_in_content(cx, true, true),
+             _ => false,
+         };
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/commands/inserthtml.rs b/servo-script/dom/execcommand/commands/inserthtml.rs
 --- a/servo-script/dom/execcommand/commands/inserthtml.rs
 +++ b/servo-script/dom/execcommand/commands/inserthtml.rs
@@ -27270,7 +27897,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.downcast::<HTMLElement>()
              .is_some_and(|el| el.ContentEditable().str() == "plaintext-only")
      }
-@@ -164,6 +166,7 @@
+@@ -117,6 +119,12 @@
+         //
+         // Note: cut and paste are listed in the "clipboard commands" section, not the miscellaneous section
+         if is_command_listed_in_miscellaneous_section(command_name) {
++            // (kweb) Undo and redo when there is something to undo or redo, as in Firefox.
++            if matches!(command_name, CommandName::Undo | CommandName::Redo) &&
++                !self.can_undo(cx, command_name == CommandName::Redo)
++            {
++                return None;
++            }
+             return Some(selection);
+         }
+         // > The other commands defined here are enabled if the active range is not null,
+@@ -164,6 +172,7 @@
              "hilitecolor" => CommandName::HiliteColor,
              "indent" => CommandName::Indent,
              "inserthorizontalrule" => CommandName::InsertHorizontalRule,
@@ -27278,7 +27918,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              "insertimage" => CommandName::InsertImage,
              "insertlinebreak" => CommandName::InsertLineBreak,
              "insertparagraph" => CommandName::InsertParagraph,
-@@ -197,6 +200,12 @@
+@@ -176,6 +185,9 @@
+             "superscript" => CommandName::Superscript,
+             "underline" => CommandName::Underline,
+             "unlink" => CommandName::Unlink,
++            // (kweb)
++            "undo" => CommandName::Undo,
++            "redo" => CommandName::Redo,
+             _ => return None,
+         })
+     }
+@@ -197,6 +209,12 @@
          command_id: DOMString,
          value: DOMString,
      ) -> bool;
@@ -27291,7 +27941,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl DocumentExecCommandSupport for Document {
-@@ -270,11 +279,99 @@
+@@ -270,11 +288,99 @@
          command_id: DOMString,
          value: DOMString,
      ) -> bool {
@@ -27393,7 +28043,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 4. If command is not in the Miscellaneous commands section:
          let affected_editing_host = if !is_command_listed_in_miscellaneous_section(command) {
              // Step 4.1. Let affected editing host be the editing host that is an inclusive ancestor
-@@ -296,15 +393,40 @@
+@@ -296,15 +402,40 @@
                  window,
                  None,
                  atom!("beforeinput"),
@@ -27438,16 +28088,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return false;
              }
  
-@@ -333,7 +455,7 @@
+@@ -332,8 +463,29 @@
+             return false;
          }
  
++        // (kweb) What it changes is noted, to be undone (`dom/document/undo.rs`).
++        let noted = affected_editing_host.is_some();
++        if noted {
++            use crate::dom::document::undo::EditKind;
++            let kind = match command {
++                _ if composed => EditKind::Composing,
++                // (A new line is part of what is typed, as in Firefox and Chromium.)
++                CommandName::InsertText | CommandName::InsertParagraph | CommandName::InsertLineBreak
++                    if !by_page && told.is_none() =>
++                {
++                    EditKind::Typing
++                },
++                CommandName::Delete if !by_page => EditKind::DeleteBackward,
++                CommandName::ForwardDelete if !by_page => EditKind::DeleteForward,
++                _ => EditKind::Other,
++            };
++            window.undo_history().begin(cx, kind, &selection);
++        }
          // Step 5. Take the action for command, passing value to the instructions as an argument.
 -        let result = command.execute(cx, self, &selection, value);
 +        let result = action(cx, &selection);
++        if noted {
++            window.undo_history().end(cx, &selection);
++        }
          // Step 6. If the previous step returned false, return false.
          if !result {
              return false;
-@@ -341,18 +463,24 @@
+@@ -341,18 +493,24 @@
          // Step 7. If the action modified DOM tree, then fire an event named "input" at affected editing
          // host using InputEvent, with its isTrusted and bubbles attributes initialized to true,
          // inputType attribute initialized to the mapped value of command, and its data attribute initialized to null.
@@ -33419,7 +34091,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn is_password_field(&self) -> bool {
          matches!(*self.input_type(), InputType::Password(_))
      }
-@@ -1064,9 +1148,30 @@
+@@ -1064,9 +1148,33 @@
      }
  
      fn value_text(&self) -> DOMString {
@@ -33432,6 +34104,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
 +    /// (kweb) Keys in a date or time field go to its parts, not to its text.
 +    fn perform_editing_action(&self, cx: &mut JSContext, action: EditingAction) -> bool {
++        if self.nothing_to_undo(&action) {
++            return false;
++        }
 +        if self.input_type().as_specific().datetime_editor().is_some() {
 +            return self.perform_datetime_editing_action(cx, &action);
 +        }
@@ -33450,7 +34125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn read_only_or_disabled(&self) -> bool {
          self.ReadOnly() || self.Disabled()
      }
-@@ -1083,21 +1188,300 @@
+@@ -1083,21 +1191,300 @@
                  self.implicit_submission(cx);
              },
              KeyReaction::DispatchInput(text, input_type) => {
@@ -33752,7 +34427,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-input-accept
      make_getter!(Accept, "accept");
  
-@@ -1332,6 +1716,11 @@
+@@ -1332,6 +1719,11 @@
      /// <https://html.spec.whatwg.org/multipage/#dom-input-valueasdate>
      #[expect(unsafe_code)]
      fn GetValueAsDate(&self, cx: &mut JSContext, mut return_value: MutableHandleObject) {
@@ -33764,7 +34439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(date_time) = self
              .input_type()
              .as_specific()
-@@ -1677,6 +2066,7 @@
+@@ -1677,6 +2069,7 @@
      /// Steps range from 5.1 to 5.10 (specific to HTMLInputElement)
      pub(crate) fn form_datums(
          &self,
@@ -33772,7 +34447,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          submitter: Option<FormSubmitterElement>,
          encoding: Option<&'static Encoding>,
      ) -> (Vec<FormDatum>, bool) {
-@@ -1772,15 +2162,26 @@
+@@ -1772,15 +2165,26 @@
                  // Step 5.2-5.7
                  let name = self.Name();
  
@@ -33803,7 +34478,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          })
                      },
                      // Step 5.8.2: Otherwise, for each file in selected files, create an entry with name and a File object representing the file, and append it to entry list.
-@@ -1963,7 +2364,10 @@
+@@ -1963,7 +2367,10 @@
              self.upcast::<Element>()
                  .set_placeholder_shown_state(no_gc, false);
          } else {
@@ -33815,7 +34490,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let has_value = !self.text_input.borrow().is_empty();
              self.upcast::<Element>()
                  .set_placeholder_shown_state(no_gc, has_placeholder && !has_value);
-@@ -2078,6 +2482,12 @@
+@@ -2078,6 +2485,12 @@
      }
  
      fn update_related_validity_states(&self, cx: &mut JSContext) {
@@ -33828,7 +34503,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *self.input_type() {
              InputType::Radio(_) => {
                  perform_radio_group_validation(cx, self, self.radio_group_name().as_ref())
-@@ -2092,11 +2502,60 @@
+@@ -2092,9 +2505,58 @@
      fn value_changed(&self, cx: &mut JSContext) {
          self.maybe_update_shared_selection();
          self.update_related_validity_states(cx);
@@ -33851,9 +34526,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            } else {
 +                self.input_type().as_specific().update_shadow_tree(cx, self);
 +            }
-         }
-     }
- 
++        }
++    }
++
 +    /// (kweb) Whether this is a text field whose inner tree is not made yet.
 +    fn ua_widget_not_made(&self) -> bool {
 +        self.input_type()
@@ -33867,7 +34542,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let node = self.upcast::<Node>();
 +        if !node.get_flag(NodeFlags::WANTS_UA_WIDGET) {
 +            return;
-+        }
+         }
 +        node.set_flag(NodeFlags::WANTS_UA_WIDGET, false);
 +        if !node.is_connected() {
 +            return;
@@ -33886,12 +34561,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.input_type()
 +            .as_specific()
 +            .update_placeholder_contents(cx, self);
-+    }
-+
+     }
+ 
      /// Fire the events a value change asks for, in spec order.
-     ///
-     /// Shared function for the "fire `input`, then fire `change`" pair that several input
-@@ -2132,6 +2591,17 @@
+@@ -2132,6 +2594,17 @@
              return;
          }
  
@@ -33909,7 +34582,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 6. Otherwise, the user agent should show the relevant user interface for selecting a value for element,
          // in the way it normally would when the user interacts with the control.
          self.input_type()
-@@ -2144,8 +2614,18 @@
+@@ -2144,8 +2617,18 @@
          cx: &mut JSContext,
          response: Option<RgbColor>,
      ) {
@@ -33930,7 +34603,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2154,8 +2634,16 @@
+@@ -2154,8 +2637,16 @@
          cx: &mut JSContext,
          response: Option<Vec<SelectedFile>>,
      ) {
@@ -33949,7 +34622,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2166,7 +2654,11 @@
+@@ -2166,7 +2657,11 @@
          // This hides the control if the input element has lost focus, but doesn't do this for
          // file selection dialogs, which are often modal dialogs that may be represented as
          // separate windows.
@@ -33962,7 +34635,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              document
                  .embedder_controls()
                  .hide_embedder_control(self.upcast());
-@@ -2345,9 +2837,7 @@
+@@ -2345,9 +2840,7 @@
                  }
  
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -33973,7 +34646,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  self.update_checked_state(cx.no_gc());
                  self.update_indeterminate_state(cx.no_gc());
-@@ -2368,6 +2858,25 @@
+@@ -2368,6 +2861,25 @@
                      .set_content(value);
                  self.update_placeholder_shown_state(cx.no_gc());
              },
@@ -33999,7 +34672,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("maxlength") if self.does_minmaxlength_apply() => match *attr.value() {
                  AttrValue::Int(_, value) => {
                      let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
-@@ -2402,9 +2911,7 @@
+@@ -2402,9 +2914,7 @@
                      }
                  }
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -34010,7 +34683,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              local_name!("readonly") => {
                  if self.input_type().is_textual() {
-@@ -2492,6 +2999,13 @@
+@@ -2492,6 +3002,13 @@
              .as_specific()
              .unbind_from_tree(cx, self, form_owner, context);
  
@@ -34024,7 +34697,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.validity_state(cx)
              .perform_validation_and_update(cx, ValidationFlags::all());
      }
-@@ -2510,6 +3024,8 @@
+@@ -2510,6 +3027,8 @@
              .input_type()
              .as_specific()
              .handle_event(cx, self, event);
@@ -34033,7 +34706,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.value_changed(cx);
  
-@@ -2581,8 +3097,13 @@
+@@ -2581,8 +3100,13 @@
      }
  
      fn validity_state(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
@@ -34049,7 +34722,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn is_instance_validatable(&self, no_gc: &NoGC) -> bool {
-@@ -2736,11 +3257,17 @@
+@@ -2736,11 +3260,17 @@
  
          // Step 3. If element has a form owner and element's type attribute
          // is not in the Button state, then return.
@@ -35947,7 +36620,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use crate::dom::node::focus::FocusTrigger;
  use crate::dom::node::{Node, NodeTraits};
-@@ -50,23 +51,70 @@
+@@ -50,23 +51,84 @@
      fn read_only_or_disabled(&self) -> bool;
      fn handle_text_content_changed(&self, cx: &mut JSContext);
      fn handle_key_reaction(&self, cx: &mut JSContext, action: KeyReaction);
@@ -35955,6 +36628,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn value_text_node(&self) -> Option<DomRoot<Node>>;
  
      fn insert_content(&self, cx: &mut JSContext, text_content: &str) {
++        // (kweb: pasted or dropped, a step of its own to undo.)
++        self.text_input_mut().begin_user_edit(kweb_editing::EditKind::Other);
          self.text_input_mut().insert(text_content);
          self.handle_text_content_changed(cx);
      }
@@ -35983,7 +36658,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +
      fn remove_the_contents_of_the_selection(&self, cx: &mut JSContext) {
++        self.text_input_mut().begin_user_edit(kweb_editing::EditKind::Other);
          self.text_input_mut().delete_selection();
++        self.text_input_mut().end_user_edit();
          self.handle_text_content_changed(cx);
      }
  
@@ -35997,7 +36674,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) The edit point is where `kweb_line_move` said: noted for the next such move.
 +    fn kweb_line_moved(&self, _cx: &mut JSContext) {}
 +
++    /// (kweb) Undo or redo with nothing to undo or redo: nothing is said of it.
++    fn nothing_to_undo(&self, action: &EditingAction) -> bool {
++        matches!(action, EditingAction::Undo | EditingAction::Redo) &&
++            (self.read_only_or_disabled() ||
++                !self.text_input().has_history(matches!(action, EditingAction::Redo)))
++    }
++
      fn perform_editing_action(&self, cx: &mut JSContext, action: EditingAction) -> bool {
++        if self.nothing_to_undo(&action) {
++            return false;
++        }
          let canceled = self.maybe_fire_beforeinput_event_for_editing_action(cx, &action);
          if canceled {
              return false;
@@ -36018,7 +36705,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let key_reaction = self.text_input_mut().perform_editing_action(action);
          if key_reaction == KeyReaction::Nothing {
              return false;
-@@ -141,6 +189,35 @@
+@@ -89,6 +151,8 @@
+             },
+             EditingAction::Backspace(_) => (None, InputEventType::DeleteContentBackward),
+             EditingAction::Delete => (None, InputEventType::DeleteContentForward),
++            EditingAction::Undo => (None, InputEventType::HistoryUndo),
++            EditingAction::Redo => (None, InputEventType::HistoryRedo),
+             EditingAction::InsertNewline | EditingAction::InsertParagraph
+                 if self.text_input().mode() == Lines::Multiple =>
+             {
+@@ -141,6 +205,35 @@
              !node.is_being_rendered_or_delegates_rendering(None)
      }
  
@@ -36072,7 +36768,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  /// Encapsulated state for handling keyboard input in a single or multiline text input control.
  #[derive(JSTraceable, MallocSizeOf)]
  pub struct TextInput<T: ClipboardProvider> {
-@@ -154,6 +162,11 @@
+@@ -154,6 +162,21 @@
      /// Was last change made by set_content?
      was_last_change_by_set_content: bool,
  
@@ -36081,10 +36777,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    pub(crate) composed_caret: u32,
 +    pub(crate) composed_length: u32,
 +
++    /// (kweb) The edits of the user's, for undo and redo; the kind of the one being made, if
++    /// it is the user's; and that one is being undone or redone (`kweb-editing`).
++    #[no_trace]
++    #[ignore_malloc_size_of = "text, kept for undo"]
++    history: kweb_editing::TextHistory,
++    #[no_trace]
++    #[ignore_malloc_size_of = "a kind"]
++    user_edit: Option<(kweb_editing::EditKind, kweb_editing::Selection)>,
++    applying_history: bool,
++
      #[no_trace]
      pub(crate) previous_selection_range: Range<RopeIndex>,
      #[no_trace]
-@@ -170,6 +183,10 @@
+@@ -170,6 +193,13 @@
      DeleteByCut,
      DeleteContentBackward,
      DeleteContentForward,
@@ -36092,28 +36798,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    InsertFromDrop,
 +    /// (kweb) Another word put in the place of one that was misspelled.
 +    InsertReplacementText,
++    /// (kweb) The last edit undone, or what was undone redone.
++    HistoryUndo,
++    HistoryRedo,
  }
  
  impl InputEventType {
-@@ -182,6 +199,8 @@
+@@ -182,6 +212,10 @@
              Self::DeleteByCut => "deleteByCut",
              Self::DeleteContentBackward => "deleteContentBackward",
              Self::DeleteContentForward => "deleteContentForward",
 +            Self::InsertFromDrop => "insertFromDrop",
 +            Self::InsertReplacementText => "insertReplacementText",
++            Self::HistoryUndo => "historyUndo",
++            Self::HistoryRedo => "historyRedo",
          }
      }
  
-@@ -217,6 +236,8 @@
+@@ -217,6 +251,11 @@
              min_length: Default::default(),
              selection_direction: SelectionDirection::None,
              was_last_change_by_set_content: true,
 +            composed_caret: 0,
 +            composed_length: 0,
++            history: Default::default(),
++            user_edit: None,
++            applying_history: false,
              previous_selection_range: Default::default(),
              selection_for_layout: None,
          }
-@@ -226,6 +247,12 @@
+@@ -226,6 +265,12 @@
          self.edit_point
      }
  
@@ -36126,7 +36840,83 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub fn selection_origin(&self) -> Option<RopeIndex> {
          self.selection_origin
      }
-@@ -459,6 +486,35 @@
+@@ -418,11 +463,75 @@
+ 
+         let start = self.selection_start();
+         let end = self.selection_end();
++        // (kweb) What the user changes is kept, to be undone.
++        let kind = self.user_edit.take().filter(|_| !self.applying_history);
++        let noted = kind.map(|(kind, before)| {
++            let removed: String = self.selection_slice().into();
++            (kind, self.rope.index_to_utf8_offset(start).0 as usize, removed, before)
++        });
++        let inserted = noted.as_ref().map(|_| string_to_insert.clone());
+         let end_index_of_insertion = self.rope.replace_range(start..end, string_to_insert);
+ 
+         self.was_last_change_by_set_content = false;
+         self.clear_selection();
+         self.edit_point = end_index_of_insertion;
++        if let (Some((kind, start, removed, before)), Some(inserted)) = (noted, inserted) {
++            let after = kweb_editing::Selection::caret(self.rope.index_to_utf8_offset(self.edit_point).0 as usize);
++            self.history.record(kweb_editing::Edit { start, removed, inserted, before, after, kind });
++        }
++    }
++
++    /// (kweb) Undoes the last edit of the user's, or redoes what was undone last: `false` if
++    /// there is none. One that no longer fits the text (a script changed it) is forgotten
++    /// with all the rest.
++    pub(crate) fn undo_or_redo(&mut self, redo: bool) -> bool {
++        let edit = if redo { self.history.next_redo() } else { self.history.next_undo() };
++        let Some(edit) = edit else {
++            return false;
++        };
++        let (start, end) = (edit.start, edit.start + edit.removed.len());
++        let text: String = self.rope.contents();
++        if text.get(start..end) != Some(edit.removed.as_str()) {
++            self.history.clear();
++            return false;
++        }
++        self.set_selection_range_utf8(Utf8CodeUnits(start as u32), Utf8CodeUnits(end as u32), SelectionDirection::Forward);
++        self.applying_history = true;
++        self.replace_selection(&DOMString::from(edit.inserted.as_str()));
++        self.applying_history = false;
++        let (anchor, focus) = (edit.after.anchor, edit.after.focus);
++        let direction = if focus < anchor { SelectionDirection::Backward } else { SelectionDirection::Forward };
++        self.set_selection_range_utf8(
++            Utf8CodeUnits(anchor.min(focus) as u32),
++            Utf8CodeUnits(anchor.max(focus) as u32),
++            if anchor == focus { SelectionDirection::None } else { direction },
++        );
++        if redo {
++            self.history.done_redo();
++        } else {
++            self.history.done_undo();
++        }
++        true
++    }
++
++    /// (kweb) What is changed next is the user's, of this kind: kept, to be undone, with the
++    /// selection as it is now (before a deletion widens it).
++    pub(crate) fn begin_user_edit(&mut self, kind: kweb_editing::EditKind) {
++        let offset = |index| self.rope.index_to_utf8_offset(index).0 as usize;
++        let before = kweb_editing::Selection {
++            anchor: offset(self.selection_origin_or_edit_point()),
++            focus: offset(self.edit_point),
++        };
++        self.user_edit = Some((kind, before));
++    }
++
++    pub(crate) fn end_user_edit(&mut self) {
++        self.user_edit = None;
++    }
++
++    /// (kweb) Whether there is anything to undo, or to redo.
++    pub(crate) fn has_history(&self, redo: bool) -> bool {
++        if redo { self.history.can_redo() } else { self.history.can_undo() }
+     }
+ 
+     pub fn modify_edit_point(&mut self, amount: isize, movement: RopeMovement) {
+@@ -459,6 +568,35 @@
          self.update_selection_direction();
      }
  
@@ -36162,7 +36952,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub fn modify_selection_or_edit_point(
          &mut self,
          amount: isize,
-@@ -559,7 +615,13 @@
+@@ -551,15 +689,38 @@
+                     (EditingDirection::Backward, _) => -1,
+                 };
+                 self.modify_selection_or_edit_point(amount, movement, selection);
++                self.history.close_step();
+                 KeyReaction::RedrawSelection
+             },
+-            EditingAction::InsertNewline | EditingAction::InsertParagraph => self.handle_return(),
++            EditingAction::InsertNewline | EditingAction::InsertParagraph => {
++                self.begin_user_edit(kweb_editing::EditKind::Typing);
++                let reaction = self.handle_return();
++                self.end_user_edit();
++                reaction
++            },
++            EditingAction::Undo | EditingAction::Redo => {
++                let redo = matches!(action, EditingAction::Redo);
++                if self.undo_or_redo(redo) {
++                    let kind = if redo { InputEventType::HistoryRedo } else { InputEventType::HistoryUndo };
++                    KeyReaction::DispatchInput(None, kind)
++                } else {
++                    KeyReaction::Nothing
++                }
++            },
+             EditingAction::InsertText(text) => {
++                self.begin_user_edit(kweb_editing::EditKind::Typing);
+                 self.insert(&text);
                  KeyReaction::DispatchInput(Some(text), InputEventType::InsertText)
              },
              EditingAction::InsertCompositionText(text) => {
@@ -36170,6 +36985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                // (kweb) What it takes the place of is selected by who sends it
 +                // (`dom/document/composition.rs`).
 +                let start = self.selection_start_utf16().0;
++                self.begin_user_edit(kweb_editing::EditKind::Composing);
 +                self.insert(&text);
 +                self.composed_length = self.selection_end_utf16().0.saturating_sub(start);
 +                let caret = Utf16CodeUnits(start + self.composed_caret.min(self.composed_length));
@@ -36177,7 +36993,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  KeyReaction::DispatchInput(Some(text), InputEventType::InsertCompositionText)
              },
              EditingAction::EndComposition(..) => {
-@@ -596,17 +658,6 @@
+@@ -567,8 +728,11 @@
+                 KeyReaction::RedrawSelection
+             },
+             EditingAction::Delete => {
+-                if self.delete_unit_or_selection(RopeMovement::Grapheme, EditingDirection::Forward)
+-                {
++                self.begin_user_edit(kweb_editing::EditKind::DeleteForward);
++                let deleted =
++                    self.delete_unit_or_selection(RopeMovement::Grapheme, EditingDirection::Forward);
++                self.end_user_edit();
++                if deleted {
+                     KeyReaction::DispatchInput(None, InputEventType::DeleteContentForward)
+                 } else {
+                     KeyReaction::Nothing
+@@ -584,7 +748,10 @@
+                     EditingMotion::Page => return KeyReaction::Nothing,
+                     EditingMotion::DocumentStartOrEnd => RopeMovement::RopeStartOrEnd,
+                 };
+-                if self.delete_unit_or_selection(movement, EditingDirection::Backward) {
++                self.begin_user_edit(kweb_editing::EditKind::DeleteBackward);
++                let deleted = self.delete_unit_or_selection(movement, EditingDirection::Backward);
++                self.end_user_edit();
++                if deleted {
+                     KeyReaction::DispatchInput(None, InputEventType::DeleteContentBackward)
+                 } else {
+                     KeyReaction::Nothing
+@@ -596,17 +763,6 @@
          }
      }
  
@@ -36195,7 +37037,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn edit_point_for_hit_test_result(&self, hit_test_result: &HitTestResult) -> RopeIndex {
          hit_test_result
              .dom_position_for_selection
-@@ -644,6 +695,15 @@
+@@ -644,6 +800,15 @@
          self.update_selection_direction();
      }
  
@@ -36211,7 +37053,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handle a "mousedown" event that happened on this [`TextInput`], belonging to the
      /// given [`Node`].
      ///
-@@ -711,7 +771,15 @@
+@@ -655,6 +820,8 @@
+         hit_test_result: &HitTestResult,
+     ) -> bool {
+         assert_eq!(mouse_event.upcast::<Event>().type_(), atom!("mousedown"));
++        // (kweb) Typing after a click is a step of its own to undo.
++        self.history.close_step();
+ 
+         let selection_changed = match MouseButtonSelectionAction::from_mouse_event(mouse_event) {
+             Some(MouseButtonSelectionAction::SelectRange(granularity)) => {
+@@ -711,8 +878,21 @@
      /// Newline stripping only happens for incremental updates to the [`Rope`] as `<input>`
      /// elements currently need to store unsanitized values while being created.
      pub fn set_content(&mut self, content: DOMString) {
@@ -36226,8 +37077,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            Rope::new(String::from(&*content))
 +        };
          self.was_last_change_by_set_content = true;
++        // (kweb) A value set by a script: the edits before it are not to be undone any more
++        // (as in other browsers).
++        if !self.applying_history {
++            self.history.clear();
++        }
  
          self.edit_point = self.rope.normalize_index(self.edit_point());
+         self.selection_origin = self
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/grouping_content/htmldlistelement.rs b/servo-script/dom/html/grouping_content/htmldlistelement.rs
 --- a/servo-script/dom/html/grouping_content/htmldlistelement.rs
 +++ b/servo-script/dom/html/grouping_content/htmldlistelement.rs
@@ -43159,11 +44016,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::window::Window;
  use crate::event_loop::script_thread::ScriptThread;
  
-@@ -106,7 +106,13 @@
+@@ -106,7 +106,18 @@
      ) where
          F: FnOnce() -> Mutation<'a>,
      {
 -        if !target.global().as_window().get_exists_mut_observer() {
++        // (kweb) An edit's changes, to undo (`dom/document/undo.rs`): before anything else, as
++        // they are noted where no observer is.
++        if crate::dom::document::undo::noting() {
++            target.owner_window().undo_history().note(target, &attr_type);
++        }
 +        // (kweb) The node's window by its document (two pointers), not by its
 +        // reflector's global object: that lookup, on every mutation of every node, was
 +        // a fifth of the time of inserting nodes (`innerHTML`).
@@ -76584,7 +77446,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -440,6 +631,20 @@
+@@ -440,6 +631,22 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -76601,11 +77463,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    composition: crate::dom::document::composition::Composition,
 +    /// (kweb) Words here that are in no dictionary (`dom/document/spelling.rs`).
 +    spelling: crate::dom::document::spelling::Spelling,
++    /// (kweb) Edits in its editable content, to undo (`dom/document/undo.rs`).
++    undo_history: crate::dom::document::undo::UndoHistory,
 +
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -453,6 +658,16 @@
+@@ -453,6 +660,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -76622,7 +77486,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -462,6 +677,11 @@
+@@ -462,6 +679,11 @@
      /// no longer active or when the `WebView` that contains them is hidden.
      throttled: Cell<bool>,
  
@@ -76634,7 +77498,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A shared marker for the validity of any cached layout values. A value of true
      /// indicates that any such values remain valid; any new layout that invalidates
      /// those values will cause the marker to be set to false.
-@@ -492,6 +712,29 @@
+@@ -492,6 +714,29 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -76664,7 +77528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +767,11 @@
+@@ -524,6 +769,11 @@
  }
  
  impl Window {
@@ -76676,7 +77540,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -533,6 +781,11 @@
+@@ -533,6 +783,11 @@
          self.webview_state.id
      }
  
@@ -76688,7 +77552,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -571,6 +824,10 @@
+@@ -571,6 +826,10 @@
          self.stop_geolocation_watches();
          self.as_global_scope()
              .remove_web_messaging_and_dedicated_workers_infra();
@@ -76699,7 +77563,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.current_state.set(WindowState::Zombie);
          self.as_global_scope()
              .task_manager()
-@@ -594,6 +851,34 @@
+@@ -594,6 +853,34 @@
          }
      }
  
@@ -76734,7 +77598,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The `Geolocation` object of this `Window`'s `Navigator`.
      pub(crate) fn maybe_geolocation(&self) -> Option<DomRoot<Geolocation>> {
          self.navigator.get()?.maybe_geolocation()
-@@ -818,6 +1103,14 @@
+@@ -818,6 +1105,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -76749,7 +77613,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +1123,30 @@
+@@ -830,6 +1125,30 @@
          nodes.remove();
      }
  
@@ -76780,7 +77644,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1180,23 @@
+@@ -863,6 +1182,23 @@
          &self.paint_api
      }
  
@@ -76804,7 +77668,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -904,6 +1238,11 @@
+@@ -904,6 +1240,11 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#nav-stop>
@@ -76816,7 +77680,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn stop_loading(&self, cx: &mut JSContext) {
          // 1. Let document be navigable's active document.
          let document = self.Document();
-@@ -981,19 +1320,34 @@
+@@ -981,19 +1322,34 @@
          // Step 2: If window's relevant settings object's origin and window's relevant settings
          // object's top-level origin are not same origin-domain, then return true.
          //
@@ -76857,7 +77721,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5: Return false.
          false
-@@ -1018,6 +1372,33 @@
+@@ -1018,6 +1374,33 @@
          &self.close_watcher_manager
      }
  
@@ -76891,7 +77755,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn perform_a_microtask_checkpoint(&self, cx: &mut JSContext) {
          self.script_thread().perform_a_microtask_checkpoint(cx);
      }
-@@ -1041,6 +1422,11 @@
+@@ -1041,6 +1424,11 @@
      }
  
      /// Part of <https://fetch.spec.whatwg.org/#populate-request-from-client>
@@ -76903,7 +77767,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn request_client(&self, no_gc: Option<&NoGC>) -> RequestClient {
          // Step 1.2.2. If global is a Window object and global’s navigable is not null,
          // then set request’s traversable for user prompts to global’s navigable’s traversable navigable.
-@@ -1274,23 +1660,14 @@
+@@ -1274,23 +1662,14 @@
          // Step 6: If userPromptHandler is "none", then:
          //  1. Show message to the user, treating U+000A LF as a line break.
          //  2. Optionally, pause while waiting for the user to acknowledge the message.
@@ -76930,7 +77794,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1330,6 +1707,7 @@
+@@ -1330,6 +1709,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Confirm {
              id: self.Document().embedder_controls().next_control_id(),
@@ -76938,7 +77802,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1381,6 +1759,7 @@
+@@ -1381,6 +1761,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Prompt {
              id: self.Document().embedder_controls().next_control_id(),
@@ -76946,7 +77810,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              default: String::from(default),
              response_sender: sender,
-@@ -1536,6 +1915,10 @@
+@@ -1536,6 +1917,10 @@
          if window_proxy.is_closing() {
              return;
          }
@@ -76957,7 +77821,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Note: check the length of the "session history", as opposed to the joint session history?
          // see https://github.com/whatwg/html/issues/3734
          if let Ok(history_length) = self.History(cx).GetLength() {
-@@ -1579,6 +1962,11 @@
+@@ -1579,6 +1964,11 @@
          self.Document().history(cx)
      }
  
@@ -76969,7 +77833,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1633,11 +2021,15 @@
+@@ -1633,11 +2023,15 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-localstorage>
@@ -76987,7 +77851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2. Let map be the result of running obtain a local storage bottle map
-@@ -1656,7 +2048,7 @@
+@@ -1656,7 +2050,7 @@
          self.local_storage.set(Some(&storage));
  
          // Step 6. Return storage.
@@ -76996,7 +77860,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://cookiestore.spec.whatwg.org/#Window>
-@@ -1692,7 +2084,15 @@
+@@ -1692,7 +2086,15 @@
              return None;
          }
          // Step 7.
@@ -77013,7 +77877,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1880,6 +2280,11 @@
+@@ -1880,6 +2282,11 @@
      // https://html.spec.whatwg.org/multipage/#windoweventhandlers
      window_event_handlers!();
  
@@ -77025,7 +77889,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://developer.mozilla.org/en-US/docs/Web/API/Window/screen>
      fn Screen(&self, cx: &mut JSContext) -> DomRoot<Screen> {
          self.screen.or_init(|| Screen::new(cx, self))
-@@ -1897,6 +2302,188 @@
+@@ -1897,6 +2304,188 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -77214,7 +78078,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2620,61 @@
+@@ -2033,10 +2622,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -77276,7 +78140,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2682,14 @@
+@@ -2044,6 +2684,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -77291,7 +78155,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2827,10 @@
+@@ -2181,7 +2829,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -77303,7 +78167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2250,6 +2899,15 @@
+@@ -2250,6 +2901,15 @@
          self.client_window().min.x
      }
  
@@ -77319,7 +78183,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +3025,19 @@
+@@ -2367,6 +3027,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -77339,7 +78203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2534,6 +3205,33 @@
+@@ -2534,6 +3207,37 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -77366,6 +78230,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        &self.composition
 +    }
 +
++    pub(crate) fn undo_history(&self) -> &crate::dom::document::undo::UndoHistory {
++        &self.undo_history
++    }
++
 +    pub(crate) fn spelling(&self) -> &crate::dom::document::spelling::Spelling {
 +        &self.spelling
 +    }
@@ -77373,7 +78241,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +3329,493 @@
+@@ -2631,11 +3335,493 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -77869,7 +78737,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3841,8 @@
+@@ -2661,6 +3847,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -77878,7 +78746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2740,9 +3922,7 @@
+@@ -2740,9 +3928,7 @@
          // layouts (for queries and scrolling) are not blocked, as they do not display
          // anything and script expects the layout to be up-to-date after they run.
          let pipeline_id = self.pipeline_id();
@@ -77889,7 +78757,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              debug!("Suppressing pre-load-event reflow pipeline {pipeline_id}");
              return Default::default();
          }
-@@ -2800,7 +3980,7 @@
+@@ -2800,7 +3986,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -77898,7 +78766,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +4007,7 @@
+@@ -2827,6 +4013,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -77906,7 +78774,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2835,11 +4016,17 @@
+@@ -2835,11 +4022,17 @@
              origin: self.origin().immutable().clone(),
              reflow_goal,
              animation_timeline_value: document.current_animation_timeline_value(),
@@ -77925,7 +78793,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2848,7 +4035,28 @@
+@@ -2848,7 +4041,28 @@
              accessibility,
          };
  
@@ -77955,7 +78823,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +4071,35 @@
+@@ -2863,11 +4077,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -77993,7 +78861,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2880,7 +4112,17 @@
+@@ -2880,7 +4118,17 @@
              );
          }
  
@@ -78012,7 +78880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              document
                  .iframes()
                  .handle_new_iframe_sizes_after_layout(cx, self, iframe_sizes);
-@@ -2888,6 +4130,51 @@
+@@ -2888,6 +4136,51 @@
  
          document.update_animations_post_reflow();
  
@@ -78064,7 +78932,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3013,7 +4300,8 @@
+@@ -3013,7 +4306,8 @@
      }
  
      pub(crate) fn layout_blocked(&self) -> bool {
@@ -78074,7 +78942,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn flush_ancestor_layouts_if_necessary(&self, cx: &mut JSContext) {
-@@ -3067,6 +4355,28 @@
+@@ -3067,6 +4361,28 @@
          );
      }
  
@@ -78103,7 +78971,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4434,26 @@
+@@ -3124,14 +4440,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -78131,7 +78999,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4484,41 @@
+@@ -3162,6 +4490,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -78173,7 +79041,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4609,9 @@
+@@ -3252,6 +4615,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -78183,7 +79051,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3389,6 +4749,12 @@
+@@ -3389,6 +4755,12 @@
          self.layout().hit_test(flags, point)
      }
  
@@ -78196,7 +79064,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn query_effective_overflow(&self, node: &Node) -> Option<AxesOverflow> {
          self.layout_reflow_deprecated(QueryMsg::EffectiveOverflow);
          self.query_effective_overflow_without_reflow(node)
-@@ -3505,6 +4871,13 @@
+@@ -3505,6 +4877,13 @@
      /// Handle a potential change to the [`ViewportDetails`] of this [`Window`],
      /// triggering a reflow if any change occurred.
      pub(crate) fn set_viewport_details(&self, viewport_details: ViewportDetails) {
@@ -78210,7 +79078,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.viewport_details.set(viewport_details);
          if !self.layout_mut().set_viewport_details(viewport_details) {
              return;
-@@ -3517,6 +4890,66 @@
+@@ -3517,6 +4896,66 @@
          self.viewport_details.get()
      }
  
@@ -78277,7 +79145,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn get_or_init_visual_viewport(
          &self,
          cx: &mut JSContext,
-@@ -3663,6 +5096,84 @@
+@@ -3663,6 +5102,84 @@
          self.parent_info.is_none()
      }
  
@@ -78362,7 +79230,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +5289,28 @@
+@@ -3778,6 +5295,28 @@
          self.throttled.get()
      }
  
@@ -78391,7 +79259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3794,6 +5327,11 @@
+@@ -3794,6 +5333,11 @@
          self.navigation_start.get()
      }
  
@@ -78403,7 +79271,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3859,14 +5397,26 @@
+@@ -3859,14 +5403,26 @@
  
          if !changed_web_fonts.added_font_faces.is_empty() {
              fonts.switch_to_loading(cx);
@@ -78435,7 +79303,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
-@@ -3924,10 +5474,8 @@
+@@ -3924,10 +5480,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -78446,7 +79314,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +5537,114 @@
+@@ -3989,14 +5543,114 @@
              }
          }
  
@@ -78566,7 +79434,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(unsafe_code)]
      fn handle_accessibility_actions(
          &self,
-@@ -4150,8 +5798,14 @@
+@@ -4150,8 +5804,14 @@
              script_chan: control_chan,
          };
  
@@ -78581,7 +79449,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5840,7 @@
+@@ -4186,6 +5846,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -78589,7 +79457,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4195,7 +5850,12 @@
+@@ -4195,7 +5856,12 @@
              unhandled_resize_event: Default::default(),
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
@@ -78602,7 +79470,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4211,8 +5871,33 @@
+@@ -4211,8 +5877,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -78636,7 +79504,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5906,21 @@
+@@ -4221,11 +5912,22 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -78646,6 +79514,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            find_state: Default::default(),
 +            composition: Default::default(),
 +            spelling: Default::default(),
++            undo_history: Default::default(),
              exists_mut_observer: Cell::new(false),
              paint_api,
              user_scripts,
@@ -78658,7 +79527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5930,13 @@
+@@ -4235,6 +5937,13 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -78672,7 +79541,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +6209,43 @@
+@@ -4507,6 +6216,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -78716,7 +79585,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HasOrigin for Window {
-@@ -4514,3 +6253,70 @@
+@@ -4514,3 +6260,70 @@
          Window::origin(self)
      }
  }

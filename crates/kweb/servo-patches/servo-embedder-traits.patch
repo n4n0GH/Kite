@@ -10,7 +10,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  pub enum ContextMenuAction {
      GoBack,
      GoForward,
-@@ -104,6 +104,17 @@
+@@ -104,6 +104,20 @@
      Copy,
      Paste,
      SelectAll,
@@ -25,10 +25,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
 +    PasteAsText,
 +    /// (kweb) Puts this in the place of the misspelled word the menu is for.
 +    ReplaceMisspelledWord(String),
++    /// (kweb) Undoes the last edit where the menu is, or redoes what was undone.
++    Undo,
++    Redo,
  }
  
  bitflags! {
-@@ -119,6 +130,14 @@
+@@ -119,6 +133,14 @@
          /// Whether or not the element this context menu was activated for was covered by
          /// a selection.
          const Selection = 1 << 4;
@@ -43,7 +46,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
      }
  }
  
-@@ -132,6 +151,10 @@
+@@ -132,6 +154,10 @@
      pub flags: ContextMenuElementInformationFlags,
      pub link_url: Option<Url>,
      pub image_url: Option<Url>,
@@ -54,7 +57,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  }
  
  /// Request to present an IME to the user when an editable element is focused. If `type` is
-@@ -189,24 +212,37 @@
+@@ -189,24 +215,37 @@
  }
  
  /// Request from Servo to the embedder with the details of the simple dialog to be displayed.
@@ -103,7 +106,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  
  use crate::WebViewPoint;
  
-@@ -110,6 +111,8 @@
+@@ -52,6 +53,8 @@
+ #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+ pub enum InputEvent {
+     EditingAction(ClipboardAction),
++    /// (kweb) Undo the last edit where the focus is, or redo (`redo`) what was undone.
++    Undo { redo: bool },
+     #[cfg(feature = "gamepad")]
+     Gamepad(GamepadEvent),
+     Ime(ImeEvent),
+@@ -110,6 +113,8 @@
      Copy,
      Cut,
      Paste,
@@ -112,7 +124,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  }
  
  /// An action to perform in an [`EditingContext`].
-@@ -140,7 +143,7 @@
+@@ -128,19 +133,23 @@
+     MoveCursor(EditingDirection, EditingMotion, ModifySelection),
+     SelectAll,
+     StartComposition,
++    /// (kweb) Undo the last edit, or redo what was undone.
++    Undo,
++    Redo,
+ }
+ 
+ impl InputEvent {
+     pub fn point(&self) -> Option<WebViewPoint> {
+         match self {
+             InputEvent::EditingAction(..) => None,
++            InputEvent::Undo { .. } => None,
+             #[cfg(feature = "gamepad")]
+             InputEvent::Gamepad(..) => None,
+             InputEvent::Ime(..) => None,
              InputEvent::Keyboard(..) => None,
              InputEvent::MouseButton(event) => Some(event.point),
              InputEvent::MouseMove(event) => Some(event.point),
@@ -121,7 +149,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
              InputEvent::Touch(event) => Some(event.point),
              InputEvent::Wheel(event) => Some(event.point),
          }
-@@ -306,6 +309,11 @@
+@@ -306,6 +315,11 @@
  #[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, Serialize)]
  pub struct MouseLeftViewportEvent {
      pub focus_moving_to_another_iframe: bool,
@@ -133,7 +161,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  }
  
  /// The type of input represented by a multi-touch event.
-@@ -419,6 +427,19 @@
+@@ -419,6 +433,19 @@
  pub enum ImeEvent {
      Composition(CompositionEvent),
      Dismissed,
