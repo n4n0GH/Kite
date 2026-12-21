@@ -1442,18 +1442,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
  
          // If the ElementAnimationSet is empty, and don't store it in order to
          // save memory and to avoid extra processing later.
-@@ -806,8 +858,24 @@
+@@ -806,7 +858,37 @@
  
          let difference = self.compute_style_difference(old_values, new_values, pseudo);
  
+-        *damage |= difference.damage;
 +        // (kweb) An `<svg>` is drawn from a copy that carries its elements' styles.
 +        #[cfg(feature = "servo")]
 +        if pseudo.is_none() && !std::ptr::eq(old_values, new_values) {
 +            crate::servo::restyled_svg::note_if_svg(*self, old_values, new_values);
 +        }
 +
-         *damage |= difference.damage;
- 
++        // (kweb) A box WebRender has the transform or opacity of, and only those changed:
++        // its fragments take the new style and the layout sends the values alone
++        // (`servo::bound_values`).
++        #[cfg(feature = "servo")]
++        let bound_only = pseudo.is_none() &&
++            !std::ptr::eq(old_values, new_values) &&
++            !difference.damage.is_empty() &&
++            crate::servo::bound_values::note(*self, old_values, new_values);
++        #[cfg(not(feature = "servo"))]
++        let bound_only = false;
++        *damage |= if bound_only {
++            RestyleDamage::REPAINT
++        } else {
++            difference.damage
++        };
++
 +        // (kweb) The `::first-line` style has no box of its own that could take a
 +        // change of it: the layout works the first line's styles out when it makes
 +        // the block's boxes, so those are made anew.
@@ -1463,11 +1478,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
 +        {
 +            *damage |= RestyleDamage::reconstruct();
 +        }
-+
+ 
          debug!(" > style difference: {:?}", difference);
  
-         let mut children_hint = RestyleHint::empty();
-@@ -1161,6 +1229,13 @@
+@@ -1161,6 +1243,13 @@
                      // actually having a useful pseudo-element.  Check for that
                      // case.
                      let pseudo = PseudoElement::from_eager_index(i);
@@ -3429,6 +3443,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  
  // FFI relies on this.
  size_of_test!(Option<Arc<ComputedValues>>, 8);
+@@ -2903,6 +2956,31 @@
+ % endfor
+ 
+ % if engine == "servo":
++/// (kweb) Whether anything but the values WebRender can change by itself (`transform`,
++/// `rotate`, `scale`, `translate` and `opacity`) differs between two styles, in their longhands
++/// (`servo::bound_values`).
++pub(crate) fn differs_but_in_bound_values(old: &ComputedValues, new: &ComputedValues) -> bool {
++    % for style_struct in data.active_style_structs():
++    <% compared = [longhand for longhand in style_struct.longhands if not longhand.logical and longhand.ident not in ("transform", "rotate", "scale", "translate", "opacity")] %>
++    % if compared:
++    {
++        let old_struct = old.get_${style_struct.name_lower}();
++        let new_struct = new.get_${style_struct.name_lower}();
++        if !std::ptr::eq(old_struct, new_struct) {
++            if
++            % for longhand in compared:
++                old_struct.${longhand.ident} != new_struct.${longhand.ident} ||
++            % endfor
++            false {
++                return true;
++            }
++        }
++    }
++    % endif
++    % endfor
++    false
++}
++
+ % for effect_name in ["repaint", "recalculate_overflow", "rebuild_stacking_context", "rebuild_box"]:
+ pub(crate) fn restyle_damage_${effect_name} (old: &ComputedValues, new: &ComputedValues) -> bool {
+     % for style_struct in data.active_style_structs():
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/properties/shorthands.rs b/stylo/properties/shorthands.rs
 --- a/stylo/properties/shorthands.rs
 +++ b/stylo/properties/shorthands.rs
@@ -6956,6 +7002,150 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  existing_animation
                      .update_from_other(&new_animation, context.current_time_for_animations);
                  return;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/bound_values.rs b/stylo/servo/bound_values.rs
+--- a/stylo/servo/bound_values.rs
++++ b/stylo/servo/bound_values.rs
+@@ -0,0 +1,140 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Boxes whose transform or opacity WebRender changes by itself.
++//!
++//! A box that is animated by its `transform` (or `rotate`, `scale`, `translate`) or its
++//! `opacity` alone, by a CSS animation, a transition or script, had the whole page's
++//! stacking contexts, display list and WebRender scene made anew at every frame: the
++//! cost of one spinner grew with the page around it. The layout gives such a box a
++//! property binding in WebRender (it notes here which), and when nothing but those values
++//! changes, the style engine gives the box the least damage there is (repaint: its
++//! fragments take the new style) and notes it as changed; the layout then makes nothing
++//! anew and sends WebRender the new values. A box that changes so without a binding is
++//! noted as one to bind, and the layout gives it one the next time it builds.
++
++use crate::dom::{OpaqueNode, TDocument, TElement, TNode};
++use crate::properties::ComputedValues;
++use parking_lot::Mutex;
++use rustc_hash::{FxHashMap, FxHashSet};
++use std::sync::LazyLock;
++
++/// Which of the values a box has bound, or changed.
++#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
++pub struct Kinds {
++    /// `transform`, `rotate`, `scale`, `translate`.
++    pub transform: bool,
++    /// `opacity`.
++    pub opacity: bool,
++}
++
++impl Kinds {
++    /// Whether these cover all of `other`.
++    pub fn cover(&self, other: Kinds) -> bool {
++        (self.transform || !other.transform) && (self.opacity || !other.opacity)
++    }
++
++    /// Both together.
++    pub fn and(self, other: Kinds) -> Kinds {
++        Kinds {
++            transform: self.transform || other.transform,
++            opacity: self.opacity || other.opacity,
++        }
++    }
++}
++
++#[derive(Default)]
++struct Document {
++    /// The boxes the last display list binds.
++    bound: FxHashMap<OpaqueNode, Kinds>,
++    /// Bound boxes whose values changed and nothing else, since the layout last took them.
++    changed: FxHashSet<OpaqueNode>,
++    /// Boxes that changed so without a binding.
++    candidates: FxHashMap<OpaqueNode, Kinds>,
++}
++
++/// By document.
++static DOCUMENTS: LazyLock<Mutex<FxHashMap<OpaqueNode, Document>>> = LazyLock::new(Default::default);
++
++/// Which of the bound values differ between two styles, if nothing else does (the box stays
++/// the same kind of box: it had a transform before and has one after, and its opacity makes a
++/// stacking context in both or neither).
++pub fn value_only_change(old: &ComputedValues, new: &ComputedValues) -> Option<Kinds> {
++    let (old_box, new_box) = (old.get_box(), new.get_box());
++    let transform = !std::ptr::eq(old_box, new_box) &&
++        (old_box.transform != new_box.transform ||
++            old_box.rotate != new_box.rotate ||
++            old_box.scale != new_box.scale ||
++            old_box.translate != new_box.translate);
++    let opacity = old.get_effects().opacity != new.get_effects().opacity;
++    if !transform && !opacity {
++        return None;
++    }
++    if old_box.has_transform_or_perspective() != new_box.has_transform_or_perspective() ||
++        old.guarantees_stacking_context() != new.guarantees_stacking_context() ||
++        old.flags != new.flags ||
++        old.writing_mode != new.writing_mode ||
++        old.effective_zoom != new.effective_zoom ||
++        old.custom_properties() != new.custom_properties() ||
++        crate::properties::differs_but_in_bound_values(old, new)
++    {
++        return None;
++    }
++    Some(Kinds { transform, opacity })
++}
++
++/// Called for an element whose style was worked out again: whether the change is one the
++/// layout can send WebRender as values alone (then the element is noted as changed).
++pub fn note<E: TElement>(element: E, old: &ComputedValues, new: &ComputedValues) -> bool {
++    let Some(kinds) = value_only_change(old, new) else {
++        return false;
++    };
++    let node = element.as_node();
++    let document = node.owner_doc().as_node().opaque();
++    let node = node.opaque();
++    let mut documents = DOCUMENTS.lock();
++    let entry = documents.entry(document).or_default();
++    if entry.bound.get(&node).is_some_and(|bound| bound.cover(kinds)) {
++        entry.changed.insert(node);
++        return true;
++    }
++    let candidate = entry.candidates.entry(node).or_default();
++    *candidate = candidate.and(kinds);
++    false
++}
++
++/// The boxes the display list just built binds (the layout's call).
++pub fn set_bound(document: OpaqueNode, bound: FxHashMap<OpaqueNode, Kinds>) {
++    let mut documents = DOCUMENTS.lock();
++    if bound.is_empty() {
++        if let Some(entry) = documents.get_mut(&document) {
++            entry.bound.clear();
++        }
++        return;
++    }
++    documents.entry(document).or_default().bound = bound;
++}
++
++/// The bound boxes that changed and nothing else since the last call.
++pub fn take_changed(document: OpaqueNode) -> FxHashSet<OpaqueNode> {
++    DOCUMENTS
++        .lock()
++        .get_mut(&document)
++        .map(|entry| std::mem::take(&mut entry.changed))
++        .unwrap_or_default()
++}
++
++/// The boxes that changed so without a binding since the last call.
++pub fn take_candidates(document: OpaqueNode) -> FxHashMap<OpaqueNode, Kinds> {
++    DOCUMENTS
++        .lock()
++        .get_mut(&document)
++        .map(|entry| std::mem::take(&mut entry.candidates))
++        .unwrap_or_default()
++}
++
++/// Forgets a document (its layout is gone).
++pub fn forget(document: OpaqueNode) {
++    DOCUMENTS.lock().remove(&document);
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/calc_size.rs b/stylo/servo/calc_size.rs
 --- a/stylo/servo/calc_size.rs
 +++ b/stylo/servo/calc_size.rs
@@ -7532,7 +7722,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/mod.rs b/stylo/servo/mod.rs
 --- a/stylo/servo/mod.rs
 +++ b/stylo/servo/mod.rs
-@@ -6,11 +6,18 @@
+@@ -6,11 +6,19 @@
  //!
  //! These get compiled out on a Gecko build.
  
@@ -7549,6 +7739,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +pub mod initial_letter;
 +pub mod motion_urls;
 +pub mod restyled_svg;
++pub mod bound_values;
  pub mod selector_parser;
  mod shadow_parts;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/servo/motion_urls.rs b/stylo/servo/motion_urls.rs

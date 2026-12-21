@@ -45,7 +45,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          match (stylo.contains(T::PAN_X), stylo.contains(T::PAN_Y)) {
              (true, true) => TouchAction::Auto,
              (true, false) => TouchAction::PanX,
-@@ -249,6 +277,12 @@
+@@ -218,6 +246,9 @@
+     pub transform_style: TransformStyle,
+     pub transform: FastLayoutTransform,
+     pub kind: ReferenceFrameKind,
++    /// (kweb) The key of the property binding that WebRender changes this frame's transform
++    /// by (a box animated by its transform alone: the layout's `display_list/bound.rs`).
++    pub binding: Option<u64>,
+ }
+ 
+ /// Data stored for nodes in the [ScrollTree] that actually scroll,
+@@ -249,6 +280,12 @@
      /// Whether or not the scroll offset of this node has changed and it needs it's
      /// cached transformations invalidated.
      pub offset_changed: Cell<bool>,
@@ -58,7 +68,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  }
  
  impl ScrollableNodeInfo {
-@@ -544,6 +578,16 @@
+@@ -544,6 +581,16 @@
              if result.is_some() {
                  return result;
              }
@@ -75,7 +85,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              node.parent
          };
  
-@@ -1098,6 +1142,8 @@
+@@ -686,6 +733,17 @@
+ 
+     /// Find a transformation that can convert a point in the node coordinate system to a
+     /// point in the root coordinate system.
++    /// (kweb) A reference frame's new transform (a box animated by its transform alone),
++    /// with what was worked out from the one before let go of, in it and below it.
++    pub fn set_reference_frame_transform(&mut self, node_id: ScrollTreeNodeId, transform: FastLayoutTransform) -> bool {
++        let SpatialTreeNodeInfo::ReferenceFrame(info) = &mut self.get_node_mut(node_id).info else {
++            return false;
++        };
++        info.transform = transform;
++        self.get_node(node_id).invalidate_cached_transforms(self, true);
++        true
++    }
++
+     pub fn cumulative_node_to_root_transform(
+         &self,
+         node_id: ScrollTreeNodeId,
+@@ -1083,6 +1141,7 @@
+                 transform_style: TransformStyle::Flat,
+                 transform: FastLayoutTransform::identity(),
+                 kind: ReferenceFrameKind::default(),
++                binding: None,
+             }),
+         );
+         let root_scroll_node_id = scroll_tree.add_scroll_tree_node(
+@@ -1098,6 +1157,8 @@
                  touch_action: TouchAction::Auto,
                  offset: LayoutVector2D::zero(),
                  offset_changed: Cell::new(false),
@@ -243,7 +279,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update the rendering epoch of the given `Pipeline`.
      UpdateEpoch {
          /// The [`WebViewId`] that this display list belongs to.
-@@ -279,6 +407,24 @@
+@@ -124,6 +252,14 @@
+         /// The new [`Epoch`] value.
+         epoch: Epoch,
+     },
++    /// (kweb) New values for the property bindings of a pipeline's display list (boxes
++    /// animated by their transform or opacity alone), by key: no new display list.
++    UpdateAnimatedValues {
++        webview_id: WebViewId,
++        pipeline_id: PipelineId,
++        transforms: Vec<(u64, webrender_api::units::LayoutTransform)>,
++        opacities: Vec<(u64, f32)>,
++    },
+     /// Inform WebRender of a new display list for the given pipeline.
+     SendDisplayList {
+         /// The [`WebViewId`] that this display list belongs to.
+@@ -279,6 +415,24 @@
          }
      }
  
@@ -268,7 +319,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Scroll the WebView's viewport by the given delta. This will also do panning
      /// in the pinch zoom viewport if possible and the remaining delta will be used
      /// to scroll the root layer.
-@@ -499,6 +645,13 @@
+@@ -361,6 +515,24 @@
+         }
+     }
+ 
++    /// (kweb) New values for the property bindings of a pipeline's last display list.
++    pub fn update_animated_values(
++        &self,
++        webview_id: WebViewId,
++        pipeline_id: PipelineId,
++        transforms: Vec<(u64, webrender_api::units::LayoutTransform)>,
++        opacities: Vec<(u64, f32)>,
++    ) {
++        if let Err(error) = self.0.send(PaintMessage::UpdateAnimatedValues {
++            webview_id,
++            pipeline_id,
++            transforms,
++            opacities,
++        }) {
++            warn!("Error sending animated values: {error}");
++        }
++    }
++
+     /// Ask the Servo renderer to generate a new frame after having new display lists.
+     pub fn generate_frame(&self, painter_ids: Vec<PainterId>) {
+         if let Err(error) = self.0.send(PaintMessage::GenerateFrame(painter_ids)) {
+@@ -499,6 +671,13 @@
          receiver.recv().unwrap()
      }
  
@@ -282,7 +358,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub fn viewport(&self, webview_id: WebViewId, description: ViewportDescription) {
          let _ = self.0.send(PaintMessage::Viewport(webview_id, description));
      }
-@@ -713,6 +866,12 @@
+@@ -713,6 +892,12 @@
      ),
      /// Delete a previously registered image registration.
      DeleteImage(ImageKey),
@@ -295,7 +371,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update an existing image registration.
      UpdateImage(
          ImageKey,
-@@ -723,6 +882,13 @@
+@@ -723,6 +908,13 @@
      /// Update an [`ImageDescriptor`] for an existing image. This is used primarily
      /// to modify the data offset for image animations.
      UpdateImageForAnimation(ImageKey, ImageDescriptor),
@@ -309,7 +385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  }
  
  impl Debug for ImageUpdate {
-@@ -735,6 +901,13 @@
+@@ -735,6 +927,13 @@
                  .field(is_animated_image)
                  .finish(),
              Self::DeleteImage(image_key) => f.debug_tuple("DeleteImage").field(image_key).finish(),
@@ -323,7 +399,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              Self::UpdateImage(image_key, image_desc, _, epoch) => f
                  .debug_tuple("UpdateImage")
                  .field(image_key)
-@@ -746,6 +919,16 @@
+@@ -746,6 +945,16 @@
                  .field(image_key)
                  .field(image_desc)
                  .finish(),

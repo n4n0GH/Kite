@@ -2316,6 +2316,23 @@ the clock 0.1 / 0.6 %, the spinner 9.0 / 5.2 %, the fading box 9.8 / 5.2 %, the 
 What is left: `transform` and `opacity` animations (a display list a frame, where WebRender
 could change a bound property) and the GIF (decoded frame by frame, for memory).
 
+Since 2026-12-21 a box that changes by its `transform` (`translate`, `rotate`, `scale`) or its
+`opacity` alone, by a CSS animation, a transition or script, has a property binding in
+WebRender: when the style engine finds that nothing else about it changed and the box is
+bound, it gives it the least damage (its fragments take the new style) and notes it; the
+layout works out the new matrix or opacity, puts the matrix in its scroll tree (for queries
+and hit tests) and sends WebRender the values alone (`PaintMessage::UpdateAnimatedValues`):
+no stacking context tree, display list or scene is made for that frame. A box that changes so
+without a binding gets one at the next build, and keeps it for 5 seconds after it last
+changed; nothing under a bound transform is culled, as the animation may bring it into sight.
+Release build, kweb only: the spinner 9.6 → 8.1 %, the fading box 10.6 → 7.2 %, the box moved
+by `requestAnimationFrame` 8.4 → 7.9 % (skeleton bars move `background-position`, which no
+binding takes: 10.0 %). What is left is WebRender drawing each frame and handing it to Qt, and
+the animated element styled anew at each tick (selector matching and the cascade).
+`KWEB_NO_BINDINGS=1` makes every frame whole as before. stylo's `servo/bound_values.rs`, the
+layout's `display_list/bound.rs`. Test `kwebt/bound.py` (`site/bound1.html`: six cases must
+end the same with and without bindings, answers and picture).
+
 The most of it was the frame clock: Servo's ticks 120 times a second, whatever the
 screen, so on the 60 Hz screen every frame was worked out and drawn twice. kweb now
 gives each view a clock at its screen's refresh rate (`crates/kweb/src/clock.rs`,
