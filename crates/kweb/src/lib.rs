@@ -321,13 +321,12 @@ pub enum Event {
     /// to the desktop.
     External(String),
     /// The page asks to open links of a kind (`navigator.registerProtocolHandler`:
-    /// `mailto:`, `web+…`), at `url`, where "%s" stands for the link; or no more
-    /// (`unregisterProtocolHandler`, `register` false). The engine keeps nothing of it: the
-    /// browser asks the user, keeps the answer, and takes such links there itself.
+    /// `mailto:`, `web+…`), at `url`, where "%s" stands for the link. The engine keeps
+    /// nothing of it: the browser asks the user, keeps the answer, and takes such links
+    /// there itself.
     ProtocolHandler {
         scheme: String,
         url: String,
-        register: bool,
     },
     /// What `Navigating` told of came to nothing: the server sent nothing to show (a
     /// 204) or a file to save. The page that was there stays.

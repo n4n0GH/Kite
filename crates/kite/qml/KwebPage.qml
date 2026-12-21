@@ -808,10 +808,8 @@ KwebView {
     }
     // A site asks to open links of a kind (navigator.registerProtocolHandler): asked in the
     // bar and kept with the site's settings, as for QtWebEngine's pages (WebTab.qml,
-    // onRegisterProtocolHandlerRequested). (Unregistering: left as the user answered.)
-    onProtocolHandlerRequested: (scheme, url, registering) => {
-        if (registering) wt.askLinkHandler(scheme, url)
-    }
+    // onRegisterProtocolHandlerRequested).
+    onProtocolHandlerRequested: (scheme, url) => wt.askLinkHandler(scheme, url)
     onCrashedChanged: if (crashed) { wt.crashInfo = {kweb: true, reason: crashReason, how: "", at: Date.now()}; wt.crashed = true; dropContexts() }
     // What a page opens is a tab shown by kweb too. One nobody looks at opens its
     // tab in the background, as with QtWebEngine; so does a link the user opened in a

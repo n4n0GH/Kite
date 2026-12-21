@@ -1067,7 +1067,7 @@ void KwebView::pump()
             // (Not the title of the engine's page for a crashed one: the tab keeps its page's.)
             if (title != m_title && !m_crashPage) { m_title = title; Q_EMIT titleChanged(); }
         } else if (t == QLatin1String("protocolHandler")) {
-            Q_EMIT protocolHandlerRequested(e.value(QLatin1String("scheme")).toString(), e.value(QLatin1String("url")).toString(), e.value(QLatin1String("register")).toBool());
+            Q_EMIT protocolHandlerRequested(e.value(QLatin1String("scheme")).toString(), e.value(QLatin1String("url")).toString());
         } else if (t == QLatin1String("external")) {
             // An address for another program the page went to (mailto:, smb://…).
             Q_EMIT externalRequested(e.value(QLatin1String("url")).toString());

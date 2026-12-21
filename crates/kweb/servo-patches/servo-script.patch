@@ -36267,7 +36267,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediadevices.rs b/servo-script/dom/media/mediadevices.rs
 --- a/servo-script/dom/media/mediadevices.rs
 +++ b/servo-script/dom/media/mediadevices.rs
-@@ -5,156 +5,605 @@
+@@ -5,156 +5,599 @@
  use dom_struct::dom_struct;
  use js::context::JSContext;
  use js::realm::CurrentRealm;
@@ -36309,8 +36309,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::globalscope::GlobalScope;
  use crate::dom::media::mediadeviceinfo::MediaDeviceInfo;
  use crate::dom::media::mediastream::MediaStream;
++use crate::dom::media::mediastreamerror::MediaStreamError;
  use crate::dom::media::mediastreamtrack::MediaStreamTrack;
-+use crate::dom::media::overconstrainederror::OverconstrainedError;
 +use crate::dom::permissions::descriptor_permission_state;
  use crate::dom::promise::{Promise, RootedPromise};
  
@@ -36444,13 +36444,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            },
 +            Refusal::Unfit(constraint) => {
 +                let global = self.global();
-+                let error = OverconstrainedError::new(
-+                    cx,
-+                    global.as_window(),
-+                    None,
-+                    constraint.into(),
-+                    DOMString::from_static("No device is as it is asked for"),
-+                );
++                let error = MediaStreamError::new(cx, global.as_window(), constraint.into());
 +                return promise.reject_native(cx, &error);
 +            },
 +        };
@@ -37872,6 +37866,62 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    // <https://w3c.github.io/media-source/#dom-mediasource-onsourceclose>
 +    event_handler!(sourceclose, GetOnsourceclose, SetOnsourceclose);
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediastreamerror.rs b/servo-script/dom/media/mediastreamerror.rs
+--- a/servo-script/dom/media/mediastreamerror.rs
++++ b/servo-script/dom/media/mediastreamerror.rs
+@@ -0,0 +1,52 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::domstring::TracedDOMString;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::MediaStreamErrorBinding::MediaStreamErrorMethods;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::window::Window;
++
++/// (kweb) No device is as the page asks for it: Firefox's error for
++/// <https://w3c.github.io/mediacapture-main/#overconstrainederror-interface>.
++#[dom_struct]
++pub(crate) struct MediaStreamError {
++    reflector_: Reflector,
++    constraint: TracedDOMString,
++}
++
++impl MediaStreamError {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        constraint: DOMString,
++    ) -> DomRoot<MediaStreamError> {
++        reflect_dom_object(
++            cx,
++            Box::new(MediaStreamError {
++                reflector_: Reflector::new(),
++                constraint: constraint.traced(),
++            }),
++            window,
++        )
++    }
++}
++
++impl MediaStreamErrorMethods<crate::DomTypeHolder> for MediaStreamError {
++    fn Name(&self) -> DOMString {
++        DOMString::from_static("OverconstrainedError")
++    }
++
++    fn Message(&self) -> DOMString {
++        DOMString::from_static("Constraints could not be satisfied.")
++    }
++
++    fn Constraint(&self) -> DOMString {
++        self.constraint.clone().root()
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediastream.rs b/servo-script/dom/media/mediastream.rs
 --- a/servo-script/dom/media/mediastream.rs
 +++ b/servo-script/dom/media/mediastream.rs
@@ -38380,81 +38430,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod mediasession;
 +pub(crate) mod mediasource;
  pub(crate) mod mediastream;
++pub(crate) mod mediastreamerror;
  pub(crate) mod mediastreamtrack;
 +pub(crate) mod sourcebuffer;
 +pub(crate) mod sourcebufferlist;
  pub(crate) mod videotrack;
  pub(crate) mod videotracklist;
-+pub(crate) mod overconstrainederror;
 +pub(crate) mod blobevent;
 +pub(crate) mod mediarecorder;
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/overconstrainederror.rs b/servo-script/dom/media/overconstrainederror.rs
---- a/servo-script/dom/media/overconstrainederror.rs
-+++ b/servo-script/dom/media/overconstrainederror.rs
-@@ -0,0 +1,63 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this
-+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
-+
-+use dom_struct::dom_struct;
-+use js::context::JSContext;
-+use js::rust::HandleObject;
-+use script_bindings::domstring::TracedDOMString;
-+use script_bindings::reflector::reflect_dom_object_with_proto;
-+
-+use crate::dom::bindings::codegen::Bindings::OverconstrainedErrorBinding::OverconstrainedErrorMethods;
-+use crate::dom::bindings::root::DomRoot;
-+use crate::dom::bindings::str::DOMString;
-+use crate::dom::domexception::DOMException;
-+use crate::dom::window::Window;
-+
-+/// <https://w3c.github.io/mediacapture-main/#overconstrainederror-interface>
-+#[dom_struct]
-+pub(crate) struct OverconstrainedError {
-+    exception: DOMException,
-+    constraint: TracedDOMString,
-+}
-+
-+impl OverconstrainedError {
-+    pub(crate) fn new(
-+        cx: &mut JSContext,
-+        window: &Window,
-+        proto: Option<HandleObject>,
-+        constraint: DOMString,
-+        message: DOMString,
-+    ) -> DomRoot<OverconstrainedError> {
-+        let error = reflect_dom_object_with_proto(
-+            cx,
-+            Box::new(OverconstrainedError {
-+                exception: DOMException::new_inherited(
-+                    message,
-+                    DOMString::from_static("OverconstrainedError"),
-+                ),
-+                constraint: constraint.traced(),
-+            }),
-+            window,
-+            proto,
-+        );
-+        error.exception.note_origin(cx);
-+        error
-+    }
-+}
-+
-+impl OverconstrainedErrorMethods<crate::DomTypeHolder> for OverconstrainedError {
-+    fn Constructor(
-+        cx: &mut JSContext,
-+        window: &Window,
-+        proto: Option<HandleObject>,
-+        constraint: DOMString,
-+        message: DOMString,
-+    ) -> DomRoot<OverconstrainedError> {
-+        OverconstrainedError::new(cx, window, proto, constraint, message)
-+    }
-+
-+    fn Constraint(&self) -> DOMString {
-+        self.constraint.clone().root()
-+    }
-+}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/sourcebufferlist.rs b/servo-script/dom/media/sourcebufferlist.rs
 --- a/servo-script/dom/media/sourcebufferlist.rs
 +++ b/servo-script/dom/media/sourcebufferlist.rs
@@ -42301,7 +42284,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-registerprotocolhandler>
      fn RegisterProtocolHandler(&self, scheme: DOMString, url: USVString) -> Fallible<()> {
          // Step 1. Let (normalizedScheme, normalizedURLString) be the result of
-@@ -675,6 +800,11 @@
+@@ -651,20 +776,6 @@
+         Ok(())
+     }
+ 
+-    /// <https://html.spec.whatwg.org/multipage/#dom-navigator-unregisterprotocolhandler>
+-    fn UnregisterProtocolHandler(&self, scheme: DOMString, url: USVString) -> Fallible<()> {
+-        // Step 1. Let (normalizedScheme, normalizedURLString) be the result of
+-        // running normalize protocol handler parameters with scheme, url, and this's relevant settings object.
+-        let (scheme, url) = self.normalize_protocol_handler_parameters(scheme, url)?;
+-        // Step 2. In parallel: unregister the handler described by normalizedScheme and normalizedURLString.
+-        self.send_protocol_update_registration_to_embedder(ProtocolHandlerUpdateRegistration {
+-            scheme,
+-            url,
+-            register_or_unregister: RegisterOrUnregister::Unregister,
+-        });
+-        Ok(())
+-    }
+-
+     /// <https://html.spec.whatwg.org/multipage/#dom-navigator-useractivation>
+     fn UserActivation(&self, cx: &mut js::context::JSContext) -> DomRoot<UserActivation> {
+         self.user_activation
+@@ -675,6 +786,11 @@
      fn WakeLock(&self, cx: &mut js::context::JSContext) -> DomRoot<WakeLock> {
          self.wake_lock.or_init(|| WakeLock::new(cx, &self.global()))
      }
@@ -48099,7 +48103,57 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          promise
      }
-@@ -561,11 +597,11 @@
+@@ -479,13 +515,6 @@
+         self.tag.clone().root()
+     }
+ 
+-    /// <https://notifications.spec.whatwg.org/#dom-notification-image>
+-    fn Image(&self) -> USVString {
+-        // step 1: If there is no this’s notification’s image URL, then return the empty string.
+-        // step 2: Return this’s notification’s image URL, serialized.
+-        self.image.clone().unwrap_or_default()
+-    }
+-
+     /// <https://notifications.spec.whatwg.org/#dom-notification-icon>
+     fn Icon(&self) -> USVString {
+         // step 1: If there is no this’s notification’s icon URL, then return the empty string.
+@@ -493,18 +522,6 @@
+         self.icon.clone().unwrap_or_default()
+     }
+ 
+-    /// <https://notifications.spec.whatwg.org/#dom-notification-badge>
+-    fn Badge(&self) -> USVString {
+-        // step 1: If there is no this’s notification’s badge URL, then return the empty string.
+-        // step 2: Return this’s notification’s badge URL, serialized.
+-        self.badge.clone().unwrap_or_default()
+-    }
+-
+-    /// <https://notifications.spec.whatwg.org/#dom-notification-renotify>
+-    fn Renotify(&self) -> bool {
+-        self.renotify
+-    }
+-
+     /// <https://notifications.spec.whatwg.org/#dom-notification-silent>
+     fn GetSilent(&self) -> Option<bool> {
+         self.silent
+@@ -544,16 +561,6 @@
+         to_frozen_array(cx, frozen_actions.as_slice(), retval);
+     }
+ 
+-    /// <https://notifications.spec.whatwg.org/#dom-notification-vibrate>
+-    fn Vibrate(&self, cx: &mut JSContext, retval: MutableHandleValue) {
+-        to_frozen_array(cx, self.vibration_pattern.as_slice(), retval);
+-    }
+-
+-    /// <https://notifications.spec.whatwg.org/#dom-notification-timestamp>
+-    fn Timestamp(&self) -> u64 {
+-        self.timestamp
+-    }
+-
+     /// <https://notifications.spec.whatwg.org/#dom-notification-close>
+     fn Close(&self) {
+         // TODO: If notification is a persistent notification and notification was closed by the end user
+@@ -561,11 +568,11 @@
  
          // If notification is a non-persistent notification
          // then queue a task to fire an event named close on the Notification object representing notification.
@@ -48116,7 +48170,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -701,27 +737,6 @@
+@@ -701,27 +708,6 @@
      }
  }
  
@@ -48144,7 +48198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[derive(Clone, Debug, Eq, Hash, PartialEq)]
  enum ResourceType {
      Image,
-@@ -850,13 +865,7 @@
+@@ -850,13 +836,7 @@
      /// <https://notifications.spec.whatwg.org/#fetch-steps>
      fn fetch_resources_and_show_when_ready(&self) {
          let mut pending_requests: Vec<(RequestBuilder, ResourceType)> = vec![];
@@ -48159,7 +48213,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(icon_url) = &self.icon &&
              let Ok(url) = ServoUrl::parse(icon_url)
          {
-@@ -864,13 +873,6 @@
+@@ -864,13 +844,6 @@
              self.pending_request_ids.borrow_mut().insert(request.id);
              pending_requests.push((request, ResourceType::Icon));
          }
@@ -48173,7 +48227,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          for action in self.actions.iter() {
              if let Some(icon_url) = &action.icon_url &&
                  let Ok(url) = ServoUrl::parse(icon_url)
-@@ -881,6 +883,10 @@
+@@ -881,6 +854,10 @@
              }
          }
  
@@ -48184,7 +48238,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          for (request, resource_type) in pending_requests {
              self.fetch_and_show_when_ready(request, resource_type);
          }
-@@ -1003,7 +1009,9 @@
+@@ -1003,7 +980,9 @@
  
          // <https://notifications.spec.whatwg.org/#notification-show-steps>
          // step 2: Wait for any fetches to complete and notification’s resources to be set

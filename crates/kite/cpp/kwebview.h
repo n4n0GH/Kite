@@ -221,8 +221,8 @@ Q_SIGNALS:
     void navigatingUrlChanged();
     // The page went to an address for another program, which the engine did not follow.
     void externalRequested(const QString &url);
-    // navigator.registerProtocolHandler (url has "%s" for the link), or its unregister.
-    void protocolHandlerRequested(const QString &scheme, const QString &url, bool registering);
+    // navigator.registerProtocolHandler (url has "%s" for the link).
+    void protocolHandlerRequested(const QString &scheme, const QString &url);
     void loadProgressChanged();
     void canGoBackChanged();
     void canGoForwardChanged();

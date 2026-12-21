@@ -5730,6 +5730,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] undefined clearLiveSeekableRange();
 +  static boolean isTypeSupported(DOMString type);
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaStreamError.webidl b/servo-script-bindings/webidls/MediaStreamError.webidl
+--- a/servo-script-bindings/webidls/MediaStreamError.webidl
++++ b/servo-script-bindings/webidls/MediaStreamError.webidl
+@@ -0,0 +1,13 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) What Firefox refuses a camera or microphone with that isn't as asked for, in place
++// of the specification's OverconstrainedError: an error whose interface has no name on the
++// global, and which is no DOMException.
++[ExceptionClass, LegacyNoInterfaceObject, Exposed=Window]
++interface MediaStreamError {
++    readonly attribute DOMString name;
++    readonly attribute DOMString message;
++    readonly attribute DOMString constraint;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaStreamTrack.webidl b/servo-script-bindings/webidls/MediaStreamTrack.webidl
 --- a/servo-script-bindings/webidls/MediaStreamTrack.webidl
 +++ b/servo-script-bindings/webidls/MediaStreamTrack.webidl
@@ -6073,6 +6090,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  // https://w3c.github.io/clipboard-apis/#navigator-interface
  partial interface Navigator {
    [SecureContext, SameObject, Pref="dom_async_clipboard_enabled"] readonly attribute Clipboard clipboard;
+@@ -85,5 +111,5 @@
+ // https://html.spec.whatwg.org/multipage/#custom-handlers
+ interface mixin NavigatorContentUtils {
+   [Throws, SecureContext, Pref="dom_navigator_protocol_handlers_enabled"] undefined registerProtocolHandler(DOMString scheme, USVString url);
+-  [Throws, SecureContext, Pref="dom_navigator_protocol_handlers_enabled"] undefined unregisterProtocolHandler(DOMString scheme, USVString url);
++  // (kweb) No unregisterProtocolHandler: Firefox hasn't it.
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Notification.webidl b/servo-script-bindings/webidls/Notification.webidl
+--- a/servo-script-bindings/webidls/Notification.webidl
++++ b/servo-script-bindings/webidls/Notification.webidl
+@@ -37,26 +37,16 @@
+   readonly attribute DOMString tag;
+ 
+   [Pure]
+-  readonly attribute USVString image;
+-
+-  [Pure]
+   readonly attribute USVString icon;
+ 
+-  [Pure]
+-  readonly attribute USVString badge;
+-
+-  readonly attribute boolean renotify;
+-
+   [Constant]
+   readonly attribute boolean requireInteraction;
+ 
+   [Constant]
+   readonly attribute boolean? silent;
+ 
+-  // [Cached, Frozen, Pure]
+-  readonly attribute /*FrozenArray<<unsigned long>*/any vibrate;
+-
+-  readonly attribute EpochTimeStamp timestamp;
++  // (kweb) No image, badge, renotify, vibrate and timestamp, which Firefox hasn't: it
++  // reads them from the options and leaves it at that.
+ 
+   [Constant]
+   readonly attribute any data;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl b/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl
 --- a/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl
 +++ b/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl
@@ -6132,21 +6188,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  interface Origin {
    constructor();
  
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OverconstrainedError.webidl b/servo-script-bindings/webidls/OverconstrainedError.webidl
---- a/servo-script-bindings/webidls/OverconstrainedError.webidl
-+++ b/servo-script-bindings/webidls/OverconstrainedError.webidl
-@@ -0,0 +1,11 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this
-+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
-+
-+// https://w3c.github.io/mediacapture-main/#overconstrainederror-interface
-+
-+[Exposed=Window]
-+interface OverconstrainedError : DOMException {
-+    constructor(DOMString constraint, optional DOMString message = "");
-+    readonly attribute DOMString constraint;
-+};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PageRevealEvent.webidl b/servo-script-bindings/webidls/PageRevealEvent.webidl
 --- a/servo-script-bindings/webidls/PageRevealEvent.webidl
 +++ b/servo-script-bindings/webidls/PageRevealEvent.webidl

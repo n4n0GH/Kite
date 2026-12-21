@@ -1765,8 +1765,7 @@ impl WebViewDelegate for Delegate {
     /// What a page asks the user for. (What kweb has nothing behind yet is refused.)
     fn request_protocol_handler(&self, _: WebView, registration: servo::protocol_handler::ProtocolHandlerRegistration, request: servo::AllowOrDenyRequest) {
         // (Refused for Servo, which would keep it nowhere: the browser keeps it.)
-        let register = matches!(registration.register_or_unregister, servo::RegisterOrUnregister::Register);
-        self.shared.push(Event::ProtocolHandler { scheme: registration.scheme, url: registration.url.as_str().replace("%25s", "%s"), register });
+        self.shared.push(Event::ProtocolHandler { scheme: registration.scheme, url: registration.url.as_str().replace("%25s", "%s") });
         request.deny();
     }
 

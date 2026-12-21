@@ -1533,6 +1533,14 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   as `background-clip: text` is not done. Found on the way and fixed:
   `justify-content: flex-start` and `start` were swapped in `row-reverse`.
   `bg/members.html`, `bg/oldbox.html`, `bg/flexalign.html` against Firefox.
+- **Names kweb had and Firefox has not** (2026-12-21) came in with the camera, notifications
+  and link handlers, though a page can tell by them that this is no Firefox. Gone:
+  `navigator.unregisterProtocolHandler`, `badge`, `image`, `renotify`, `timestamp` and
+  `vibrate` of a `Notification` (still read from its options), and `OverconstrainedError`: a
+  camera that isn't as asked for is refused with Firefox's `MediaStreamError`, which has the
+  same `name` and `constraint`, no name on the window and is no `DOMException`.
+  `kwebt/ffnames.py`; `kwebt/fxprobe.py` compares all names and belongs to every change
+  that gives pages something new.
 - **`KWEB_DOM_TRACE=<part of a script's address>`** writes to the standard error stream
   what a script with such an address asks of the DOM (getters, setters, methods, with
   what they gave or threw, and names the window does not have). The page is not changed and

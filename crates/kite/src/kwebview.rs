@@ -1003,9 +1003,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                     kweb::Event::Navigating(url) => json!({"t": "navigating", "url": url}),
                     kweb::Event::NavigationCalledOff => json!({"t": "navigating", "url": ""}),
                     kweb::Event::External(url) => json!({"t": "external", "url": url}),
-                    kweb::Event::ProtocolHandler { scheme, url, register } => {
-                        json!({"t": "protocolHandler", "scheme": scheme, "url": url, "register": register})
-                    }
+                    kweb::Event::ProtocolHandler { scheme, url } => json!({"t": "protocolHandler", "scheme": scheme, "url": url}),
                     kweb::Event::Title(title) => json!({"t": "title", "title": title}),
                     kweb::Event::Permission { id, what } => json!({"t": "permission", "id": id.to_string(), "what": match what {
                         kweb::Permission::KeepScreenOn => "wakeLock",
