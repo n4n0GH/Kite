@@ -164,7 +164,9 @@ fn main() {
     // (KWEB_PRIVATE=1: a private view.)
     // (KWEB_CONTAINER=name: a view of that container.)
     let container = std::env::var("KWEB_CONTAINER").ok();
-    let view = engine.new_view(width, height, scale, &url, None, std::env::var_os("KWEB_PRIVATE").is_some(), container.as_deref());
+    // (KWEB_DARK=1: the page is told that the user prefers a dark look.)
+    let dark = std::env::var_os("KWEB_DARK").map(|_| true);
+    let view = engine.new_view(width, height, scale, &url, dark, std::env::var_os("KWEB_PRIVATE").is_some(), container.as_deref());
     // (For tracing a site's scripts, read by the engine itself: KWEB_JS_DUMP=<folder> for
     // every script compiled and every string made into code, a file each; KWEB_WORKER_PRELUDE=
     // <file> run in every worker before its own script, and what workers are sent and post

@@ -75,7 +75,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  pub struct MediaMetadata {
-@@ -293,15 +309,308 @@
+@@ -293,20 +309,318 @@
      }
  }
  
@@ -384,7 +384,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Set the theme on this [`Layout`]'s [`Device`]. The caller should also trigger a
      /// new layout when this happens, though it can happen later. Returns `true` if the
      /// [`Theme`] actually changed or `false` otherwise.
-@@ -369,6 +678,63 @@
+     fn set_theme(&mut self, theme: Theme) -> bool;
+ 
++    /// (kweb) The colour schemes the page supports (`<meta name="color-scheme">`, as the bits of
++    /// Stylo's `ColorSchemeFlags`): what an element whose `color-scheme` is `normal` uses. The
++    /// caller restyles. Returns `true` if they changed.
++    fn set_page_color_scheme(&mut self, bits: u8) -> bool;
++
+     /// Set the [`ViewportDetails`] on this [`Layout`]'s [`Device`]. The caller should also
+     /// trigger a new layout when this happens, though it can happen later. Returns `true`
+     /// if the [`ViewportDetails`] actually changed or `false` otherwise.
+@@ -369,6 +683,63 @@
      /// Marks that this layout needs to produce a new display list for rendering updates.
      fn set_needs_new_display_list(&self);
  
@@ -448,7 +458,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns the [`NodeRenderingType`] for this node and pseudo. This is used to determine
      /// if a node is being rendered, delegating its rendering, or not being rendered at all.
      fn node_rendering_type(
-@@ -391,6 +757,22 @@
+@@ -391,6 +762,22 @@
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>>;
      fn query_box_areas(&self, node: TrustedNodeAddress, area: BoxAreaType) -> CSSPixelRectVec;
@@ -471,7 +481,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_client_rect(&self, node: TrustedNodeAddress) -> Rect<i32, CSSPixel>;
      fn query_current_css_zoom(&self, node: TrustedNodeAddress) -> f32;
      fn query_element_inner_outer_text(&self, node: TrustedNodeAddress) -> String;
-@@ -411,6 +793,35 @@
+@@ -411,6 +798,35 @@
          animation_timeline_value: f64,
      ) -> String;
  
@@ -507,7 +517,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn query_accesskit_node(&self, node: TrustedNodeAddress) -> Option<accesskit::Node>;
  
      fn query_resolved_font_style(
-@@ -442,6 +853,9 @@
+@@ -442,6 +858,9 @@
      )>;
      fn hit_test(&self, flags: HitTestFlags, point: LayoutPoint) -> HitTestResult;
      fn query_effective_overflow(&self, node: TrustedNodeAddress) -> Option<AxesOverflow>;
@@ -517,7 +527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn stylist_mut(&mut self) -> &mut Stylist;
  
      /// Set whether the accessibility tree should be constructed for this Layout.
-@@ -507,6 +921,21 @@
+@@ -507,6 +926,21 @@
  
  pub type CSSPixelRectVec = Vec<Rect<Au, CSSPixel>>;
  
@@ -539,7 +549,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  /// Whether or not this node is being rendered or delegates rendering according
  /// to the HTML standard.
  #[derive(Copy, Clone)]
-@@ -584,7 +1013,8 @@
+@@ -584,7 +1018,8 @@
      Element(UntrustedNodeAddress, AxesOverflow),
  }
  
@@ -549,7 +559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum QueryMsg {
      BoxArea,
      BoxAreas,
-@@ -614,7 +1044,8 @@
+@@ -614,7 +1049,8 @@
  /// Please do not add any other types of reflows. In general, all reflow should
  /// go through the *update the rendering* step of the HTML specification. Exceptions
  /// should have careful review.
@@ -559,7 +569,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub enum ReflowGoal {
      /// A reflow has been requesting by the *update the rendering* step of the HTML
      /// event loop. This nominally driven by the display's VSync.
-@@ -662,9 +1093,166 @@
+@@ -662,9 +1098,166 @@
      }
  }
  
@@ -726,7 +736,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// The phases that were run during this reflow.
      pub reflow_phases_run: ReflowPhasesRun,
      pub reflow_statistics: ReflowStatistics,
-@@ -766,6 +1354,22 @@
+@@ -766,6 +1359,22 @@
      pub rooted_nodes_for_integrity_check: Option<FxHashSet<OpaqueNode>>,
  }
  
@@ -749,7 +759,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  /// Information needed for a script-initiated reflow.
  #[derive(Debug)]
  pub struct ReflowRequest {
-@@ -792,6 +1396,9 @@
+@@ -792,6 +1401,9 @@
      /// Whether or not this document has system focus and is the focused frame
      /// in the frame tree.
      pub frame_focused: bool,
@@ -759,7 +769,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether LCP computation should be halted for this reflow.
      /// From <https://www.w3.org/TR/largest-contentful-paint/#limitations>:
      /// > The LargestContentfulPaint ... algorithm halts ... inputs.
-@@ -803,7 +1410,12 @@
+@@ -803,7 +1415,12 @@
      /// <https://www.w3.org/TR/paint-timing/#paint-timing-info>
      pub paint_timing_info: PaintTimingInfo,
      /// The current font context.
@@ -773,7 +783,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// If an accessibility tree update is necessary, all the information needed to do the update.
      pub accessibility: Option<ReflowRequestAccessibility>,
  }
-@@ -1111,6 +1723,7 @@
+@@ -1111,6 +1728,7 @@
              metadata: ImageMetadata {
                  width: 100,
                  height: 100,
@@ -781,7 +791,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              format: PixelFormat::BGRA8,
              id: None,
-@@ -1153,6 +1766,7 @@
+@@ -1153,6 +1771,7 @@
              metadata: ImageMetadata {
                  width: 100,
                  height: 100,

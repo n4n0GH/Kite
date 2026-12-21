@@ -16,8 +16,11 @@ KwebView {
     // The WebTab.
     required property var wt
     anchors.fill: parent
-    // (`dark` is left alone: told that the user prefers a dark look, Servo turns the
-    // text of a page that sets no colours light and leaves its background white.)
+    // Pages are told what the desktop prefers (`prefers-color-scheme`), as QtWebEngine's are:
+    // Qt's colour scheme, which KDE's platform theme sets from the colours chosen. A page that
+    // names no colour scheme of its own stays light (2026-12-21; Servo turned its text light on
+    // a white canvas). (Qt::ColorScheme::Dark is 2.)
+    dark: Application.styleHints.colorScheme === 2
 
     // (A tab's page, for the mouse gestures' input filter: bootstrap.cpp.)
     readonly property bool kiteTabPage: true

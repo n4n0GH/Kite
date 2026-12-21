@@ -674,7 +674,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
      /// Gets the base size given a generic font family.
      fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length;
  }
-@@ -129,8 +134,16 @@
+@@ -85,6 +90,9 @@
+     /// The union of the capabilities of all pointer inputs
+     #[ignore_malloc_size_of = "Pure stack type"]
+     pub all_pointer_capabilities: PointerCapabilities,
++    /// (kweb) The colour schemes the page supports, from `<meta name="color-scheme">`.
++    #[ignore_malloc_size_of = "Pure stack type"]
++    pub page_color_scheme: ColorSchemeFlags,
+ }
+ 
+ impl Device {
+@@ -129,8 +137,16 @@
          _element: Option<()>,
      ) -> NonNegativeLength {
          (match font.line_height {
@@ -693,7 +703,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
              LineHeight::Number(number) => font.font_size.computed_size() * number.0,
              LineHeight::Length(length) => length.0,
          })
-@@ -448,14 +461,16 @@
+@@ -358,20 +374,44 @@
+         self.extra.media_data.all_pointer_capabilities
+     }
+ 
+-    pub(crate) fn is_dark_color_scheme(&self, color_scheme_flags: ColorSchemeFlags) -> bool {
++    /// Whether elements of these colour-scheme flags are dark.
++    pub fn is_dark_color_scheme(&self, color_scheme_flags: ColorSchemeFlags) -> bool {
+         // Inspired by
+         // https://searchfox.org/firefox-main/rev/0a7f146ccac85b8f413264042dcd764028d419ec/widget/nsXPLookAndFeel.cpp#1296
+-        let supports_dark_mode = color_scheme_flags.contains(ColorSchemeFlags::DARK);
+-        let supports_light_mode = color_scheme_flags.contains(ColorSchemeFlags::LIGHT);
++        // (kweb) As Firefox's `ColorSchemeForStyle`: `normal` takes the page's own
++        // (`<meta name="color-scheme">`), and a page that names none is light, whatever the
++        // user prefers. (Servo took the preference: told dark, a page of no colours of its own
++        // had light text on a white canvas.)
++        let flags = if color_scheme_flags.intersects(ColorSchemeFlags::LIGHT | ColorSchemeFlags::DARK) {
++            color_scheme_flags
++        } else {
++            self.page_color_scheme()
++        };
++        let supports_dark_mode = flags.contains(ColorSchemeFlags::DARK);
++        let supports_light_mode = flags.contains(ColorSchemeFlags::LIGHT);
+ 
+         // If only one is supported, then use dark mode if it was the supported one.
+         if supports_dark_mode != supports_light_mode {
+             return supports_dark_mode;
+         }
+ 
+-        // If either both or none are supported, then use the preferred color scheme
+-        // to determine whether the user wants dark mode.
+-        return self.color_scheme() == PrefersColorScheme::Dark;
++        // Both: the preferred one. Neither: light.
++        supports_dark_mode && self.color_scheme() == PrefersColorScheme::Dark
++    }
++
++    /// (kweb) The colour schemes the page says it supports (`<meta name="color-scheme">`).
++    pub fn page_color_scheme(&self) -> ColorSchemeFlags {
++        self.extra.media_data.page_color_scheme
++    }
++
++    /// (kweb) See [`Self::page_color_scheme`]. As `set_color_scheme`, the caller restyles.
++    pub fn set_page_color_scheme(&mut self, flags: ColorSchemeFlags) {
++        self.extra.media_data.page_color_scheme = flags;
++    }
++
++    /// (kweb) The colour of the canvas under a root of these colour-scheme flags.
++    pub fn canvas_color(&self, color_scheme_flags: ColorSchemeFlags) -> AbsoluteColor {
++        self.system_color(SystemColor::Canvas, color_scheme_flags)
+     }
+ 
+     pub(crate) fn system_color(
+@@ -448,14 +488,16 @@
                  | SystemColor::Inactiveborder
                  | SystemColor::Threeddarkshadow
                  | SystemColor::Threedshadow
