@@ -195,7 +195,8 @@ fn main() {
     // view's pixels: "9000 move 300,540; 9500 click 300,540; 9800 wheel 640,400,0,300";
     // "press x,y" and "release x,y" are the left button going down and up;
     // "back x,y" and "forward x,y" press the mouse's side buttons; "goback" and "goforward"
-    // are the browser's Back and Forward; "reload" reloads, "stop" stops.)
+    // are the browser's Back and Forward; "reload" reloads, "stop" stops;
+    // "out": the pointer leaves the view.)
     let mut input: Vec<(u128, String, Vec<f32>, String)> = std::env::var("KWEB_INPUT")
         .unwrap_or_default()
         .split(';')
@@ -315,6 +316,7 @@ fn main() {
                 "goback" => view.go_back(),
                 "goforward" => view.go_forward(),
                 "stop" => view.stop(),
+                "out" => view.mouse_left(),
                 _ => {}
             }
             println!("{at:>6} ms  input    {what} {n:?}");

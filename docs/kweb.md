@@ -1564,6 +1564,20 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   a jump to the edge, "go to live", had no picture and no "seeked" until the next piece came
   (at once now; Firefox waits at the very edge as well). Pieces that come unevenly make it
   stand less than before, and nothing is skipped. `kwebt/liveedge.py`.
+- **The pointer in a frame** (2026-12-21, the user: Twitch's controls could be called up only
+  from one row of pixels at the bottom of the video, and went away at once). When it goes
+  into a frame, the documents around that are now told that it is over the frame's element:
+  what holds the frame stays hovered and hears no `mouseleave`. They were told that it had
+  left them altogether. Many Twitch channels lay an extension's frame over the whole video.
+  `kwebt/framehover.py`: a frame in a frame, of the same site and another, 33 answers of
+  Chromium's.
+- **What lies over a frame can be clicked** (2026-12-21, the same: the buttons showed and
+  none could be clicked). The document an event goes to is found by WebRender, which knew
+  one area for each document, below all it has: a button, menu or dialog over a frame was
+  not there for it, and the frame got the click and the wheel; `pointer-events: none` on a
+  frame counted for nothing. It is told now of each box and text painted over a frame
+  (`frames_painted` in servo-layout's `display_list/mod.rs`; a page without frames has
+  nothing more than before). `kwebt/frameover.py`, 23 answers of Chromium's.
 - **`KWEB_DOM_TRACE=<part of a script's address>`** writes to the standard error stream
   what a script with such an address asks of the DOM (getters, setters, methods, with
   what they gave or threw, and names the window does not have). The page is not changed and

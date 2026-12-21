@@ -16500,9 +16500,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      KeyboardEvent as EmbedderKeyboardEvent, MouseButton, MouseButtonAction, MouseButtonEvent,
      MouseLeftViewportEvent, MouseMoveEvent, TouchEvent as EmbedderTouchEvent, TouchEventType,
      TouchId, TouchPointerType, UntrustedNodeAddress, WheelEvent as EmbedderWheelEvent,
-@@ -20,8 +20,9 @@
+@@ -18,10 +18,11 @@
+ use embedder_traits::{
+     GamepadEvent as EmbedderGamepadEvent, GamepadSupportedHapticEffects, GamepadUpdateType,
  };
- use euclid::{Point2D, Vector2D};
+-use euclid::{Point2D, Vector2D};
++use euclid::{Point2D, Rect, Size2D, Vector2D};
  use js::context::{JSContext, NoGC};
 +use crate::dom::html::links::user_opened::UserLink;
  use keyboard_types::{
@@ -16590,7 +16593,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::drag::drag_gesture::DragGesture;
  use crate::navigation::navigate;
  use crate::realms::enter_auto_realm;
-@@ -256,6 +304,8 @@
+@@ -229,6 +277,9 @@
+     /// The most recent mouse movement point, used for processing `mouseleave` events.
+     #[no_trace]
+     most_recent_mousemove_point: Cell<Option<Point2D<f32, CSSPixel>>>,
++    /// (kweb) Where the pointer went into a frame of this document's, while it is there.
++    #[no_trace]
++    went_into_frame_at: Cell<Option<Point2D<f32, CSSPixel>>>,
+     /// The currently set [`Cursor`] or `None` if the `Document` isn't being hovered
+     /// by the cursor.
+     #[no_trace]
+@@ -256,6 +307,8 @@
      /// The current drag gesture, if one exists. Events that affect this drag
      /// gesture will be forwarded to it.
      drag_gesture: DomRefCell<Option<DragGesture>>,
@@ -16599,7 +16612,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl DocumentEventHandler {
-@@ -283,6 +333,7 @@
+@@ -273,6 +326,7 @@
+             current_active_element: Default::default(),
+             most_recently_clicked_element: Default::default(),
+             most_recent_mousemove_point: Default::default(),
++            went_into_frame_at: Default::default(),
+             current_cursor: Default::default(),
+             active_touch_points: Default::default(),
+             touch_sequence_click_allowed: Cell::new(true),
+@@ -283,6 +337,7 @@
              pending_pointer_capture: Default::default(),
              pointer_capture_target: Default::default(),
              drag_gesture: Default::default(),
@@ -16607,7 +16628,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -388,6 +439,16 @@
+@@ -388,6 +443,16 @@
          for event in pending_input_events {
              self.active_keyboard_modifiers
                  .set(event.active_keyboard_modifiers);
@@ -16624,7 +16645,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let result = match event.event.event {
                  InputEvent::MouseButton(mouse_button_event) => {
                      self.handle_native_mouse_button_event(cx, mouse_button_event, &event);
-@@ -422,7 +483,9 @@
+@@ -422,7 +487,9 @@
                  InputEvent::Keyboard(keyboard_event) => {
                      self.handle_keyboard_event(cx, keyboard_event)
                  },
@@ -16635,7 +16656,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  #[cfg(feature = "gamepad")]
                  InputEvent::Gamepad(gamepad_event) => {
                      self.handle_gamepad_event(gamepad_event);
-@@ -504,18 +567,36 @@
+@@ -504,23 +571,52 @@
          ));
      }
  
@@ -16663,6 +16684,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          input_event: &ConstellationInputEvent,
          mouse_leave_event: &MouseLeftViewportEvent,
      ) {
++        if let Some(frame) = mouse_leave_event.into_frame &&
++            self.handle_mouse_went_into_frame(cx, input_event, mouse_leave_event, frame)
++        {
++            return;
++        }
++
 +        // (kweb) What is dragged is over nothing of this document now.
 +        self.drag_and_drop.leave(cx, &self.window);
 +
@@ -16676,7 +16703,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  element.set_hover_state(cx.no_gc(), false);
              }
  
-@@ -564,6 +645,7 @@
+-            if let Some(hit_test_result) =
+-                self.most_recent_mousemove_point.get().and_then(|point| {
++            // (kweb) Or where it went into a frame here, which it has left now for a place
++            // outside of this document.
++            if let Some(hit_test_result) = self
++                .most_recent_mousemove_point
++                .get()
++                .or_else(|| self.went_into_frame_at.get())
++                .and_then(|point| {
+                     self.window
+                         .hit_test_from_point_in_viewport(HitTestFlags::empty(), point)
+                 })
+@@ -564,6 +660,7 @@
              // then clear it.
              self.window
                  .send_to_embedder(EmbedderMsg::Status(self.window.webview_id(), None));
@@ -16684,7 +16723,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.set_cursor(None);
          } else {
              self.current_cursor.set(None);
-@@ -589,19 +671,25 @@
+@@ -571,6 +668,7 @@
+ 
+         self.current_hover_target.set(None);
+         self.most_recent_mousemove_point.set(None);
++        self.went_into_frame_at.set(None);
+     }
+ 
+     fn handle_mouse_enter_leave_event(
+@@ -589,19 +687,25 @@
  
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -16717,7 +16764,198 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .collect();
  
          // The order for dispatching mouseenter/pointerenter events starts from the topmost
-@@ -649,6 +737,14 @@
+@@ -641,6 +745,190 @@
+         }
+     }
+ 
++    /// (kweb) The pointer went into a frame of this document's (`MouseLeftViewportEvent`'s
++    /// `into_frame`): it is over the frame's element now, and over what that lies in.
++    /// `false` if there is no such frame here (any more).
++    fn handle_mouse_went_into_frame(
++        &self,
++        cx: &mut JSContext,
++        input_event: &ConstellationInputEvent,
++        event: &MouseLeftViewportEvent,
++        frame: servo_base::id::BrowsingContextId,
++    ) -> bool {
++        let Some(frame) = self
++            .window
++            .Document()
++            .iframes()
++            .element(frame)
++        else {
++            return false;
++        };
++        let frame = frame.upcast::<Element>();
++        let Some(area) = frame.upcast::<Node>().border_box(cx) else {
++            return false;
++        };
++
++        // What is dragged is over nothing of this document now.
++        self.drag_and_drop.leave(cx, &self.window);
++
++        // Where in this document: the top one has the view's point; one that is a frame
++        // itself knows where it saw the pointer last, and the frame begins beside that.
++        let area = Rect::new(
++            Point2D::<f32, CSSPixel>::new(area.origin.x.to_f32_px(), area.origin.y.to_f32_px()),
++            Size2D::new(area.size.width.to_f32_px(), area.size.height.to_f32_px()),
++        );
++        let point = event
++            .point
++            .filter(|_| self.window.is_top_level())
++            .map(|point| {
++                let scale = self.window.device_pixel_ratio();
++                point.as_device_point(scale) / scale
++            })
++            .or_else(|| self.most_recent_mousemove_point.get())
++            .unwrap_or_else(|| area.center());
++        let point = Point2D::new(
++            point.x.clamp(area.min_x(), area.max_x()),
++            point.y.clamp(area.min_y(), area.max_y()),
++        );
++        let hit_test_result = HitTestResult {
++            node: DomRoot::from_ref(frame.upcast::<Node>()),
++            dom_position_for_selection: None,
++            cursor: Cursor::Default,
++            point_in_node: point - area.origin.to_vector(),
++            point_in_frame: point,
++            point_relative_to_initial_containing_block: point +
++                self.window.scroll_offset().cast_unit(),
++        };
++
++        let capture_is_active = self
++            .get_pointer_capture_target(PointerId::Mouse as i32)
++            .is_some();
++        if self
++            .current_hover_target
++            .get()
++            .is_none_or(|old_target| &*old_target != frame)
++        {
++            self.move_hover_to(cx, frame, &hit_test_result, input_event, capture_is_active);
++        }
++
++        // The cursor, the status and the tooltip are the inner document's to say.
++        self.current_cursor.set(None);
++        self.current_hover_target.set(Some(frame));
++        self.most_recent_mousemove_point.set(None);
++        self.went_into_frame_at.set(Some(point));
++        true
++    }
++
++    /// (kweb) The pointer goes from the element it was over, if any, to `new_target`: the
++    /// events for that, and `:hover`. (The caller notes the new element.)
++    fn move_hover_to(
++        &self,
++        cx: &mut JSContext,
++        new_target: &Element,
++        hit_test_result: &HitTestResult,
++        input_event: &ConstellationInputEvent,
++        capture_is_active: bool,
++    ) {
++        let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
++        let old_hover_target = self.current_hover_target.get();
++
++        // Dispatch pointerout/mouseout and pointerleave/mouseleave to previous target.
++        if let Some(old_target) = self.current_hover_target.get() {
++            let old_target_is_ancestor_of_new_target = old_target
++                .upcast::<Node>()
++                .is_ancestor_of(new_target.upcast::<Node>());
++
++            // If the old target is an ancestor of the new target, this can be skipped
++            // completely, since the node's hover state will be reset below.
++            if !old_target_is_ancestor_of_new_target {
++                for element in hover_chain(cx.no_gc(), old_target.upcast::<Node>()) {
++                    element.set_hover_state(cx.no_gc(), false);
++                }
++            }
++
++            if !capture_is_active {
++                let mouse_out_event = MouseEvent::new_for_platform_motion_event(
++                    cx,
++                    &self.window,
++                    FireMouseEventType::Out,
++                    hit_test_result,
++                    input_event,
++                );
++                mouse_out_event
++                    .upcast::<Event>()
++                    .set_related_target(Some(new_target.upcast()));
++
++                // Fire pointerout before mouseout
++                if !is_compatibility_event_for_touch {
++                    mouse_out_event
++                        .to_pointer_hover_event(cx, "pointerout")
++                        .upcast::<Event>()
++                        .fire(cx, old_target.upcast());
++                }
++
++                mouse_out_event
++                    .upcast::<Event>()
++                    .fire(cx, old_target.upcast());
++
++                if !old_target_is_ancestor_of_new_target {
++                    let event_target = old_target.upcast::<Node>();
++                    let moving_into = Some(new_target.upcast::<Node>());
++                    self.handle_mouse_enter_leave_event(
++                        cx,
++                        event_target,
++                        moving_into,
++                        FireMouseEventType::Leave,
++                        hit_test_result,
++                        input_event,
++                    );
++                }
++            }
++        }
++
++        // Dispatch pointerover/mouseover and pointerenter/mouseenter to new target.
++        for element in hover_chain(cx.no_gc(), new_target.upcast::<Node>()) {
++            element.set_hover_state(cx.no_gc(), true);
++        }
++
++        if !capture_is_active {
++            let mouse_over_event = MouseEvent::new_for_platform_motion_event(
++                cx,
++                &self.window,
++                FireMouseEventType::Over,
++                hit_test_result,
++                input_event,
++            );
++            mouse_over_event
++                .upcast::<Event>()
++                .set_related_target(old_hover_target.as_ref().map(|target| target.upcast()));
++
++            // Fire pointerover before mouseover
++            if !is_compatibility_event_for_touch {
++                mouse_over_event
++                    .to_pointer_hover_event(cx, "pointerover")
++                    .upcast::<Event>()
++                    .dispatch(cx, new_target.upcast(), false);
++            }
++
++            mouse_over_event
++                .upcast::<Event>()
++                .dispatch(cx, new_target.upcast(), false);
++
++            let moving_from = old_hover_target
++                .as_ref()
++                .map(|old_target| old_target.upcast::<Node>());
++            let event_target = new_target.upcast::<Node>();
++            self.handle_mouse_enter_leave_event(
++                cx,
++                event_target,
++                moving_from,
++                FireMouseEventType::Enter,
++                hit_test_result,
++                input_event,
++            );
++        }
++    }
++
+     /// <https://w3c.github.io/uievents/#handle-native-mouse-move>
+     fn handle_native_mouse_move_event(
+         &self,
+@@ -649,6 +937,14 @@
      ) {
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -16732,7 +16970,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // First check if the capture target is disconnected and release it if so.
          // This must happen before any pointer event fires.
          let pointer_id = PointerId::Mouse as i32;
-@@ -677,6 +773,14 @@
+@@ -677,6 +973,14 @@
              return;
          };
  
@@ -16747,7 +16985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          {
              let mut maybe_drag_gesture = self.drag_gesture.borrow_mut();
              if maybe_drag_gesture.as_mut().is_some_and(|drag_gesture| {
-@@ -686,6 +790,20 @@
+@@ -686,9 +990,24 @@
              }
          }
  
@@ -16768,7 +17006,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let old_mouse_move_point = self
              .most_recent_mousemove_point
              .replace(Some(hit_test_result.point_in_frame));
-@@ -698,12 +816,13 @@
++        self.went_into_frame_at.set(None);
+         // Always dispatch compatibility `mousemove` events, even at the same
+         // point as the previous one.
+         if !is_compatibility_event_for_touch &&
+@@ -698,12 +1017,13 @@
          }
  
          // Update the cursor when the mouse moves, if it has changed.
@@ -16787,33 +17029,124 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return;
          };
-@@ -727,11 +846,7 @@
-                 // If the old target is an ancestor of the new target, this can be skipped
-                 // completely, since the node's hover state will be reset below.
-                 if !old_target_is_ancestor_of_new_target {
+@@ -718,109 +1038,13 @@
+         // Here we know the target has changed, so we must update the state,
+         // dispatch mouseout to the previous one, mouseover to the new one.
+         if target_has_changed {
+-            // Dispatch pointerout/mouseout and pointerleave/mouseleave to previous target.
+-            if let Some(old_target) = self.current_hover_target.get() {
+-                let old_target_is_ancestor_of_new_target = old_target
+-                    .upcast::<Node>()
+-                    .is_ancestor_of(new_target.upcast::<Node>());
+-
+-                // If the old target is an ancestor of the new target, this can be skipped
+-                // completely, since the node's hover state will be reset below.
+-                if !old_target_is_ancestor_of_new_target {
 -                    for element in old_target
 -                        .upcast::<Node>()
 -                        .inclusive_ancestors(ShadowIncluding::Yes)
 -                        .filter_map(DomRoot::downcast::<Element>)
 -                    {
-+                    for element in hover_chain(cx.no_gc(), old_target.upcast::<Node>()) {
-                         element.set_hover_state(cx.no_gc(), false);
-                     }
-                 }
-@@ -776,11 +891,7 @@
-             }
- 
-             // Dispatch pointerover/mouseover and pointerenter/mouseenter to new target.
+-                        element.set_hover_state(cx.no_gc(), false);
+-                    }
+-                }
+-
+-                if !capture_is_active {
+-                    let mouse_out_event = MouseEvent::new_for_platform_motion_event(
+-                        cx,
+-                        &self.window,
+-                        FireMouseEventType::Out,
+-                        &hit_test_result,
+-                        input_event,
+-                    );
+-                    mouse_out_event
+-                        .upcast::<Event>()
+-                        .set_related_target(Some(new_target.upcast()));
+-
+-                    // Fire pointerout before mouseout
+-                    if !is_compatibility_event_for_touch {
+-                        mouse_out_event
+-                            .to_pointer_hover_event(cx, "pointerout")
+-                            .upcast::<Event>()
+-                            .fire(cx, old_target.upcast());
+-                    }
+-
+-                    mouse_out_event
+-                        .upcast::<Event>()
+-                        .fire(cx, old_target.upcast());
+-
+-                    if !old_target_is_ancestor_of_new_target {
+-                        let event_target = old_target.upcast::<Node>();
+-                        let moving_into = Some(new_target.upcast::<Node>());
+-                        self.handle_mouse_enter_leave_event(
+-                            cx,
+-                            event_target,
+-                            moving_into,
+-                            FireMouseEventType::Leave,
+-                            &hit_test_result,
+-                            input_event,
+-                        );
+-                    }
+-                }
+-            }
+-
+-            // Dispatch pointerover/mouseover and pointerenter/mouseenter to new target.
 -            for element in new_target
 -                .upcast::<Node>()
 -                .inclusive_ancestors(ShadowIncluding::Yes)
 -                .filter_map(DomRoot::downcast::<Element>)
 -            {
-+            for element in hover_chain(cx.no_gc(), new_target.upcast::<Node>()) {
-                 element.set_hover_state(cx.no_gc(), true);
-             }
+-                element.set_hover_state(cx.no_gc(), true);
+-            }
+-
+-            if !capture_is_active {
+-                let mouse_over_event = MouseEvent::new_for_platform_motion_event(
+-                    cx,
+-                    &self.window,
+-                    FireMouseEventType::Over,
+-                    &hit_test_result,
+-                    input_event,
+-                );
+-                mouse_over_event
+-                    .upcast::<Event>()
+-                    .set_related_target(old_hover_target.as_ref().map(|target| target.upcast()));
+-
+-                // Fire pointerover before mouseover
+-                if !is_compatibility_event_for_touch {
+-                    mouse_over_event
+-                        .to_pointer_hover_event(cx, "pointerover")
+-                        .upcast::<Event>()
+-                        .dispatch(cx, new_target.upcast(), false);
+-                }
+-
+-                mouse_over_event
+-                    .upcast::<Event>()
+-                    .dispatch(cx, new_target.upcast(), false);
+-
+-                let moving_from = old_hover_target
+-                    .as_ref()
+-                    .map(|old_target| old_target.upcast::<Node>());
+-                let event_target = new_target.upcast::<Node>();
+-                self.handle_mouse_enter_leave_event(
+-                    cx,
+-                    event_target,
+-                    moving_from,
+-                    FireMouseEventType::Enter,
+-                    &hit_test_result,
+-                    input_event,
+-                );
+-            }
++            self.move_hover_to(
++                cx,
++                &new_target,
++                &hit_test_result,
++                input_event,
++                capture_is_active,
++            );
+         }
  
-@@ -874,6 +985,13 @@
+         // Send mousemove event to topmost target, unless it's an iframe, in which case
+@@ -874,6 +1098,13 @@
          let previous_hover_target = self.current_hover_target.get();
          self.current_hover_target.set(new_hover_target.as_deref());
  
@@ -16827,7 +17160,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // If the new hover target is an anchor with a status value, inform the embedder
          // of the new value.
          if let Some(target) = self.current_hover_target.get() &&
-@@ -975,6 +1093,57 @@
+@@ -975,6 +1206,57 @@
      ) {
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -16885,7 +17218,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          {
              let mut maybe_drag_gesture = self.drag_gesture.borrow_mut();
              if maybe_drag_gesture
-@@ -1012,10 +1181,9 @@
+@@ -1012,10 +1294,9 @@
                  .set_sequential_focus_navigation_starting_point(&hit_test_result.node);
          }
  
@@ -16899,7 +17232,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return;
          };
-@@ -1023,6 +1191,20 @@
+@@ -1023,6 +1304,20 @@
          let node = element.upcast::<Node>();
          debug!("{:?} on {:?}", mouse_button_event.action, node.debug_str());
  
@@ -16920,7 +17253,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // <https://html.spec.whatwg.org/multipage/#selector-active>
          // > If the element is being actively pointed at the element is being activated.
          // Disabled elements can also be activated, so this must happen before the
-@@ -1077,6 +1259,14 @@
+@@ -1077,6 +1372,14 @@
              click_count,
          );
  
@@ -16935,7 +17268,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match mouse_button_event.action {
              MouseButtonAction::Down => {
                  // Step 6. Dispatch pointerdown event.
-@@ -1136,15 +1326,48 @@
+@@ -1136,15 +1439,48 @@
                  // If neither the `mousedown` nor the `pointerdown` event had `preventDefault()`
                  // called on them, call the default mousdown handler on retargeted node
                  // (`mouse_event.target` is mutated by `dispatch` above).
@@ -16990,7 +17323,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
  
                  // Step 8. If result is true and target is a focusable area
-@@ -1168,6 +1391,23 @@
+@@ -1168,6 +1504,23 @@
              },
              // https://w3c.github.io/pointerevents/#dfn-handle-native-mouse-up
              MouseButtonAction::Up => {
@@ -17014,7 +17347,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  if !is_compatibility_event_for_touch {
                      // Step 6. Dispatch pointerup event.
                      let mouse_button_state = self.mouse_button_state.get();
-@@ -1222,10 +1462,16 @@
+@@ -1222,10 +1575,16 @@
                  }
  
                  // Step 7. dispatch event at target.
@@ -17032,7 +17365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Click counts should still work for other buttons even though they
                  // do not trigger "click" and "dblclick" events, so we increment
                  // even when those events are not fired.
-@@ -1240,6 +1486,18 @@
+@@ -1240,6 +1599,18 @@
                      &hit_test_result,
                      &element,
                  );
@@ -17051,7 +17384,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
          }
      }
-@@ -1279,7 +1537,15 @@
+@@ -1279,7 +1650,15 @@
                  input_event.active_keyboard_modifiers,
                  click_count,
              );
@@ -17068,7 +17401,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              event.dispatch(cx, element.upcast(), false);
              event.flags()
          };
-@@ -1319,7 +1585,10 @@
+@@ -1319,7 +1698,10 @@
              // > depends upon the pointer device and the environment configuration, e.g., it
              // > MAY depend on the screen location or the delay between the press and
              // > release of the pointing device button.
@@ -17079,7 +17412,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              MouseButton::Back |
              MouseButton::Forward |
              MouseButton::Other(..) => {
-@@ -1327,7 +1596,13 @@
+@@ -1327,7 +1709,13 @@
                  if !event_flags.intersects(EventFlags::Canceled | EventFlags::Handled) &&
                      event.button == MouseButton::Auxiliary
                  {
@@ -17094,7 +17427,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
              },
              _ => {},
-@@ -1350,8 +1625,13 @@
+@@ -1350,8 +1738,13 @@
              EventBubbles::Bubbles,       // can_bubble
              EventCancelable::Cancelable, // cancelable
              Some(&self.window),          // view
@@ -17110,7 +17443,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              hit_test_result.point_in_frame.to_i32(),
              hit_test_result
                  .point_relative_to_initial_containing_block
-@@ -1364,7 +1644,7 @@
+@@ -1364,7 +1757,7 @@
              PointerId::Mouse as i32,         // pointer_id
              1,                               // width
              1,                               // height
@@ -17119,7 +17452,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              0.0,                             // tangential_pressure
              0,                               // tilt_x
              0,                               // tilt_y
-@@ -1377,6 +1657,7 @@
+@@ -1377,6 +1770,7 @@
              vec![],                          // predicted_events
          );
          menu_event.upcast::<Event>().set_composed(true);
@@ -17127,7 +17460,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 3. Let result = dispatch menuevent at target.
          let result = menu_event.upcast::<Event>().fire(cx, target);
-@@ -1406,10 +1687,7 @@
+@@ -1406,10 +1800,7 @@
  
          let TouchId(identifier) = event.touch_id;
  
@@ -17139,7 +17472,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              self.update_active_touch_points_when_early_return(event);
              return Default::default();
-@@ -1771,7 +2049,7 @@
+@@ -1771,7 +2162,7 @@
      }
  
      /// The entry point for all key processing for web content
@@ -17148,7 +17481,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          &self,
          cx: &mut JSContext,
          keyboard_event: EmbedderKeyboardEvent,
-@@ -1788,6 +2066,17 @@
+@@ -1788,6 +2179,17 @@
          event.set_composed(true);
          event.fire(cx, target);
  
@@ -17166,7 +17499,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // From https://w3c.github.io/uievents/#keys-cancelable-keys:
          // > Canceling the default action of a keydown event MUST NOT affect its
          // > respective keyup event, but it MUST prevent the respective beforeinput and
-@@ -1823,60 +2112,6 @@
+@@ -1823,60 +2225,6 @@
          self.run_default_keydown_handler(cx, target, &keyboard_event, flags.into())
      }
  
@@ -17227,7 +17560,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_wheel_event(
          &self,
          cx: &mut JSContext,
-@@ -1890,10 +2125,8 @@
+@@ -1890,10 +2238,8 @@
              return Default::default();
          };
  
@@ -17240,7 +17573,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return Default::default();
          };
-@@ -1927,7 +2160,11 @@
+@@ -1927,7 +2273,11 @@
              cancelable,
              Some(&self.window),
              0i32,
@@ -17253,7 +17586,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              hit_test_result.point_in_frame.to_i32(),
              hit_test_result
                  .point_relative_to_initial_containing_block
-@@ -2186,10 +2423,7 @@
+@@ -2186,10 +2536,7 @@
              let node = unsafe {
                  node::from_untrusted_node_address(UntrustedNodeAddress::from_id(node_id))
              };
@@ -17265,7 +17598,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              };
  
-@@ -2321,6 +2555,20 @@
+@@ -2321,6 +2668,20 @@
              if scrolling_box.is_viewport() {
                  break;
              }
@@ -17286,7 +17619,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parent = scrolling_box.parent().unwrap_or_else(|| {
                  document.viewport_scrolling_box(ScrollContainerQueryFlags::Inclusive)
              });
-@@ -2357,11 +2605,27 @@
+@@ -2357,11 +2718,27 @@
              )
          };
  
@@ -17315,7 +17648,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let (_, delta) = calculate_current_scroll_offset_and_delta();
              self.window
                  .paint_api()
-@@ -2396,7 +2660,39 @@
+@@ -2396,7 +2773,39 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
@@ -17356,7 +17689,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Get or create a pointer ID for the given touch identifier.
-@@ -3036,6 +3332,88 @@
+@@ -3036,6 +3445,88 @@
          }
      }
  
@@ -17445,7 +17778,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      pub(crate) fn install_drag_gesture(&self, drag_gesture: DragGesture) {
          *self.drag_gesture.borrow_mut() = Some(drag_gesture);
-@@ -3043,7 +3421,12 @@
+@@ -3043,7 +3534,12 @@
  
      /// Maybe activate a link in this node or one of its ancestors when it is the target
      /// of an auxiliary click.
@@ -17459,7 +17792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let no_gc = cx.no_gc();
          let Some(url) = node
              .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
-@@ -3059,17 +3442,21 @@
+@@ -3059,17 +3555,21 @@
          else {
              return;
          };

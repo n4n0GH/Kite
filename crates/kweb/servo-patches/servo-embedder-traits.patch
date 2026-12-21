@@ -69,7 +69,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-embedder-traits/input_events.rs b/servo-embedder-traits/input_events.rs
 --- a/servo-embedder-traits/input_events.rs
 +++ b/servo-embedder-traits/input_events.rs
-@@ -419,6 +419,19 @@
+@@ -8,6 +8,7 @@
+ use keyboard_types::{Code, CompositionEvent, Key, KeyState, Location, Modifiers};
+ use malloc_size_of_derive::MallocSizeOf;
+ use serde::{Deserialize, Serialize};
++use servo_base::id::BrowsingContextId;
+ 
+ use crate::WebViewPoint;
+ 
+@@ -140,7 +141,7 @@
+             InputEvent::Keyboard(..) => None,
+             InputEvent::MouseButton(event) => Some(event.point),
+             InputEvent::MouseMove(event) => Some(event.point),
+-            InputEvent::MouseLeftViewport(_) => None,
++            InputEvent::MouseLeftViewport(event) => event.point,
+             InputEvent::Touch(event) => Some(event.point),
+             InputEvent::Wheel(event) => Some(event.point),
+         }
+@@ -306,6 +307,11 @@
+ #[derive(Clone, Copy, Debug, Default, Deserialize, MallocSizeOf, Serialize)]
+ pub struct MouseLeftViewportEvent {
+     pub focus_moving_to_another_iframe: bool,
++    /// (kweb) It has not left the document altogether: it went into this frame of its,
++    /// so that it is over the frame's element, and over what that lies in.
++    pub into_frame: Option<BrowsingContextId>,
++    /// (kweb) Where in the view it is now.
++    pub point: Option<WebViewPoint>,
+ }
+ 
+ /// The type of input represented by a multi-touch event.
+@@ -419,6 +425,19 @@
  pub enum ImeEvent {
      Composition(CompositionEvent),
      Dismissed,

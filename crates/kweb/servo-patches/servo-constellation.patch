@@ -892,6 +892,99 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Set whether or not this [`ConstellationWebView`] is hidden, returning true if the
      /// value changed.
      pub(crate) fn set_hidden(&mut self, hidden: bool) -> bool {
+@@ -222,8 +232,14 @@
+             return false;
+         };
+ 
++        // (kweb) The documents the pointer has left are told so, and so are those around the
++        // one it is in now: it is over the element of their frame, which is not to have
++        // left them. (Servo told the document it was in last that it had left it, and those
++        // around the new one nothing: a box with a frame in it was "left" by the pointer
++        // that went into the frame, and lost its `:hover`. Twitch hid its controls then.)
+         let mut update_hovered_browsing_context =
+-            |newly_hovered_browsing_context_id, focus_moving_to_another_iframe: bool| {
++            |newly_hovered_browsing_context_id: Option<BrowsingContextId>,
++             focus_moving_to_another_iframe: bool| {
+                 let old_hovered_context_id = std::mem::replace(
+                     &mut self.hovered_browsing_context_id,
+                     newly_hovered_browsing_context_id,
+@@ -231,29 +247,56 @@
+                 if old_hovered_context_id == newly_hovered_browsing_context_id {
+                     return;
+                 }
+-                let Some(old_hovered_context_id) = old_hovered_context_id else {
+-                    return;
++
++                // From the top one down to the one that is given.
++                let with_those_around = |id: Option<BrowsingContextId>| {
++                    let mut contexts = vec![];
++                    let mut next = id;
++                    while let Some(id) = next {
++                        contexts.push(id);
++                        next = browsing_contexts
++                            .get(&id)
++                            .and_then(|context| pipelines.get(&context.parent_pipeline_id?))
++                            .map(|parent| parent.browsing_context_id);
++                    }
++                    contexts.reverse();
++                    contexts
+                 };
+-                let Some(pipeline) = browsing_contexts
+-                    .get(&old_hovered_context_id)
+-                    .and_then(|browsing_context| pipelines.get(&browsing_context.pipeline_id))
+-                else {
+-                    return;
++                let tell = |id: BrowsingContextId, into_frame: Option<BrowsingContextId>| {
++                    let Some(pipeline) = browsing_contexts
++                        .get(&id)
++                        .and_then(|browsing_context| pipelines.get(&browsing_context.pipeline_id))
++                    else {
++                        return;
++                    };
++                    let mut synthetic_mouse_leave_event = event.clone();
++                    synthetic_mouse_leave_event.event.event =
++                        InputEvent::MouseLeftViewport(MouseLeftViewportEvent {
++                            focus_moving_to_another_iframe,
++                            into_frame,
++                            point: event.event.event.point(),
++                        });
++                    let _ = pipeline
++                        .event_loop
++                        .send(ScriptThreadMessage::SendInputEvent(
++                            self.webview_id,
++                            pipeline.id,
++                            synthetic_mouse_leave_event,
++                        ));
+                 };
+ 
+-                let mut synthetic_mouse_leave_event = event.clone();
+-                synthetic_mouse_leave_event.event.event =
+-                    InputEvent::MouseLeftViewport(MouseLeftViewportEvent {
+-                        focus_moving_to_another_iframe,
+-                    });
+-
+-                let _ = pipeline
+-                    .event_loop
+-                    .send(ScriptThreadMessage::SendInputEvent(
+-                        self.webview_id,
+-                        pipeline.id,
+-                        synthetic_mouse_leave_event,
+-                    ));
++                let old = with_those_around(old_hovered_context_id);
++                let new = with_those_around(newly_hovered_browsing_context_id);
++                let common = old.iter().zip(&new).take_while(|(old, new)| old == new).count();
++                for id in old[common..].iter().rev() {
++                    tell(*id, None);
++                }
++                for (at, frames) in new.windows(2).enumerate() {
++                    // (Those that both are in, one in the other, know already.)
++                    if at + 1 >= common {
++                        tell(frames[0], Some(frames[1]));
++                    }
++                }
+             };
+ 
+         if let InputEvent::MouseLeftViewport(_) = &event.event.event {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/embedder.rs b/servo-constellation/embedder.rs
 --- a/servo-constellation/embedder.rs
 +++ b/servo-constellation/embedder.rs

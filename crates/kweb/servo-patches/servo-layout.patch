@@ -2217,7 +2217,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn visit_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
          Fragment::Box(fragment.box_fragment.clone()).hit_test(state, self);
      }
-@@ -221,8 +264,28 @@
+@@ -221,10 +264,38 @@
  
  impl Clip {
      fn contains(&self, point: LayoutPoint) -> bool {
@@ -2226,9 +2226,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            return polygon_contains_point(&polygon.corners, polygon.evenodd, point);
 +        }
 +        rounded_rect_contains_point(self.rect, &self.radii, point) != self.clip_out
-+    }
-+}
-+
+     }
+ }
+ 
 +/// (kweb) Whether a polygon that is not convex holds the point (a clip path's polygon,
 +/// see `Clip::polygon`): by crossings of a ray to the right.
 +fn polygon_contains_point(corners: &[(f32, f32)], evenodd: bool, point: LayoutPoint) -> bool {
@@ -2242,11 +2242,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                winding += if y1 > y0 { 1 } else { -1 };
 +            }
 +        }
-     }
++    }
 +    if evenodd { winding % 2 != 0 } else { winding != 0 }
- }
- 
++}
++
++/// (kweb) Whether the pointer can be over a box with this style at all.
++pub(super) fn takes_pointer_events(style: &ComputedValues) -> bool {
++    let inherited_ui = style.get_inherited_ui();
++    inherited_ui.pointer_events != PointerEvents::None &&
++        inherited_ui._moz_inert != Inert::Inert &&
++        inherited_ui.interactivity != Interactivity::Inert
++}
++
  impl Fragment {
+     pub(crate) fn hit_test(&self, state: &TraversalState, hit_test: &mut HitTest) -> bool {
+         let Some(tag) = self.tag() else {
+@@ -245,11 +316,7 @@
+                 if !is_root_element {
+                     // <https://drafts.csswg.org/css-ui-4/#inertness>
+                     // > Hit-testing must act as if the pointer-events property were set to none.
+-                    let inherited_ui = style.get_inherited_ui();
+-                    if inherited_ui.pointer_events == PointerEvents::None ||
+-                        inherited_ui._moz_inert == Inert::Inert ||
+-                        inherited_ui.interactivity == Interactivity::Inert
+-                    {
++                    if !takes_pointer_events(style) {
+                         return false;
+                     }
+                     if style.get_inherited_box().visibility != Visibility::Visible {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/mod.rs b/servo-layout/display_list/mod.rs
 --- a/servo-layout/display_list/mod.rs
 +++ b/servo-layout/display_list/mod.rs
@@ -2340,7 +2363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A mapping from [`ClipId`] To WebRender [`ClipChainId`] used when building this WebRender
      /// display list.
      clip_map: Vec<ClipChainId>,
-@@ -151,9 +194,21 @@
+@@ -151,9 +194,29 @@
      /// and is the focused frame in the frame tree.
      frame_focused: bool,
  
@@ -2356,13 +2379,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// an allocation per fragment.
      glyph_buffer: Vec<GlyphInstance>,
 +
++    /// (kweb) The frames painted so far that the pointer can go into, and where. WebRender
++    /// finds the document that an event goes to, by one area for the whole of each
++    /// document, below all it has, and its boxes that scroll: what a page has over a
++    /// frame (the buttons of a player over an advertisement, a menu, a dialog) was not
++    /// there for it, and the frame got the click. So it is told of the boxes that are
++    /// painted over a frame ([`Self::is_over_a_frame`]).
++    frames_painted: Vec<(ScrollTreeNodeId, LayoutRect)>,
++
 +    /// (kweb) What is far from the viewport is left out, see `cull.rs`. `None` where
 +    /// all is painted.
 +    cull: Option<cull::CullRects>,
  }
  
  struct InspectorHighlight {
-@@ -206,7 +261,22 @@
+@@ -195,6 +258,16 @@
+ }
+ 
+ impl DisplayListBuilder<'_> {
++    /// (kweb) Whether a box that is painted now may lie over a frame: one that is in the same
++    /// space is compared with it; one that is turned or scrolled another way may.
++    fn is_over_a_frame(&self, state: &TraversalState, border_rect: &LayoutRect) -> bool {
++        self.frames_painted
++            .iter()
++            .any(|(spatial_id, frame)| {
++                *spatial_id != state.spatial_id || frame.intersects(border_rect)
++            })
++    }
++
+     #[expect(clippy::too_many_arguments)]
+     pub(crate) fn build(
+         stacking_context_tree: &mut StackingContextTree,
+@@ -206,7 +279,22 @@
          paint_timing_handler: &mut PaintTimingHandler,
          reflow_statistics: &mut ReflowStatistics,
          frame_focused: bool,
@@ -2385,7 +2433,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Build the rest of the display list which inclues all of the WebRender primitives.
          let paint_info = &mut stacking_context_tree.paint_info;
          let pipeline_id = paint_info.pipeline_id;
-@@ -236,12 +306,17 @@
+@@ -236,12 +324,17 @@
  
          let _span = profile_traits::trace_span!("DisplayListBuilder::build").entered();
          let mut builder = DisplayListBuilder {
@@ -2403,7 +2451,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              clip_map: Default::default(),
              image_resolver,
              device_pixel_ratio,
-@@ -251,7 +326,11 @@
+@@ -251,7 +344,12 @@
              container_timing_enabled: pref!(container_timing_enabled),
              shell_background_color,
              frame_focused,
@@ -2411,11 +2459,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            editing_caret_painted: false,
 +            polygon_masks,
              glyph_buffer: Vec::new(),
++            frames_painted: Vec::new(),
 +            cull,
          };
  
          // Clear any caret color from previous display list constructions.
-@@ -263,6 +342,12 @@
+@@ -263,6 +361,12 @@
              builder.add_clip_to_display_list(clip);
          }
  
@@ -2428,7 +2477,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Add a single hit test that covers the entire viewport, so that WebRender knows
          // which pipeline it hits when doing hit testing.
          let pipeline_id = builder.paint_info.pipeline_id;
-@@ -276,16 +361,310 @@
+@@ -276,16 +380,310 @@
              (0, 0), /* tag */
          );
  
@@ -2739,7 +2788,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn pipeline_id(&self) -> wr::PipelineId {
          self.paint_info.pipeline_id
      }
-@@ -336,7 +715,14 @@
+@@ -336,7 +734,14 @@
                          info.origin,
                          *parent_spatial_node_id,
                          info.transform_style,
@@ -2755,7 +2804,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          info.kind,
                      );
                      self.wr().pop_reference_frame();
-@@ -386,7 +772,33 @@
+@@ -386,7 +791,33 @@
          );
  
          let spatial_id = self.spatial_id(clip.parent_scroll_node_id);
@@ -2790,7 +2839,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              self.wr().define_clip_rect(spatial_id, clip.rect)
          } else {
              self.wr().define_clip_rounded_rect(
-@@ -434,6 +846,8 @@
+@@ -434,6 +865,8 @@
              rect,
              parent_scroll_node_id: state.spatial_id,
              parent_clip_id: state.clip_id,
@@ -2799,7 +2848,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }))
      }
  
-@@ -499,10 +913,13 @@
+@@ -499,10 +932,13 @@
          let mix_blend_mode;
          let mut filters: Vec<_>;
          let mut stacking_context_flags = StackingContextFlags::empty();
@@ -2813,7 +2862,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  mix_blend_mode = effects.mix_blend_mode.to_webrender();
  
-@@ -516,7 +933,8 @@
+@@ -516,7 +952,8 @@
  
                  // WebRender only uses the stacking context to apply certain effects. If we don't
                  // actually need to create a stacking context, just avoid creating one.
@@ -2823,7 +2872,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      effects.filter.0.is_empty() &&
                      effects.backdrop_filter.0.is_empty() &&
                      effects.opacity == 1.0 &&
-@@ -535,11 +953,36 @@
+@@ -535,11 +972,36 @@
                      .map(|filter| FilterToWebRender::to_webrender(filter, current_color))
                      .collect();
                  if effects.opacity != 1.0 {
@@ -2861,7 +2910,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              // WebRender only needs a stacking context at the root when the root stacking
              // context itself is a blend container.
-@@ -574,7 +1017,7 @@
+@@ -574,7 +1036,7 @@
              &[], // filter_datas
              wr::RasterSpace::Screen,
              stacking_context_flags,
@@ -2870,7 +2919,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          true
-@@ -591,7 +1034,9 @@
+@@ -591,7 +1053,9 @@
          // for fragments that paint their entire border rectangle.
          wr::CommonItemProperties {
              clip_rect,
@@ -2881,7 +2930,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              clip_chain_id: self.clip_chain_id(state.clip_id),
              flags: style.webrender_primitive_flags(),
          }
-@@ -828,6 +1273,54 @@
+@@ -828,6 +1292,54 @@
  }
  
  impl PaintTraversalHandler for DisplayListBuilder<'_> {
@@ -2936,7 +2985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A tuple composed of the number of real WebRender stacking contexts pushed
      /// and the previous `Self::current_reference_frame_scroll_node_id` value of
      /// the `DisplayListBuilder` when a stacking context was visited (or `None` if
-@@ -878,7 +1371,8 @@
+@@ -878,7 +1390,8 @@
              return;
          };
  
@@ -2946,7 +2995,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn visit_iframe(&mut self, state: &TraversalState, fragment: &Arc<IFrameFragment>) {
-@@ -924,26 +1418,46 @@
+@@ -901,6 +1414,24 @@
+             fragment.pipeline_id.into(),
+             true,
+         );
++
++        // (kweb) A frame that takes no pointer events: what would go to it is this
++        // document's, which finds what is below it.
++        if hit_test::takes_pointer_events(&style) {
++            self.frames_painted.push((state.spatial_id, rect.to_webrender()));
++        } else {
++            let scroll_id = self
++                .paint_info
++                .external_scroll_id_for_scroll_tree_node(state.spatial_id);
++            self.wr().push_hit_test(
++                common.clip_rect,
++                common.clip_chain_id,
++                common.spatial_id,
++                common.flags,
++                (scroll_id.0, 0), /* tag */
++            );
++        }
++
+         // From <https://www.w3.org/TR/paint-timing/#mark-paint-timing>:
+         // > A parent frame should not be aware of the paint events from its
+         // > child iframes, and vice versa. This means that a frame that
+@@ -924,26 +1455,46 @@
          }
  
          let image_rendering = style.get_inherited_box().image_rendering.to_webrender();
@@ -3001,7 +3075,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
              if self
                  .paint_timing_handler
-@@ -1003,7 +1517,7 @@
+@@ -1003,7 +1554,7 @@
                  self.wr().push_rect(
                      &common,
                      containing_block.to_webrender(),
@@ -3010,8 +3084,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  );
              }
          }
-@@ -1024,8 +1538,25 @@
+@@ -1022,10 +1573,51 @@
+             return;
+         }
          Fragment::build_display_list_for_text_fragment(fragment, self, state, &line_box_rect);
++
++        // (kweb) Over a frame (see `frames_painted`): text is hit where it is, also where it
++        // sticks out of its element's box.
++        if self.frames_painted.is_empty() {
++            return;
++        }
++        let rect = fragment
++            .base
++            .rect()
++            .translate(state.origin.to_vector())
++            .to_webrender();
++        if self.is_over_a_frame(state, &rect) && hit_test::takes_pointer_events(&style) {
++            let scroll_id = self
++                .paint_info
++                .external_scroll_id_for_scroll_tree_node(state.spatial_id);
++            let common = self.common_properties(state, rect, &style);
++            self.wr().push_hit_test(
++                common.clip_rect,
++                common.clip_chain_id,
++                common.spatial_id,
++                common.flags,
++                (scroll_id.0, 0), /* tag */
++            );
++        }
      }
  
 -    fn visit_positioning(&mut self, _state: &TraversalState, fragment: &Arc<PositioningFragment>) {
@@ -3037,7 +3137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// This is an implementation of step 3 from:
-@@ -1059,7 +1590,25 @@
+@@ -1059,7 +1651,25 @@
  
          // This can happen if the root fragment does not have a `<body>` child (either because it is
          // `display: none` or `display: contents`) or if the `<body>`'s background is transparent.
@@ -3063,7 +3163,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return;
          }
  
-@@ -1079,7 +1628,7 @@
+@@ -1079,7 +1689,7 @@
              source_style.resolve_color(&source_style.get_background().background_color);
          if background_color.alpha > 0.0 {
              let common = self.common_properties(state, painting_area, &source_style);
@@ -3072,7 +3172,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              self.wr().push_rect(&common, painting_area, color);
  
              // From <https://www.w3.org/TR/paint-timing/#sec-terminology>:
-@@ -1169,6 +1718,76 @@
+@@ -1169,6 +1779,76 @@
          state: &TraversalState,
          line_box_rect: &PhysicalRect<Au>,
      ) {
@@ -3149,7 +3249,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // NB: The order of painting text components (CSS Text Decoration Module Level 3) is:
          // shadows, underline, overline, text, text-emphasis, and then line-through.
          let rect = fragment.base.rect().translate(state.origin.to_vector());
-@@ -1187,7 +1806,7 @@
+@@ -1187,7 +1867,7 @@
          }
  
          let parent_style = fragment.style();
@@ -3158,7 +3258,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Gecko gets the text bounding box based on the ink overflow bounds. Since
          // we don't need to calculate this yet (as we do not implement `contain:
          // paint`), we just need to make sure these boundaries are big enough to
-@@ -1199,6 +1818,21 @@
+@@ -1199,6 +1879,21 @@
              .to_webrender();
          let common = builder.common_properties(state, glyph_bounds, &parent_style);
  
@@ -3180,7 +3280,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Shadows. According to CSS-BACKGROUNDS, text shadows render in *reverse* order (front to
          // back).
          let shadows = &parent_style.get_inherited_text().text_shadow;
-@@ -1235,14 +1869,141 @@
+@@ -1235,14 +1930,141 @@
              );
          }
  
@@ -3330,7 +3430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if builder
              .paint_timing_handler
-@@ -1338,10 +2099,17 @@
+@@ -1338,10 +2160,17 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -3349,7 +3449,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1420,7 +2188,7 @@
+@@ -1420,7 +2249,7 @@
                  &rect,
                  wavy_line_thickness,
                  wr::LineOrientation::Horizontal,
@@ -3358,7 +3458,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  style.to_webrender(),
              );
  
-@@ -1437,7 +2205,7 @@
+@@ -1437,7 +2266,7 @@
                      &rect,
                      wavy_line_thickness,
                      wr::LineOrientation::Horizontal,
@@ -3367,7 +3467,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      style.to_webrender(),
                  );
              }
-@@ -1468,6 +2236,86 @@
+@@ -1468,6 +2297,86 @@
          );
      }
  
@@ -3454,7 +3554,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      // TODO: This caret/text selection implementation currently does not account for vertical text
      // and RTL text properly.
      fn build_display_list_for_text_selection(
-@@ -1477,8 +2325,34 @@
+@@ -1477,8 +2386,34 @@
          line_box_rect: &PhysicalRect<Au>,
      ) {
          let run_data = &fragment.run_data;
@@ -3491,7 +3591,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          // The selection character range is in pre-transformed character offsets, so use the
-@@ -1575,7 +2449,7 @@
+@@ -1575,7 +2510,7 @@
              return;
          }
  
@@ -3500,7 +3600,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return;
          }
  
-@@ -1594,32 +2468,7 @@
+@@ -1594,32 +2529,7 @@
          )
          .to_webrender();
  
@@ -3534,15 +3634,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  }
  
-@@ -1764,6 +2613,7 @@
+@@ -1764,6 +2674,14 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
 +        self.build_math_glyphs(builder, state);
++
++        // (kweb) See `DisplayListBuilder::frames_painted`.
++        if builder.is_over_a_frame(state, &self.border_rect) &&
++            hit_test::takes_pointer_events(self.fragment.style())
++        {
++            self.build_hit_test(builder, state, self.border_rect);
++        }
  
          let overflow = self
              .fragment
-@@ -1823,7 +2673,8 @@
+@@ -1823,7 +2741,8 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -3552,7 +3659,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1833,7 +2684,7 @@
+@@ -1833,7 +2752,7 @@
              let common = painter.common_properties(self, builder, state, layer_index, bounds);
              builder
                  .wr()
@@ -3561,7 +3668,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
              // From <https://www.w3.org/TR/paint-timing/#sec-terminology>:
              // First paint ... includes non-default background paint and the enclosing box of an iframe.
-@@ -1866,12 +2717,21 @@
+@@ -1866,12 +2785,21 @@
          }
  
          let current_color = style.get_color();
@@ -3584,7 +3691,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut common = builder.common_properties(state, self.border_rect, style);
          if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
-@@ -1880,6 +2740,42 @@
+@@ -1880,6 +2808,42 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -3627,7 +3734,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1924,9 +2820,184 @@
+@@ -1924,9 +2888,184 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -3812,7 +3919,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background_image(
          &self,
          builder: &mut DisplayListBuilder,
-@@ -2023,7 +3094,7 @@
+@@ -2023,7 +3162,7 @@
                              }
                          },
                          ResolvedImage::Color(color) => {
@@ -3821,7 +3928,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              builder.wr().push_rect(&layer.common, layer.bounds, color);
                          },
                          _ => {},
-@@ -2040,8 +3111,13 @@
+@@ -2040,8 +3179,13 @@
                  ResolvedImage::Image { image, size, url } => {
                      // FIXME: https://drafts.csswg.org/css-images-4/#the-image-resolution
                      let dppx = 1.0;
@@ -3837,7 +3944,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      let layer =
                          background::layout_layer(self, painter, builder, state, index, intrinsic);
  
-@@ -2141,7 +3217,7 @@
+@@ -2141,7 +3285,7 @@
  
      fn build_border_side(&self, style_color: BorderStyleColor) -> wr::BorderSide {
          wr::BorderSide {
@@ -3846,7 +3953,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              style: match style_color.style {
                  BorderStyle::None => wr::BorderStyle::None,
                  BorderStyle::Solid => wr::BorderStyle::Solid,
-@@ -2255,8 +3331,17 @@
+@@ -2255,8 +3399,17 @@
              return;
          }
  
@@ -3866,7 +3973,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2347,7 +3432,7 @@
+@@ -2347,7 +3500,7 @@
              Ok(ResolvedImage::Color(color)) => {
                  // NinePatchBorderSource doesn't support a lone color, so pretend that
                  // its a linear gradient.
@@ -3875,7 +3982,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  let gradient = builder.wr().create_gradient(
                      Point2D::zero(),
                      Point2D::zero(),
-@@ -2388,7 +3473,58 @@
+@@ -2388,7 +3541,58 @@
          true
      }
  
@@ -3934,7 +4041,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.fragment.style();
          let outline = style.get_outline();
          if outline.outline_style.none_or_hidden() {
-@@ -2421,7 +3557,10 @@
+@@ -2421,7 +3625,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -3946,7 +4053,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2501,6 +3640,65 @@
+@@ -2501,6 +3708,65 @@
      }
  }
  
@@ -4012,7 +4119,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  fn rgba(color: AbsoluteColor) -> wr::ColorF {
      let rgba = color.to_color_space(ColorSpace::Srgb);
      wr::ColorF::new(
-@@ -2742,7 +3940,7 @@
+@@ -2742,7 +4008,7 @@
  }
  
  impl BoxFragment {
