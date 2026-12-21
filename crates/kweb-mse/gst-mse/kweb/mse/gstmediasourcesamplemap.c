@@ -123,7 +123,25 @@ remove_sample (GSequence * sequence, GCompareDataFunc compare,
   if (match == NULL) {
     return;
   }
-  g_sequence_remove (match);
+  /* kweb: what is found is any frame with the same times, and there are two of each when a
+   * page appends a stretch again (another quality, a seek back). Its twin was taken out, now
+   * and then, and the frame itself stayed in the sequences and not among the samples: no
+   * removal found it again, and `buffered` went on naming it. */
+  while (!g_sequence_iter_is_begin (match)) {
+    GSequenceIter *before = g_sequence_iter_prev (match);
+    if (compare (g_sequence_get (before), sample, self) != 0) {
+      break;
+    }
+    match = before;
+  }
+  for (; !g_sequence_iter_is_end (match)
+      && compare (g_sequence_get (match), sample, self) == 0;
+      match = g_sequence_iter_next (match)) {
+    if (g_sequence_get (match) == sample) {
+      g_sequence_remove (match);
+      return;
+    }
+  }
 }
 
 KwebMediaSourceSampleMap *
@@ -161,19 +179,19 @@ kweb_media_source_sample_map_init (KwebMediaSourceSampleMap * self)
   self->samples_by_pts = g_sequence_new ((GDestroyNotify) gst_sample_unref);
 }
 
-void
+gboolean
 kweb_media_source_sample_map_add (KwebMediaSourceSampleMap * self,
     GstSample * sample)
 {
-  g_return_if_fail (KWEB_IS_MEDIA_SOURCE_SAMPLE_MAP (self));
-  g_return_if_fail (GST_IS_SAMPLE (sample));
+  g_return_val_if_fail (KWEB_IS_MEDIA_SOURCE_SAMPLE_MAP (self), FALSE);
+  g_return_val_if_fail (GST_IS_SAMPLE (sample), FALSE);
   GstBuffer *buffer = gst_sample_get_buffer (sample);
-  g_return_if_fail (GST_BUFFER_DTS_IS_VALID (buffer));
-  g_return_if_fail (GST_BUFFER_PTS_IS_VALID (buffer));
-  g_return_if_fail (GST_BUFFER_DURATION_IS_VALID (buffer));
+  g_return_val_if_fail (GST_BUFFER_DTS_IS_VALID (buffer), FALSE);
+  g_return_val_if_fail (GST_BUFFER_PTS_IS_VALID (buffer), FALSE);
+  g_return_val_if_fail (GST_BUFFER_DURATION_IS_VALID (buffer), FALSE);
 
   if (g_hash_table_contains (self->samples, sample)) {
-    return;
+    return FALSE;
   }
 
   g_hash_table_add (self->samples, gst_sample_ref (sample));
@@ -184,6 +202,7 @@ kweb_media_source_sample_map_add (KwebMediaSourceSampleMap * self,
   self->storage_size += gst_buffer_get_size (buffer);
   GST_TRACE_OBJECT (self, "new storage size=%" G_GSIZE_FORMAT,
       self->storage_size);
+  return TRUE;
 }
 
 void
@@ -426,29 +445,6 @@ iter_reset_by_dts (SampleMapIterator * it)
   return g_sequence_get_begin_iter (it->map->samples_by_dts);
 }
 
-static GSequenceIter *
-iter_reset_by_pts (SampleMapIterator * it)
-{
-  return g_sequence_get_begin_iter (it->map->samples_by_pts);
-}
-
-static GstIteratorResult
-iter_next_sample (SampleMapIterator * it, GValue * result)
-{
-
-  if (g_sequence_iter_is_end (it->current_iter)) {
-    return GST_ITERATOR_DONE;
-  }
-
-  GstSample *sample = g_sequence_get (it->current_iter);
-
-  it->current_iter = g_sequence_iter_next (it->current_iter);
-
-  gst_value_set_sample (result, sample);
-
-  return GST_ITERATOR_OK;
-}
-
 static GstIteratorResult
 iter_next_group (SampleMapIterator * it, GValue * result)
 {
@@ -499,29 +495,14 @@ kweb_media_source_sample_map_iter_samples_by_dts (KwebMediaSourceSampleMap * sel
   return GST_ITERATOR (it);
 }
 
-GstIterator *
-kweb_media_source_sample_map_iter_samples_by_pts (KwebMediaSourceSampleMap * self,
-    GMutex * lock, guint32 * master_cookie)
+/* kweb: in place of an iterator, which takes the lock, looks whether anything changed and
+ * holds the frame, for each frame. */
+void
+kweb_media_source_sample_map_foreach_by_pts (KwebMediaSourceSampleMap * self,
+    GFunc func, gpointer user_data)
 {
-/* *INDENT-OFF* */
-  SampleMapIterator *it = (SampleMapIterator *) gst_iterator_new (
-      sizeof (SampleMapIterator),
-      GST_TYPE_SAMPLE,
-      lock,
-      master_cookie,
-      (GstIteratorCopyFunction) iter_copy,
-      (GstIteratorNextFunction) iter_next_sample,
-      (GstIteratorItemFunction) NULL,
-      (GstIteratorResyncFunction) iter_resync,
-      (GstIteratorFreeFunction) iter_free
-  );
-/* *INDENT-ON* */
-
-  it->map = gst_object_ref (self);
-  it->reset_func = iter_reset_by_pts;
-  it->current_iter = iter_reset_by_pts (it);
-
-  return GST_ITERATOR (it);
+  g_return_if_fail (KWEB_IS_MEDIA_SOURCE_SAMPLE_MAP (self));
+  g_sequence_foreach (self->samples_by_pts, func, user_data);
 }
 
 static KwebMediaSourceCodedFrameGroup *

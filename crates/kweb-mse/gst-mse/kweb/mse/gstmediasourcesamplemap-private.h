@@ -54,7 +54,7 @@ KWEB_MSE_PRIVATE
 KwebMediaSourceSampleMap *kweb_media_source_sample_map_new (void);
 
 KWEB_MSE_PRIVATE
-void kweb_media_source_sample_map_add (KwebMediaSourceSampleMap * self,
+gboolean kweb_media_source_sample_map_add (KwebMediaSourceSampleMap * self,
     GstSample * sample);
 
 KWEB_MSE_PRIVATE
@@ -89,10 +89,10 @@ GstIterator *
 kweb_media_source_sample_map_iter_samples_by_dts (KwebMediaSourceSampleMap * self,
     GMutex * lock, guint32 * master_cookie);
 
+/* kweb: (the caller holds the lock the frames are changed under) */
 KWEB_MSE_PRIVATE
-GstIterator *
-kweb_media_source_sample_map_iter_samples_by_pts (KwebMediaSourceSampleMap * self,
-    GMutex * lock, guint32 * master_cookie);
+void kweb_media_source_sample_map_foreach_by_pts (KwebMediaSourceSampleMap *
+    self, GFunc func, gpointer user_data);
 
 KWEB_MSE_PRIVATE
 GType kweb_media_source_coded_frame_group_get_type (void);

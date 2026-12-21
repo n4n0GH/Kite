@@ -588,10 +588,247 @@ diff -ruN gst-mse/kweb/mse/gstmediasource-private.h changed/kweb/mse/gstmediasou
  };
  
  G_END_DECLS
+diff -ruN gst-mse/kweb/mse/gstmediasourcesamplemap.c changed/kweb/mse/gstmediasourcesamplemap.c
+--- gst-mse/kweb/mse/gstmediasourcesamplemap.c
++++ changed/kweb/mse/gstmediasourcesamplemap.c
+@@ -123,7 +123,25 @@
+   if (match == NULL) {
+     return;
+   }
+-  g_sequence_remove (match);
++  /* kweb: what is found is any frame with the same times, and there are two of each when a
++   * page appends a stretch again (another quality, a seek back). Its twin was taken out, now
++   * and then, and the frame itself stayed in the sequences and not among the samples: no
++   * removal found it again, and `buffered` went on naming it. */
++  while (!g_sequence_iter_is_begin (match)) {
++    GSequenceIter *before = g_sequence_iter_prev (match);
++    if (compare (g_sequence_get (before), sample, self) != 0) {
++      break;
++    }
++    match = before;
++  }
++  for (; !g_sequence_iter_is_end (match)
++      && compare (g_sequence_get (match), sample, self) == 0;
++      match = g_sequence_iter_next (match)) {
++    if (g_sequence_get (match) == sample) {
++      g_sequence_remove (match);
++      return;
++    }
++  }
+ }
+ 
+ KwebMediaSourceSampleMap *
+@@ -161,19 +179,19 @@
+   self->samples_by_pts = g_sequence_new ((GDestroyNotify) gst_sample_unref);
+ }
+ 
+-void
++gboolean
+ kweb_media_source_sample_map_add (KwebMediaSourceSampleMap * self,
+     GstSample * sample)
+ {
+-  g_return_if_fail (KWEB_IS_MEDIA_SOURCE_SAMPLE_MAP (self));
+-  g_return_if_fail (GST_IS_SAMPLE (sample));
++  g_return_val_if_fail (KWEB_IS_MEDIA_SOURCE_SAMPLE_MAP (self), FALSE);
++  g_return_val_if_fail (GST_IS_SAMPLE (sample), FALSE);
+   GstBuffer *buffer = gst_sample_get_buffer (sample);
+-  g_return_if_fail (GST_BUFFER_DTS_IS_VALID (buffer));
+-  g_return_if_fail (GST_BUFFER_PTS_IS_VALID (buffer));
+-  g_return_if_fail (GST_BUFFER_DURATION_IS_VALID (buffer));
++  g_return_val_if_fail (GST_BUFFER_DTS_IS_VALID (buffer), FALSE);
++  g_return_val_if_fail (GST_BUFFER_PTS_IS_VALID (buffer), FALSE);
++  g_return_val_if_fail (GST_BUFFER_DURATION_IS_VALID (buffer), FALSE);
+ 
+   if (g_hash_table_contains (self->samples, sample)) {
+-    return;
++    return FALSE;
+   }
+ 
+   g_hash_table_add (self->samples, gst_sample_ref (sample));
+@@ -184,6 +202,7 @@
+   self->storage_size += gst_buffer_get_size (buffer);
+   GST_TRACE_OBJECT (self, "new storage size=%" G_GSIZE_FORMAT,
+       self->storage_size);
++  return TRUE;
+ }
+ 
+ void
+@@ -426,29 +445,6 @@
+   return g_sequence_get_begin_iter (it->map->samples_by_dts);
+ }
+ 
+-static GSequenceIter *
+-iter_reset_by_pts (SampleMapIterator * it)
+-{
+-  return g_sequence_get_begin_iter (it->map->samples_by_pts);
+-}
+-
+-static GstIteratorResult
+-iter_next_sample (SampleMapIterator * it, GValue * result)
+-{
+-
+-  if (g_sequence_iter_is_end (it->current_iter)) {
+-    return GST_ITERATOR_DONE;
+-  }
+-
+-  GstSample *sample = g_sequence_get (it->current_iter);
+-
+-  it->current_iter = g_sequence_iter_next (it->current_iter);
+-
+-  gst_value_set_sample (result, sample);
+-
+-  return GST_ITERATOR_OK;
+-}
+-
+ static GstIteratorResult
+ iter_next_group (SampleMapIterator * it, GValue * result)
+ {
+@@ -499,29 +495,14 @@
+   return GST_ITERATOR (it);
+ }
+ 
+-GstIterator *
+-kweb_media_source_sample_map_iter_samples_by_pts (KwebMediaSourceSampleMap * self,
+-    GMutex * lock, guint32 * master_cookie)
++/* kweb: in place of an iterator, which takes the lock, looks whether anything changed and
++ * holds the frame, for each frame. */
++void
++kweb_media_source_sample_map_foreach_by_pts (KwebMediaSourceSampleMap * self,
++    GFunc func, gpointer user_data)
+ {
+-/* *INDENT-OFF* */
+-  SampleMapIterator *it = (SampleMapIterator *) gst_iterator_new (
+-      sizeof (SampleMapIterator),
+-      GST_TYPE_SAMPLE,
+-      lock,
+-      master_cookie,
+-      (GstIteratorCopyFunction) iter_copy,
+-      (GstIteratorNextFunction) iter_next_sample,
+-      (GstIteratorItemFunction) NULL,
+-      (GstIteratorResyncFunction) iter_resync,
+-      (GstIteratorFreeFunction) iter_free
+-  );
+-/* *INDENT-ON* */
+-
+-  it->map = gst_object_ref (self);
+-  it->reset_func = iter_reset_by_pts;
+-  it->current_iter = iter_reset_by_pts (it);
+-
+-  return GST_ITERATOR (it);
++  g_return_if_fail (KWEB_IS_MEDIA_SOURCE_SAMPLE_MAP (self));
++  g_sequence_foreach (self->samples_by_pts, func, user_data);
+ }
+ 
+ static KwebMediaSourceCodedFrameGroup *
+diff -ruN gst-mse/kweb/mse/gstmediasourcesamplemap-private.h changed/kweb/mse/gstmediasourcesamplemap-private.h
+--- gst-mse/kweb/mse/gstmediasourcesamplemap-private.h
++++ changed/kweb/mse/gstmediasourcesamplemap-private.h
+@@ -54,7 +54,7 @@
+ KwebMediaSourceSampleMap *kweb_media_source_sample_map_new (void);
+ 
+ KWEB_MSE_PRIVATE
+-void kweb_media_source_sample_map_add (KwebMediaSourceSampleMap * self,
++gboolean kweb_media_source_sample_map_add (KwebMediaSourceSampleMap * self,
+     GstSample * sample);
+ 
+ KWEB_MSE_PRIVATE
+@@ -89,10 +89,10 @@
+ kweb_media_source_sample_map_iter_samples_by_dts (KwebMediaSourceSampleMap * self,
+     GMutex * lock, guint32 * master_cookie);
+ 
++/* kweb: (the caller holds the lock the frames are changed under) */
+ KWEB_MSE_PRIVATE
+-GstIterator *
+-kweb_media_source_sample_map_iter_samples_by_pts (KwebMediaSourceSampleMap * self,
+-    GMutex * lock, guint32 * master_cookie);
++void kweb_media_source_sample_map_foreach_by_pts (KwebMediaSourceSampleMap *
++    self, GFunc func, gpointer user_data);
+ 
+ KWEB_MSE_PRIVATE
+ GType kweb_media_source_coded_frame_group_get_type (void);
 diff -ruN gst-mse/kweb/mse/gstmediasourcetrackbuffer.c changed/kweb/mse/gstmediasourcetrackbuffer.c
 --- gst-mse/kweb/mse/gstmediasourcetrackbuffer.c
 +++ changed/kweb/mse/gstmediasourcetrackbuffer.c
-@@ -197,6 +197,30 @@
+@@ -40,6 +40,16 @@
+   GstClockTime last_duration;
+ } Timestamps;
+ 
++/* kweb: what is buffered, kept as frames come (see ranges_append). */
++typedef struct
++{
++  gboolean known;
++  GArray *list;
++  /* The longest frame there is, and where the last one starts. */
++  GstClockTime max_duration;
++  GstClockTime last_start;
++} Ranges;
++
+ struct _KwebMediaSourceTrackBuffer
+ {
+   GstObject parent_instance;
+@@ -49,6 +59,7 @@
+   guint eos;
+ 
+   guint32 master_cookie;
++  Ranges ranges;
+ 
+   GCond new_data_cond;
+   GMutex new_data_mutex;
+@@ -66,6 +77,8 @@
+ 
+ static void timestamps_init (Timestamps * self, gboolean enabled);
+ static void timestamps_process (Timestamps * self, GstSample * sample);
++static void ranges_follow_unlocked (KwebMediaSourceTrackBuffer * self,
++    GstSample * sample);
+ 
+ G_DEFINE_TYPE (KwebMediaSourceTrackBuffer, kweb_media_source_track_buffer,
+     GST_TYPE_OBJECT);
+@@ -88,6 +101,7 @@
+ {
+   KwebMediaSourceTrackBuffer *self = KWEB_MEDIA_SOURCE_TRACK_BUFFER (object);
+   gst_object_unref (self->samples);
++  g_array_unref (self->ranges.list);
+   g_cond_clear (&self->new_data_cond);
+   g_mutex_clear (&self->new_data_mutex);
+   G_OBJECT_CLASS (kweb_media_source_track_buffer_parent_class)->finalize
+@@ -109,6 +123,8 @@
+   self->samples = kweb_media_source_sample_map_new ();
+   self->eos = FALSE;
+   self->master_cookie = 0;
++  self->ranges.list = g_array_new_ranges ();
++  self->ranges.known = TRUE;
+   timestamps_init (&self->timestamps, FALSE);
+   g_cond_init (&self->new_data_cond);
+   g_mutex_init (&self->new_data_mutex);
+@@ -145,8 +161,10 @@
+   NEW_DATA_LOCK (self);
+ 
+   timestamps_process (&self->timestamps, sample);
+-  kweb_media_source_sample_map_add (self->samples, sample);
+-  invalidate_cookie (self);
++  if (kweb_media_source_sample_map_add (self->samples, sample)) {
++    ranges_follow_unlocked (self, sample);
++    invalidate_cookie (self);
++  }
+ 
+   NEW_DATA_SIGNAL (self);
+   NEW_DATA_UNLOCK (self);
+@@ -157,9 +175,13 @@
+     GstClockTime earliest, GstClockTime latest)
+ {
+   NEW_DATA_LOCK (self);
++  guint before = kweb_media_source_sample_map_get_size (self->samples);
+   gsize size = kweb_media_source_sample_map_remove_range (self->samples,
+       earliest, latest);
+-  invalidate_cookie (self);
++  if (kweb_media_source_sample_map_get_size (self->samples) != before) {
++    self->ranges.known = FALSE;
++    invalidate_cookie (self);
++  }
+   NEW_DATA_SIGNAL (self);
+   NEW_DATA_UNLOCK (self);
+   return size;
+@@ -197,6 +219,30 @@
    NEW_DATA_UNLOCK (self);
  }
  
@@ -622,10 +859,266 @@ diff -ruN gst-mse/kweb/mse/gstmediasourcetrackbuffer.c changed/kweb/mse/gstmedia
  gint
  kweb_media_source_track_buffer_get_size (KwebMediaSourceTrackBuffer * self)
  {
+@@ -213,88 +259,175 @@
+   return kweb_media_source_sample_map_get_highest_end_time (self->samples);
+ }
+ 
+-typedef struct
++/* kweb: the ranges were found anew from the first frame to the last whenever somebody
++ * asked: a player's page does at each picture while its controls are shown, and the source
++ * element ten times a second. With an hour of a video there (a mix of music, low in bits,
++ * fits whole) that was 40 ms a question: hovering over the video took a processor for itself
++ * (YouTube, 2026-12-21). They are kept now, and follow each frame that comes; only when
++ * frames are taken away are they found anew, once. (They are the same as before, but for a
++ * frame that ends before the one it follows, which does not make its range end earlier.) */
++
++/* What is taken for one range, whatever the length of its frames. */
++#define SMALLEST_GAP (GST_SECOND / 10)
++
++static inline GstClockTime
++gap_tolerance (Ranges * self)
+ {
+-  GArray *ranges;
+-  KwebMediaSourceRange current_range;
+-  GstClockTime max_duration;
+-} GetRangesAccumulator;
++  return MAX (SMALLEST_GAP, self->max_duration * 2);
++}
++
++/* The next frame by presentation time, after all there are. */
++static void
++ranges_append (Ranges * self, GstClockTime start, GstClockTime duration)
++{
++  GstClockTime end = start + duration;
+ 
++  self->max_duration = MAX (self->max_duration, duration);
++  if (self->list->len > 0) {
++    KwebMediaSourceRange *last = &g_array_index (self->list,
++        KwebMediaSourceRange, self->list->len - 1);
++    if (last->end == 0 || start <= last->end + gap_tolerance (self)) {
++      last->end = MAX (last->end, end);
++      return;
++    }
++  }
++  KwebMediaSourceRange range = {.start = start,.end = end };
++  g_array_append_val (self->list, range);
++}
++
++/* A frame that comes before others there are (those of a stream whose frames are decoded in
++ * another order than they are shown, or what a page fills a hole with). FALSE if the ranges
++ * have to be found anew: how small a gap is no gap goes by the longest frame before it, and
++ * only if none is long enough to count is it the same everywhere. */
+ static gboolean
+-get_ranges_fold (const GValue * item, GetRangesAccumulator * acc,
+-    gpointer user_data)
++ranges_insert (Ranges * self, GstClockTime start, GstClockTime duration)
+ {
+-  GstSample *sample = gst_value_get_sample (item);
+-  GstBuffer *buffer = gst_sample_get_buffer (sample);
+-  GstClockTime start = GST_BUFFER_PTS (buffer);
+-  GstClockTime end = start + GST_BUFFER_DURATION (buffer);
++  GstClockTime end = start + duration;
++  GArray *list = self->list;
+ 
+-  if (GST_BUFFER_DURATION_IS_VALID (buffer)) {
+-    acc->max_duration = MAX (acc->max_duration, GST_BUFFER_DURATION (buffer));
++  if (list->len > 0) {
++    KwebMediaSourceRange *last =
++        &g_array_index (list, KwebMediaSourceRange, list->len - 1);
++    if (start >= last->start && end <= last->end) {
++      self->max_duration = MAX (self->max_duration, duration);
++      return TRUE;
++    }
++  }
++  self->max_duration = MAX (self->max_duration, duration);
++  if (gap_tolerance (self) > SMALLEST_GAP) {
++    return FALSE;
++  }
++
++  /* The first range it touches, and with it all it joins. */
++  guint at = 0;
++  while (at < list->len && g_array_index (list, KwebMediaSourceRange,
++          at).end + SMALLEST_GAP < start) {
++    at++;
++  }
++  KwebMediaSourceRange joined = {.start = start,.end = end };
++  guint n = 0;
++  while (at + n < list->len) {
++    KwebMediaSourceRange *range =
++        &g_array_index (list, KwebMediaSourceRange, at + n);
++    if (range->start > joined.end + SMALLEST_GAP) {
++      break;
++    }
++    joined.start = MIN (joined.start, range->start);
++    joined.end = MAX (joined.end, range->end);
++    n++;
++  }
++  if (n > 0) {
++    g_array_index (list, KwebMediaSourceRange, at) = joined;
++    if (n > 1) {
++      g_array_remove_range (list, at + 1, n - 1);
++    }
++  } else {
++    g_array_insert_val (list, at, joined);
+   }
++  return TRUE;
++}
+ 
+-  KwebMediaSourceRange *range = &acc->current_range;
++static void
++ranges_append_sample (GstSample * sample, Ranges * self)
++{
++  GstBuffer *buffer = gst_sample_get_buffer (sample);
++  ranges_append (self, GST_BUFFER_PTS (buffer), GST_BUFFER_DURATION (buffer));
++  self->last_start = GST_BUFFER_PTS (buffer);
++}
++
++static void
++ranges_find_anew_unlocked (KwebMediaSourceTrackBuffer * self, Ranges * ranges)
++{
++  g_array_set_size (ranges->list, 0);
++  ranges->max_duration = 0;
++  ranges->last_start = 0;
++  kweb_media_source_sample_map_foreach_by_pts (self->samples,
++      (GFunc) ranges_append_sample, ranges);
++  ranges->known = TRUE;
++}
+ 
+-  if (!GST_CLOCK_TIME_IS_VALID (acc->current_range.start)) {
+-    acc->current_range.start = start;
++/* For tests (KWEB_MSE_CHECK_RANGES=1): what was kept is what all the frames say. */
++static void
++ranges_check_unlocked (KwebMediaSourceTrackBuffer * self)
++{
++  static gsize looked = 0;
++  static gboolean check = FALSE;
++  if (g_once_init_enter (&looked)) {
++    check = g_getenv ("KWEB_MSE_CHECK_RANGES") != NULL;
++    g_once_init_leave (&looked, 1);
+   }
+-  if (!GST_CLOCK_TIME_IS_VALID (acc->current_range.end)) {
+-    acc->current_range.end = end;
++  if (!check) {
++    return;
+   }
++  Ranges anew = {.list = g_array_new_ranges () };
++  ranges_find_anew_unlocked (self, &anew);
++  GArray *kept = self->ranges.list;
++  gboolean same = kept->len == anew.list->len
++      && self->ranges.max_duration == anew.max_duration
++      && self->ranges.last_start == anew.last_start
++      && (kept->len == 0 || memcmp (kept->data, anew.list->data,
++          kept->len * sizeof (KwebMediaSourceRange)) == 0);
++  g_printerr ("kweb-mse: %s: %u kept, %u by the frames\n",
++      same ? "ranges checked" : "ranges differ", kept->len, anew.list->len);
++  g_array_unref (anew.list);
++}
+ 
+-  GstClockTime gap_tolerance = MAX (GST_SECOND / 10, acc->max_duration * 2);
+-  GstClockTime gap = MAX (0, GST_CLOCK_DIFF (range->end, start));
+-
+-  if (range->end == 0 || gap <= gap_tolerance) {
+-    range->end = end;
+-    return TRUE;
++static void
++ranges_follow_unlocked (KwebMediaSourceTrackBuffer * self, GstSample * sample)
++{
++  Ranges *ranges = &self->ranges;
++  if (!ranges->known) {
++    return;
++  }
++  GstBuffer *buffer = gst_sample_get_buffer (sample);
++  if (GST_BUFFER_PTS (buffer) >= ranges->last_start) {
++    ranges_append_sample (sample, ranges);
++  } else {
++    ranges->known = ranges_insert (ranges, GST_BUFFER_PTS (buffer),
++        GST_BUFFER_DURATION (buffer));
+   }
+-  g_array_append_val (acc->ranges, *range);
+-
+-  range->start = start;
+-  range->end = end;
+-
+-  return TRUE;
+ }
+ 
+ GArray *
+ kweb_media_source_track_buffer_get_ranges (KwebMediaSourceTrackBuffer * self)
+ {
+-  GetRangesAccumulator acc = {
+-    .ranges = g_array_new_ranges (),
+-    .max_duration = 0,
+-    .current_range = {.start = GST_CLOCK_TIME_NONE,.end = GST_CLOCK_TIME_NONE},
+-  };
+-
+-  /* *INDENT-OFF* */
+-  GstIterator *iter = kweb_media_source_sample_map_iter_samples_by_pts (
+-      self->samples,
+-      &self->new_data_mutex,
+-      &self->master_cookie
+-  );
+-  /* *INDENT-ON* */
+-  while (gst_iterator_fold (iter, (GstIteratorFoldFunction) get_ranges_fold,
+-          (GValue *) & acc, NULL) == GST_ITERATOR_RESYNC) {
+-    gst_iterator_resync (iter);
+-    g_clear_pointer (&acc.ranges, g_array_unref);
+-    acc.ranges = g_array_new_ranges ();
+-    acc.max_duration = 0;
+-    acc.current_range.start = GST_CLOCK_TIME_NONE;
+-    acc.current_range.end = GST_CLOCK_TIME_NONE;
+-  }
+-  gst_iterator_free (iter);
+-
+-  if (!GST_CLOCK_TIME_IS_VALID (acc.current_range.start)) {
+-    acc.current_range.start = 0;
+-  }
+-  if (!GST_CLOCK_TIME_IS_VALID (acc.current_range.end)) {
+-    acc.current_range.end = 0;
+-  }
+-  if (acc.current_range.end > 0) {
+-    g_array_append_val (acc.ranges, acc.current_range);
++  GArray *copy = g_array_new_ranges ();
++
++  NEW_DATA_LOCK (self);
++  if (!self->ranges.known) {
++    ranges_find_anew_unlocked (self, &self->ranges);
++  } else {
++    ranges_check_unlocked (self);
++  }
++  GArray *list = self->ranges.list;
++  /* (Nothing but a frame of no length at 0 is no range.) */
++  if (list->len > 0 && g_array_index (list, KwebMediaSourceRange,
++          list->len - 1).end > 0) {
++    g_array_append_vals (copy, list->data, list->len);
+   }
++  NEW_DATA_UNLOCK (self);
+ 
+-  return acc.ranges;
++  return copy;
+ }
+ 
+ static void
+@@ -354,6 +487,16 @@
+   return kweb_media_source_sample_map_get_storage_size (self->samples);
+ }
+ 
++guint32
++kweb_media_source_track_buffer_get_cookie (KwebMediaSourceTrackBuffer * self)
++{
++  g_return_val_if_fail (KWEB_IS_MEDIA_SOURCE_TRACK_BUFFER (self), 0);
++  NEW_DATA_LOCK (self);
++  guint32 cookie = self->master_cookie;
++  NEW_DATA_UNLOCK (self);
++  return cookie;
++}
++
+ GstIterator *
+ kweb_media_source_track_buffer_iter_samples (KwebMediaSourceTrackBuffer * self)
+ {
 diff -ruN gst-mse/kweb/mse/gstmediasourcetrackbuffer-private.h changed/kweb/mse/gstmediasourcetrackbuffer-private.h
 --- gst-mse/kweb/mse/gstmediasourcetrackbuffer-private.h
 +++ changed/kweb/mse/gstmediasourcetrackbuffer-private.h
-@@ -82,6 +82,13 @@
+@@ -82,9 +82,21 @@
      KwebMediaSourceTrackBuffer * self, gint64 deadline);
  
  KWEB_MSE_PRIVATE
@@ -639,6 +1132,14 @@ diff -ruN gst-mse/kweb/mse/gstmediasourcetrackbuffer-private.h changed/kweb/mse/
  gsize kweb_media_source_track_buffer_get_storage_size (
      KwebMediaSourceTrackBuffer * self);
  
++/* kweb: another one than before: frames have come or gone. */
++KWEB_MSE_PRIVATE
++guint32 kweb_media_source_track_buffer_get_cookie (
++    KwebMediaSourceTrackBuffer * self);
++
+ KWEB_MSE_PRIVATE
+ GstIterator * kweb_media_source_track_buffer_iter_samples (
+     KwebMediaSourceTrackBuffer * self);
 diff -ruN gst-mse/kweb/mse/gstmseeventqueue.c changed/kweb/mse/gstmseeventqueue.c
 --- gst-mse/kweb/mse/gstmseeventqueue.c
 +++ changed/kweb/mse/gstmseeventqueue.c
@@ -1506,15 +2007,15 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    }
    TRACKS_UNLOCK (self);
  }
-@@ -876,10 +939,39 @@
+@@ -876,8 +939,37 @@
      KwebMediaSourceTrackBuffer *buffer = KWEB_MEDIA_SOURCE_TRACK_BUFFER (value);
      kweb_media_source_track_buffer_process_init_segment (buffer, enabled);
      kweb_media_source_track_buffer_set_group_start (buffer,
 -        self->timestamp_offset);
 +        MAX (self->timestamp_offset, 0));
-   }
- }
- 
++  }
++}
++
 +/* (kweb) In "segments" mode the timestamp offset is added to each frame's times before
 + * the append window looks at them (the standard's coded frame processing, step 1.5):
 + * the library added it only in "sequence" mode. A frame moved before 0 is dropped, as
@@ -1536,17 +2037,15 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
 +      return FALSE;
 +    }
 +    GST_BUFFER_PTS (buffer) = (GstClockTime) moved;
-+  }
+   }
 +  if (GST_CLOCK_TIME_IS_VALID (dts)) {
 +    GstClockTimeDiff moved = (GstClockTimeDiff) dts + self->timestamp_offset;
 +    GST_BUFFER_DTS (buffer) = moved < 0 ? 0 : (GstClockTime) moved;
 +  }
 +  return TRUE;
-+}
-+
+ }
+ 
  static void
- on_received_init_segment (KwebAppendPipeline * pipeline, gpointer user_data)
- {
 @@ -938,6 +1030,9 @@
    self->size = 0;
    self->pending_data = NULL;
@@ -1699,7 +2198,37 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    append_successful_unlocked (self, is_ended_unlocked (self));
  
  done:
-@@ -1878,8 +2045,17 @@
+@@ -1847,14 +2014,23 @@
+   GValue start_dts_value = G_VALUE_INIT;
+   g_value_init (&start_dts_value, G_TYPE_UINT64);
+   g_value_set_uint64 (&start_dts_value, time);
++  /* kweb: every frame there is was gone through four times a second, new ones or not:
++   * with an hour of a video there, a good part of a processor. Only when frames have come
++   * or gone since they were last gone through to the end. */
++  gboolean fed_all = FALSE;
++  guint32 fed_cookie = 0;
+   while (TRUE) {
+     gboolean eos = kweb_media_source_track_buffer_is_eos (buffer);
+-    GstIterator *it = kweb_media_source_track_buffer_iter_samples (buffer);
+-    it = gst_iterator_filter (it, (GCompareFunc) clip_to_seek_time_dts,
+-        &start_dts_value);
+-    gst_iterator_fold (it, (GstIteratorFoldFunction) track_feed_fold,
+-        (GValue *) & acc, feed);
+-    g_clear_pointer (&it, gst_iterator_free);
++    guint32 cookie = kweb_media_source_track_buffer_get_cookie (buffer);
++    if (!fed_all || cookie != fed_cookie) {
++      GstIterator *it = kweb_media_source_track_buffer_iter_samples (buffer);
++      it = gst_iterator_filter (it, (GCompareFunc) clip_to_seek_time_dts,
++          &start_dts_value);
++      fed_all = gst_iterator_fold (it, (GstIteratorFoldFunction) track_feed_fold,
++          (GValue *) & acc, feed) == GST_ITERATOR_DONE;
++      fed_cookie = cookie;
++      g_clear_pointer (&it, gst_iterator_free);
++    }
+ 
+     if (acc.push_failed) {
+       gst_task_stop (feed->task);
+@@ -1878,8 +2054,17 @@
  
      GST_TRACE_OBJECT (self, "%s: resume after %u samples",
          track_id, g_hash_table_size (acc.processed_samples));
@@ -1719,7 +2248,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    }
    g_clear_pointer (&acc.processed_samples, g_hash_table_unref);
    g_value_unset (&start_dts_value);
-@@ -1935,6 +2111,19 @@
+@@ -1935,6 +2120,19 @@
    g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
    g_return_val_if_fail (GST_IS_BUFFER (buf), FALSE);
  
@@ -1739,7 +2268,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GST_OBJECT_LOCK (self);
    TRACKS_LOCK (self);
  
-@@ -1956,12 +2145,7 @@
+@@ -1956,12 +2154,7 @@
      open_parent_unlocked (self);
    }
  
@@ -1752,7 +2281,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  
    evict_coded_frames_unlocked (self, buffer_size, self->size_limit, position,
        duration);
-@@ -2077,11 +2261,32 @@
+@@ -2077,11 +2270,32 @@
    return buffered;
  }
  
@@ -1786,7 +2315,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    TRACKS_UNLOCK (self);
    return buffered;
  }
-@@ -2130,6 +2335,14 @@
+@@ -2130,6 +2344,14 @@
  kweb_source_buffer_is_range_buffered (KwebSourceBuffer * self, GstClockTime start,
      GstClockTime end)
  {
@@ -1801,7 +2330,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GHashTableIter iter;
    gboolean buffered = TRUE;
    TRACKS_LOCK (self);
-@@ -2164,6 +2377,32 @@
+@@ -2164,6 +2386,32 @@
    return kweb_append_pipeline_get_duration (self->append_pipeline);
  }
  
@@ -1834,7 +2363,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  void
  kweb_source_buffer_teardown (KwebSourceBuffer * self)
  {
-@@ -2208,6 +2447,11 @@
+@@ -2208,6 +2456,11 @@
  
    const gchar *track_id = kweb_media_source_track_get_id (track);
    GST_DEBUG_OBJECT (self, "%s: seeking", track_id);

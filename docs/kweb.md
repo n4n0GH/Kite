@@ -1541,6 +1541,15 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   same `name` and `constraint`, no name on the window and is no `DOMException`.
   `kwebt/ffnames.py`; `kwebt/fxprobe.py` compares all names and belongs to every change
   that gives pages something new.
+- **An hour-long video** (2026-12-21, the user: hovering one on YouTube, to see the controls,
+  makes the processor busy). Whoever asked what a Media Source video has buffered had it
+  counted from all its frames, 40 ms with an hour of it there, and a player asks at each
+  picture while its controls show; and the thread that feeds the decoder went through all
+  frames four times a second. Now the ranges are kept as frames come and the feeding looks
+  only when something came (`crates/kweb-mse/README.md`). An hour buffered, playing, release
+  build: 129 % of a core asked at each picture and 35 % not asked, now 5 % either way.
+  `kwebt/buffered.py`; `site/cpu/longbar.html` is a player's bar of 40 chapters, which was
+  not it.
 - **`KWEB_DOM_TRACE=<part of a script's address>`** writes to the standard error stream
   what a script with such an address asks of the DOM (getters, setters, methods, with
   what they gave or threw, and names the window does not have). The page is not changed and

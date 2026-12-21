@@ -92,6 +92,11 @@ KWEB_MSE_PRIVATE
 gsize kweb_media_source_track_buffer_get_storage_size (
     KwebMediaSourceTrackBuffer * self);
 
+/* kweb: another one than before: frames have come or gone. */
+KWEB_MSE_PRIVATE
+guint32 kweb_media_source_track_buffer_get_cookie (
+    KwebMediaSourceTrackBuffer * self);
+
 KWEB_MSE_PRIVATE
 GstIterator * kweb_media_source_track_buffer_iter_samples (
     KwebMediaSourceTrackBuffer * self);

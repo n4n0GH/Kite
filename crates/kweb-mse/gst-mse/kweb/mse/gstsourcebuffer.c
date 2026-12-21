@@ -2014,14 +2014,23 @@ track_feed_task (TrackFeedTask * feed)
   GValue start_dts_value = G_VALUE_INIT;
   g_value_init (&start_dts_value, G_TYPE_UINT64);
   g_value_set_uint64 (&start_dts_value, time);
+  /* kweb: every frame there is was gone through four times a second, new ones or not:
+   * with an hour of a video there, a good part of a processor. Only when frames have come
+   * or gone since they were last gone through to the end. */
+  gboolean fed_all = FALSE;
+  guint32 fed_cookie = 0;
   while (TRUE) {
     gboolean eos = kweb_media_source_track_buffer_is_eos (buffer);
-    GstIterator *it = kweb_media_source_track_buffer_iter_samples (buffer);
-    it = gst_iterator_filter (it, (GCompareFunc) clip_to_seek_time_dts,
-        &start_dts_value);
-    gst_iterator_fold (it, (GstIteratorFoldFunction) track_feed_fold,
-        (GValue *) & acc, feed);
-    g_clear_pointer (&it, gst_iterator_free);
+    guint32 cookie = kweb_media_source_track_buffer_get_cookie (buffer);
+    if (!fed_all || cookie != fed_cookie) {
+      GstIterator *it = kweb_media_source_track_buffer_iter_samples (buffer);
+      it = gst_iterator_filter (it, (GCompareFunc) clip_to_seek_time_dts,
+          &start_dts_value);
+      fed_all = gst_iterator_fold (it, (GstIteratorFoldFunction) track_feed_fold,
+          (GValue *) & acc, feed) == GST_ITERATOR_DONE;
+      fed_cookie = cookie;
+      g_clear_pointer (&it, gst_iterator_free);
+    }
 
     if (acc.push_failed) {
       gst_task_stop (feed->task);
