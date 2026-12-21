@@ -4042,6 +4042,49 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://webaudio.github.io/web-audio-api/#dom-baseaudiocontext-createdelay>
      fn CreateDelay(
          &self,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/biquadfilternode.rs b/servo-script/dom/audio/biquadfilternode.rs
+--- a/servo-script/dom/audio/biquadfilternode.rs
++++ b/servo-script/dom/audio/biquadfilternode.rs
+@@ -179,6 +179,39 @@
+     }
+ 
+     /// <https://webaudio.github.io/web-audio-api/#dom-biquadfilternode-type>
++    /// (kweb) <https://webaudio.github.io/web-audio-api/#dom-biquadfilternode-getfrequencyresponse>:
++    /// by the coefficients the engine has for the parameters' values as they are.
++    fn GetFrequencyResponse(
++        &self,
++        frequency_hz: js::gc::CustomAutoRooterGuard<js::typedarray::Float32Array>,
++        mut mag_response: js::gc::CustomAutoRooterGuard<js::typedarray::Float32Array>,
++        mut phase_response: js::gc::CustomAutoRooterGuard<js::typedarray::Float32Array>,
++    ) -> crate::dom::bindings::error::Fallible<()> {
++        use crate::dom::bindings::codegen::Bindings::AudioParamBinding::AudioParamMethods;
++        use crate::dom::bindings::codegen::Bindings::BaseAudioContextBinding::BaseAudioContextMethods;
++        let frequencies = frequency_hz.to_vec().unwrap_or_default();
++        let (mut magnitude, mut phase) = (mag_response.to_vec().unwrap_or_default(), phase_response.to_vec().unwrap_or_default());
++        if frequencies.len() != magnitude.len() || frequencies.len() != phase.len() {
++            return Err(crate::dom::bindings::error::Error::InvalidAccess(Some("Arrays must have the same length".into())));
++        }
++        let fs = {
++            use crate::dom::bindings::codegen::Bindings::AudioNodeBinding::AudioNodeMethods;
++            *self.node.Context().SampleRate() as f64
++        };
++        let coefficients = servo_media::audio::biquad_filter_node::coefficients(
++            self.filter.get().convert(),
++            *self.frequency.Value() as f64,
++            *self.detune.Value() as f64,
++            *self.q.Value() as f64,
++            *self.gain.Value() as f64,
++            fs,
++        );
++        servo_media::audio::biquad_filter_node::frequency_response(coefficients, fs, &frequencies, &mut magnitude, &mut phase);
++        mag_response.update(&magnitude);
++        phase_response.update(&phase);
++        Ok(())
++    }
++
+     fn Type(&self) -> BiquadFilterType {
+         self.filter.get()
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/dynamicscompressornode.rs b/servo-script/dom/audio/dynamicscompressornode.rs
 --- a/servo-script/dom/audio/dynamicscompressornode.rs
 +++ b/servo-script/dom/audio/dynamicscompressornode.rs
@@ -4195,6 +4238,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        Finite::wrap(if value.is_finite() { value } else { 0. })
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/iirfilternode.rs b/servo-script/dom/audio/iirfilternode.rs
+--- a/servo-script/dom/audio/iirfilternode.rs
++++ b/servo-script/dom/audio/iirfilternode.rs
+@@ -119,7 +119,20 @@
+         mut mag_response: CustomAutoRooterGuard<Float32Array>,
+         mut phase_response: CustomAutoRooterGuard<Float32Array>,
+     ) -> Result<(), Error> {
+-        let frequency_hz_vec = frequency_hz.to_vec().unwrap_or(vec![]);
++        // (kweb) The engine takes them as fractions of the Nyquist frequency: Hz went in as they
++        // were, and all at 1 Hz and above were NaN. (Divided in single precision, as Firefox
++        // does.)
++        let nyquist = {
++            use crate::dom::bindings::codegen::Bindings::BaseAudioContextBinding::BaseAudioContextMethods;
++            use crate::dom::bindings::codegen::Bindings::AudioNodeBinding::AudioNodeMethods;
++            *self.node.Context().SampleRate() / 2.
++        };
++        let frequency_hz_vec: Vec<f32> = frequency_hz
++            .to_vec()
++            .unwrap_or(vec![])
++            .into_iter()
++            .map(|f| f / nyquist)
++            .collect();
+         let mut mag_response_vec = mag_response.to_vec().unwrap_or(vec![]);
+         let mut phase_response_vec = phase_response.to_vec().unwrap_or(vec![]);
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/mod.rs b/servo-script/dom/audio/mod.rs
 --- a/servo-script/dom/audio/mod.rs
 +++ b/servo-script/dom/audio/mod.rs

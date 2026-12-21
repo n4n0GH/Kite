@@ -227,7 +227,214 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/biquad_filter_node.rs b/servo-media-audio/biquad_filter_node.rs
 --- a/servo-media-audio/biquad_filter_node.rs
 +++ b/servo-media-audio/biquad_filter_node.rs
-@@ -343,6 +343,17 @@
+@@ -144,197 +144,17 @@
+         changed
+     }
+ 
+-    /// Set to the constant z-transform y[n] = b0 * x[n]
+-    fn constant_z_transform(&mut self, b0: f64) {
+-        self.b0 = b0;
+-        self.b1 = 0.;
+-        self.b2 = 0.;
+-        self.a1 = 0.;
+-        self.a2 = 0.;
+-    }
+-
+     /// Update the coefficients a1, a2, b0, b1, b2, given the sample_rate
+-    ///
+-    /// See <https://webaudio.github.io/web-audio-api/#filters-characteristics>
+     fn update_coefficients(&mut self, fs: f32) {
+-        let g: f64 = self.gain.value().into();
+-        let q: f64 = self.q.value().into();
+-        let freq: f64 = self.frequency.value().into();
+-        let f0: f64 = freq * (2.0_f64).powf(self.detune.value() as f64 / 1200.);
+-        let fs: f64 = fs.into();
+-        // clamp to nominal range
+-        // https://webaudio.github.io/web-audio-api/#biquadfilternode
+-        let f0 = if f0 > fs / 2. || !f0.is_finite() {
+-            fs / 2.
+-        } else if f0 < 0. {
+-            0.
+-        } else {
+-            f0
+-        };
+-
+-        let normalized = f0 / fs;
+-        let a = 10.0_f64.powf(g / 40.);
+-
+-        // the boundary values sometimes need limits to
+-        // be taken
+-        match self.filter {
+-            FilterType::LowPass => {
+-                if normalized == 1. {
+-                    self.constant_z_transform(1.);
+-                    return;
+-                } else if normalized == 0. {
+-                    self.constant_z_transform(0.);
+-                    return;
+-                }
+-            },
+-            FilterType::HighPass => {
+-                if normalized == 1. {
+-                    self.constant_z_transform(0.);
+-                    return;
+-                } else if normalized == 0. {
+-                    self.constant_z_transform(1.);
+-                    return;
+-                }
+-            },
+-            FilterType::LowShelf => {
+-                if normalized == 1. {
+-                    self.constant_z_transform(a * a);
+-                    return;
+-                } else if normalized == 0. {
+-                    self.constant_z_transform(1.);
+-                    return;
+-                }
+-            },
+-            FilterType::HighShelf => {
+-                if normalized == 1. {
+-                    self.constant_z_transform(1.);
+-                    return;
+-                } else if normalized == 0. {
+-                    self.constant_z_transform(a * a);
+-                    return;
+-                }
+-            },
+-            FilterType::Peaking => {
+-                if normalized == 0. || normalized == 1. {
+-                    self.constant_z_transform(1.);
+-                    return;
+-                } else if q <= 0. {
+-                    self.constant_z_transform(a * a);
+-                    return;
+-                }
+-            },
+-            FilterType::AllPass => {
+-                if normalized == 0. || normalized == 1. {
+-                    self.constant_z_transform(1.);
+-                    return;
+-                } else if q <= 0. {
+-                    self.constant_z_transform(-1.);
+-                    return;
+-                }
+-            },
+-            FilterType::Notch => {
+-                if normalized == 0. || normalized == 1. {
+-                    self.constant_z_transform(1.);
+-                    return;
+-                } else if q <= 0. {
+-                    self.constant_z_transform(0.);
+-                    return;
+-                }
+-            },
+-            FilterType::BandPass => {
+-                if normalized == 0. || normalized == 1. {
+-                    self.constant_z_transform(0.);
+-                    return;
+-                } else if q <= 0. {
+-                    self.constant_z_transform(1.);
+-                    return;
+-                }
+-            },
+-        }
+-
+-        let omega0 = 2. * PI * normalized;
+-        let sin_omega = omega0.sin();
+-        let cos_omega = omega0.cos();
+-        let alpha_q = sin_omega / (2. * q);
+-        let alpha_q_db = sin_omega / (2. * 10.0_f64.powf(q / 20.));
+-        let alpha_s = sin_omega / SQRT_2;
+-
+-        // we predivide by a0
+-        let a0;
+-
+-        match self.filter {
+-            FilterType::LowPass => {
+-                self.b0 = (1. - cos_omega) / 2.;
+-                self.b1 = 1. - cos_omega;
+-                self.b2 = self.b1 / 2.;
+-                a0 = 1. + alpha_q_db;
+-                self.a1 = -2. * cos_omega;
+-                self.a2 = 1. - alpha_q_db;
+-            },
+-            FilterType::HighPass => {
+-                self.b0 = (1. + cos_omega) / 2.;
+-                self.b1 = -(1. + cos_omega);
+-                self.b2 = -self.b1 / 2.;
+-                a0 = 1. + alpha_q_db;
+-                self.a1 = -2. * cos_omega;
+-                self.a2 = 1. - alpha_q_db;
+-            },
+-            FilterType::BandPass => {
+-                self.b0 = alpha_q;
+-                self.b1 = 0.;
+-                self.b2 = -alpha_q;
+-                a0 = 1. + alpha_q;
+-                self.a1 = -2. * cos_omega;
+-                self.a2 = 1. - alpha_q;
+-            },
+-            FilterType::Notch => {
+-                self.b0 = 1.;
+-                self.b1 = -2. * cos_omega;
+-                self.b2 = 1.;
+-                a0 = 1. + alpha_q;
+-                self.a1 = -2. * cos_omega;
+-                self.a2 = 1. - alpha_q;
+-            },
+-            FilterType::AllPass => {
+-                self.b0 = 1. - alpha_q;
+-                self.b1 = -2. * cos_omega;
+-                self.b2 = 1. + alpha_q;
+-                a0 = 1. + alpha_q;
+-                self.a1 = -2. * cos_omega;
+-                self.a2 = 1. - alpha_q;
+-            },
+-            FilterType::Peaking => {
+-                self.b0 = 1. + alpha_q * a;
+-                self.b1 = -2. * cos_omega;
+-                self.b2 = 1. - alpha_q * a;
+-                a0 = 1. + alpha_q / a;
+-                self.a1 = -2. * cos_omega;
+-                self.a2 = 1. - alpha_q / a;
+-            },
+-            FilterType::LowShelf => {
+-                let alpha_rt_a = 2. * alpha_s * a.sqrt();
+-                self.b0 = a * ((a + 1.) - (a - 1.) * cos_omega + alpha_rt_a);
+-                self.b1 = 2. * a * ((a - 1.) - (a + 1.) * cos_omega);
+-                self.b2 = a * ((a + 1.) - (a - 1.) * cos_omega - alpha_rt_a);
+-                a0 = (a + 1.) + (a - 1.) * cos_omega + alpha_rt_a;
+-                self.a1 = -2. * ((a - 1.) + (a + 1.) * cos_omega);
+-                self.a2 = (a + 1.) + (a - 1.) * cos_omega - alpha_rt_a;
+-            },
+-            FilterType::HighShelf => {
+-                let alpha_rt_a = 2. * alpha_s * a.sqrt();
+-                self.b0 = a * ((a + 1.) + (a - 1.) * cos_omega + alpha_rt_a);
+-                self.b1 = -2. * a * ((a - 1.) + (a + 1.) * cos_omega);
+-                self.b2 = a * ((a + 1.) + (a - 1.) * cos_omega - alpha_rt_a);
+-                a0 = (a + 1.) - (a - 1.) * cos_omega + alpha_rt_a;
+-                self.a1 = 2. * ((a - 1.) - (a + 1.) * cos_omega);
+-                self.a2 = (a + 1.) - (a - 1.) * cos_omega - alpha_rt_a;
+-            },
+-        }
+-        self.b0 /= a0;
+-        self.b1 /= a0;
+-        self.b2 /= a0;
+-        self.a1 /= a0;
+-        self.a2 /= a0;
++        let [b0, b1, b2, a1, a2] = coefficients(
++            self.filter.clone(),
++            self.frequency.value().into(),
++            self.detune.value().into(),
++            self.q.value().into(),
++            self.gain.value().into(),
++            fs.into(),
++        );
++        (self.b0, self.b1, self.b2, self.a1, self.a2) = (b0, b1, b2, a1, a2);
+     }
+ }
+ 
+@@ -343,6 +163,17 @@
          AudioNodeType::BiquadFilterNode
      }
  
@@ -245,6 +452,193 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      fn process(&mut self, mut inputs: Chunk, info: &BlockInfo) -> Chunk {
          debug_assert!(inputs.len() == 1);
          self.state
+@@ -413,3 +244,186 @@
+         }
+     }
+ }
++
++/// (kweb) The coefficients b0, b1, b2, a1, a2 (each over a0) of a filter of this kind with these
++/// parameters at the sample rate `fs` (the node's, and `getFrequencyResponse`'s).
++///
++/// See <https://webaudio.github.io/web-audio-api/#filters-characteristics>
++pub fn coefficients(filter: FilterType, freq: f64, detune: f64, q: f64, g: f64, fs: f64) -> [f64; 5] {
++    let f0: f64 = freq * (2.0_f64).powf(detune / 1200.);
++    // clamp to nominal range
++    // https://webaudio.github.io/web-audio-api/#biquadfilternode
++    let f0 = if f0 > fs / 2. || !f0.is_finite() {
++        fs / 2.
++    } else if f0 < 0. {
++        0.
++    } else {
++        f0
++    };
++
++    let normalized = f0 / fs;
++    let a = 10.0_f64.powf(g / 40.);
++
++    // the boundary values sometimes need limits to
++    // be taken
++    match filter {
++        FilterType::LowPass => {
++            if normalized == 1. {
++                return [1., 0., 0., 0., 0.];
++            } else if normalized == 0. {
++                return [0., 0., 0., 0., 0.];
++            }
++        },
++        FilterType::HighPass => {
++            if normalized == 1. {
++                return [0., 0., 0., 0., 0.];
++            } else if normalized == 0. {
++                return [1., 0., 0., 0., 0.];
++            }
++        },
++        FilterType::LowShelf => {
++            if normalized == 1. {
++                return [a * a, 0., 0., 0., 0.];
++            } else if normalized == 0. {
++                return [1., 0., 0., 0., 0.];
++            }
++        },
++        FilterType::HighShelf => {
++            if normalized == 1. {
++                return [1., 0., 0., 0., 0.];
++            } else if normalized == 0. {
++                return [a * a, 0., 0., 0., 0.];
++            }
++        },
++        FilterType::Peaking => {
++            if normalized == 0. || normalized == 1. {
++                return [1., 0., 0., 0., 0.];
++            } else if q <= 0. {
++                return [a * a, 0., 0., 0., 0.];
++            }
++        },
++        FilterType::AllPass => {
++            if normalized == 0. || normalized == 1. {
++                return [1., 0., 0., 0., 0.];
++            } else if q <= 0. {
++                return [-1., 0., 0., 0., 0.];
++            }
++        },
++        FilterType::Notch => {
++            if normalized == 0. || normalized == 1. {
++                return [1., 0., 0., 0., 0.];
++            } else if q <= 0. {
++                return [0., 0., 0., 0., 0.];
++            }
++        },
++        FilterType::BandPass => {
++            if normalized == 0. || normalized == 1. {
++                return [0., 0., 0., 0., 0.];
++            } else if q <= 0. {
++                return [1., 0., 0., 0., 0.];
++            }
++        },
++    }
++
++    let omega0 = 2. * PI * normalized;
++    let sin_omega = omega0.sin();
++    let cos_omega = omega0.cos();
++    let alpha_q = sin_omega / (2. * q);
++    let alpha_q_db = sin_omega / (2. * 10.0_f64.powf(q / 20.));
++    let alpha_s = sin_omega / SQRT_2;
++
++    // we predivide by a0
++    let a0;
++    let (b0, b1, b2, a1, a2);
++
++    match filter {
++        FilterType::LowPass => {
++            b0 = (1. - cos_omega) / 2.;
++            b1 = 1. - cos_omega;
++            b2 = b1 / 2.;
++            a0 = 1. + alpha_q_db;
++            a1 = -2. * cos_omega;
++            a2 = 1. - alpha_q_db;
++        },
++        FilterType::HighPass => {
++            b0 = (1. + cos_omega) / 2.;
++            b1 = -(1. + cos_omega);
++            b2 = -b1 / 2.;
++            a0 = 1. + alpha_q_db;
++            a1 = -2. * cos_omega;
++            a2 = 1. - alpha_q_db;
++        },
++        FilterType::BandPass => {
++            b0 = alpha_q;
++            b1 = 0.;
++            b2 = -alpha_q;
++            a0 = 1. + alpha_q;
++            a1 = -2. * cos_omega;
++            a2 = 1. - alpha_q;
++        },
++        FilterType::Notch => {
++            b0 = 1.;
++            b1 = -2. * cos_omega;
++            b2 = 1.;
++            a0 = 1. + alpha_q;
++            a1 = -2. * cos_omega;
++            a2 = 1. - alpha_q;
++        },
++        FilterType::AllPass => {
++            b0 = 1. - alpha_q;
++            b1 = -2. * cos_omega;
++            b2 = 1. + alpha_q;
++            a0 = 1. + alpha_q;
++            a1 = -2. * cos_omega;
++            a2 = 1. - alpha_q;
++        },
++        FilterType::Peaking => {
++            b0 = 1. + alpha_q * a;
++            b1 = -2. * cos_omega;
++            b2 = 1. - alpha_q * a;
++            a0 = 1. + alpha_q / a;
++            a1 = -2. * cos_omega;
++            a2 = 1. - alpha_q / a;
++        },
++        FilterType::LowShelf => {
++            let alpha_rt_a = 2. * alpha_s * a.sqrt();
++            b0 = a * ((a + 1.) - (a - 1.) * cos_omega + alpha_rt_a);
++            b1 = 2. * a * ((a - 1.) - (a + 1.) * cos_omega);
++            b2 = a * ((a + 1.) - (a - 1.) * cos_omega - alpha_rt_a);
++            a0 = (a + 1.) + (a - 1.) * cos_omega + alpha_rt_a;
++            a1 = -2. * ((a - 1.) + (a + 1.) * cos_omega);
++            a2 = (a + 1.) + (a - 1.) * cos_omega - alpha_rt_a;
++        },
++        FilterType::HighShelf => {
++            let alpha_rt_a = 2. * alpha_s * a.sqrt();
++            b0 = a * ((a + 1.) + (a - 1.) * cos_omega + alpha_rt_a);
++            b1 = -2. * a * ((a - 1.) + (a + 1.) * cos_omega);
++            b2 = a * ((a + 1.) + (a - 1.) * cos_omega - alpha_rt_a);
++            a0 = (a + 1.) - (a - 1.) * cos_omega + alpha_rt_a;
++            a1 = 2. * ((a - 1.) - (a + 1.) * cos_omega);
++            a2 = (a + 1.) - (a - 1.) * cos_omega - alpha_rt_a;
++        },
++    }
++    [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]
++}
++
++/// (kweb) <https://webaudio.github.io/web-audio-api/#dom-biquadfilternode-getfrequencyresponse>: the
++/// magnitude and phase of a filter of these coefficients at frequencies in Hz; NaN where they are
++/// below 0 or above the Nyquist frequency.
++pub fn frequency_response(coefficients: [f64; 5], fs: f64, frequency_hz: &[f32], magnitude: &mut [f32], phase: &mut [f32]) {
++    let [b0, b1, b2, a1, a2] = coefficients;
++    let nyquist = (fs / 2.) as f32;
++    for ((f, m), p) in frequency_hz.iter().zip(magnitude.iter_mut()).zip(phase.iter_mut()) {
++        if !(0.0..=nyquist).contains(f) {
++            (*m, *p) = (f32::NAN, f32::NAN);
++            continue;
++        }
++        // (As Firefox: the frequency over Nyquist in single precision, Horner's rule.)
++        let omega = -PI * (*f / nyquist) as f64;
++        let z = num_complex::Complex64::new(omega.cos(), omega.sin());
++        let numerator = b0 + (b1 + b2 * z) * z;
++        let denominator = 1. + (a1 + a2 * z) * z;
++        let response = numerator / denominator;
++        (*m, *p) = (response.norm() as f32, response.im.atan2(response.re) as f32);
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/block.rs b/servo-media-audio/block.rs
 --- a/servo-media-audio/block.rs
 +++ b/servo-media-audio/block.rs
@@ -1766,7 +2160,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
  const MAX_COEFFS: usize = 20;
  
-@@ -170,6 +170,17 @@
+@@ -142,7 +142,7 @@
+         );
+ 
+         frequency_hz.iter().enumerate().for_each(|(idx, &f)| {
+-            if !(0.0..1.0).contains(&f) {
++            if !(0.0..=1.0).contains(&f) {
+                 mag_response[idx] = f32::NAN;
+                 phase_response[idx] = f32::NAN;
+             } else {
+@@ -158,8 +158,10 @@
+         });
+     }
+ 
++    /// (kweb) Σ c[k]·z^k, by Horner's rule from the highest power down (as Firefox): it went from
++    /// c[0], which evaluated the filter at e^{+iω}, its phase the wrong way round.
+     fn sum(coeffs: &[f64], z: Complex64) -> Complex64 {
+-        coeffs.iter().fold(Complex64::new(0.0, 0.0), |acc, &coeff| {
++        coeffs.iter().rev().fold(Complex64::new(0.0, 0.0), |acc, &coeff| {
+             acc * z + Complex64::new(coeff, 0.0)
+         })
+     }
+@@ -170,6 +172,17 @@
          AudioNodeType::IIRFilterNode
      }
  

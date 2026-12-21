@@ -1699,6 +1699,11 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
     has it: a curve may be set again, its copy reads back as the same array, `oversample` can
     change (an unknown value ignored); rendered values Firefox's to the fourth place, oversampled
     too. `kwebt/shaper.py` against Firefox.
+  - `getFrequencyResponse` (2026-12-21): the biquad filter's, which was missing (by the
+    coefficients its sound is filtered with, for the parameters' values as they are), and the IIR
+    filter's, which took Hz for fractions of the Nyquist frequency (NaN from 1 Hz on) and had its
+    phase the wrong way round. Both Firefox's to the fourth place (its arithmetic: single
+    precision over Nyquist, Horner's rule from the highest power). In `kwebt/shaper.py`.
 
   `kwebt/audioclosed.py`, `audioparam.py`, `audiograph.py`, `audioload.py`, `audiofuzz.py` (graphs made at random). Not there:
   `AudioWorklet`.
