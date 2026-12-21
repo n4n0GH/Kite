@@ -2328,10 +2328,22 @@ changed; nothing under a bound transform is culled, as the animation may bring i
 Release build, kweb only: the spinner 9.6 → 8.1 %, the fading box 10.6 → 7.2 %, the box moved
 by `requestAnimationFrame` 8.4 → 7.9 % (skeleton bars move `background-position`, which no
 binding takes: 10.0 %). What is left is WebRender drawing each frame and handing it to Qt, and
-the animated element styled anew at each tick (selector matching and the cascade).
+the animated element styled anew at each tick (the cascade; selectors no more, below).
 `KWEB_NO_BINDINGS=1` makes every frame whole as before. stylo's `servo/bound_values.rs`, the
 layout's `display_list/bound.rs`. Test `kwebt/bound.py` (`site/bound1.html`: six cases must
 end the same with and without bindings, answers and picture).
+
+Selectors at each tick (the same day): Servo marked an animated element to be styled wholly
+anew at every tick, and so matched every rule of the page that could be its against it, sixty
+times a second, to find those it had. A tick now replaces the one rule that has the
+animation's values and leaves the rest as matched (stylo's replacements, which Gecko does in a
+traversal of its own for animations; Servo has none, so it is done in the normal one). It
+shows with the page's rules, not with the animation: `site/cpu/rules.html`, 200 turning boxes
+on a page of 4,000 rules, went from 171 % of a core to 32.5 % (QtWebEngine 15.5 %); the single
+spinner, on a page of few rules, stayed as it was. `KWEB_ANIM_REMATCH=1` matches anew as
+before. Test `kwebt/animtick.py` (18 cases as in Firefox). It found an older fault, mended with
+it: an animation taken away while it ran (its class gone, `animation: none`) left the element
+where it was at that moment for good.
 
 The most of it was the frame clock: Servo's ticks 120 times a second, whatever the
 screen, so on the 60 Hz screen every frame was worked out and drawn twice. kweb now

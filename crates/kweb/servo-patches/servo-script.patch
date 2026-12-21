@@ -15139,7 +15139,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use style::selector_parser::PseudoElement;
  use timers::TimerId;
  
-@@ -39,6 +40,7 @@
+@@ -39,9 +40,11 @@
  use crate::dom::bindings::codegen::Bindings::TransitionEventBinding::TransitionEventInit;
  use crate::dom::bindings::inheritance::Castable;
  use crate::dom::bindings::num::Finite;
@@ -15147,7 +15147,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::root::{Dom, DomRoot};
  use crate::dom::bindings::str::DOMString;
  use crate::dom::bindings::trace::NoTrace;
-@@ -83,6 +85,21 @@
++use crate::dom::element::Element;
+ use crate::dom::event::Event;
+ use crate::dom::node::{Node, NodeDamage, NodeTraits, from_untrusted_node_address};
+ use crate::dom::transitionevent::TransitionEvent;
+@@ -83,6 +86,21 @@
      /// The [`TimerId`] of the currently scheduled animated image update callback.
      #[no_trace]
      image_callback_timer_id: Cell<Option<TimerId>>,
@@ -15169,7 +15173,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl AnimationManager {
-@@ -96,9 +113,327 @@
+@@ -96,9 +114,327 @@
              pending_events: Default::default(),
              timeline_value_at_last_dirty: Cell::new(0.0),
              image_callback_timer_id: Default::default(),
@@ -15404,9 +15408,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            } else {
 +                object.css_finished(cx);
 +            }
-         }
-     }
- 
++        }
++    }
++
 +    /// (kweb) An animation a script made has started, stopped or changed.
 +    pub(crate) fn note_script_animation(&self, animation: &ScriptAnimation, relevant: bool) {
 +        let mut animations = self.script_animations.borrow_mut();
@@ -15417,9 +15421,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                animations.remove(position);
 +            },
 +            _ => {},
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// (kweb) See [`Self::note_script_animation`].
 +    pub(crate) fn script_animations(&self) -> Vec<DomRoot<ScriptAnimation>> {
 +        self.script_animations
@@ -15486,7 +15490,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    scroll.at_end = at_end;
 +                    changed = true;
 +                    if let Some(node) = rooted_nodes.get(&NoTrace(key.node)) {
-+                        node.dirty(no_gc, NodeDamage::Style);
++                        Self::restyle_animated(no_gc, node);
 +                    }
 +                }
 +            }
@@ -15497,10 +15501,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animating_images(&self) -> Arc<RwLock<AnimatingImages>> {
          self.animating_images.clone()
      }
-@@ -141,11 +476,29 @@
+@@ -135,17 +471,43 @@
+             .keys()
+             .filter_map(|key| rooted_nodes.get(&NoTrace(key.node)))
+         {
+-            node.dirty(no_gc, NodeDamage::Style);
++            Self::restyle_animated(no_gc, node);
+         }
+ 
          true
      }
  
++    /// (kweb) Has a node whose animations are at another time take their new values.
++    fn restyle_animated(no_gc: &NoGC, node: &Node) {
++        match node.downcast::<Element>() {
++            Some(element) => element.restyle_for_animations(no_gc),
++            None => node.dirty(no_gc, NodeDamage::Style),
++        }
++    }
++
 +    /// (kweb) A frame at 60 Hz, in seconds.
 +    const ONE_FRAME: f64 = 1. / 60.;
 +
@@ -15527,7 +15546,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.start_pending_animations(key, set, now, pipeline_id);
  
              // When necessary, iterate our running animations to the next iteration.
-@@ -247,18 +600,44 @@
+@@ -247,18 +609,44 @@
          }
      }
  
@@ -15576,7 +15595,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      return None;
                  }
  
-@@ -281,11 +660,16 @@
+@@ -281,11 +669,16 @@
                  }
              })
              .collect();
@@ -15593,7 +15612,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn root_nodes_with_newly_animating_images(&self) {
-@@ -407,6 +791,14 @@
+@@ -407,6 +800,14 @@
          for animation in set.animations.iter_mut() {
              if animation.state == AnimationState::Running && animation.has_ended(now) {
                  animation.state = AnimationState::Finished;
@@ -15608,7 +15627,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_animation_event(
                      key,
                      animation,
-@@ -420,6 +812,15 @@
+@@ -420,6 +821,15 @@
          for transition in set.transitions.iter_mut() {
              if transition.state == AnimationState::Running && transition.has_ended(now) {
                  transition.state = AnimationState::Finished;
@@ -15624,7 +15643,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_transition_event(
                      key,
                      transition,
-@@ -443,6 +844,15 @@
+@@ -443,6 +853,15 @@
      ) {
          for transition in &set.transitions {
              if transition.state == AnimationState::Canceled {
@@ -15640,7 +15659,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_transition_event(
                      key,
                      transition,
-@@ -454,7 +864,16 @@
+@@ -454,7 +873,16 @@
          }
  
          for animation in &set.animations {
@@ -15658,7 +15677,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.add_animation_event(
                      key,
                      animation,
-@@ -571,6 +990,10 @@
+@@ -571,6 +999,10 @@
          now: f64,
          pipeline_id: PipelineId,
      ) {
@@ -15669,7 +15688,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let iteration_index = match animation.iteration_state {
              KeyframesIterationState::Finite(current, _) |
              KeyframesIterationState::Infinite(current) => current,
-@@ -620,6 +1043,9 @@
+@@ -620,6 +1052,9 @@
          //
          // Take all of the events here, in case sending one of these events
          // triggers adding new events by forcing a layout.
@@ -21081,7 +21100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.rare_data.borrow()
      }
  
-@@ -383,10 +394,52 @@
+@@ -383,10 +394,74 @@
          RefMut::map(rare_data, |rare_data| rare_data.as_mut().unwrap())
      }
  
@@ -21131,10 +21150,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +
++    /// (kweb) An animation or a transition of the element, or of a pseudo-element of it, is at
++    /// another time: its style takes the new values, by the rules that matched it before
++    /// (stylo's `replace_rules_internal`). `KWEB_ANIM_REMATCH=1`: matched anew, as Servo does.
++    pub(crate) fn restyle_for_animations(&self, no_gc: &NoGC) {
++        static REMATCH: std::sync::LazyLock<bool> =
++            std::sync::LazyLock::new(|| std::env::var_os("KWEB_ANIM_REMATCH").is_some());
++        let node = self.upcast::<Node>();
++        if *REMATCH {
++            node.dirty(no_gc, NodeDamage::Style);
++            return;
++        }
++        node.rev_version(no_gc);
++        if !node.is_connected() {
++            return;
++        }
++        self.node
++            .owner_document_unrooted(no_gc)
++            .ensure_pending_restyle(self)
++            .hint
++            .insert(RestyleHint::RESTYLE_CSS_ANIMATIONS | RestyleHint::RESTYLE_CSS_TRANSITIONS);
++    }
++
      pub(crate) fn restyle(&self, no_gc: &NoGC, damage: NodeDamage) {
          let doc = self.node.owner_document_unrooted(no_gc);
          let mut restyle = doc.ensure_pending_restyle(self);
-@@ -410,6 +463,316 @@
+@@ -410,6 +485,316 @@
          }
      }
  
@@ -21451,7 +21492,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn has_dirty_descendants(&self) -> bool {
          self.upcast::<Node>()
              .get_flag(NodeFlags::HAS_DIRTY_DESCENDANTS)
-@@ -916,7 +1279,18 @@
+@@ -916,7 +1301,18 @@
          inner_target_rect: Option<Rect<Au, CSSPixel>>,
      ) {
          let get_target_rect = |cx: &mut JSContext| match inner_target_rect {
@@ -21471,7 +21512,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(inner_target_rect) => inner_target_rect.translate(
                  self.upcast::<Node>()
                      .content_box(cx)
-@@ -1364,25 +1738,63 @@
+@@ -1364,25 +1760,63 @@
          //
          // <https://html.spec.whatwg.org/multipage/#the-input-element-as-a-text-entry-widget>
          // <https://html.spec.whatwg.org/multipage/#the-input-element-as-domain-specific-widgets>
@@ -21542,7 +21583,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  specified::Size::LengthPercentage(NonNegative(
                      specified::LengthPercentage::Length(value),
                  )),
-@@ -1523,13 +1935,10 @@
+@@ -1523,13 +1957,10 @@
          if let Some(cols) = cols {
              let cols = cols as i32;
              if cols > 0 {
@@ -21559,7 +21600,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -1543,11 +1952,15 @@
+@@ -1543,11 +1974,15 @@
          if let Some(rows) = rows {
              let rows = rows as i32;
              if rows > 0 {
@@ -21579,7 +21620,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -2618,6 +3031,11 @@
+@@ -2618,6 +3053,11 @@
          {
              return;
          }
@@ -21591,7 +21632,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let global = self.owner_global();
          // Step 1: Let CSP list be element's shadow-including root's policy container's CSP list.
          let csp_list = match global.get_csp_list() {
-@@ -2795,6 +3213,12 @@
+@@ -2795,6 +3235,12 @@
          markup: DOMString,
          cx: &mut JSContext,
      ) -> Fallible<DomRoot<DocumentFragment>> {
@@ -21604,7 +21645,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Steps 1-2.
          // TODO(#11995): XML case.
          let new_children = ServoParser::parse_html_fragment(cx, self, markup, false);
-@@ -2942,6 +3366,10 @@
+@@ -2942,6 +3388,10 @@
      fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
          self.selector_flags
              .fetch_or(flags.bits(), Ordering::Relaxed);
@@ -21615,7 +21656,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -2970,7 +3398,7 @@
+@@ -2970,7 +3420,7 @@
      pub(crate) fn register_current_id_and_name_attribute(&self, cx: &mut JSContext) {
          if let Some(shadow_root) = self.containing_shadow_root() {
              if let Some(ref id) = *self.id_attribute.borrow() {
@@ -21624,7 +21665,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          } else {
              if let Some(ref id) = *self.id_attribute.borrow() {
-@@ -2978,7 +3406,7 @@
+@@ -2978,7 +3428,7 @@
              }
              if let Some(ref name) = self.name_attribute() {
                  self.owner_document_unrooted(cx.no_gc())
@@ -21633,7 +21674,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -2992,15 +3420,15 @@
+@@ -2992,15 +3442,15 @@
                  return;
              }
              if let Some(ref id) = *self.id_attribute.borrow() {
@@ -21652,7 +21693,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -3377,6 +3805,12 @@
+@@ -3377,6 +3827,12 @@
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
@@ -21665,7 +21706,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn GetClientRects(&self, cx: &mut JSContext) -> DomRoot<DOMRectList> {
          let win = self.owner_window();
          let raw_rects = self.upcast::<Node>().border_boxes(cx);
-@@ -3386,28 +3820,87 @@
+@@ -3386,28 +3842,87 @@
                  DOMRect::new(
                      cx,
                      win.upcast(),
@@ -21761,7 +21802,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          )
      }
  
-@@ -3441,19 +3934,26 @@
+@@ -3441,19 +3956,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft();
          let top = self.ScrollTop();
@@ -21788,7 +21829,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -3767,6 +4267,16 @@
+@@ -3767,6 +4289,16 @@
          self.client_rect(no_gc).size.height
      }
  
@@ -21805,7 +21846,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://drafts.csswg.org/cssom-view/#dom-element-currentcsszoom
      fn CurrentCSSZoom(&self, cx: &mut JSContext) -> Finite<f64> {
          let window = self.owner_window();
-@@ -4081,7 +4591,7 @@
+@@ -4081,7 +4613,7 @@
          ) {
              Err(_) => {
                  return Err(Error::Syntax(
@@ -21814,7 +21855,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ));
              },
              Ok(selectors) => selectors,
-@@ -4115,7 +4625,11 @@
+@@ -4115,7 +4647,11 @@
              &selectors.str(),
              &UrlExtraData(url.get_arc()),
          ) {
@@ -21827,7 +21868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Ok(selectors) => selectors,
          };
  
-@@ -4256,6 +4770,44 @@
+@@ -4256,6 +4792,44 @@
          doc.enter_fullscreen(cx, self)
      }
  
@@ -21872,7 +21913,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/pointerevents/#dom-element-setpointercapture>
      fn SetPointerCapture(&self, pointer_id: i32) -> ErrorResult {
          let document = self.owner_document();
-@@ -4535,6 +5087,78 @@
+@@ -4535,6 +5109,78 @@
          self.set_nullable_string_attribute(cx, &local_name!("aria-label"), value);
      }
  
@@ -21951,7 +21992,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn GetAriaLevel(&self) -> Option<DOMString> {
          self.get_nullable_string_attribute(&local_name!("aria-level"))
      }
-@@ -4745,6 +5369,21 @@
+@@ -4745,6 +5391,21 @@
          part
      }
  
@@ -21973,7 +22014,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4752,6 +5391,10 @@
+@@ -4752,6 +5413,10 @@
          keyframes: *mut JSObject,
          options: UnrestrictedDoubleOrKeyframeAnimationOptions,
      ) -> DomRoot<Animation> {
@@ -21984,7 +22025,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let window = self.owner_window();
  
          // Step 1. Let target be the object on which this method was called.
-@@ -4780,16 +5423,30 @@
+@@ -4780,16 +5445,30 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -22017,7 +22058,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 4. Construct a new Animation object, animation, in the relevant Realm of target by using
          // the same procedure as the Animation() constructor, passing effect and timeline as arguments of
-@@ -4802,14 +5459,53 @@
+@@ -4802,14 +5481,53 @@
              Some(Some(&timeline)),
          );
  
@@ -22073,7 +22114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5534,26 @@
+@@ -4838,6 +5556,26 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -22100,7 +22141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -4889,14 +5605,14 @@
+@@ -4889,14 +5627,14 @@
                              if let Some(old_value) = old_value {
                                  let old_value = old_value.as_atom();
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -22118,7 +22159,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  } else {
                                      document.register_element_id(cx, self, &value);
                                  }
-@@ -4905,9 +5621,9 @@
+@@ -4905,9 +5643,9 @@
                          AttributeMutation::Removed => {
                              if value != atom!("") {
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -22130,7 +22171,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  }
                              }
                          },
-@@ -4933,15 +5649,15 @@
+@@ -4933,15 +5671,15 @@
                      match mutation {
                          AttributeMutation::Set(old_value) => {
                              if let Some(old_value) = old_value {
@@ -22149,7 +22190,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              }
                          },
                      }
-@@ -4970,6 +5686,13 @@
+@@ -4970,6 +5708,13 @@
              },
          };
  
@@ -22163,7 +22204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: This should really only take into account the actual attributes that are used
          // for the content attribute property.
          if self
-@@ -5075,17 +5798,116 @@
+@@ -5075,17 +5820,116 @@
              s.children_changed(cx, mutation);
          }
  
@@ -22281,7 +22322,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +5915,9 @@
+@@ -5093,6 +5937,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -22291,7 +22332,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +6033,11 @@
+@@ -5208,6 +6055,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -22303,7 +22344,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +6150,14 @@
+@@ -5320,6 +6172,14 @@
              return;
          }
  
@@ -22318,7 +22359,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
-@@ -5648,3 +6486,25 @@
+@@ -5648,3 +6508,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }

@@ -647,6 +647,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/cus
  /// Replace `var()`, `env()`, and `attr()` functions. Return `Err(..)` for invalid at computed time.
  fn substitute_internal<'a>(
      variable_value: &'a VariableValue,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/data.rs b/stylo/data.rs
+--- a/stylo/data.rs
++++ b/stylo/data.rs
+@@ -569,8 +569,10 @@
+         }
+ 
+         if hint.has_replacements() {
++            // (kweb) Servo has no animation-only traversal: what an animation's tick changes is
++            // replaced in the normal one (`matching.rs`, `replace_rules_internal`).
+             debug_assert!(
+-                !hint.has_animation_hint(),
++                cfg!(feature = "servo") || !hint.has_animation_hint(),
+                 "Animation only restyle hint should have already processed"
+             );
+             return Some(RestyleKind::CascadeWithReplacements(
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/device/gecko.rs b/stylo/device/gecko.rs
 --- a/stylo/device/gecko.rs
 +++ b/stylo/device/gecko.rs
@@ -1331,6 +1346,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/inv
      fn any_vec(&mut self) -> &mut AnyDependencyMap {
          &mut self
              .additional_relative_selector_invalidation_map
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/invalidation/element/restyle_hints.rs b/stylo/invalidation/element/restyle_hints.rs
+--- a/stylo/invalidation/element/restyle_hints.rs
++++ b/stylo/invalidation/element/restyle_hints.rs
+@@ -114,8 +114,9 @@
+             return Self::empty();
+         }
+ 
++        // (kweb: in Servo they are, and go with the rest.)
+         debug_assert!(
+-            !self.has_animation_hint(),
++            cfg!(feature = "servo") || !self.has_animation_hint(),
+             "There should not be any animation restyle hints \
+              during normal traversal"
+         );
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/invalidation/stylesheets.rs b/stylo/invalidation/stylesheets.rs
 --- a/stylo/invalidation/stylesheets.rs
 +++ b/stylo/invalidation/stylesheets.rs
@@ -1359,7 +1388,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/lib
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/matching.rs b/stylo/matching.rs
 --- a/stylo/matching.rs
 +++ b/stylo/matching.rs
-@@ -715,6 +715,30 @@
+@@ -139,6 +139,35 @@
+                     primary_rules,
+                 );
+             }
++            // (kweb) A tick of an animation or a transition changes the rule with its values
++            // and no other: with that one replaced, the rules that matched before stand, and no
++            // selector is matched. Gecko does this in a traversal of its own; Servo, which has
++            // none, matched every rule of the page against each animated element at each tick.
++            #[cfg(feature = "servo")]
++            {
++                if replacements.contains(RestyleHint::RESTYLE_CSS_TRANSITIONS) {
++                    Self::replace_single_rule_node(
++                        context.shared,
++                        CascadeLevel::new(CascadeOrigin::Transitions),
++                        LayerOrder::root(),
++                        self.transition_rule(context.shared)
++                            .as_ref()
++                            .map(|a| a.borrow_arc()),
++                        primary_rules,
++                    );
++                }
++                if replacements.contains(RestyleHint::RESTYLE_CSS_ANIMATIONS) {
++                    Self::replace_single_rule_node(
++                        context.shared,
++                        CascadeLevel::new(CascadeOrigin::Animations),
++                        LayerOrder::root(),
++                        self.animation_rule(context.shared)
++                            .as_ref()
++                            .map(|a| a.borrow_arc()),
++                        primary_rules,
++                    );
++                }
++            }
+             return result;
+         }
+ 
+@@ -649,7 +678,9 @@
+             context.shared.current_time_for_animations,
+             self.as_node().owner_doc().shared_lock(),
+         );
+-        if declarations.is_empty() {
++        // (kweb: a style that was not matched anew still has the rule of a tick before, which
++        // goes when the animation has nothing to say any more.)
++        if declarations.is_empty() && !style.rules().has_animation_or_transition_rules() {
+             return;
+         }
+ 
+@@ -715,6 +746,30 @@
              pseudo_element,
          );
  
@@ -1390,7 +1466,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
          let might_need_transitions_update = self.might_need_transitions_update(
              context,
              old_values.as_deref(),
-@@ -747,10 +771,35 @@
+@@ -747,10 +802,35 @@
                  PseudoElementResolution::IfApplicable,
              );
  
@@ -1426,7 +1502,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
                  &mut resolver,
              );
          }
-@@ -768,9 +817,12 @@
+@@ -768,9 +848,12 @@
              .transitions
              .retain(|transition| transition.state != AnimationState::Finished);
  
@@ -1442,7 +1518,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
  
          // If the ElementAnimationSet is empty, and don't store it in order to
          // save memory and to avoid extra processing later.
-@@ -806,7 +858,37 @@
+@@ -806,7 +889,37 @@
  
          let difference = self.compute_style_difference(old_values, new_values, pseudo);
  
@@ -1481,7 +1557,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
  
          debug!(" > style difference: {:?}", difference);
  
-@@ -1161,6 +1243,13 @@
+@@ -1161,6 +1274,13 @@
                      // actually having a useful pseudo-element.  Check for that
                      // case.
                      let pseudo = PseudoElement::from_eager_index(i);
@@ -6683,27 +6759,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              .count()
              + self
                  .transitions
-@@ -1296,6 +1637,19 @@
+@@ -1296,6 +1637,16 @@
      {
          for animation in self.animations.iter_mut() {
              if animation.is_cancelled_in_new_style(new_style) {
 +                // (kweb) The element's style is worked out again without it: the
 +                // style at hand was made while the animation still counted, and an
 +                // animation that nothing ticks kept its last values on the element for
-+                // good. Not ticked: one that a scroll moves, one that has ended and
-+                // keeps its last values (`animation-fill-mode: forwards` or `both`),
-+                // one that is paused. (gsmarena.com's header icons, moved by an
-+                // animation of `:hover` with `fill-mode: both`, stayed moved when the
-+                // pointer had left.)
-+                if animation.state != AnimationState::Canceled &&
-+                    (animation.scroll.is_some() || !animation.state.needs_to_be_ticked())
-+                {
++                // good. (gsmarena.com's header icons, moved by an animation of `:hover`
++                // with `fill-mode: both`, stayed moved when the pointer had left. That was
++                // mended for those that are not ticked first; but one that runs has no
++                // tick any more either once it is cancelled, and stood still where it was.)
++                if animation.state != AnimationState::Canceled {
 +                    self.dirty = true;
 +                }
                  animation.state = AnimationState::Canceled;
              }
          }
-@@ -1334,11 +1688,33 @@
+@@ -1334,11 +1685,33 @@
              self.apply_active_animations(context, &mut before_change_style);
          }
  
@@ -6737,7 +6810,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          );
  
          // Cancel any non-finished transitions that have properties which no
-@@ -1388,6 +1764,19 @@
+@@ -1388,6 +1761,19 @@
          else {
              return;
          };
@@ -6757,7 +6830,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          let timing_function = style.transition_timing_function_mod(index);
          let duration = style.transition_duration_mod(index).seconds() as f64;
-@@ -1766,6 +2155,7 @@
+@@ -1766,6 +2152,7 @@
      old_style: &ComputedValues,
      new_style: &Arc<ComputedValues>,
      animation_state: &mut ElementAnimationSet,
@@ -6765,7 +6838,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  ) -> PropertyDeclarationIdSet {
      // See <https://www.w3.org/TR/css-transitions-1/#transitions>
      // "If a property is specified multiple times in the value of transition-property
-@@ -1785,6 +2175,8 @@
+@@ -1785,6 +2172,8 @@
      transition_properties.reverse();
  
      let mut properties_that_transition = PropertyDeclarationIdSet::default();
@@ -6774,7 +6847,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      for transition in transition_properties {
          let physical_property = transition
              .property
-@@ -1795,6 +2187,31 @@
+@@ -1795,6 +2184,31 @@
          }
  
          properties_that_transition.insert(physical_property);
@@ -6806,7 +6879,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          animation_state.start_transition_if_applicable(
              context,
              &physical_property,
-@@ -1807,6 +2224,101 @@
+@@ -1807,6 +2221,101 @@
      properties_that_transition
  }
  
@@ -6908,7 +6981,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  /// Triggers animations for a given node looking at the animation property
  /// values.
  pub fn maybe_start_animations<E>(
-@@ -1826,7 +2338,16 @@
+@@ -1826,7 +2335,16 @@
          };
  
          debug!("maybe_start_animations: name={}", name);
@@ -6926,7 +6999,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          if duration == 0. {
              continue;
          }
-@@ -1840,7 +2361,11 @@
+@@ -1840,7 +2358,11 @@
          // NB: This delay may be negative, meaning that the animation may be created
          // in a state where we have advanced one or more iterations or even that the
          // animation begins in a finished state.
@@ -6939,7 +7012,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          let iteration_count = style.animation_iteration_count_mod(i);
          let iteration_state = if iteration_count.0.is_infinite() {
-@@ -1864,9 +2389,19 @@
+@@ -1864,9 +2386,19 @@
          let started_at = now + delay;
          let starting_progress = (now - started_at) / duration;
          let state = match style.animation_play_state_mod(i) {
@@ -6961,7 +7034,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          // Determine the set of animating properties. This is not equivalent to the set of changed properties
          // when one changed property overrides another. (For example, "block-size" with writing-mode: initial
-@@ -1893,6 +2428,7 @@
+@@ -1893,6 +2425,7 @@
              number_of_animating_properties,
          );
  
@@ -6969,7 +7042,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          let mut new_animation = Animation {
              name: name.clone(),
              properties_changed: keyframe_animation.properties_changed.clone(),
-@@ -1907,6 +2443,12 @@
+@@ -1907,6 +2440,12 @@
              current_direction: initial_direction,
              number_of_animating_properties,
              is_new: true,
@@ -6982,7 +7055,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          };
  
          // If we started with a negative delay, make sure we iterate the animation if
-@@ -1922,6 +2464,19 @@
+@@ -1922,6 +2461,19 @@
              }
  
              if new_animation.name == existing_animation.name {
@@ -10438,7 +10511,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/tra
  use crate::stylist::RuleInclusion;
  use crate::traversal_flags::TraversalFlags;
  use hashbrown::HashMap;
-@@ -478,6 +481,46 @@
+@@ -407,7 +410,8 @@
+     // not processing invalidations, in which case don't need to propagate it
+     // and must avoid clearing it).
+     debug_assert!(
+-        flags.for_animation_only() || !data.hint.has_animation_hint(),
++        // (kweb: in Servo they are handled in the normal traversal.)
++        cfg!(feature = "servo") || flags.for_animation_only() || !data.hint.has_animation_hint(),
+         "animation restyle hint should be handled during \
+          animation-only restyles"
+     );
+@@ -478,6 +482,46 @@
      }
  }
  
@@ -10485,7 +10568,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/tra
  fn compute_style<E>(
      context: &mut StyleContext<E>,
      element: E,
-@@ -559,19 +602,28 @@
+@@ -559,19 +603,28 @@
              let mut cascade_inputs = ElementCascadeInputs::new_from_element_data(data);
              important_rules_changed = element.replace_rules(flags, context, &mut cascade_inputs);
  
@@ -10521,7 +10604,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/tra
              let new_styles = {
                  let mut resolver = StyleResolverForElement::new(
                      element,
-@@ -582,6 +634,11 @@
+@@ -582,6 +635,11 @@
  
                  resolver.cascade_styles_with_default_parents(cascade_inputs)
              };
