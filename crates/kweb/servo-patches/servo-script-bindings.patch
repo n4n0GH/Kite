@@ -592,7 +592,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1204,8 +1506,12 @@
+@@ -1187,7 +1489,32 @@
+ },
+ 
+ 'StorageManager': {
+-    'realm': ['Persisted', 'Persist', 'Estimate'],
++    'realm': ['Persisted', 'Persist', 'Estimate', 'GetDirectory'],
++},
++
++'FileSystemHandle': {
++    'realm': ['IsSameEntry'],
++},
++
++'FileSystemFileHandle': {
++    'realm': ['GetFile', 'CreateWritable', 'CreateSyncAccessHandle'],
++},
++
++'FileSystemDirectoryHandle': {
++    'cx': ['Entries', 'Keys', 'Values'],
++    'realm': ['GetFileHandle', 'GetDirectoryHandle', 'RemoveEntry', 'Resolve'],
++},
++
++'FileSystemDirectoryIterator': {
++    'realm': ['Next'],
++},
++
++'FileSystemWritableFileStream': {
++    'realm': ['Write', 'Seek', 'Truncate'],
++},
++
++'FileSystemSyncAccessHandle': {
++    'cx': ['Read'],
+ },
+ 
+ 'StyleSheet': {
+@@ -1204,8 +1531,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -606,7 +640,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1370,7 +1676,18 @@
+@@ -1370,7 +1701,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -625,7 +659,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1458,6 +1775,7 @@
+@@ -1458,6 +1800,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -633,7 +667,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1790,7 @@
+@@ -1472,6 +1815,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -641,7 +675,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1498,6 +1817,18 @@
+@@ -1498,6 +1842,18 @@
          'TrustedTypes',
          'WebdriverException',
          'IndexedDB',
@@ -660,7 +694,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1521,7 +1852,7 @@
+@@ -1521,7 +1877,7 @@
  },
  
  'WorkerNavigator': {
@@ -669,7 +703,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
-@@ -1681,6 +2012,38 @@
+@@ -1681,6 +2037,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -708,7 +742,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CSPViolationReportBody': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -1807,6 +2170,26 @@
+@@ -1807,6 +2195,26 @@
  }
  
  Unions = {
@@ -953,7 +987,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ret += 'true\n'
          return CGGeneric(ret)
  
-@@ -3981,6 +4077,18 @@
+@@ -3927,6 +4023,8 @@
+                 protoGetter = "InitType::RealmErrorPrototype"
+             elif self.descriptor.interface.isIteratorInterface():
+                 protoGetter = "InitType::RealmIteratorPrototype"
++            elif self.descriptor.interface.getExtendedAttribute("KwebAsyncIterator"):
++                protoGetter = "InitType::RealmAsyncIteratorPrototype"
+             else:
+                 protoGetter = "InitType::RealmObjectPrototype"
+         else:
+@@ -3981,6 +4079,18 @@
                      rooted!(&in(cx) let mut prototype = ptr::null_mut::<JSObject>());
                      prototype.set(create_interface::<D>(cx, init, global, cache));
                      """)]
@@ -972,7 +1015,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.descriptor.hasNamedPropertiesObject():
                   assert not self.haveUnscopables
  
-@@ -4478,9 +4586,13 @@
+@@ -4035,8 +4145,16 @@
+                     defineFn = "JS_DefinePropertyById2"
+                     prop = "iteratorId.handle()"
+                     enumFlags = "0 as u32"  # Not enumerable, per spec.
++                elif alias == "@@asyncIterator":
++                    # (kweb) An async iterable's own method, for `for await`.
++                    symbolJSID = "RUST_SYMBOL_TO_JSID(GetWellKnownSymbol(cx, SymbolCode::asyncIterator), iteratorId.handle_mut())"
++                    getSymbolJSID = CGGeneric(fill("rooted!(&in(cx) let mut iteratorId: jsid);\n${symbolJSID};\n",
++                                                   symbolJSID=symbolJSID))
++                    defineFn = "JS_DefinePropertyById2"
++                    prop = "iteratorId.handle()"
++                    enumFlags = "0 as u32"
+                 elif alias.startswith("@@"):
+-                    raise TypeError("Can't handle any well-known Symbol other than @@iterator")
++                    raise TypeError("Can't handle any well-known Symbol other than @@iterator and @@asyncIterator")
+                 else:
+                     getSymbolJSID = None
+                     defineFn = "JS_DefineProperty"
+@@ -4478,9 +4596,13 @@
          self.arguments = arguments
          self.argCount = len(arguments)
          cgThings: list[CGThing] = []
@@ -987,7 +1048,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                           i in range(argConversionStartsAt, self.argCount)])
  
          errorResult = None
-@@ -4519,7 +4631,7 @@
+@@ -4519,7 +4641,7 @@
          return "argc"
  
      def getArguments(self) -> list[tuple[IDLArgument | FakeArgument, str]]:
@@ -996,7 +1057,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      def isFallible(self) -> bool:
          return 'infallible' not in self.extendedAttributes
-@@ -5784,7 +5896,7 @@
+@@ -5784,7 +5906,7 @@
              Err(_) => Err(()),
              Ok((None, search)) => {{
                  Ok(ConversionResult::Failure(
@@ -1005,7 +1066,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ))
              }}
              Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
-@@ -9525,6 +9637,22 @@
+@@ -9525,6 +9647,22 @@
      return "_".join(m.group(0).upper() for m in re.finditer("[A-Z][a-z]*", s))
  
  
@@ -1028,7 +1089,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  def process_arg(expr: str, arg: IDLArgument | FakeArgument) -> str:
      if arg.type.isGeckoInterface() and not arg.type.unroll().inner.isCallback():
          if arg.variadic or arg.type.isSequence():
-@@ -9779,12 +9907,12 @@
+@@ -9779,12 +9917,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
@@ -1060,6 +1121,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          "  [%sCEReactions, SetterThrows] attribute [LegacyNullToEmptyString] DOMString %s;" % (
              (f'Pref="{STYLO_PREF_PREFIX + data["pref"]}", ' if data["pref"] else ""),
              attribute_name
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/constructor.rs b/servo-script-bindings/constructor.rs
+--- a/servo-script-bindings/constructor.rs
++++ b/servo-script-bindings/constructor.rs
+@@ -11,7 +11,7 @@
+ use js::rooted;
+ use js::rust::HandleObject;
+ use js::rust::wrappers2::{
+-    GetRealmErrorPrototype, GetRealmIteratorPrototype, GetRealmObjectPrototype, JS_NewPlainObject,
++    GetRealmAsyncIteratorPrototype, GetRealmErrorPrototype, GetRealmIteratorPrototype, GetRealmObjectPrototype, JS_NewPlainObject,
+ };
+ 
+ use crate::DomTypes;
+@@ -88,6 +88,8 @@
+ }
+ 
+ pub(crate) enum InitType {
++    /// (kweb) `KwebAsyncIterator`: %AsyncIteratorPrototype%.
++    RealmAsyncIteratorPrototype,
+     RealmErrorPrototype,
+     RealmIteratorPrototype,
+     RealmObjectPrototype,
+@@ -179,6 +181,9 @@
+         InitType::RealmErrorPrototype => unsafe {
+             prototype_proto.set(GetRealmErrorPrototype(cx));
+         },
++        InitType::RealmAsyncIteratorPrototype => unsafe {
++            prototype_proto.set(GetRealmAsyncIteratorPrototype(cx));
++        },
+         InitType::RealmIteratorPrototype => unsafe {
+             prototype_proto.set(GetRealmIteratorPrototype(cx));
+         },
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/conversions.rs b/servo-script-bindings/conversions.rs
 --- a/servo-script-bindings/conversions.rs
 +++ b/servo-script-bindings/conversions.rs
@@ -1524,6 +1616,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          {
              Some(idx) => {
                  // Partial inlining of `Vec::swap_remove` to avoid having to read and return the value since
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/third_party/WebIDL/parser/WebIDL.py b/servo-script-bindings/third_party/WebIDL/parser/WebIDL.py
+--- a/servo-script-bindings/third_party/WebIDL/parser/WebIDL.py
++++ b/servo-script-bindings/third_party/WebIDL/parser/WebIDL.py
+@@ -2155,6 +2155,8 @@
+             or identifier == "Abstract"
+             or identifier == "Inline"
+             or identifier == "Transferable"
++            # (kweb) An iterator of an async iterable: its prototype is %AsyncIteratorPrototype%.
++            or identifier == "KwebAsyncIterator"
+         ):
+             # Known extended attributes that do not take values
+             if not attr.noArguments():
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/utils.rs b/servo-script-bindings/utils.rs
 --- a/servo-script-bindings/utils.rs
 +++ b/servo-script-bindings/utils.rs
@@ -3720,6 +3824,151 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  interface FetchLaterResult {
    readonly attribute boolean activated;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FileSystemDirectoryHandle.webidl b/servo-script-bindings/webidls/FileSystemDirectoryHandle.webidl
+--- a/servo-script-bindings/webidls/FileSystemDirectoryHandle.webidl
++++ b/servo-script-bindings/webidls/FileSystemDirectoryHandle.webidl
+@@ -0,0 +1,41 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://fs.spec.whatwg.org/#api-filesystemdirectoryhandle
++
++dictionary FileSystemGetFileOptions {
++  boolean create = false;
++};
++
++dictionary FileSystemGetDirectoryOptions {
++  boolean create = false;
++};
++
++dictionary FileSystemRemoveOptions {
++  boolean recursive = false;
++};
++
++// (kweb) Not [SecureContext], unlike the spec: the parser allows no [Alias] on a conditionally
++// exposed operation. Handles only come from navigator.storage, which is.
++[Exposed=(Window,Worker)]
++interface FileSystemDirectoryHandle : FileSystemHandle {
++  // (kweb) async iterable<USVString, FileSystemHandle>: the generator has no async iterables, so
++  // its three methods, and entries() as [Symbol.asyncIterator].
++  [Alias="@@asyncIterator"] FileSystemDirectoryIterator entries();
++  FileSystemDirectoryIterator keys();
++  FileSystemDirectoryIterator values();
++
++  Promise<FileSystemFileHandle> getFileHandle(USVString name, optional FileSystemGetFileOptions options = {});
++  Promise<FileSystemDirectoryHandle> getDirectoryHandle(USVString name, optional FileSystemGetDirectoryOptions options = {});
++
++  Promise<undefined> removeEntry(USVString name, optional FileSystemRemoveOptions options = {});
++
++  Promise<sequence<USVString>?> resolve(FileSystemHandle possibleDescendant);
++};
++
++// (kweb) The iterator of a directory's entries, keys or values.
++[Exposed=(Window,Worker), SecureContext, LegacyNoInterfaceObject, KwebAsyncIterator]
++interface FileSystemDirectoryIterator {
++  Promise<any> next();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FileSystemFileHandle.webidl b/servo-script-bindings/webidls/FileSystemFileHandle.webidl
+--- a/servo-script-bindings/webidls/FileSystemFileHandle.webidl
++++ b/servo-script-bindings/webidls/FileSystemFileHandle.webidl
+@@ -0,0 +1,17 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://fs.spec.whatwg.org/#api-filesystemfilehandle
++
++dictionary FileSystemCreateWritableOptions {
++  boolean keepExistingData = false;
++};
++
++[Exposed=(Window,Worker), SecureContext]
++interface FileSystemFileHandle : FileSystemHandle {
++  Promise<File> getFile();
++  Promise<FileSystemWritableFileStream> createWritable(optional FileSystemCreateWritableOptions options = {});
++  [Exposed=DedicatedWorker]
++  Promise<FileSystemSyncAccessHandle> createSyncAccessHandle();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FileSystemHandle.webidl b/servo-script-bindings/webidls/FileSystemHandle.webidl
+--- a/servo-script-bindings/webidls/FileSystemHandle.webidl
++++ b/servo-script-bindings/webidls/FileSystemHandle.webidl
+@@ -0,0 +1,20 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://fs.spec.whatwg.org/#api-filesystemhandle
++// (kweb) The origin private file system: FileSystemHandle and its kinds, as Firefox has them.
++
++enum FileSystemHandleKind {
++  "file",
++  "directory",
++};
++
++// (kweb) Not [SecureContext]: FileSystemDirectoryHandle cannot be (see there).
++[Exposed=(Window,Worker)]
++interface FileSystemHandle {
++  readonly attribute FileSystemHandleKind kind;
++  readonly attribute USVString name;
++
++  Promise<boolean> isSameEntry(FileSystemHandle other);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FileSystemSyncAccessHandle.webidl b/servo-script-bindings/webidls/FileSystemSyncAccessHandle.webidl
+--- a/servo-script-bindings/webidls/FileSystemSyncAccessHandle.webidl
++++ b/servo-script-bindings/webidls/FileSystemSyncAccessHandle.webidl
+@@ -0,0 +1,20 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://fs.spec.whatwg.org/#api-filesystemsyncaccesshandle
++
++dictionary FileSystemReadWriteOptions {
++  [EnforceRange] unsigned long long at;
++};
++
++[Exposed=DedicatedWorker, SecureContext]
++interface FileSystemSyncAccessHandle {
++  [Throws] unsigned long long read(BufferSource buffer, optional FileSystemReadWriteOptions options = {});
++  [Throws] unsigned long long write(BufferSource buffer, optional FileSystemReadWriteOptions options = {});
++
++  [Throws] undefined truncate([EnforceRange] unsigned long long newSize);
++  [Throws] unsigned long long getSize();
++  [Throws] undefined flush();
++  undefined close();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FileSystemWritableFileStream.webidl b/servo-script-bindings/webidls/FileSystemWritableFileStream.webidl
+--- a/servo-script-bindings/webidls/FileSystemWritableFileStream.webidl
++++ b/servo-script-bindings/webidls/FileSystemWritableFileStream.webidl
+@@ -0,0 +1,27 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://fs.spec.whatwg.org/#api-filesystemwritablefilestream
++
++enum WriteCommandType {
++  "write",
++  "seek",
++  "truncate",
++};
++
++dictionary WriteParams {
++  required WriteCommandType type;
++  unsigned long long? size;
++  unsigned long long? position;
++  (BufferSource or Blob or USVString)? data;
++};
++
++typedef (BufferSource or Blob or USVString or WriteParams) FileSystemWriteChunkType;
++
++[Exposed=(Window,Worker), SecureContext]
++interface FileSystemWritableFileStream : WritableStream {
++  Promise<undefined> write(FileSystemWriteChunkType data);
++  Promise<undefined> seek(unsigned long long position);
++  Promise<undefined> truncate(unsigned long long size);
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FontFaceSet.webidl b/servo-script-bindings/webidls/FontFaceSet.webidl
 --- a/servo-script-bindings/webidls/FontFaceSet.webidl
 +++ b/servo-script-bindings/webidls/FontFaceSet.webidl
@@ -6881,6 +7130,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] undefined changeType(DOMString type);
 +  [Throws] undefined remove(double start, unrestricted double end);
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/StorageManager.webidl b/servo-script-bindings/webidls/StorageManager.webidl
+--- a/servo-script-bindings/webidls/StorageManager.webidl
++++ b/servo-script-bindings/webidls/StorageManager.webidl
+@@ -21,6 +21,8 @@
+ 
+   [NewObject]
+   Promise<StorageEstimate> estimate();
++  // (kweb) https://fs.spec.whatwg.org/#dom-storagemanager-getdirectory
++  Promise<FileSystemDirectoryHandle> getDirectory();
+ };
+ 
+ dictionary StorageEstimate {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/StylePropertyMapReadOnly.webidl b/servo-script-bindings/webidls/StylePropertyMapReadOnly.webidl
 --- a/servo-script-bindings/webidls/StylePropertyMapReadOnly.webidl
 +++ b/servo-script-bindings/webidls/StylePropertyMapReadOnly.webidl

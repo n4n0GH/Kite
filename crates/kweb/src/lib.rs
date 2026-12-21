@@ -1533,8 +1533,9 @@ impl Engine {
                 "http-cache.sqlite3",
                 "http-cache.sqlite3-wal",
                 "http-cache.sqlite3-shm",
+                "opfs",
             ],
-            (true, false) => &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage"],
+            (true, false) => &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage", "opfs"],
             (false, true) => &["cachestorage", "http-cache.sqlite3", "http-cache.sqlite3-wal", "http-cache.sqlite3-shm"],
             (false, false) => &[],
         };

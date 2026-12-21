@@ -73,12 +73,21 @@ fn main() {
         user_agent: std::env::var("KWEB_UA").ok(),
         // (KWEB_NO_PDF: PDF documents not shown with pdf.js.)
         pdf_viewer_off: std::env::var_os("KWEB_NO_PDF").is_some(),
+        // (KWEB_PROFILE=<folder>: cookies, storage and files kept there.)
+        profile_dir: std::env::var_os("KWEB_PROFILE").map(Into::into),
         // (KWEB_CLIPBOARD=<folder>: a clipboard of files there, one a kind, named as the kind
         // with "_" for "/": text_plain, text_html, image_png.)
         clipboard: std::env::var("KWEB_CLIPBOARD").ok().map(|dir| std::sync::Arc::new(FolderClipboard(dir.into())) as std::sync::Arc<dyn kweb::Clipboard>),
         ..Default::default()
     });
     kweb::set_certificate_exceptions(Box::new(|_, _| false));
+    // (KWEB_CLEAR=1: cookies and storage forgotten first; KWEB_CLEAR_SITES=host,…: those sites'.)
+    if std::env::var_os("KWEB_CLEAR").is_some() {
+        engine.clear(true, false);
+    }
+    if let Ok(hosts) = std::env::var("KWEB_CLEAR_SITES") {
+        engine.clear_sites(hosts.split(',').map(str::to_owned).collect());
+    }
     // (KWEB_SCRIPTS: user scripts, as `world:when:frames:file` joined by `;`, `when` one
     // of start, end, idle and `frames` one of all, top. KWEB_WORLD: the world the script
     // arguments are evaluated in, with an `a` after the number in the frames as well.)

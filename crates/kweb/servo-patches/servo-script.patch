@@ -38444,7 +38444,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod selection;
  pub(crate) mod selection_range;
  pub(crate) mod serviceworker;
-@@ -335,10 +343,13 @@
+@@ -335,10 +343,15 @@
  pub(crate) mod url;
  pub(crate) use self::url::*;
  pub(crate) mod userscripts;
@@ -38455,10 +38455,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) use self::wakelock::*;
 +pub(crate) mod weblocks; // (kweb)
 +pub(crate) use self::weblocks::*;
++pub(crate) mod opfs; // (kweb)
++pub(crate) use self::opfs::*;
  #[cfg(feature = "webgl")]
  pub(crate) mod webgl;
  #[cfg(feature = "webgl")]
-@@ -361,6 +372,8 @@
+@@ -361,6 +374,8 @@
  pub(crate) use self::webrtc::*;
  pub(crate) mod webvtt;
  pub(crate) use self::webvtt::*;
@@ -41890,6 +41892,867 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              node.downcast::<SVGElement>().unwrap() as &dyn VirtualMethods
          },
          NodeTypeId::Element(ElementTypeId::Element) => {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/opfs/filesystemdirectoryhandle.rs b/servo-script/dom/opfs/filesystemdirectoryhandle.rs
+--- a/servo-script/dom/opfs/filesystemdirectoryhandle.rs
++++ b/servo-script/dom/opfs/filesystemdirectoryhandle.rs
+@@ -0,0 +1,151 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::path::PathBuf;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::realm::CurrentRealm;
++use script_bindings::reflector::reflect_dom_object;
++
++use super::filesystemdirectoryiterator::{FileSystemDirectoryIterator, Listing};
++use super::filesystemfilehandle::FileSystemFileHandle;
++use super::filesystemhandle::FileSystemHandle;
++use super::io_error;
++use crate::dom::bindings::codegen::Bindings::FileSystemDirectoryHandleBinding::{
++    FileSystemDirectoryHandleMethods, FileSystemGetDirectoryOptions, FileSystemGetFileOptions, FileSystemRemoveOptions,
++};
++use crate::dom::bindings::codegen::Bindings::FileSystemHandleBinding::FileSystemHandleKind;
++use crate::dom::bindings::error::Error;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::USVString;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::promise::{Promise, RootedPromise};
++
++/// <https://fs.spec.whatwg.org/#filesystemdirectoryhandle>
++#[dom_struct]
++pub(crate) struct FileSystemDirectoryHandle {
++    handle: FileSystemHandle,
++}
++
++impl FileSystemDirectoryHandle {
++    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope, origin: PathBuf, path: Vec<String>) -> DomRoot<Self> {
++        let handle = FileSystemHandle::new_inherited(FileSystemHandleKind::Directory, origin, path);
++        reflect_dom_object(cx, Box::new(FileSystemDirectoryHandle { handle }), global)
++    }
++
++    pub(crate) fn handle(&self) -> &FileSystemHandle {
++        &self.handle
++    }
++
++    /// The path of `name` in it, once its name is checked and it is still there.
++    fn child(&self, name: &str) -> Result<(PathBuf, Vec<String>), Error> {
++        crate::opfs::check_name(name)?;
++        let folder = self.handle.file_path();
++        if !folder.is_dir() {
++            return Err(Error::NotFound(None));
++        }
++        let mut path = self.handle.path().to_vec();
++        path.push(name.to_owned());
++        Ok((folder.join(name), path))
++    }
++
++    fn iterator(&self, cx: &mut JSContext, listing: Listing) -> DomRoot<FileSystemDirectoryIterator> {
++        FileSystemDirectoryIterator::new(cx, &self.global(), self, listing)
++    }
++
++    fn settle<T: js::conversions::ToJSValConvertible>(realm: &mut CurrentRealm, result: Result<T, Error>) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        match result {
++            Ok(value) => promise.resolve_native(realm, &value),
++            Err(error) => promise.reject_error(realm, error),
++        }
++        promise
++    }
++}
++
++impl FileSystemDirectoryHandleMethods<crate::DomTypeHolder> for FileSystemDirectoryHandle {
++    fn Entries(&self, cx: &mut JSContext) -> DomRoot<FileSystemDirectoryIterator> {
++        self.iterator(cx, Listing::Entries)
++    }
++
++    fn Keys(&self, cx: &mut JSContext) -> DomRoot<FileSystemDirectoryIterator> {
++        self.iterator(cx, Listing::Keys)
++    }
++
++    fn Values(&self, cx: &mut JSContext) -> DomRoot<FileSystemDirectoryIterator> {
++        self.iterator(cx, Listing::Values)
++    }
++
++    /// <https://fs.spec.whatwg.org/#dom-filesystemdirectoryhandle-getfilehandle>
++    fn GetFileHandle(&self, realm: &mut CurrentRealm, name: USVString, options: &FileSystemGetFileOptions) -> RootedPromise {
++        let found = self.child(&name.0).and_then(|(at, path)| {
++            match std::fs::metadata(&at) {
++                Ok(meta) if meta.is_dir() => return Err(Error::TypeMismatch(None)),
++                Ok(_) => {},
++                Err(error) if error.kind() == std::io::ErrorKind::NotFound && options.create => {
++                    std::fs::File::create(&at).map_err(|e| io_error(&e))?;
++                },
++                Err(error) => return Err(io_error(&error)),
++            }
++            Ok(path)
++        });
++        let global = self.global();
++        let found = found.map(|path| FileSystemFileHandle::new(realm, &global, self.handle.origin().clone(), path));
++        Self::settle(realm, found)
++    }
++
++    /// <https://fs.spec.whatwg.org/#dom-filesystemdirectoryhandle-getdirectoryhandle>
++    fn GetDirectoryHandle(
++        &self,
++        realm: &mut CurrentRealm,
++        name: USVString,
++        options: &FileSystemGetDirectoryOptions,
++    ) -> RootedPromise {
++        let found = self.child(&name.0).and_then(|(at, path)| {
++            match std::fs::metadata(&at) {
++                Ok(meta) if !meta.is_dir() => return Err(Error::TypeMismatch(None)),
++                Ok(_) => {},
++                Err(error) if error.kind() == std::io::ErrorKind::NotFound && options.create => {
++                    std::fs::create_dir(&at).map_err(|e| io_error(&e))?;
++                },
++                Err(error) => return Err(io_error(&error)),
++            }
++            Ok(path)
++        });
++        let global = self.global();
++        let found = found.map(|path| FileSystemDirectoryHandle::new(realm, &global, self.handle.origin().clone(), path));
++        Self::settle(realm, found)
++    }
++
++    /// <https://fs.spec.whatwg.org/#dom-filesystemdirectoryhandle-removeentry>
++    fn RemoveEntry(&self, realm: &mut CurrentRealm, name: USVString, options: &FileSystemRemoveOptions) -> RootedPromise {
++        let removed = self.child(&name.0).and_then(|(at, _)| {
++            let meta = std::fs::metadata(&at).map_err(|e| io_error(&e))?;
++            if crate::opfs::Lock::held_in(&at) {
++                return Err(Error::NoModificationAllowed(None));
++            }
++            if meta.is_dir() {
++                let empty = std::fs::read_dir(&at).map_err(|e| io_error(&e))?.next().is_none();
++                if !empty && !options.recursive {
++                    return Err(Error::InvalidModification(None));
++                }
++                std::fs::remove_dir_all(&at).map_err(|e| io_error(&e))
++            } else {
++                std::fs::remove_file(&at).map_err(|e| io_error(&e))
++            }
++        });
++        Self::settle(realm, removed)
++    }
++
++    /// <https://fs.spec.whatwg.org/#dom-filesystemdirectoryhandle-resolve>
++    fn Resolve(&self, realm: &mut CurrentRealm, possible_descendant: &FileSystemHandle) -> RootedPromise {
++        let mine = self.handle.path();
++        let theirs = possible_descendant.path();
++        let found = (possible_descendant.origin() == self.handle.origin() && theirs.starts_with(mine))
++            .then(|| theirs[mine.len()..].iter().cloned().map(USVString).collect::<Vec<_>>());
++        Self::settle(realm, Ok(found))
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/opfs/filesystemdirectoryiterator.rs b/servo-script/dom/opfs/filesystemdirectoryiterator.rs
+--- a/servo-script/dom/opfs/filesystemdirectoryiterator.rs
++++ b/servo-script/dom/opfs/filesystemdirectoryiterator.rs
+@@ -0,0 +1,125 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::RefCell;
++use std::collections::VecDeque;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::conversions::ToJSValConvertible;
++use js::jsval::{ObjectValue, UndefinedValue};
++use js::realm::CurrentRealm;
++use js::rust::wrappers2::JS_NewObject;
++use js::jsapi::{Heap, JSObject};
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use super::filesystemdirectoryhandle::FileSystemDirectoryHandle;
++use super::filesystemfilehandle::FileSystemFileHandle;
++use crate::dom::bindings::codegen::Bindings::FileSystemDirectoryHandleBinding::FileSystemDirectoryIteratorMethods;
++use crate::dom::bindings::codegen::Bindings::IterableIteratorBinding::{IterableKeyAndValueResult, IterableKeyOrValueResult};
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::USVString;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::promise::{Promise, RootedPromise};
++
++#[derive(Clone, Copy, JSTraceable, MallocSizeOf, PartialEq)]
++pub(crate) enum Listing {
++    Entries,
++    Keys,
++    Values,
++}
++
++/// (kweb) The iterator of `entries()`, `keys()` and `values()` of a directory: its names as
++/// they were when it was made, each still there when its turn comes.
++#[dom_struct]
++pub(crate) struct FileSystemDirectoryIterator {
++    reflector_: Reflector,
++    directory: Dom<FileSystemDirectoryHandle>,
++    listing: Listing,
++    names: RefCell<Option<VecDeque<String>>>,
++}
++
++impl FileSystemDirectoryIterator {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        directory: &FileSystemDirectoryHandle,
++        listing: Listing,
++    ) -> DomRoot<Self> {
++        let iterator = FileSystemDirectoryIterator {
++            reflector_: Reflector::new(),
++            directory: Dom::from_ref(directory),
++            listing,
++            names: RefCell::new(None),
++        };
++        reflect_dom_object(cx, Box::new(iterator), global)
++    }
++}
++
++impl FileSystemDirectoryIteratorMethods<crate::DomTypeHolder> for FileSystemDirectoryIterator {
++    #[expect(unsafe_code)]
++    fn Next(&self, realm: &mut CurrentRealm) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        let folder = self.directory.handle().file_path();
++        // (The names are read at the first step, as the spec's iterator does.)
++        let mut names = self.names.borrow_mut();
++        let names = names.get_or_insert_with(|| {
++            let mut found: Vec<String> = std::fs::read_dir(&folder)
++                .map(|entries| entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
++                .unwrap_or_default();
++            found.sort();
++            found.into()
++        });
++        let global = self.global();
++        let origin = self.directory.handle().origin().clone();
++        let mut next = None;
++        while let Some(name) = names.pop_front() {
++            let Ok(meta) = std::fs::metadata(folder.join(&name)) else { continue };
++            let mut path = self.directory.handle().path().to_vec();
++            path.push(name.clone());
++            next = Some((name, meta.is_dir(), path));
++            break;
++        }
++        rooted!(&in(realm) let mut result = std::ptr::null_mut::<JSObject>());
++        rooted!(&in(realm) let mut value = UndefinedValue());
++        match next {
++            None => {
++                let mut dict = IterableKeyOrValueResult::empty();
++                dict.done = true;
++                // SAFETY: a plain object, made in the realm the promise is of.
++                result.set(unsafe { JS_NewObject(realm, std::ptr::null()) });
++                dict.to_jsobject(realm, result.handle_mut());
++            },
++            Some((name, is_dir, path)) => {
++                rooted!(&in(realm) let mut key = UndefinedValue());
++                USVString(name).to_jsval(realm, key.handle_mut());
++                if is_dir {
++                    FileSystemDirectoryHandle::new(realm, &global, origin, path).to_jsval(realm, value.handle_mut());
++                } else {
++                    FileSystemFileHandle::new(realm, &global, origin, path).to_jsval(realm, value.handle_mut());
++                }
++                // SAFETY: a plain object, made in the realm the promise is of.
++                result.set(unsafe { JS_NewObject(realm, std::ptr::null()) });
++                match self.listing {
++                    Listing::Entries => {
++                        let mut dict = IterableKeyAndValueResult::empty();
++                        dict.done = false;
++                        dict.value = Some(vec![Heap::boxed(key.get()), Heap::boxed(value.get())]);
++                        dict.to_jsobject(realm, result.handle_mut());
++                    },
++                    Listing::Keys | Listing::Values => {
++                        let mut dict = IterableKeyOrValueResult::empty();
++                        dict.done = false;
++                        dict.value.set(if self.listing == Listing::Keys { key.get() } else { value.get() });
++                        dict.to_jsobject(realm, result.handle_mut());
++                    },
++                }
++            },
++        }
++        rooted!(&in(realm) let result_value = ObjectValue(result.get()));
++        promise.resolve(realm, result_value.handle());
++        promise
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/opfs/filesystemfilehandle.rs b/servo-script/dom/opfs/filesystemfilehandle.rs
+--- a/servo-script/dom/opfs/filesystemfilehandle.rs
++++ b/servo-script/dom/opfs/filesystemfilehandle.rs
+@@ -0,0 +1,122 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::path::PathBuf;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::realm::CurrentRealm;
++use script_bindings::reflector::reflect_dom_object;
++use servo_constellation_traits::BlobImpl;
++
++use super::filesystemhandle::FileSystemHandle;
++use super::filesystemsyncaccesshandle::FileSystemSyncAccessHandle;
++use super::filesystemwritablefilestream::FileSystemWritableFileStream;
++use super::io_error;
++use crate::dom::bindings::codegen::Bindings::FileSystemFileHandleBinding::{
++    FileSystemCreateWritableOptions, FileSystemFileHandleMethods,
++};
++use crate::dom::bindings::codegen::Bindings::FileSystemHandleBinding::FileSystemHandleKind;
++use crate::dom::bindings::error::Error;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::file::File;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::promise::{Promise, RootedPromise};
++
++/// <https://fs.spec.whatwg.org/#filesystemfilehandle>
++#[dom_struct]
++pub(crate) struct FileSystemFileHandle {
++    handle: FileSystemHandle,
++}
++
++impl FileSystemFileHandle {
++    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope, origin: PathBuf, path: Vec<String>) -> DomRoot<Self> {
++        let handle = FileSystemHandle::new_inherited(FileSystemHandleKind::File, origin, path);
++        reflect_dom_object(cx, Box::new(FileSystemFileHandle { handle }), global)
++    }
++}
++
++impl FileSystemFileHandleMethods<crate::DomTypeHolder> for FileSystemFileHandle {
++    /// <https://fs.spec.whatwg.org/#dom-filesystemfilehandle-getfile>
++    fn GetFile(&self, realm: &mut CurrentRealm) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        let at = self.handle.file_path();
++        let read = std::fs::metadata(&at)
++            .and_then(|meta| if meta.is_file() { Ok(meta) } else { Err(std::io::ErrorKind::NotFound.into()) })
++            .and_then(|meta| Ok((std::fs::read(&at)?, meta.modified().ok())));
++        match read {
++            Ok((bytes, modified)) => {
++                let name = self.handle.path().last().cloned().unwrap_or_default();
++                // (Its type by its name, as Firefox gives it.)
++                let kind = mime_guess::from_path(&name).first().map(|m| m.essence_str().to_owned()).unwrap_or_default();
++                let file = File::new(realm, &self.global(), BlobImpl::new_from_bytes(bytes, kind), DOMString::from(name), modified);
++                promise.resolve_native(realm, &file);
++            },
++            Err(error) => promise.reject_error(realm, io_error(&error)),
++        }
++        promise
++    }
++
++    /// <https://fs.spec.whatwg.org/#dom-filesystemfilehandle-createwritable>
++    fn CreateWritable(&self, realm: &mut CurrentRealm, options: &FileSystemCreateWritableOptions) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        let at = self.handle.file_path();
++        if !at.is_file() {
++            promise.reject_error(realm, Error::NotFound(None));
++            return promise;
++        }
++        let Some(lock) = crate::opfs::Lock::take(&at, false) else {
++            promise.reject_error(realm, Error::NoModificationAllowed(None));
++            return promise;
++        };
++        let opened = crate::opfs::swap_file(self.handle.origin()).ok_or(Error::InvalidState(None)).and_then(|swap| {
++            if options.keepExistingData {
++                std::fs::copy(&at, &swap).map_err(|e| io_error(&e))?;
++            }
++            let file = std::fs::OpenOptions::new()
++                .read(true)
++                .write(true)
++                .create(true)
++                .truncate(false)
++                .open(&swap)
++                .map_err(|e| io_error(&e))?;
++            Ok((file, swap))
++        });
++        match opened {
++            Ok((file, swap)) => {
++                let global = self.global();
++                match FileSystemWritableFileStream::new(realm, &global, file, swap, at, lock) {
++                    Ok(stream) => promise.resolve_native(realm, &stream),
++                    Err(error) => promise.reject_error(realm, error),
++                }
++            },
++            Err(error) => promise.reject_error(realm, error),
++        }
++        promise
++    }
++
++    /// <https://fs.spec.whatwg.org/#dom-filesystemfilehandle-createsyncaccesshandle>
++    fn CreateSyncAccessHandle(&self, realm: &mut CurrentRealm) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        let at = self.handle.file_path();
++        if !at.is_file() {
++            promise.reject_error(realm, Error::NotFound(None));
++            return promise;
++        }
++        let Some(lock) = crate::opfs::Lock::take(&at, true) else {
++            promise.reject_error(realm, Error::NoModificationAllowed(None));
++            return promise;
++        };
++        match std::fs::OpenOptions::new().read(true).write(true).open(&at) {
++            Ok(file) => {
++                let handle = FileSystemSyncAccessHandle::new(realm, &self.global(), file, lock);
++                promise.resolve_native(realm, &handle);
++            },
++            Err(error) => promise.reject_error(realm, io_error(&error)),
++        }
++        promise
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/opfs/filesystemhandle.rs b/servo-script/dom/opfs/filesystemhandle.rs
+--- a/servo-script/dom/opfs/filesystemhandle.rs
++++ b/servo-script/dom/opfs/filesystemhandle.rs
+@@ -0,0 +1,65 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::path::PathBuf;
++
++use dom_struct::dom_struct;
++use js::realm::CurrentRealm;
++use script_bindings::reflector::Reflector;
++
++use crate::dom::bindings::codegen::Bindings::FileSystemHandleBinding::{FileSystemHandleKind, FileSystemHandleMethods};
++use crate::dom::bindings::str::USVString;
++use crate::dom::promise::{Promise, RootedPromise};
++
++/// <https://fs.spec.whatwg.org/#filesystemhandle>: a file or folder of an origin's, by its path
++/// in the origin's folder.
++#[dom_struct]
++pub(crate) struct FileSystemHandle {
++    reflector_: Reflector,
++    kind: FileSystemHandleKind,
++    origin: PathBuf,
++    path: Vec<String>,
++}
++
++impl FileSystemHandle {
++    pub(crate) fn new_inherited(kind: FileSystemHandleKind, origin: PathBuf, path: Vec<String>) -> FileSystemHandle {
++        FileSystemHandle {
++            reflector_: Reflector::new(),
++            kind,
++            origin,
++            path,
++        }
++    }
++
++    /// Where it is on disk.
++    pub(crate) fn file_path(&self) -> PathBuf {
++        self.path.iter().fold(self.origin.clone(), |at, part| at.join(part))
++    }
++
++    pub(crate) fn origin(&self) -> &PathBuf {
++        &self.origin
++    }
++
++    pub(crate) fn path(&self) -> &[String] {
++        &self.path
++    }
++}
++
++impl FileSystemHandleMethods<crate::DomTypeHolder> for FileSystemHandle {
++    fn Kind(&self) -> FileSystemHandleKind {
++        self.kind
++    }
++
++    fn Name(&self) -> USVString {
++        USVString(self.path.last().cloned().unwrap_or_default())
++    }
++
++    /// <https://fs.spec.whatwg.org/#dom-filesystemhandle-issameentry>
++    fn IsSameEntry(&self, realm: &mut CurrentRealm, other: &FileSystemHandle) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        let same = self.kind == other.kind && self.origin == other.origin && self.path == other.path;
++        promise.resolve_native(realm, &same);
++        promise
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/opfs/filesystemsyncaccesshandle.rs b/servo-script/dom/opfs/filesystemsyncaccesshandle.rs
+--- a/servo-script/dom/opfs/filesystemsyncaccesshandle.rs
++++ b/servo-script/dom/opfs/filesystemsyncaccesshandle.rs
+@@ -0,0 +1,122 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::{Cell, RefCell};
++use std::io::{Read, Seek, SeekFrom, Write};
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use super::io_error;
++use crate::dom::bindings::codegen::Bindings::FileSystemSyncAccessHandleBinding::{
++    FileSystemReadWriteOptions, FileSystemSyncAccessHandleMethods,
++};
++use crate::dom::bindings::codegen::UnionTypes::ArrayBufferViewOrArrayBuffer;
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::globalscope::GlobalScope;
++
++/// <https://fs.spec.whatwg.org/#filesystemsyncaccesshandle>: a file read and written at once,
++/// in a dedicated worker, with the file to itself (`opfs::Lock`, exclusive) until closed.
++#[dom_struct]
++pub(crate) struct FileSystemSyncAccessHandle {
++    reflector_: Reflector,
++    #[no_trace]
++    #[ignore_malloc_size_of = "a file"]
++    file: RefCell<Option<std::fs::File>>,
++    #[no_trace]
++    #[ignore_malloc_size_of = "a lock"]
++    lock: RefCell<Option<crate::opfs::Lock>>,
++    /// <https://fs.spec.whatwg.org/#filesystemsyncaccesshandle-file-position-cursor>
++    cursor: Cell<u64>,
++}
++
++impl FileSystemSyncAccessHandle {
++    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope, file: std::fs::File, lock: crate::opfs::Lock) -> DomRoot<Self> {
++        let handle = FileSystemSyncAccessHandle {
++            reflector_: Reflector::new(),
++            file: RefCell::new(Some(file)),
++            lock: RefCell::new(Some(lock)),
++            cursor: Cell::new(0),
++        };
++        reflect_dom_object(cx, Box::new(handle), global)
++    }
++
++    fn with_file<T>(&self, f: impl FnOnce(&mut std::fs::File) -> std::io::Result<T>) -> Fallible<T> {
++        let mut file = self.file.borrow_mut();
++        let file = file.as_mut().ok_or(Error::InvalidState(None))?;
++        f(file).map_err(|e| io_error(&e))
++    }
++}
++
++impl FileSystemSyncAccessHandleMethods<crate::DomTypeHolder> for FileSystemSyncAccessHandle {
++    /// <https://fs.spec.whatwg.org/#dom-filesystemsyncaccesshandle-read>
++    fn Read(&self, cx: &mut JSContext, buffer: ArrayBufferViewOrArrayBuffer, options: &FileSystemReadWriteOptions) -> Fallible<u64> {
++        let at = options.at.unwrap_or(self.cursor.get());
++        let size = self.with_file(|file| file.metadata().map(|m| m.len()))?;
++        let mut buffer = buffer;
++        let no_gc = cx.no_gc();
++        let dest = match &mut buffer {
++            ArrayBufferViewOrArrayBuffer::ArrayBufferView(view) => view.as_mut_slice_safe(no_gc),
++            ArrayBufferViewOrArrayBuffer::ArrayBuffer(array) => array.as_mut_slice_safe(no_gc),
++        };
++        let Some(dest) = dest else { return Err(Error::InvalidState(None)) };
++        // (Read straight into the page's buffer: nothing of the page's runs meanwhile.)
++        let read = if at >= size {
++            0
++        } else {
++            self.with_file(|file| {
++                file.seek(SeekFrom::Start(at))?;
++                let mut done = 0;
++                while done < dest.len() {
++                    match file.read(&mut dest[done..])? {
++                        0 => break,
++                        n => done += n,
++                    }
++                }
++                Ok(done)
++            })?
++        };
++        self.cursor.set(at + read as u64);
++        Ok(read as u64)
++    }
++
++    /// <https://fs.spec.whatwg.org/#dom-filesystemsyncaccesshandle-write>
++    fn Write(&self, buffer: ArrayBufferViewOrArrayBuffer, options: &FileSystemReadWriteOptions) -> Fallible<u64> {
++        let at = options.at.unwrap_or(self.cursor.get());
++        let bytes = match &buffer {
++            ArrayBufferViewOrArrayBuffer::ArrayBufferView(view) => view.to_vec().unwrap_or_default(),
++            ArrayBufferViewOrArrayBuffer::ArrayBuffer(array) => array.to_vec().unwrap_or_default(),
++        };
++        self.with_file(|file| {
++            file.seek(SeekFrom::Start(at))?;
++            file.write_all(&bytes)
++        })?;
++        self.cursor.set(at + bytes.len() as u64);
++        Ok(bytes.len() as u64)
++    }
++
++    /// <https://fs.spec.whatwg.org/#dom-filesystemsyncaccesshandle-truncate>
++    fn Truncate(&self, new_size: u64) -> Fallible<()> {
++        self.with_file(|file| file.set_len(new_size))?;
++        if self.cursor.get() > new_size {
++            self.cursor.set(new_size);
++        }
++        Ok(())
++    }
++
++    fn GetSize(&self) -> Fallible<u64> {
++        self.with_file(|file| file.metadata().map(|m| m.len()))
++    }
++
++    fn Flush(&self) -> Fallible<()> {
++        self.with_file(|file| file.sync_data())
++    }
++
++    fn Close(&self) {
++        self.file.borrow_mut().take();
++        self.lock.borrow_mut().take();
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/opfs/filesystemwritablefilestream.rs b/servo-script/dom/opfs/filesystemwritablefilestream.rs
+--- a/servo-script/dom/opfs/filesystemwritablefilestream.rs
++++ b/servo-script/dom/opfs/filesystemwritablefilestream.rs
+@@ -0,0 +1,224 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::{Cell, RefCell};
++use std::io::{Seek, SeekFrom, Write};
++use std::path::PathBuf;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::realm::CurrentRealm;
++use js::rust::HandleValue as SafeHandleValue;
++use script_bindings::reflector::reflect_dom_object;
++
++use super::io_error;
++use crate::dom::bindings::codegen::Bindings::FileSystemWritableFileStreamBinding::{
++    FileSystemWritableFileStreamMethods, WriteCommandType, WriteParams,
++};
++use crate::dom::bindings::codegen::Bindings::QueuingStrategyBinding::QueuingStrategy;
++use crate::dom::bindings::codegen::Bindings::WritableStreamBinding::WritableStreamMethods;
++use crate::dom::bindings::codegen::Bindings::WritableStreamDefaultWriterBinding::WritableStreamDefaultWriterMethods;
++use crate::dom::bindings::codegen::UnionTypes::{
++    ArrayBufferViewOrArrayBufferOrBlobOrUSVString, ArrayBufferViewOrArrayBufferOrBlobOrUSVStringOrWriteParams,
++};
++use crate::dom::bindings::conversions::{ConversionResult, FromJSValConvertible};
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::promise::{Promise, RootedPromise};
++use crate::dom::stream::countqueuingstrategy::extract_size_algorithm;
++use crate::dom::stream::writablestream::WritableStream;
++use crate::dom::stream::writablestreamdefaultcontroller::{UnderlyingSinkTypeRef, WritableStreamDefaultController};
++
++/// <https://fs.spec.whatwg.org/#filesystemwritablefilestream>: a WritableStream whose sink is a
++/// copy of the file (`opfs::swap_file`), put in place of it when the stream is closed and thrown
++/// away when it is aborted.
++#[dom_struct]
++pub(crate) struct FileSystemWritableFileStream {
++    stream: WritableStream,
++    #[no_trace]
++    #[ignore_malloc_size_of = "a file"]
++    swap: RefCell<Option<std::fs::File>>,
++    swap_path: PathBuf,
++    target: PathBuf,
++    #[no_trace]
++    #[ignore_malloc_size_of = "a lock"]
++    lock: RefCell<Option<crate::opfs::Lock>>,
++    /// <https://fs.spec.whatwg.org/#filesystemwritablefilestream-seekoffset>
++    seek_offset: Cell<u64>,
++}
++
++impl FileSystemWritableFileStream {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        swap: std::fs::File,
++        swap_path: PathBuf,
++        target: PathBuf,
++        lock: crate::opfs::Lock,
++    ) -> Fallible<DomRoot<Self>> {
++        let stream = FileSystemWritableFileStream {
++            stream: WritableStream::new_inherited(),
++            swap: RefCell::new(Some(swap)),
++            swap_path,
++            target,
++            lock: RefCell::new(Some(lock)),
++            seek_offset: Cell::new(0),
++        };
++        let stream = reflect_dom_object(cx, Box::new(stream), global);
++        let size_algorithm = extract_size_algorithm(cx, &QueuingStrategy::default());
++        let controller =
++            WritableStreamDefaultController::new(cx, global, UnderlyingSinkTypeRef::File(&stream), 1.0, size_algorithm);
++        controller.setup(cx, global, stream.upcast())?;
++        Ok(stream)
++    }
++
++    fn apply(&self, cx: &mut JSContext, chunk: SafeHandleValue) -> Fallible<()> {
++        let chunk = match ArrayBufferViewOrArrayBufferOrBlobOrUSVStringOrWriteParams::from_jsval(cx, chunk, ()) {
++            Ok(ConversionResult::Success(chunk)) => chunk,
++            _ => return Err(Error::Type(c"Not something that can be written to a file".to_owned())),
++        };
++        use ArrayBufferViewOrArrayBufferOrBlobOrUSVStringOrWriteParams as Chunk;
++        let bytes = |data: &ArrayBufferViewOrArrayBufferOrBlobOrUSVString| -> Fallible<Vec<u8>> {
++            Ok(match data {
++                ArrayBufferViewOrArrayBufferOrBlobOrUSVString::ArrayBufferView(view) => view.to_vec().unwrap_or_default(),
++                ArrayBufferViewOrArrayBufferOrBlobOrUSVString::ArrayBuffer(array) => array.to_vec().unwrap_or_default(),
++                ArrayBufferViewOrArrayBufferOrBlobOrUSVString::Blob(blob) => blob.get_bytes().map_err(|_| Error::NotReadable(None))?,
++                ArrayBufferViewOrArrayBufferOrBlobOrUSVString::USVString(text) => text.0.clone().into_bytes(),
++            })
++        };
++        let (data, position) = match &chunk {
++            Chunk::ArrayBufferView(view) => (view.to_vec().unwrap_or_default(), None),
++            Chunk::ArrayBuffer(array) => (array.to_vec().unwrap_or_default(), None),
++            Chunk::Blob(blob) => (blob.get_bytes().map_err(|_| Error::NotReadable(None))?, None),
++            Chunk::USVString(text) => (text.0.clone().into_bytes(), None),
++            Chunk::WriteParams(params) => return self.command(params, &bytes),
++        };
++        self.write_at(&data, position)
++    }
++
++    fn command(
++        &self,
++        params: &WriteParams,
++        bytes: &dyn Fn(&ArrayBufferViewOrArrayBufferOrBlobOrUSVString) -> Fallible<Vec<u8>>,
++    ) -> Fallible<()> {
++        match params.type_ {
++            WriteCommandType::Write => {
++                let Some(Some(data)) = &params.data else { return Err(Error::Syntax(None)) };
++                let data = bytes(data)?;
++                self.write_at(&data, params.position.flatten())
++            },
++            WriteCommandType::Seek => {
++                let Some(Some(position)) = params.position else { return Err(Error::Syntax(None)) };
++                self.seek_offset.set(position);
++                Ok(())
++            },
++            WriteCommandType::Truncate => {
++                let Some(Some(size)) = params.size else { return Err(Error::Syntax(None)) };
++                self.with_swap(|file| file.set_len(size))?;
++                if self.seek_offset.get() > size {
++                    self.seek_offset.set(size);
++                }
++                Ok(())
++            },
++        }
++    }
++
++    fn write_at(&self, data: &[u8], position: Option<u64>) -> Fallible<()> {
++        let at = position.unwrap_or(self.seek_offset.get());
++        self.with_swap(|file| {
++            file.seek(SeekFrom::Start(at))?;
++            file.write_all(data)
++        })?;
++        self.seek_offset.set(at + data.len() as u64);
++        Ok(())
++    }
++
++    fn with_swap<T>(&self, f: impl FnOnce(&mut std::fs::File) -> std::io::Result<T>) -> Fallible<T> {
++        let mut swap = self.swap.borrow_mut();
++        let swap = swap.as_mut().ok_or(Error::InvalidState(None))?;
++        f(swap).map_err(|e| io_error(&e))
++    }
++
++    /// The sink's write algorithm.
++    pub(crate) fn sink_write(&self, cx: &mut JSContext, global: &GlobalScope, chunk: SafeHandleValue) -> RootedPromise {
++        match self.apply(cx, chunk) {
++            Ok(()) => Promise::new_resolved(cx, global, ()),
++            Err(error) => {
++                let promise = Promise::new(cx, global);
++                promise.reject_error(cx, error);
++                promise
++            },
++        }
++    }
++
++    /// The sink's close algorithm: the copy in place of the file.
++    pub(crate) fn sink_close(&self, cx: &mut JSContext, global: &GlobalScope) -> RootedPromise {
++        let done = self
++            .with_swap(|file| file.sync_data())
++            .and_then(|()| {
++                self.swap.borrow_mut().take();
++                if !self.target.is_file() {
++                    return Err(Error::NotFound(None));
++                }
++                std::fs::rename(&self.swap_path, &self.target).map_err(|e| io_error(&e))
++            });
++        self.lock.borrow_mut().take();
++        let _ = std::fs::remove_file(&self.swap_path);
++        match done {
++            Ok(()) => Promise::new_resolved(cx, global, ()),
++            Err(error) => {
++                let promise = Promise::new(cx, global);
++                promise.reject_error(cx, error);
++                promise
++            },
++        }
++    }
++
++    /// The sink's abort algorithm: the copy thrown away.
++    pub(crate) fn sink_abort(&self, cx: &mut JSContext, global: &GlobalScope) -> RootedPromise {
++        self.swap.borrow_mut().take();
++        self.lock.borrow_mut().take();
++        let _ = std::fs::remove_file(&self.swap_path);
++        Promise::new_resolved(cx, global, ())
++    }
++
++    /// As the spec's write(), seek() and truncate(): a writer of the stream writes the chunk.
++    fn write_chunk(&self, realm: &mut CurrentRealm, chunk: SafeHandleValue) -> RootedPromise {
++        let writer = match self.stream.GetWriter(realm) {
++            Ok(writer) => writer,
++            Err(error) => {
++                let promise = Promise::new_in_realm(realm);
++                promise.reject_error(realm, error);
++                return promise;
++            },
++        };
++        let result = writer.Write(realm, chunk);
++        writer.ReleaseLock(realm);
++        result
++    }
++}
++
++impl FileSystemWritableFileStreamMethods<crate::DomTypeHolder> for FileSystemWritableFileStream {
++    fn Write(&self, realm: &mut CurrentRealm, data: ArrayBufferViewOrArrayBufferOrBlobOrUSVStringOrWriteParams) -> RootedPromise {
++        rooted!(&in(realm) let mut chunk = js::jsval::UndefinedValue());
++        js::conversions::ToJSValConvertible::to_jsval(&data, realm, chunk.handle_mut());
++        self.write_chunk(realm, chunk.handle())
++    }
++
++    fn Seek(&self, realm: &mut CurrentRealm, position: u64) -> RootedPromise {
++        let params = WriteParams { type_: WriteCommandType::Seek, position: Some(Some(position)), size: None, data: None };
++        rooted!(&in(realm) let mut chunk = js::jsval::UndefinedValue());
++        js::conversions::ToJSValConvertible::to_jsval(&params, realm, chunk.handle_mut());
++        self.write_chunk(realm, chunk.handle())
++    }
++
++    fn Truncate(&self, realm: &mut CurrentRealm, size: u64) -> RootedPromise {
++        let params = WriteParams { type_: WriteCommandType::Truncate, size: Some(Some(size)), position: None, data: None };
++        rooted!(&in(realm) let mut chunk = js::jsval::UndefinedValue());
++        js::conversions::ToJSValConvertible::to_jsval(&params, realm, chunk.handle_mut());
++        self.write_chunk(realm, chunk.handle())
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/opfs/mod.rs b/servo-script/dom/opfs/mod.rs
+--- a/servo-script/dom/opfs/mod.rs
++++ b/servo-script/dom/opfs/mod.rs
+@@ -0,0 +1,24 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The origin private file system (<https://fs.spec.whatwg.org/>), its files kept by
++//! `crate::opfs`.
++
++pub(crate) mod filesystemdirectoryhandle;
++pub(crate) mod filesystemdirectoryiterator;
++pub(crate) mod filesystemfilehandle;
++pub(crate) mod filesystemhandle;
++pub(crate) mod filesystemsyncaccesshandle;
++pub(crate) mod filesystemwritablefilestream;
++
++use crate::dom::bindings::error::Error;
++
++/// A file system error as a DOMException.
++pub(crate) fn io_error(error: &std::io::Error) -> Error {
++    match error.kind() {
++        std::io::ErrorKind::NotFound => Error::NotFound(None),
++        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => Error::QuotaExceeded { quota: None, requested: None },
++        _ => Error::InvalidState(Some(error.to_string())),
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/performance/mod.rs b/servo-script/dom/performance/mod.rs
 --- a/servo-script/dom/performance/mod.rs
 +++ b/servo-script/dom/performance/mod.rs
@@ -45968,6 +46831,112 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn register_slot(&self, slot: &HTMLSlotElement) {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/storage/storagemanager.rs b/servo-script/dom/storage/storagemanager.rs
+--- a/servo-script/dom/storage/storagemanager.rs
++++ b/servo-script/dom/storage/storagemanager.rs
+@@ -220,6 +220,21 @@
+         promise
+     }
+ 
++    /// (kweb) <https://fs.spec.whatwg.org/#dom-storagemanager-getdirectory>: the origin's own
++    /// folder (`crate::opfs`); none in private views, as in Firefox.
++    fn GetDirectory(&self, cx: &mut CurrentRealm) -> RootedPromise {
++        let promise = Promise::new_in_realm(cx);
++        let global = self.global();
++        match crate::opfs::origin_folder(&global) {
++            Ok(folder) => {
++                let root = crate::dom::opfs::filesystemdirectoryhandle::FileSystemDirectoryHandle::new(cx, &global, folder, vec![]);
++                promise.resolve_native(cx, &root);
++            },
++            Err(error) => promise.reject_error(cx, error),
++        }
++        promise
++    }
++
+     /// <https://storage.spec.whatwg.org/#dom-storagemanager-estimate>
+     fn Estimate(&self, cx: &mut CurrentRealm) -> RootedPromise {
+         // Step 1. Let promise be a new promise.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/stream/writablestreamdefaultcontroller.rs b/servo-script/dom/stream/writablestreamdefaultcontroller.rs
+--- a/servo-script/dom/stream/writablestreamdefaultcontroller.rs
++++ b/servo-script/dom/stream/writablestreamdefaultcontroller.rs
+@@ -291,6 +291,8 @@
+     },
+     /// Algorithms supporting transform streams are implemented in Rust.
+     Transform(Dom<TransformStream>, TracedPromise),
++    /// (kweb) A file being written (`FileSystemWritableFileStream`).
++    File(Dom<crate::dom::opfs::filesystemwritablefilestream::FileSystemWritableFileStream>),
+ }
+ 
+ /// The type of sink algorithms we are using.
+@@ -316,6 +318,8 @@
+     },
+     /// Algorithms supporting transform streams are implemented in Rust.
+     Transform(&'a TransformStream, &'a RootedPromise),
++    /// (kweb) A file being written (`FileSystemWritableFileStream`).
++    File(&'a crate::dom::opfs::filesystemwritablefilestream::FileSystemWritableFileStream),
+ }
+ 
+ impl<'a> UnderlyingSinkTypeRef<'a> {
+@@ -358,6 +362,7 @@
+             UnderlyingSinkTypeRef::Transform(stream, promise) => {
+                 UnderlyingSinkType::Transform(Dom::from_ref(stream), promise.to_traced())
+             },
++            UnderlyingSinkTypeRef::File(stream) => UnderlyingSinkType::File(Dom::from_ref(stream)),
+         }
+     }
+ }
+@@ -475,6 +480,7 @@
+             UnderlyingSinkType::Transform(_, _) => {
+                 return;
+             },
++            UnderlyingSinkType::File(_) => {},
+         }
+ 
+         // Set controller.[[strategySizeAlgorithm]] to undefined.
+@@ -598,6 +604,7 @@
+                 // Let startAlgorithm be an algorithm that returns startPromise.
+                 Ok(start_promise.root(cx))
+             },
++            UnderlyingSinkType::File(_) => Ok(Promise::new_resolved(cx, global, ())),
+         }
+     }
+ 
+@@ -661,6 +668,7 @@
+                     .transform_stream_default_sink_abort_algorithm(cx, global, reason)
+                     .expect("Transform stream default sink abort algorithm should not fail.")
+             },
++            UnderlyingSinkType::File(stream) => stream.sink_abort(cx, global),
+         };
+ 
+         // Perform ! WritableStreamDefaultControllerClearAlgorithms(controller).
+@@ -745,6 +753,7 @@
+                     .transform_stream_default_sink_write_algorithm(cx, global, chunk)
+                     .expect("Transform stream default sink write algorithm should not fail.")
+             },
++            UnderlyingSinkType::File(stream) => stream.sink_write(cx, global, chunk),
+         }
+     }
+ 
+@@ -792,6 +801,7 @@
+                     .transform_stream_default_sink_close_algorithm(cx, global)
+                     .expect("Transform stream default sink close algorithm should not fail.")
+             },
++            UnderlyingSinkType::File(stream) => stream.sink_close(cx, global),
+         }
+     }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/stream/writablestream.rs b/servo-script/dom/stream/writablestream.rs
+--- a/servo-script/dom/stream/writablestream.rs
++++ b/servo-script/dom/stream/writablestream.rs
+@@ -165,7 +165,7 @@
+ 
+ impl WritableStream {
+     /// <https://streams.spec.whatwg.org/#initialize-writable-stream>
+-    fn new_inherited() -> WritableStream {
++    pub(crate) fn new_inherited() -> WritableStream {
+         WritableStream {
+             reflector_: Reflector::new(),
+             backpressure: Default::default(),
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/geometry.rs b/servo-script/dom/svg/geometry.rs
 --- a/servo-script/dom/svg/geometry.rs
 +++ b/servo-script/dom/svg/geometry.rs
@@ -77156,7 +78125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs
-@@ -28,10 +28,29 @@
+@@ -28,10 +28,30 @@
  
  pub(crate) mod conversions;
  mod css;
@@ -77176,6 +78145,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub mod site_permissions;
 +mod fingerprint;
 +pub mod rich_clipboard;
++pub mod opfs;
 +mod weblocks;
 +pub mod load_errors;
  mod fetch;
@@ -77186,7 +78156,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  mod drag;
  mod engine;
  mod event_loop;
-@@ -49,7 +68,23 @@
+@@ -49,7 +69,23 @@
  mod window_named_properties;
  mod xpath;
  
@@ -77210,7 +78180,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
  
-@@ -62,3 +97,15 @@
+@@ -62,3 +98,15 @@
  pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
  pub use crate::engine::handle::JSEngineSetup;
  pub use crate::engine::init::init;
@@ -77593,6 +78563,178 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +    for one in take(|one| one.id == id) {
 +        (one.tell)(outcome);
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/opfs.rs b/servo-script/opfs.rs
+--- a/servo-script/opfs.rs
++++ b/servo-script/opfs.rs
+@@ -0,0 +1,168 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The origin private file system's files on disk (`navigator.storage.getDirectory()`, the
++//! DOM objects in `dom/opfs/`): each origin's in a folder of its own under the profile's `opfs/`,
++//! a container's under its own (`containers/<name>/opfs/`). Private views have none, as in
++//! Firefox (`SecurityError`). Files being written (`createWritable()`) are copies in `opfs/.swap/`
++//! until they are closed, then put in place at once.
++
++use std::collections::HashMap;
++use std::path::{Path, PathBuf};
++use std::sync::{Mutex, RwLock};
++
++use crate::dom::bindings::error::Error;
++use crate::dom::globalscope::GlobalScope;
++
++static ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
++
++/// Where profiles' files are (the engine's profile folder); `None`: no origin private file
++/// system. Swap files left by an engine that ended without closing them are removed.
++pub fn set_root(root: Option<PathBuf>) {
++    if let Some(root) = &root {
++        let _ = std::fs::remove_dir_all(root.join("opfs").join(".swap"));
++    }
++    *ROOT.write().unwrap_or_else(|e| e.into_inner()) = root;
++}
++
++/// The folder of `global`'s origin, made if it is not there.
++pub(crate) fn origin_folder(global: &GlobalScope) -> Result<PathBuf, Error> {
++    let refused = || Error::Security(Some("The origin private file system is not available here".into()));
++    let root = ROOT.read().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(refused)?;
++    let webview = global.webview_id();
++    if webview.is_some_and(net_traits::site_rules::is_private_webview) {
++        return Err(refused());
++    }
++    let origin = global.origin();
++    if !origin.is_tuple() {
++        return Err(refused());
++    }
++    let base = match webview.and_then(net_traits::site_rules::container_of_webview) {
++        Some(container) => container_folder(&root, &container),
++        None => root,
++    };
++    let folder = base.join("opfs").join(origin.immutable().ascii_serialization().replace(['/', '\\'], "_"));
++    std::fs::create_dir_all(&folder).map_err(|_| refused())?;
++    Ok(folder)
++}
++
++/// A container's folder in the profile (as `kweb::Engine::container_dir` names it).
++fn container_folder(root: &Path, name: &str) -> PathBuf {
++    let name: String = name.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
++    root.join("containers").join(name)
++}
++
++/// Forgets every origin's files: the profile's own, or a container's.
++pub fn clear(container: Option<&str>) {
++    let Some(root) = ROOT.read().unwrap_or_else(|e| e.into_inner()).clone() else { return };
++    let base = match container {
++        Some(name) => container_folder(&root, name),
++        None => root,
++    };
++    let _ = std::fs::remove_dir_all(base.join("opfs"));
++}
++
++/// Forgets the files of the origins whose host `matches` (the profile's own).
++pub fn clear_sites(matches: &dyn Fn(&str) -> bool) {
++    let Some(root) = ROOT.read().unwrap_or_else(|e| e.into_inner()).clone() else { return };
++    let Ok(origins) = std::fs::read_dir(root.join("opfs")) else { return };
++    for origin in origins.flatten() {
++        let name = origin.file_name().to_string_lossy().into_owned();
++        // ("https:__www.example.com", "http:__127.0.0.1:8000", "http:__[::1]:8000".)
++        let Some((_, rest)) = name.split_once(":__") else { continue };
++        let host = match rest.strip_prefix('[') {
++            Some(v6) => v6.split(']').next().unwrap_or(""),
++            None => rest.split(':').next().unwrap_or(""),
++        };
++        if matches(host) {
++            let _ = std::fs::remove_dir_all(origin.path());
++        }
++    }
++}
++
++/// Where a file being written is kept until it is closed: beside the origins' folders, on the
++/// same file system, so that putting it in place is a rename.
++pub(crate) fn swap_file(origin_folder: &Path) -> Option<PathBuf> {
++    let swap = origin_folder.parent()?.join(".swap");
++    std::fs::create_dir_all(&swap).ok()?;
++    Some(swap.join(uuid::Uuid::new_v4().to_string()))
++}
++
++/// <https://fs.spec.whatwg.org/#valid-file-name>
++pub(crate) fn check_name(name: &str) -> Result<(), Error> {
++    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') || name.contains('\0') {
++        return Err(Error::Type(c"Name is not allowed.".to_owned()));
++    }
++    Ok(())
++}
++
++/// The locks taken on files: by writables (shared) and sync access handles (exclusive). All
++/// pages are in this process.
++#[derive(Clone, Copy, PartialEq)]
++enum Taken {
++    Shared(usize),
++    Exclusive,
++}
++
++static LOCKS: Mutex<Option<HashMap<PathBuf, Taken>>> = Mutex::new(None);
++
++/// A lock held until dropped.
++pub(crate) struct Lock(PathBuf);
++
++impl Lock {
++    pub(crate) fn take(path: &Path, exclusive: bool) -> Option<Lock> {
++        let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
++        let locks = locks.get_or_insert_with(HashMap::new);
++        let taken = match (locks.get(path).copied(), exclusive) {
++            (None, true) => Taken::Exclusive,
++            (None, false) => Taken::Shared(1),
++            (Some(Taken::Shared(n)), false) => Taken::Shared(n + 1),
++            _ => return None,
++        };
++        locks.insert(path.to_owned(), taken);
++        Some(Lock(path.to_owned()))
++    }
++
++    /// Whether anything holds a lock on `path` or on something in it.
++    pub(crate) fn held_in(path: &Path) -> bool {
++        let locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
++        locks.as_ref().is_some_and(|locks| locks.keys().any(|held| held.starts_with(path)))
++    }
++}
++
++impl Drop for Lock {
++    fn drop(&mut self) {
++        let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
++        let Some(locks) = locks.as_mut() else { return };
++        match locks.get(&self.0).copied() {
++            Some(Taken::Shared(n)) if n > 1 => {
++                locks.insert(self.0.clone(), Taken::Shared(n - 1));
++            },
++            _ => {
++                locks.remove(&self.0);
++            },
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn locks() {
++        let a = Path::new("/x/a");
++        let one = Lock::take(a, false).unwrap();
++        let two = Lock::take(a, false).unwrap();
++        assert!(Lock::take(a, true).is_none());
++        drop(one);
++        assert!(Lock::take(a, true).is_none());
++        drop(two);
++        let only = Lock::take(a, true).unwrap();
++        assert!(Lock::take(a, false).is_none());
++        assert!(Lock::held_in(Path::new("/x")));
++        drop(only);
++        assert!(!Lock::held_in(Path::new("/x")));
 +    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/pickers.rs b/servo-script/pickers.rs

@@ -160,6 +160,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     if let Some(dir) = &scratch {
         let _ = std::fs::create_dir_all(dir);
     }
+    // The origin private file system's files (navigator.storage.getDirectory()).
+    script::opfs::set_root(config.profile_dir.clone().or_else(|| scratch.clone()));
     let opts = Opts {
         config_dir: config.profile_dir.clone().or_else(|| scratch.clone()),
         temporary_storage: config.profile_dir.is_none(),
@@ -647,12 +649,16 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         let names: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
                         let names: Vec<&str> = names.iter().map(String::as_str).collect();
                         sites.clear_site_data(&names, all);
+                        script::opfs::clear(None);
                     }
                     if cache {
                         servo.network_manager().clear_cache();
                     }
                 }
                 Cmd::ClearContainer { name, cookies_and_storage, cache } => {
+                    if cookies_and_storage {
+                        script::opfs::clear(Some(&name));
+                    }
                     if !servo.site_data_manager().clear_container(&name, cookies_and_storage, cache) {
                         if let Some(profile) = &core.config.profile_dir {
                             crate::Engine::clear_stored(&crate::Engine::container_dir(profile, &name), cookies_and_storage, cache);
@@ -692,6 +698,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     if !names.is_empty() {
                         sites.clear_site_data(&names, all);
                     }
+                    // (The origin private file system's files, by the same sites.)
+                    script::opfs::clear_sites(&|host: &str| matches(net_traits::pub_domains::reg_suffix(host)) || matches(host));
                 }
                 Cmd::NewView { id, shared, width, height, scale, url, dark, private, container, foreign } => {
                     let told = shared.clone();
