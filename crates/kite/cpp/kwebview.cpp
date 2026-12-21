@@ -35,6 +35,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMutex>
+#include <QSemaphore>
+#include <QThread>
+#include <memory>
 #include <QQmlEngine>
 #include <QQuickWindow>
 #include <QSGSimpleTextureNode>
@@ -351,6 +354,107 @@ extern "C" void kite_cpp_kweb_set_clipboard_text(const char *text, size_t len)
         g_clipboardText = s.toUtf8();
     }
     QMetaObject::invokeMethod(qApp, [s] { QGuiApplication::clipboard()->setText(s); }, Qt::QueuedConnection);
+}
+
+// ---- the clipboard with all its kinds, for pages' copies and pastes ----
+// Text, HTML and pictures, packed as: for each kind, its name's length (32 bits, little
+// endian), the name, the data's length, the data. Pictures are PNG.
+namespace {
+void packKind(QByteArray &out, const QByteArray &kind, const QByteArray &data)
+{
+    char n[4];
+    qToLittleEndian<quint32>(quint32(kind.size()), n);
+    out.append(n, 4).append(kind);
+    qToLittleEndian<quint32>(quint32(data.size()), n);
+    out.append(n, 4).append(data);
+}
+}
+
+// What the clipboard holds (malloc'd, `*len` bytes; null for nothing), from a page's
+// thread: Qt's clipboard is read on its own thread, waited for at most 3 seconds (a busy
+// interface gives the text it last saw).
+extern "C" unsigned char *kite_cpp_kweb_clipboard_read(size_t *len)
+{
+    struct Got {
+        QString text, html;
+        QImage image;
+        bool read = false;
+    };
+    auto got = std::make_shared<Got>();
+    auto ready = std::make_shared<QSemaphore>();
+    const auto readIt = [got, ready] {
+        if (const QMimeData *data = QGuiApplication::clipboard()->mimeData()) {
+            if (data->hasText()) got->text = data->text();
+            if (data->hasHtml()) got->html = data->html();
+            if (data->hasImage()) got->image = qvariant_cast<QImage>(data->imageData());
+            got->read = true;
+        }
+        ready->release();
+    };
+    if (QThread::currentThread() == qApp->thread())
+        readIt();
+    else
+        QMetaObject::invokeMethod(qApp, readIt, Qt::QueuedConnection);
+    QByteArray out;
+    if (ready->tryAcquire(1, 3000)) {
+        if (!got->text.isEmpty()) packKind(out, "text/plain", got->text.toUtf8());
+        if (!got->html.isEmpty()) packKind(out, "text/html", got->html.toUtf8());
+        if (!got->image.isNull()) {
+            QByteArray png;
+            QBuffer buffer(&png);
+            buffer.open(QIODevice::WriteOnly);
+            if (got->image.save(&buffer, "PNG")) packKind(out, "image/png", png);
+        }
+    } else {
+        QMutexLocker lock(&g_clipboardLock);
+        if (!g_clipboardText.isEmpty()) packKind(out, "text/plain", g_clipboardText);
+    }
+    *len = size_t(out.size());
+    if (out.isEmpty()) return nullptr;
+    auto *p = static_cast<unsigned char *>(malloc(out.size()));
+    if (p) memcpy(p, out.constData(), out.size());
+    return p;
+}
+
+// Puts these kinds on the clipboard at once (packed as above; none: emptied), from any thread.
+extern "C" void kite_cpp_kweb_clipboard_write(const unsigned char *packed, size_t len)
+{
+    QString text, html;
+    QByteArray png;
+    size_t at = 0;
+    const auto take = [&](QByteArray &into) {
+        if (at + 4 > len) return false;
+        const quint32 n = qFromLittleEndian<quint32>(packed + at);
+        at += 4;
+        if (at + n > len) return false;
+        into = QByteArray(reinterpret_cast<const char *>(packed + at), qsizetype(n));
+        at += n;
+        return true;
+    };
+    QByteArray kind, data;
+    while (take(kind) && take(data)) {
+        if (kind == "text/plain") text = QString::fromUtf8(data);
+        else if (kind == "text/html") html = QString::fromUtf8(data);
+        else if (kind == "image/png") png = data;
+    }
+    {
+        QMutexLocker lock(&g_clipboardLock);
+        g_clipboardText = text.toUtf8();
+    }
+    QMetaObject::invokeMethod(qApp, [text, html, png] {
+        if (text.isEmpty() && html.isEmpty() && png.isEmpty()) {
+            QGuiApplication::clipboard()->clear();
+            return;
+        }
+        auto *data = new QMimeData;
+        if (!text.isEmpty()) data->setText(text);
+        if (!html.isEmpty()) data->setHtml(html);
+        if (!png.isEmpty()) {
+            const QImage image = QImage::fromData(png, "PNG");
+            if (!image.isNull()) data->setImageData(image);
+        }
+        QGuiApplication::clipboard()->setMimeData(data);
+    }, Qt::QueuedConnection);
 }
 
 KwebView::KwebView(QQuickItem *parent) : QQuickItem(parent)

@@ -186,6 +186,30 @@ pub struct Request<'a> {
 pub trait Clipboard: Send + Sync {
     fn text(&self) -> Option<String>;
     fn set_text(&self, text: &str);
+    /// All it holds that pages can have: each kind (`text/plain`, `text/html`, `image/png`) with
+    /// its bytes, for pastes and `navigator.clipboard.read()`. Called on pages' threads. By
+    /// default the text.
+    fn read(&self) -> Vec<(String, Vec<u8>)> {
+        self.text().filter(|t| !t.is_empty()).map(|t| vec![("text/plain".to_owned(), t.into_bytes())]).unwrap_or_default()
+    }
+    /// Puts these kinds there at once, in place of what was there (copies, `write()`). By
+    /// default the text.
+    fn write(&self, items: Vec<(String, Vec<u8>)>) {
+        let text = items.iter().find(|(kind, _)| kind == "text/plain").map(|(_, t)| String::from_utf8_lossy(t).into_owned());
+        self.set_text(&text.unwrap_or_default());
+    }
+}
+
+/// The embedder's clipboard for pages' rich reads and writes (`script::rich_clipboard`).
+struct RichClipboard(Arc<dyn Clipboard>);
+
+impl script::rich_clipboard::DesktopClipboard for RichClipboard {
+    fn read(&self) -> Vec<(String, Vec<u8>)> {
+        self.0.read()
+    }
+    fn write(&self, items: Vec<(String, Vec<u8>)>) {
+        self.0.write(items)
+    }
 }
 
 /// How the engine is set up. There is one engine in a process.
@@ -1384,6 +1408,7 @@ pub struct Engine {
 impl Engine {
     /// Starts the engine on its own thread. Only one may run in a process.
     pub fn start(config: Config) -> Engine {
+        script::rich_clipboard::set_desktop(config.clipboard.clone().map(|c| Arc::new(RichClipboard(c)) as Arc<dyn script::rich_clipboard::DesktopClipboard>));
         let tx = engine::spawn(config);
         // SVG pictures' `<foreignObject>`s are painted in views of the engine's own.
         pixels::foreign::set_painter(Some(foreign::painter(tx.clone())));

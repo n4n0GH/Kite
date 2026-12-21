@@ -5246,10 +5246,230 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        Some(rect)
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/clipboard/clipboarditem.rs b/servo-script/dom/clipboard/clipboarditem.rs
+--- a/servo-script/dom/clipboard/clipboarditem.rs
++++ b/servo-script/dom/clipboard/clipboarditem.rs
+@@ -133,6 +133,29 @@
+     ) -> DomRoot<ClipboardItem> {
+         reflect_dom_object_with_proto(cx, Box::new(ClipboardItem::new_inherited()), window, proto)
+     }
++
++    /// (kweb) An item of what the clipboard holds (`navigator.clipboard.read()`): each kind's
++    /// data a Blob of that type.
++    pub(super) fn of_clipboard(cx: &mut JSContext, window: &Window, kinds: Vec<(String, Vec<u8>)>) -> DomRoot<ClipboardItem> {
++        let item = ClipboardItem::new(cx, window, None);
++        for (kind, bytes) in kinds {
++            let Ok(mime_type) = Mime::from_str(&kind) else { continue };
++            let blob = Blob::new(cx, window.as_global_scope(), BlobImpl::new_from_bytes(bytes, kind));
++            let data = Promise::new_resolved(cx, window.as_global_scope(), blob);
++            rooted!(&in(cx) let mut representation = Some(Representation {
++                mime_type,
++                is_custom: false,
++                data: data.to_traced(),
++            }));
++            item.representations.safe_borrow_mut(cx.no_gc()).push(representation.take().unwrap());
++        }
++        item
++    }
++
++    /// (kweb) Its kinds and their data, for `navigator.clipboard.write()`.
++    pub(super) fn representations(&self) -> std::cell::Ref<'_, Vec<Representation>> {
++        self.representations.borrow()
++    }
+ }
+ 
+ impl ClipboardItemMethods<crate::DomTypeHolder> for ClipboardItem {
+@@ -320,7 +343,7 @@
+     fn Supports(_: &Window, type_: DOMString) -> bool {
+         // TODO Step 1 If type is in mandatory data types or optional data types, then return true.
+         // Step 2 If not, then return false.
+-        // NOTE: We only supports text/plain
+-        type_ == "text/plain"
++        // (kweb) Those it writes: Firefox's.
++        crate::rich_clipboard::KINDS.contains(&&*type_.str())
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/clipboard/clipboard.rs b/servo-script/dom/clipboard/clipboard.rs
 --- a/servo-script/dom/clipboard/clipboard.rs
 +++ b/servo-script/dom/clipboard/clipboard.rs
-@@ -112,8 +112,17 @@
+@@ -13,7 +13,8 @@
+ use script_bindings::reflector::reflect_dom_object;
+ use servo_constellation_traits::BlobImpl;
+ 
+-use super::clipboarditem::Representation;
++use super::clipboarditem::{ClipboardItem, Representation};
++use script_bindings::cell::DomRefCell;
+ use crate::dom::bindings::codegen::Bindings::ClipboardBinding::{
+     ClipboardMethods, PresentationStyle,
+ };
+@@ -78,15 +79,88 @@
+     }
+ }
+ 
++/// (kweb) What `navigator.clipboard.write()` gathers from the item's kinds: their data comes in
++/// promises.
++#[derive(Default)]
++struct Gathered {
++    items: Vec<(String, Vec<u8>)>,
++    left: usize,
++    failed: bool,
++}
++
++/// (kweb) One kind's data for `write()`, or its failure (`failed`).
++#[derive(Clone, JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++struct WriteHandler {
++    promise: TracedPromise,
++    #[no_trace]
++    #[ignore_malloc_size_of = "Rc"]
++    gathered: std::rc::Rc<std::cell::RefCell<Gathered>>,
++    kind: String,
++    failed: bool,
++    #[no_trace]
++    webview: servo_base::id::WebViewId,
++}
++
++impl js::gc::Rootable for WriteHandler {}
++
++impl Callback for WriteHandler {
++    fn callback(&self, cx: &mut CurrentRealm, v: SafeHandleValue) {
++        use crate::dom::bindings::conversions::{ConversionResult, FromJSValConvertible, StringificationBehavior};
++        let bytes = if self.failed {
++            None
++        } else if v.get().is_string() {
++            match DOMString::from_jsval(cx, v, StringificationBehavior::Default) {
++                Ok(ConversionResult::Success(s)) => Some(s.as_bytes(cx.no_gc()).to_owned()),
++                _ => None,
++            }
++        } else {
++            match DomRoot::<Blob>::from_jsval(cx, v, ()) {
++                Ok(ConversionResult::Success(blob)) => blob.get_bytes().ok(),
++                _ => None,
++            }
++        };
++        let done = {
++            let mut gathered = self.gathered.borrow_mut();
++            match bytes {
++                Some(bytes) => gathered.items.push((self.kind.clone(), bytes)),
++                None => gathered.failed = true,
++            }
++            gathered.left -= 1;
++            gathered.left == 0
++        };
++        if !done {
++            return;
++        }
++        let Gathered { items, failed, .. } = std::mem::take(&mut *self.gathered.borrow_mut());
++        if failed {
++            self.promise.reject_error(cx, Error::NotAllowed(None));
++            return;
++        }
++        // Without the embedder's clipboard for all kinds, the text alone.
++        let text = items.iter().find(|(kind, _)| kind == "text/plain").map(|(_, t)| String::from_utf8_lossy(t).into_owned());
++        if !crate::rich_clipboard::write(items) {
++            if let Some(text) = text {
++                let window = self.promise.global();
++                window.as_window().send_to_embedder(EmbedderMsg::SetClipboardText(self.webview, text));
++            }
++        }
++        self.promise.resolve_native(cx, &());
++    }
++}
++
+ #[dom_struct]
+ pub(crate) struct Clipboard {
+     event_target: EventTarget,
++    /// (kweb) The promises of `read()` (not `readText()`) waiting for the embedder.
++    rich_reads: DomRefCell<Vec<TracedPromise>>,
+ }
+ 
+ impl Clipboard {
+     fn new_inherited() -> Clipboard {
+         Clipboard {
+             event_target: EventTarget::new_inherited(),
++            rich_reads: Default::default(),
+         }
+     }
+ 
+@@ -96,6 +170,77 @@
+ }
+ 
+ impl ClipboardMethods<crate::DomTypeHolder> for Clipboard {
++    /// <https://w3c.github.io/clipboard-apis/#dom-clipboard-read>
++    ///
++    /// (kweb) As Firefox: after the user did something, and once the user says so (its
++    /// "Paste" button), an item of the kinds there of text, HTML and PNG pictures.
++    fn Read(&self, realm: &mut CurrentRealm) -> RootedPromise {
++        let global = self.global();
++        let p = Promise::new_in_realm(realm);
++        let window = global.as_window();
++        if !window.has_transient_activation() {
++            p.reject_error(realm, Error::NotAllowed(None));
++            return p;
++        }
++        mark_page_read(window.webview_id());
++        self.rich_reads.borrow_mut().push(p.to_traced());
++        let callback = callback_promise(&p, self, global.task_manager().clipboard_task_source());
++        window.send_to_embedder(EmbedderMsg::GetClipboardText(window.webview_id(), callback));
++        p
++    }
++
++    /// <https://w3c.github.io/clipboard-apis/#dom-clipboard-write>
++    ///
++    /// (kweb) As Firefox: after the user did something; the first item's text, HTML and PNG
++    /// pictures (another kind: `NotAllowedError`).
++    fn Write(&self, realm: &mut CurrentRealm, data: Vec<DomRoot<ClipboardItem>>) -> RootedPromise {
++        let global = self.global();
++        let p = Promise::new_in_realm(realm);
++        let window = global.as_window();
++        if !window.has_transient_activation() {
++            p.reject_error(realm, Error::NotAllowed(None));
++            return p;
++        }
++        let Some(item) = data.first() else {
++            // Nothing: the clipboard emptied.
++            if !crate::rich_clipboard::write(vec![]) {
++                window.send_to_embedder(EmbedderMsg::ClearClipboard(window.webview_id()));
++            }
++            p.resolve_native(realm, &());
++            return p;
++        };
++        let representations = item.representations();
++        if representations
++            .iter()
++            .any(|r| r.is_custom || !crate::rich_clipboard::KINDS.contains(&r.mime_type.to_string().as_str()))
++        {
++            p.reject_error(realm, Error::NotAllowed(None));
++            return p;
++        }
++        let gathered = std::rc::Rc::new(std::cell::RefCell::new(Gathered { left: representations.len(), ..Default::default() }));
++        let datas: Vec<_> = representations.iter().map(|r| (r.mime_type.to_string(), r.data.root(realm))).collect();
++        drop(representations);
++        for (kind, data) in datas {
++            let handler = |failed| WriteHandler {
++                promise: p.to_traced(),
++                gathered: gathered.clone(),
++                kind: kind.clone(),
++                failed,
++                webview: window.webview_id(),
++            };
++            rooted!(&in(realm) let mut fulfilled = Some(handler(false)));
++            rooted!(&in(realm) let mut rejected = Some(handler(true)));
++            let native = PromiseNativeHandler::new(
++                realm,
++                &global,
++                fulfilled.take().map(|h| Box::new(h) as Box<dyn Callback>),
++                rejected.take().map(|h| Box::new(h) as Box<dyn Callback>),
++            );
++            data.append_native_handler(realm, &native);
++        }
++        p
++    }
++
+     /// <https://w3c.github.io/clipboard-apis/#dom-clipboard-readtext>
+     fn ReadText(&self, realm: &mut CurrentRealm) -> RootedPromise {
+         // Step 1 Let realm be this's relevant realm.
+@@ -112,8 +257,17 @@
          // to reject p with "NotAllowedError" DOMException in realm.
          // Step 3.2.2 Abort these steps.
  
@@ -5268,7 +5488,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let callback = callback_promise(&p, self, global.task_manager().clipboard_task_source());
          window.send_to_embedder(EmbedderMsg::GetClipboardText(window.webview_id(), callback));
  
-@@ -131,6 +140,12 @@
+@@ -131,6 +285,12 @@
          // Step 2 Let p be a new promise in realm.
          let p = Promise::new_in_realm(realm);
  
@@ -5281,22 +5501,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 3 Run the following steps in parallel:
  
          // TODO write permission could be removed from spec
-@@ -188,6 +203,14 @@
+@@ -188,6 +348,35 @@
          promise: &RootedPromise,
      ) {
          let global = self.global();
 +        // (kweb) The user didn't let the page read it (the embedder's answer to a page's
 +        // read, see `take_page_read`): rejected, as Firefox does.
++        let rich = {
++            let mut reads = self.rich_reads.borrow_mut();
++            let at = reads.iter().position(|read| read.root(cx).promise_obj().get() == promise.promise_obj().get());
++            at.map(|at| reads.remove(at)).is_some()
++        };
 +        if matches!(&response, Err(message) if message == "NotAllowedError") {
 +            let mut realm = enter_auto_realm(cx, &*global);
 +            let cx = &mut realm.current_realm();
 +            promise.reject_error(cx, Error::NotAllowed(None));
 +            return;
 +        }
++        // (kweb) `read()`: an item of what is there, of the kinds pages get (none: no item).
++        if rich {
++            let kinds = crate::rich_clipboard::read().unwrap_or_else(|| {
++                let text = response.clone().unwrap_or_default();
++                if text.is_empty() { vec![] } else { vec![("text/plain".to_owned(), text.into_bytes())] }
++            });
++            let mut realm = enter_auto_realm(cx, &*global);
++            let cx = &mut realm.current_realm();
++            let items = if kinds.is_empty() {
++                vec![]
++            } else {
++                vec![ClipboardItem::of_clipboard(cx, global.as_window(), kinds)]
++            };
++            promise.resolve_native(cx, &items);
++            return;
++        }
          let text = response.unwrap_or_default();
  
          // Step 3.4.1 For each systemClipboardItem in data:
-@@ -283,3 +306,30 @@
+@@ -283,3 +472,30 @@
      // TODO Step 3 Write web custom formats given webCustomFormats.
      // Needs support to arbitrary formats inside arboard
  }
@@ -18736,7 +18977,137 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use layout_api::{QueryMsg, SegmentGranularity};
  use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
-@@ -359,7 +358,7 @@
+@@ -145,10 +144,9 @@
+                     // Implementations should create alternate text/html and text/plain
+                     // clipboard formats when content in a web page is selected.
+                     if let Some(selection) = editing_context.selection_content(cx) {
+-                        self.send_to_embedder(EmbedderMsg::SetClipboardText(
+-                            self.webview_id(),
+-                            selection,
+-                        ));
++                        // (kweb) The selection as HTML too, as other browsers copy it.
++                        let html = editing_context.selection_html(cx);
++                        self.copy_to_clipboard(selection, html);
+                     }
+                     // Step 3.2. Fire a clipboard event named clipboardchange
+                     self.fire_clipboard_event(cx, &event_target, ClipboardEventType::Change);
+@@ -170,10 +168,8 @@
+                         // Step 3.1.1. Copy the selected contents, if any, to the clipboard.
+                         // Implementations should create alternate text/html and text/plain
+                         // clipboard formats when content in a web page is selected.
+-                        self.send_to_embedder(EmbedderMsg::SetClipboardText(
+-                            self.webview_id(),
+-                            selection,
+-                        ));
++                        let html = editing_context.selection_html(cx);
++                        self.copy_to_clipboard(selection, html);
+ 
+                         // Step 3.1.2. Remove the contents of the selection from the document
+                         // and collapse the selection.
+@@ -289,13 +285,25 @@
+                 drag_data_store.set_mode(Mode::ReadWrite);
+             },
+             ClipboardEventType::Paste => {
+-                let (callback, receiver) =
+-                    GenericCallback::new_blocking().expect("Could not create callback");
+-                self.send_to_embedder(EmbedderMsg::GetClipboardText(self.webview_id(), callback));
+-                let text_contents = receiver
+-                    .recv()
+-                    .map(Result::unwrap_or_default)
+-                    .unwrap_or_default();
++                // (kweb) All the clipboard holds of text, HTML and pictures, when the
++                // embedder gives it (a picture is a file, "image.png", as in Firefox).
++                let rich = crate::rich_clipboard::read();
++                let text_contents = match &rich {
++                    Some(kinds) => kinds
++                        .iter()
++                        .find(|(kind, _)| kind == "text/plain")
++                        .map(|(_, text)| String::from_utf8_lossy(text).into_owned())
++                        .unwrap_or_default(),
++                    None => {
++                        let (callback, receiver) =
++                            GenericCallback::new_blocking().expect("Could not create callback");
++                        self.send_to_embedder(EmbedderMsg::GetClipboardText(self.webview_id(), callback));
++                        receiver
++                            .recv()
++                            .map(Result::unwrap_or_default)
++                            .unwrap_or_default()
++                    },
++                };
+ 
+                 // Step 7.1.1
+                 drag_data_store.set_mode(Mode::ReadOnly);
+@@ -304,9 +312,25 @@
+                     // Step 7.1.2.1 For each clipboard-part on the OS clipboard:
+ 
+                     // Step 7.1.2.1.1 If clipboard-part contains plain text, then
+-                    let data = DOMString::from(text_contents);
+-                    let type_ = DOMString::from_static("text/plain");
+-                    let _ = drag_data_store.add(Kind::Text { data, type_ });
++                    // (kweb: not as an empty item when there is none, as Firefox.)
++                    if rich.is_none() || !text_contents.is_empty() {
++                        let data = DOMString::from(text_contents);
++                        let type_ = DOMString::from_static("text/plain");
++                        let _ = drag_data_store.add(Kind::Text { data, type_ });
++                    }
++                    for (kind, bytes) in rich.into_iter().flatten() {
++                        match kind.as_str() {
++                            "text/html" => {
++                                let data = DOMString::from(String::from_utf8_lossy(&bytes).into_owned());
++                                let _ = drag_data_store.add(Kind::Text { data, type_: DOMString::from_static("text/html") });
++                            },
++                            "image/png" => {
++                                let name = DOMString::from_static("image.png");
++                                let _ = drag_data_store.add(Kind::File { bytes, name, type_: kind });
++                            },
++                            _ => {},
++                        }
++                    }
+ 
+                     // Step 7.1.2.1.2 TODO If clipboard-part represents file references, then for each file reference
+                     // Step 7.1.2.1.3 TODO If clipboard-part contains HTML- or XHTML-formatted text then
+@@ -341,8 +365,40 @@
+         DomRoot::from(clipboard_event)
+     }
+ 
++    /// (kweb) The selection copied: its text, and its HTML where there is some, all at once
++    /// where the embedder takes more than text.
++    fn copy_to_clipboard(&self, text: String, html: Option<String>) {
++        let mut kinds = vec![("text/plain".to_owned(), text.clone().into_bytes())];
++        kinds.extend(html.map(|html| ("text/html".to_owned(), html.into_bytes())));
++        if !crate::rich_clipboard::write(kinds) {
++            self.send_to_embedder(EmbedderMsg::SetClipboardText(self.webview_id(), text));
++        }
++    }
++
+     /// <https://www.w3.org/TR/clipboard-apis/#write-content-to-the-clipboard>
+     fn write_content_to_the_clipboard(&self, drag_data_store: &DragDataStore) {
++        // (kweb) All of a page's kinds at once, where the embedder takes more than text: the
++        // last write of text alone would replace the HTML before it.
++        if drag_data_store.list_len() > 0 || drag_data_store.clear_was_called {
++            let mut kinds = Vec::new();
++            for item in drag_data_store.iter_item_list() {
++                match item {
++                    Kind::Text { data, type_ } => {
++                        let type_ = type_.to_string();
++                        if crate::rich_clipboard::KINDS.contains(&type_.as_str()) {
++                            kinds.push((type_, data.to_string().into_bytes()));
++                        }
++                    },
++                    Kind::File { bytes, type_, .. } if type_ == "image/png" => {
++                        kinds.push((type_.clone(), bytes.clone()));
++                    },
++                    _ => {},
++                }
++            }
++            if crate::rich_clipboard::write(kinds) {
++                return;
++            }
++        }
+         // Step 1
+         if drag_data_store.list_len() > 0 {
+             // Step 1.1 Clear the clipboard.
+@@ -359,7 +415,7 @@
                              data.to_string(),
                          ));
                      },
@@ -18745,7 +19116,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          // Step 1.2.2 If data is of a type listed in the mandatory data types list, then
                          // Step 1.2.2.1 Place part on clipboard with the appropriate OS clipboard format description
                          // Step 1.2.3 Else this is left to the implementation
-@@ -394,8 +393,36 @@
+@@ -394,8 +450,36 @@
          // This function does not do any checks for whether or not we are actually inside an
          // editing host, since those checks are performed by exec_command_for_command_id either way.
          let (command, argument) = match editing_action {
@@ -18784,7 +19155,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              EditingAction::StartComposition |
              EditingAction::EndComposition(..) => return false,
              EditingAction::SelectAll | EditingAction::Clipboard(_) => {
-@@ -434,7 +461,6 @@
+@@ -434,7 +518,6 @@
              // > with value equal to the text the user provided. If the user inserts multiple
              // > characters at once or in quick succession, this specification does not define
              // > whether it is treated as one insertion or several consecutive insertions.
@@ -18792,7 +19163,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              EditingAction::InsertText(text) | EditingAction::InsertCompositionText(text) => (
                  DOMString::from_static("inserttext"),
                  DOMString::from(text.as_str()),
-@@ -523,7 +549,7 @@
+@@ -523,7 +606,7 @@
  }
  
  impl TextControlElementEditingContext {
@@ -18801,7 +19172,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match self {
              TextControlElementEditingContext::TextArea(text_area) => &**text_area,
              TextControlElementEditingContext::Input(input) => &**input,
-@@ -719,6 +745,22 @@
+@@ -606,6 +689,30 @@
+         }
+     }
+ 
++    /// (kweb) The selection of a document as HTML (`text/html` on the clipboard), as Firefox
++    /// copies it; none for a text field's.
++    pub(crate) fn selection_html(&self, cx: &mut JSContext) -> Option<String> {
++        let EditingContext::Document(document) = self else { return None };
++        let selection = document.selection()?;
++        let mut html = String::new();
++        for index in 0..selection.RangeCount() {
++            let range = selection.GetRangeAt(cx, index).ok()?;
++            let fragment = <crate::dom::range::Range as crate::dom::bindings::codegen::Bindings::RangeBinding::RangeMethods<crate::DomTypeHolder>>::CloneContents(&range, cx).ok()?;
++            // (Not the page's scripts: they would run where it is pasted as HTML.)
++            let scripts: Vec<_> = fragment
++                .upcast::<Node>()
++                .traverse_preorder(crate::dom::iterators::ShadowIncluding::No)
++                .filter(|node| node.is::<crate::dom::html::htmlscriptelement::HTMLScriptElement>())
++                .collect();
++            for script in scripts {
++                script.remove_self(cx);
++            }
++            let serialized = fragment.upcast::<Node>().fragment_serialization_algorithm(cx, false).ok()?;
++            html.push_str(&serialized.to_string());
++        }
++        (!html.is_empty()).then_some(html)
++    }
++
+     pub(crate) fn has_uncollapsed_selection(&self) -> bool {
+         match self {
+             EditingContext::TextControl(element) => {
+@@ -719,6 +826,22 @@
          }
      }
  
@@ -18824,7 +19226,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fire_paste_events(&self, text_content: &str) {
          match self {
              EditingContext::TextControl(element) => {
-@@ -780,7 +822,13 @@
+@@ -780,7 +903,13 @@
              EditingContext::TextControl(element) => element
                  .text_control_element()
                  .perform_editing_action(cx, action),
@@ -18839,7 +19241,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -895,6 +943,22 @@
+@@ -895,6 +1024,22 @@
                  update_selection,
              ))
          })
@@ -18862,7 +19264,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          .shortcut(Modifiers::empty(), Key::Named(NamedKey::Home), || {
              Some(EditingAction::MoveCursor(
                  EditingDirection::Backward,
-@@ -985,10 +1049,150 @@
+@@ -985,10 +1130,150 @@
          .flatten()
  }
  
@@ -76754,7 +77156,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs
-@@ -28,10 +28,28 @@
+@@ -28,10 +28,29 @@
  
  pub(crate) mod conversions;
  mod css;
@@ -76773,6 +77175,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub mod rtc;
 +pub mod site_permissions;
 +mod fingerprint;
++pub mod rich_clipboard;
 +mod weblocks;
 +pub mod load_errors;
  mod fetch;
@@ -76783,7 +77186,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  mod drag;
  mod engine;
  mod event_loop;
-@@ -49,7 +67,23 @@
+@@ -49,7 +68,23 @@
  mod window_named_properties;
  mod xpath;
  
@@ -76807,7 +77210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
  
-@@ -62,3 +96,15 @@
+@@ -62,3 +97,15 @@
  pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
  pub use crate::engine::handle::JSEngineSetup;
  pub use crate::engine::init::init;
@@ -78906,6 +79309,55 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    new MediaControls();
  })();
 -
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/rich_clipboard.rs b/servo-script/rich_clipboard.rs
+--- a/servo-script/rich_clipboard.rs
++++ b/servo-script/rich_clipboard.rs
+@@ -0,0 +1,45 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The desktop's clipboard with all it holds, not only text: what the embedder gives
++//! (`set_desktop`), read and written by pages' copy, cut and paste and by
++//! `navigator.clipboard.read()` and `write()`. Kinds are MIME types: `text/plain` and `text/html`
++//! (UTF-8), pictures as `image/png`. Without one, only text goes through the embedder's
++//! clipboard delegate, as before.
++
++use std::sync::{Arc, RwLock};
++
++/// The kinds pages can write, and are given when they read: Firefox's.
++pub const KINDS: [&str; 3] = ["text/plain", "text/html", "image/png"];
++
++/// The embedder's clipboard. Called on pages' threads.
++pub trait DesktopClipboard: Send + Sync {
++    /// What it holds: each kind with its bytes.
++    fn read(&self) -> Vec<(String, Vec<u8>)>;
++    /// Puts these there, in place of what was there (nothing: emptied).
++    fn write(&self, items: Vec<(String, Vec<u8>)>);
++}
++
++static DESKTOP: RwLock<Option<Arc<dyn DesktopClipboard>>> = RwLock::new(None);
++
++pub fn set_desktop(clipboard: Option<Arc<dyn DesktopClipboard>>) {
++    *DESKTOP.write().unwrap_or_else(|e| e.into_inner()) = clipboard;
++}
++
++fn desktop() -> Option<Arc<dyn DesktopClipboard>> {
++    DESKTOP.read().unwrap_or_else(|e| e.into_inner()).clone()
++}
++
++/// What the clipboard holds, of the kinds pages get; `None` without the embedder's.
++pub(crate) fn read() -> Option<Vec<(String, Vec<u8>)>> {
++    let items = desktop()?.read();
++    Some(items.into_iter().filter(|(kind, _)| KINDS.contains(&kind.as_str())).collect())
++}
++
++/// Puts these on the clipboard; false without the embedder's.
++pub(crate) fn write(items: Vec<(String, Vec<u8>)>) -> bool {
++    let Some(clipboard) = desktop() else { return false };
++    clipboard.write(items);
++    true
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/rtc.rs b/servo-script/rtc.rs
 --- a/servo-script/rtc.rs
 +++ b/servo-script/rtc.rs

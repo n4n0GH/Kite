@@ -10,6 +10,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'realm': ['DecodeAudioData', 'Resume'],
  },
  
+@@ -119,7 +119,7 @@
+ },
+ 
+ 'Clipboard': {
+-    'realm': ['ReadText', 'WriteText'],
++    'realm': ['Read', 'ReadText', 'Write', 'WriteText'],
+ },
+ 
+ 'ClipboardItem': {
 @@ -128,7 +128,7 @@
  },
  
@@ -2049,6 +2058,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  readonly attribute unsigned long offset;
 +  [NewObject] DOMRect? getClientRect();
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Clipboard.webidl b/servo-script-bindings/webidls/Clipboard.webidl
+--- a/servo-script-bindings/webidls/Clipboard.webidl
++++ b/servo-script-bindings/webidls/Clipboard.webidl
+@@ -8,9 +8,9 @@
+ 
+ [SecureContext, Exposed=Window, Pref="dom_async_clipboard_enabled"]
+ interface Clipboard : EventTarget {
+-  // Promise<ClipboardItems> read();
++  Promise<ClipboardItems> read();
+   Promise<DOMString> readText();
+-  // Promise<undefined> write(ClipboardItems data);
++  Promise<undefined> write(ClipboardItems data);
+   Promise<undefined> writeText(DOMString data);
+ };
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Console.webidl b/servo-script-bindings/webidls/Console.webidl
 --- a/servo-script-bindings/webidls/Console.webidl
 +++ b/servo-script-bindings/webidls/Console.webidl

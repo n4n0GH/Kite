@@ -18,6 +18,38 @@ extern "C" {
     fn kite_cpp_kweb_clipboard_text() -> *mut c_char;
     /// Puts text on the clipboard, from any thread.
     fn kite_cpp_kweb_set_clipboard_text(text: *const c_char, len: usize);
+    /// All the clipboard holds of text, HTML and pictures, packed (see `unpack`; malloc'd, or
+    /// null), from any thread but the user interface's own.
+    fn kite_cpp_kweb_clipboard_read(len: *mut usize) -> *mut u8;
+    /// Puts these kinds there at once, packed as `read` gives them, from any thread.
+    fn kite_cpp_kweb_clipboard_write(packed: *const u8, len: usize);
+}
+
+/// Kinds and their bytes as Kite's C++ packs them: for each, the name's length (32 bits, little
+/// endian), the name, the data's length, the data.
+fn unpack(mut packed: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut take = || -> Option<Vec<u8>> {
+        let n = u32::from_le_bytes(packed.get(..4)?.try_into().ok()?) as usize;
+        let part = packed.get(4..4 + n)?.to_vec();
+        packed = &packed[4 + n..];
+        Some(part)
+    };
+    let mut kinds = Vec::new();
+    while let (Some(kind), Some(data)) = (take(), take()) {
+        kinds.push((String::from_utf8_lossy(&kind).into_owned(), data));
+    }
+    kinds
+}
+
+fn pack(kinds: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (kind, data) in kinds {
+        for part in [kind.as_bytes(), data.as_slice()] {
+            out.extend_from_slice(&(part.len() as u32).to_le_bytes());
+            out.extend_from_slice(part);
+        }
+    }
+    out
 }
 
 struct DesktopClipboard;
@@ -41,6 +73,37 @@ impl kweb::Clipboard for DesktopClipboard {
         // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; it
         // reads `text.len()` bytes of `text` (no NUL needed) during the call.
         unsafe { kite_cpp_kweb_set_clipboard_text(text.as_ptr().cast(), text.len()) }
+    }
+    fn read(&self) -> Vec<(String, Vec<u8>)> {
+        let mut len = 0usize;
+        // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; it
+        // writes the length to `len` and gives back null or `len` bytes made with `malloc`,
+        // which are ours to free, and are freed once, after they are copied.
+        unsafe {
+            let p = kite_cpp_kweb_clipboard_read(&mut len);
+            if p.is_null() {
+                return Vec::new();
+            }
+            let kinds = unpack(std::slice::from_raw_parts(p, len));
+            libc::free(p.cast());
+            kinds
+        }
+    }
+    fn write(&self, items: Vec<(String, Vec<u8>)>) {
+        let packed = pack(&items);
+        // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; it
+        // reads `packed.len()` bytes of `packed` during the call.
+        unsafe { kite_cpp_kweb_clipboard_write(packed.as_ptr(), packed.len()) }
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    #[test]
+    fn packed_both_ways() {
+        let kinds = vec![("text/plain".to_owned(), b"hi".to_vec()), ("image/png".to_owned(), vec![0, 1, 2, 255])];
+        assert_eq!(super::unpack(&super::pack(&kinds)), kinds);
+        assert_eq!(super::unpack(&[3, 0, 0]), vec![]);
     }
 }
 

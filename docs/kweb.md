@@ -134,8 +134,19 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   as Firefox has them: refused without a user action (a click, a key), `writeText` after
   one, and `readText` only once the user clicks the "Paste" entry Kite shows at the
   pointer (Escape or a click elsewhere: `NotAllowedError`). Ctrl+V into a field asks
-  nothing. Not there yet: `read` and `write` (other kinds than text).
-  `kwebt/clipboard.py`.
+  nothing. `kwebt/clipboard.py`.
+- The clipboard's other kinds (2026-12-21, work.txt: "add support for rich clipboard
+  (navigator.clipboard read/write, copying images)"): text, HTML and pictures (PNG), as
+  Firefox has them. A copied selection goes there with its HTML (without its scripts); a
+  page's own copy data (`clipboardData.setData`) all at once; a paste gives the page all
+  three, a picture as a file named `image.png` (a screenshot can be pasted into a page);
+  `navigator.clipboard.read()` (after the "Paste" entry, as `readText`) gives an item of the
+  kinds there, and `write()` (after a user action) puts text, HTML and a PNG there, other
+  kinds refused (`NotAllowedError`), as `ClipboardItem.supports` says. Kite reads Qt's
+  clipboard on its own thread, waiting at most 3 seconds (`kite_cpp_kweb_clipboard_read`).
+  Pasted HTML goes into editable content as its text, as before. `kwebt/richclip.py`
+  (`shot`: `KWEB_CLIPBOARD=<folder>`, the input steps `copy`, `cut`, `paste`, `KWEB_PASTE=no`),
+  `kwebt/richclipkite.py` (Qt's clipboard on the test display, with xclip).
 - `document.execCommand("copy")` and `"cut"` (2026-12-16: they returned false, so copy
   buttons built on them copied nothing): as Ctrl+C and Ctrl+X where the focus is, the
   page's `copy`/`cut` event included, only after a user action. `"paste"` is refused, as

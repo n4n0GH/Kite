@@ -10,6 +10,32 @@
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
+/// A clipboard of files in a folder, for tests (KWEB_CLIPBOARD).
+struct FolderClipboard(std::path::PathBuf);
+
+impl kweb::Clipboard for FolderClipboard {
+    fn text(&self) -> Option<String> {
+        std::fs::read_to_string(self.0.join("text_plain")).ok()
+    }
+    fn set_text(&self, text: &str) {
+        self.write(vec![("text/plain".into(), text.as_bytes().to_vec())]);
+    }
+    fn read(&self) -> Vec<(String, Vec<u8>)> {
+        ["text/plain", "text/html", "image/png"]
+            .iter()
+            .filter_map(|kind| Some((kind.to_string(), std::fs::read(self.0.join(kind.replace('/', "_"))).ok()?)))
+            .collect()
+    }
+    fn write(&self, items: Vec<(String, Vec<u8>)>) {
+        for kind in ["text/plain", "text/html", "image/png"] {
+            let _ = std::fs::remove_file(self.0.join(kind.replace('/', "_")));
+        }
+        for (kind, bytes) in items {
+            let _ = std::fs::write(self.0.join(kind.replace('/', "_")), bytes);
+        }
+    }
+}
+
 fn main() {
     env_logger::init();
     // (KWEB_PTRACE_ANY: any process of the user may attach a debugger to this one, where
@@ -47,6 +73,9 @@ fn main() {
         user_agent: std::env::var("KWEB_UA").ok(),
         // (KWEB_NO_PDF: PDF documents not shown with pdf.js.)
         pdf_viewer_off: std::env::var_os("KWEB_NO_PDF").is_some(),
+        // (KWEB_CLIPBOARD=<folder>: a clipboard of files there, one a kind, named as the kind
+        // with "_" for "/": text_plain, text_html, image_png.)
+        clipboard: std::env::var("KWEB_CLIPBOARD").ok().map(|dir| std::sync::Arc::new(FolderClipboard(dir.into())) as std::sync::Arc<dyn kweb::Clipboard>),
         ..Default::default()
     });
     kweb::set_certificate_exceptions(Box::new(|_, _| false));
@@ -215,6 +244,10 @@ fn main() {
                     view.drag_drop(point.0, point.1);
                 }
                 // ("escape": the Escape key, down and up.)
+                // (The edit commands, as Kite's menus give them.)
+                "copy" => view.edit(kweb::Edit::Copy),
+                "cut" => view.edit(kweb::Edit::Cut),
+                "paste" => view.edit(kweb::Edit::Paste),
                 "escape" => {
                     for down in [true, false] {
                         view.key(kweb::KeyInput {
@@ -336,6 +369,12 @@ fn main() {
                     }
                 }
                 kweb::Event::TextField(field) => println!("{at:>6} ms  field    {field:?}"),
+                // (A page's read of the clipboard: allowed, unless KWEB_PASTE=no.)
+                kweb::Event::ClipboardRead(id) => {
+                    let yes = std::env::var("KWEB_PASTE").as_deref() != Ok("no");
+                    println!("{at:>6} ms  pasteask {}", if yes { "yes" } else { "no" });
+                    view.answer_clipboard_read(id, yes);
+                }
                 kweb::Event::Url(url) => println!("{at:>6} ms  url      {url}"),
                 kweb::Event::Title(title) => println!("{at:>6} ms  title    {title}"),
                 kweb::Event::Cursor(cursor) => println!("{at:>6} ms  cursor   {cursor}"),
