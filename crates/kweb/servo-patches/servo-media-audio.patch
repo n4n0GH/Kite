@@ -3343,7 +3343,55 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
  #[derive(Clone, Debug, PartialEq, MallocSizeOf)]
  pub enum OverSampleType {
-@@ -108,6 +108,10 @@
+@@ -54,14 +54,17 @@
+ #[derive(Clone, Debug, MallocSizeOf)]
+ pub enum WaveShaperNodeMessage {
+     SetCurve(WaveShaperCurve),
++    /// (kweb) As Firefox has it, at any time.
++    SetOversample(OverSampleType),
+ }
+ 
+ #[derive(AudioNodeCommon, MallocSizeOf)]
+ pub(crate) struct WaveShaperNode {
+     curve_set: bool,
+     curve: WaveShaperCurve,
+-    #[allow(dead_code)]
+     oversample: OverSampleType,
++    /// (kweb) The channels the resamplers were made for.
++    resampled_channels: u8,
+     channel_info: ChannelInfo,
+     #[ignore_malloc_size_of = "External Type"]
+     upsampler: Option<SpeexResamplerState>,
+@@ -86,18 +89,24 @@
+             channel_info,
+             upsampler: None,
+             downsampler: None,
++            resampled_channels: 0,
+             tailtime_blocks_left: TailtimeBlocks::Zero,
+         }
+     }
+ 
+     fn handle_waveshaper_message(&mut self, message: WaveShaperNodeMessage, _sample_rate: f32) {
+         match message {
++            // (kweb) A curve may be set again, as in Firefox; the page's side checks its length.
+             WaveShaperNodeMessage::SetCurve(new_curve) => {
+-                if self.curve_set && new_curve.is_some() {
+-                    panic!("InvalidStateError: cant set curve if it was already set");
+-                }
+                 self.curve_set = new_curve.is_some();
+-                self.curve = new_curve;
++                self.curve = new_curve.filter(|curve| curve.len() > 1);
++            },
++            WaveShaperNodeMessage::SetOversample(oversample) => {
++                if oversample != self.oversample {
++                    self.oversample = oversample;
++                    self.upsampler = None;
++                    self.downsampler = None;
++                }
+             },
+         }
+     }
+@@ -108,6 +117,10 @@
          AudioNodeType::WaveShaperNode
      }
  
@@ -3354,3 +3402,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      fn process(&mut self, mut inputs: Chunk, info: &BlockInfo) -> Chunk {
          debug_assert!(inputs.len() == 1);
  
+@@ -142,6 +155,12 @@
+         if self.oversample != OverSampleType::None {
+             let rate: usize = info.sample_rate as usize;
+             let sampling_factor = self.oversample.value();
++            // (kweb) Made again for another number of channels.
++            if self.resampled_channels != channels {
++                self.upsampler = None;
++                self.downsampler = None;
++                self.resampled_channels = channels;
++            }
+ 
+             if self.upsampler.is_none() {
+                 self.upsampler = Some(

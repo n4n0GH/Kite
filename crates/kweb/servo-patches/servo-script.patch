@@ -4003,7 +4003,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              promise.resolve_native(cx, &());
              return promise;
          }
-@@ -402,6 +417,20 @@
+@@ -380,6 +395,17 @@
+         )
+     }
+ 
++    /// (kweb) <https://webaudio.github.io/web-audio-api/#dom-baseaudiocontext-createwaveshaper>
++    fn CreateWaveShaper(&self, cx: &mut JSContext) -> Fallible<DomRoot<crate::dom::audio::waveshapernode::WaveShaperNode>> {
++        <crate::dom::audio::waveshapernode::WaveShaperNode as script_bindings::codegen::GenericBindings::WaveShaperNodeBinding::WaveShaperNodeMethods<crate::DomTypeHolder>>::Constructor(
++            cx,
++            self.global().as_window(),
++            None,
++            self,
++            &crate::dom::bindings::codegen::Bindings::WaveShaperNodeBinding::WaveShaperOptions::empty(),
++        )
++    }
++
+     /// <https://webaudio.github.io/web-audio-api/#dom-baseaudiocontext-createoscillator>
+     fn CreateOscillator(&self, cx: &mut JSContext) -> Fallible<DomRoot<OscillatorNode>> {
+         OscillatorNode::Constructor(
+@@ -402,6 +428,20 @@
          )
      }
  
@@ -4180,9 +4198,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/mod.rs b/servo-script/dom/audio/mod.rs
 --- a/servo-script/dom/audio/mod.rs
 +++ b/servo-script/dom/audio/mod.rs
-@@ -20,6 +20,7 @@
+@@ -19,7 +19,9 @@
+ pub(crate) mod channelsplitternode;
  pub(crate) mod constantsourcenode;
  pub(crate) mod convolvernode;
++pub(crate) mod waveshapernode;
  pub(crate) mod delaynode;
 +pub(crate) mod dynamicscompressornode;
  pub(crate) mod gainnode;
@@ -4255,6 +4275,150 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .clone()
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/waveshapernode.rs b/servo-script/dom/audio/waveshapernode.rs
+--- a/servo-script/dom/audio/waveshapernode.rs
++++ b/servo-script/dom/audio/waveshapernode.rs
+@@ -0,0 +1,140 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use js::typedarray::{Float32, Float32Array, HeapFloat32Array};
++use script_bindings::codegen::GenericBindings::AudioNodeBinding::{ChannelCountMode, ChannelInterpretation};
++use script_bindings::codegen::GenericBindings::WaveShaperNodeBinding::WaveShaperNodeMethods;
++use script_bindings::cell::DomRefCell;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use servo_media::audio::audio_node::{AudioNodeInit, AudioNodeMessage};
++use servo_media::audio::graph::NodeId;
++use servo_media::audio::wave_shaper_node::{OverSampleType as MediaOverSample, WaveShaperNodeMessage, WaveShaperNodeOptions};
++
++use crate::dom::audio::audionode::AudioNodeOptionsHelper;
++use crate::dom::audio::baseaudiocontext::BaseAudioContext;
++use crate::dom::audionode::UnwrappedAudioNodeOptions;
++use crate::dom::bindings::buffer_source::HeapBufferSource;
++use crate::dom::bindings::codegen::Bindings::WaveShaperNodeBinding::{OverSampleType, WaveShaperOptions};
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::trace::RootedTraceableBox;
++use crate::dom::types::AudioNode;
++use crate::dom::window::Window;
++use crate::realms::enter_auto_realm;
++
++/// (kweb) <https://webaudio.github.io/web-audio-api/#WaveShaperNode>, on servo-media's node: as
++/// Firefox has it (a curve may be set again; an unknown oversampling is ignored).
++#[dom_struct]
++pub(crate) struct WaveShaperNode {
++    source_node: AudioNode,
++    /// A copy of the curve set last, and the array the page gets of it (the same each time).
++    curve: DomRefCell<Option<Vec<f32>>>,
++    #[ignore_malloc_size_of = "mozjs"]
++    curve_js: DomRefCell<HeapBufferSource<Float32>>,
++    oversample: std::cell::Cell<OverSampleType>,
++}
++
++fn media_oversample(oversample: OverSampleType) -> MediaOverSample {
++    match oversample {
++        OverSampleType::None => MediaOverSample::None,
++        OverSampleType::_2x => MediaOverSample::Double,
++        OverSampleType::_4x => MediaOverSample::Quadruple,
++    }
++}
++
++impl WaveShaperNode {
++    fn new_inherited(
++        node_id: Option<NodeId>,
++        context: &BaseAudioContext,
++        node_options: UnwrappedAudioNodeOptions,
++        oversample: OverSampleType,
++    ) -> Self {
++        WaveShaperNode {
++            source_node: AudioNode::new_inherited(node_id, context, node_options, 1, 1),
++            curve: DomRefCell::new(None),
++            curve_js: DomRefCell::new(HeapBufferSource::default()),
++            oversample: std::cell::Cell::new(oversample),
++        }
++    }
++
++    fn keep_curve(&self, cx: &mut JSContext, curve: Option<Vec<f32>>) -> Fallible<()> {
++        let fresh = HeapBufferSource::default();
++        if let Some(curve) = &curve {
++            let mut realm = enter_auto_realm(cx, self);
++            let cx = &mut realm.current_realm();
++            fresh.set_data(cx, curve).map_err(|_| Error::JSFailed)?;
++        }
++        *self.curve_js.borrow_mut() = fresh;
++        *self.curve.borrow_mut() = curve.clone();
++        self.source_node
++            .message(AudioNodeMessage::WaveShaperNode(WaveShaperNodeMessage::SetCurve(curve)));
++        Ok(())
++    }
++}
++
++impl WaveShaperNodeMethods<crate::DomTypeHolder> for WaveShaperNode {
++    /// <https://webaudio.github.io/web-audio-api/#dom-waveshapernode-waveshapernode>
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        context: &BaseAudioContext,
++        options: &WaveShaperOptions,
++    ) -> Fallible<DomRoot<WaveShaperNode>> {
++        let node_options = options.parent.unwrap_or(2, ChannelCountMode::Max, ChannelInterpretation::Speakers);
++        if AudioNode::channel_count_check(node_options.count) {
++            return Err(Error::NotSupported(Some(String::from("Channel count not supported"))));
++        }
++        let curve: Option<Vec<f32>> = options.curve.as_ref().map(|curve| curve.iter().map(|v| **v).collect());
++        if curve.as_ref().is_some_and(|curve| curve.len() < 2) {
++            return Err(Error::InvalidState(Some("A curve has two values at least".into())));
++        }
++        let init = AudioNodeInit::WaveShaperNode(WaveShaperNodeOptions {
++            curve: curve.clone(),
++            oversample: media_oversample(options.oversample),
++        });
++        let node_id = AudioNode::generate_audio_node_id(cx, &node_options, init, context);
++        let node = reflect_dom_object_with_proto(
++            cx,
++            Box::new(WaveShaperNode::new_inherited(node_id, context, node_options, options.oversample)),
++            window,
++            proto,
++        );
++        if curve.is_some() {
++            node.keep_curve(cx, curve)?;
++        }
++        Ok(node)
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-waveshapernode-curve>
++    fn GetCurve(&self, _cx: &mut JSContext) -> Option<RootedTraceableBox<HeapFloat32Array>> {
++        if self.curve.borrow().is_none() {
++            return None;
++        }
++        self.curve_js.borrow().get_typed_array().ok()
++    }
++
++    fn SetCurve(&self, cx: &mut JSContext, curve: js::gc::CustomAutoRooterGuard<Option<Float32Array>>) -> Fallible<()> {
++        let curve = curve.as_ref().map(|curve| curve.to_vec().unwrap_or_default());
++        if curve.as_ref().is_some_and(|curve| curve.len() < 2) {
++            return Err(Error::InvalidState(Some("A curve has two values at least".into())));
++        }
++        self.keep_curve(cx, curve)
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-waveshapernode-oversample>
++    fn Oversample(&self) -> OverSampleType {
++        self.oversample.get()
++    }
++
++    fn SetOversample(&self, _cx: &mut JSContext, oversample: OverSampleType) {
++        self.oversample.set(oversample);
++        self.source_node.message(AudioNodeMessage::WaveShaperNode(WaveShaperNodeMessage::SetOversample(
++            media_oversample(oversample),
++        )));
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/domname.rs b/servo-script/dom/bindings/domname.rs
 --- a/servo-script/dom/bindings/domname.rs
 +++ b/servo-script/dom/bindings/domname.rs

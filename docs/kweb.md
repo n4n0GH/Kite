@@ -1695,8 +1695,13 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   - A sample that is no number (a filter swept too far) is not kept in filters and
     compressors for good. A muted context goes on, so that its sounds end.
 
+  - `WaveShaperNode` (2026-12-21): the node servo-media had, now with its page side, as Firefox
+    has it: a curve may be set again, its copy reads back as the same array, `oversample` can
+    change (an unknown value ignored); rendered values Firefox's to the fourth place, oversampled
+    too. `kwebt/shaper.py` against Firefox.
+
   `kwebt/audioclosed.py`, `audioparam.py`, `audiograph.py`, `audioload.py`, `audiofuzz.py` (graphs made at random). Not there:
-  `createWaveShaper()` (the engine has the node, the page has no way to it), `AudioWorklet`.
+  `AudioWorklet`.
 - **No crashed tab from where a box was in an older tree.** A tab ended at the end of a
   YouTube video (Kite 1.1.7, "index out of bounds: the len is 303 but the index is 306").
   Each box keeps the number of its node of the scroll tree from the last stacking context
