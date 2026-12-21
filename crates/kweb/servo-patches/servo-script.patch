@@ -46856,6 +46856,193 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://storage.spec.whatwg.org/#dom-storagemanager-estimate>
      fn Estimate(&self, cx: &mut CurrentRealm) -> RootedPromise {
          // Step 1. Let promise be a new promise.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/stream/mod.rs b/servo-script/dom/stream/mod.rs
+--- a/servo-script/dom/stream/mod.rs
++++ b/servo-script/dom/stream/mod.rs
+@@ -13,6 +13,7 @@
+ pub(crate) mod defaultteeunderlyingsource;
+ pub(crate) mod readablebytestreamcontroller;
+ pub(crate) mod readablestream;
++pub(crate) mod readablestreamasynciterator;
+ pub(crate) mod readablestreambyobreader;
+ pub(crate) mod readablestreambyobrequest;
+ pub(crate) mod readablestreamdefaultcontroller;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/stream/readablestreamasynciterator.rs b/servo-script/dom/stream/readablestreamasynciterator.rs
+--- a/servo-script/dom/stream/readablestreamasynciterator.rs
++++ b/servo-script/dom/stream/readablestreamasynciterator.rs
+@@ -0,0 +1,91 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::Cell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::jsapi::Heap;
++use js::jsval::UndefinedValue;
++use js::rust::HandleValue as SafeHandleValue;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::ReadableStreamBinding::ReadableStreamAsyncIteratorMethods;
++use crate::dom::bindings::codegen::Bindings::ReadableStreamDefaultReaderBinding::ReadableStreamReadResult;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::promise::{Promise, RootedPromise};
++use crate::dom::stream::readablestreamdefaultreader::{ReadRequest, ReadableStreamDefaultReader};
++use crate::dom::stream::readablestreamgenericreader::ReadableStreamGenericReader;
++
++/// (kweb) <https://streams.spec.whatwg.org/#rs-asynciterator>: `for await` over a ReadableStream,
++/// through a reader of its own, let go of when the stream ends, fails or the loop is left.
++#[dom_struct]
++pub(crate) struct ReadableStreamAsyncIterator {
++    reflector_: Reflector,
++    reader: Dom<ReadableStreamDefaultReader>,
++    prevent_cancel: bool,
++    /// Whether `return()` was called: no more steps.
++    finished: Cell<bool>,
++}
++
++impl ReadableStreamAsyncIterator {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        reader: &ReadableStreamDefaultReader,
++        prevent_cancel: bool,
++    ) -> DomRoot<Self> {
++        let iterator = ReadableStreamAsyncIterator {
++            reflector_: Reflector::new(),
++            reader: Dom::from_ref(reader),
++            prevent_cancel,
++            finished: Cell::new(false),
++        };
++        reflect_dom_object(cx, Box::new(iterator), global)
++    }
++
++    fn ended(cx: &mut JSContext, global: &GlobalScope, value: SafeHandleValue) -> RootedPromise {
++        let promise = Promise::new(cx, global);
++        promise.resolve_native(cx, &ReadableStreamReadResult { done: Some(true), value: Heap::boxed(value.get()) });
++        promise
++    }
++}
++
++impl ReadableStreamAsyncIteratorMethods<crate::DomTypeHolder> for ReadableStreamAsyncIterator {
++    /// <https://streams.spec.whatwg.org/#ref-for-dfn-get-the-next-iteration-result>
++    fn Next(&self, cx: &mut JSContext) -> RootedPromise {
++        let global = self.global();
++        // Let reader be iterator's reader. If reader.[[stream]] is undefined (let go of), the
++        // iteration is over.
++        if self.finished.get() || self.reader.get_stream().is_none() {
++            rooted!(&in(cx) let undefined = UndefinedValue());
++            return Self::ended(cx, &global, undefined.handle());
++        }
++        let promise = Promise::new(cx, &global);
++        rooted!(&in(cx) let request = ReadRequest::IteratorNext { promise: promise.to_traced(), reader: Dom::from_ref(&*self.reader) });
++        self.reader.read(cx, &request);
++        promise
++    }
++
++    /// <https://streams.spec.whatwg.org/#ref-for-asynchronous-iterator-return>
++    fn Return(&self, cx: &mut JSContext, value: SafeHandleValue) -> RootedPromise {
++        let global = self.global();
++        self.finished.set(true);
++        if self.reader.get_stream().is_none() {
++            return Self::ended(cx, &global, value);
++        }
++        if !self.prevent_cancel {
++            // Let result be ! ReadableStreamReaderGenericCancel(reader, arg); release; return
++            // result (then the end of iteration).
++            let cancelled = self.reader.generic_cancel(cx, &global, value);
++            let _ = self.reader.release(cx);
++            let _ = cancelled;
++            return Self::ended(cx, &global, value);
++        }
++        let _ = self.reader.release(cx);
++        Self::ended(cx, &global, value)
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/stream/readablestreamdefaultreader.rs b/servo-script/dom/stream/readablestreamdefaultreader.rs
+--- a/servo-script/dom/stream/readablestreamdefaultreader.rs
++++ b/servo-script/dom/stream/readablestreamdefaultreader.rs
+@@ -89,6 +89,12 @@
+ pub(crate) enum ReadRequest {
+     /// <https://streams.spec.whatwg.org/#default-reader-read>
+     Read(TracedPromise),
++    /// (kweb) <https://streams.spec.whatwg.org/#ref-for-read-request%E2%91%A1>: an async
++    /// iterator's next step, which lets go of the reader when the stream ends or fails.
++    IteratorNext {
++        promise: TracedPromise,
++        reader: Dom<ReadableStreamDefaultReader>,
++    },
+     /// <https://streams.spec.whatwg.org/#ref-for-read-request%E2%91%A2>
+     DefaultTee {
+         tee_read_request: Dom<DefaultTeeReadRequest>,
+@@ -122,7 +128,7 @@
+         global: &GlobalScope,
+     ) {
+         match self {
+-            ReadRequest::Read(promise) => {
++            ReadRequest::Read(promise) | ReadRequest::IteratorNext { promise, .. } => {
+                 // chunk steps, given chunk
+                 // Resolve promise with «[ "value" → chunk, "done" → false ]».
+                 promise.resolve_native(
+@@ -214,6 +220,17 @@
+     /// <https://streams.spec.whatwg.org/#read-request-close-steps>
+     pub(crate) fn close_steps(&self, cx: &mut js::context::JSContext) {
+         match self {
++            ReadRequest::IteratorNext { promise, reader } => {
++                // Perform ! ReadableStreamDefaultReaderRelease(reader); resolve with end of iteration.
++                let _ = reader.release(cx);
++                promise.resolve_native(
++                    cx,
++                    &ReadableStreamReadResult {
++                        done: Some(true),
++                        value: Heap::boxed(UndefinedValue()),
++                    },
++                );
++            },
+             ReadRequest::Read(promise) => {
+                 // close steps
+                 // Resolve promise with «[ "value" → undefined, "done" → true ]».
+@@ -260,6 +277,11 @@
+                 // Reject promise with e.
+                 promise.reject_native(cx, &e)
+             },
++            ReadRequest::IteratorNext { promise, reader } => {
++                // Perform ! ReadableStreamDefaultReaderRelease(reader); reject with e.
++                let _ = reader.release(cx);
++                promise.reject_native(cx, &e)
++            },
+             ReadRequest::DefaultTee { tee_read_request } => {
+                 tee_read_request.error_steps();
+             },
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/stream/readablestream.rs b/servo-script/dom/stream/readablestream.rs
+--- a/servo-script/dom/stream/readablestream.rs
++++ b/servo-script/dom/stream/readablestream.rs
+@@ -2214,6 +2214,22 @@
+     }
+ 
+     /// <https://streams.spec.whatwg.org/#rs-get-reader>
++    /// (kweb) <https://streams.spec.whatwg.org/#ref-for-asynchronous-iterator-initialization-steps>
++    fn Values(
++        &self,
++        cx: &mut JSContext,
++        options: &crate::dom::bindings::codegen::Bindings::ReadableStreamBinding::ReadableStreamIteratorOptions,
++    ) -> Fallible<DomRoot<crate::dom::stream::readablestreamasynciterator::ReadableStreamAsyncIterator>> {
++        // Let reader be ? AcquireReadableStreamDefaultReader(stream).
++        let reader = self.acquire_default_reader(cx)?;
++        Ok(crate::dom::stream::readablestreamasynciterator::ReadableStreamAsyncIterator::new(
++            cx,
++            &self.global(),
++            &reader,
++            options.preventCancel,
++        ))
++    }
++
+     fn GetReader(
+         &self,
+         cx: &mut JSContext,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/stream/writablestreamdefaultcontroller.rs b/servo-script/dom/stream/writablestreamdefaultcontroller.rs
 --- a/servo-script/dom/stream/writablestreamdefaultcontroller.rs
 +++ b/servo-script/dom/stream/writablestreamdefaultcontroller.rs
