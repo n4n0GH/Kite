@@ -2254,6 +2254,15 @@ tab, so opening the tools on a kweb page doesn't start QtWebEngine. In the Eleme
 tree a long tag or text wraps, at spaces or else anywhere, and its row grows
 (`kwebt/dev/d40.py`).
 
+An attribute's value is shown and edited between the quotation marks that are not in it
+(`data-state='{"open":true}'`), and an `&` is written out only where it would be read as a
+character; before 2026-12-21 (work.txt) every `"` in a value was `&quot;`, and the JSON of a
+data attribute could not be read, let alone changed. A double click edits the row in its place,
+wrapped as it is, with the word under the pointer selected; on the text an element holds, that
+text. Enter is done (with Shift a new line), Escape leaves it as it was; F2 or Enter on a row
+puts the caret before the tag's end. "Edit as HTML…" writes the element the same way, coloured,
+and what it writes reads back as the page has it (`kwebt/devnodes.py`).
+
 Beside the tree, the element's styles, its box and its computed style are one pane
 that scrolls (2026-12-08; they were three tabs), and every value in it can be
 rewritten, shown in the page at once: a declaration of a rule or of the element's

@@ -662,15 +662,60 @@
     const n = nodeOf(id);
     return n ? done(() => value === null ? n.removeAttribute(name) : n.setAttribute(name, value)) : null;
   }
-  // The opening tag as written out, for editing, and what was made of it put back:
-  // the attributes become those of the text. (The element's name stays.)
+  // An attribute as one would write it, for reading and editing: between the quotation marks
+  // that are not in its value, and with nothing escaped that is read as it stands. (outerHTML has
+  // every value between "", with each " in it as &quot;: the JSON in a data attribute could not
+  // be read, let alone changed.) The tree shows it alike (KwebDevElements.qml, `quoted`).
+  function attrText(name, value) {
+    if (value === '') return name;
+    const q = value.includes('"') && !value.includes("'") ? "'" : '"';
+    let s = value;
+    // An & only where it would be taken for a character ("&copy;", not "?a=1&b=2" or "a & b"):
+    // an inert document says so.
+    if (/&[#a-z]/i.test(value)) {
+      const probe = '<a x="' + value.replace(/"/g, '&quot;') + '"></a>';
+      const read = attempt(() => new DOMParser().parseFromString(probe, 'text/html').body.firstChild.getAttribute('x'), null);
+      if (read !== value) s = s.replace(/&(?=[#a-z])/gi, '&amp;');
+    }
+    if (q === '"') s = s.replace(/"/g, '&quot;');
+    return name + '=' + q + s + q;
+  }
+  // An element's markup for editing: as outerHTML, but for the attributes.
+  const RAW_TEXT = new Set(['style', 'script', 'xmp', 'iframe', 'noembed', 'noframes', 'plaintext', 'noscript']);
+  function markupOf(root) {
+    const HTML = 'http://www.w3.org/1999/xhtml', out = [];
+    const write = n => {
+      const t = n.nodeType;
+      if (t === 3 || t === 4) {
+        const p = n.parentNode, raw = p && p.nodeType === 1 && p.namespaceURI === HTML && RAW_TEXT.has(p.localName);
+        const v = n.nodeValue || '';
+        out.push(raw ? v : escText(v).replace(/\u00a0/g, '&nbsp;'));
+      } else if (t === 8) out.push('<!--' + n.nodeValue + '-->');
+      else if (t === 7) out.push('<?' + n.target + ' ' + n.nodeValue + '>');
+      else if (t === 1) {
+        const html = n.namespaceURI === HTML, name = html ? n.localName : n.nodeName;
+        out.push('<' + name);
+        for (const a of Array.from(n.attributes)) out.push(' ' + attrText(a.name, a.value));
+        out.push('>');
+        if (html && VOID.has(name)) return;
+        for (const kid of Array.from((html && name === 'template' && n.content || n).childNodes)) write(kid);
+        out.push('</' + name + '>');
+      }
+    };
+    write(root);
+    return out.join('');
+  }
+  // The opening tag as written out, for editing ({text, at: where each attribute begins in
+  // it}), and what was made of it put back: the attributes become those of the text. (The
+  // element's name stays.)
   function tagText(id) {
     const n = nodeOf(id);
     if (!n) return null;
     if (n.nodeType !== 1) return {text: n.nodeValue || ''};
     let s = '<' + n.localName;
-    for (const a of Array.from(n.attributes)) s += ' ' + a.name + (a.value === '' ? '' : '="' + a.value.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '"');
-    return {text: s + '>'};
+    const at = [];
+    for (const a of Array.from(n.attributes)) { at.push(s.length + 1); s += ' ' + attrText(a.name, a.value); }
+    return {text: s + '>', at: at};
   }
   function setTag(id, text) {
     const n = nodeOf(id);
@@ -708,6 +753,11 @@
     const n = nodeOf(id);
     if (!n) return null;
     return {text: attempt(() => n.nodeType === 1 ? n.outerHTML : n.nodeType === 9 ? new XMLSerializer().serializeToString(n) : n.nodeValue || '', '')};
+  }
+  // The same to edit (`outer` is what the page's outerHTML says: for a copy).
+  function markup(id) {
+    const n = nodeOf(id);
+    return n && n.nodeType === 1 ? {text: markupOf(n)} : outer(id);
   }
   function setOuter(id, html) {
     const n = nodeOf(id);
@@ -1038,7 +1088,7 @@
   const escText = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   function openTag(n) {
     let s = '<' + n.localName;
-    for (const a of Array.from(n.attributes)) s += ' ' + a.name + (a.value === '' ? '' : '="' + a.value.replace(/&/g, '&amp;').replace(/"/g, '&quot;') + '"');
+    for (const a of Array.from(n.attributes)) s += ' ' + attrText(a.name, a.value);
     return s + '>';
   }
   function prettyMarkup(node, depth, out) {
@@ -1279,6 +1329,7 @@
     textOf: id => text(textOf(id)),
     setTextOf: (id, value) => text(setTextOf(id, value)),
     outer: id => text(outer(id)),
+    markup: id => text(markup(id)),
     setOuter: (id, html) => text(setOuter(id, html)),
     remove: id => text(remove(id)),
     scrollTo: id => text(scrollTo(id)),

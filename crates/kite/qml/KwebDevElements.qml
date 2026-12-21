@@ -35,6 +35,11 @@ FocusScope {
     property int editing: 0
     property string editWhat: "tag"
     property string editText: ""
+    // Where the editor's caret is to be: at this character of what the row shows, with the word
+    // there selected; -1 for before the end of a tag, or all of a text. And where each
+    // attribute begins in the tag that is edited.
+    property int editAt: -1
+    property var editStarts: []
     property string problem: ""
     // What the search found, and which of them is shown.
     property var hits: []
@@ -253,7 +258,7 @@ FocusScope {
         problem = !r ? what + ": the node is no longer there." : r.ok === false ? what + ": " + r.why : ""
         return !!r && r.ok !== false
     }
-    function edit(nid, what) {
+    function edit(nid, what, at) {
         const i = indexOf(nid)
         if (i < 0) return
         const r = rows.get(i)
@@ -263,15 +268,23 @@ FocusScope {
             if (!t) { problem = "This element holds more than text: open it and edit the text there."; return }
             editWhat = mode
             editText = t.text
+            editAt = at === undefined ? -1 : at
+            editStarts = t.at || []
             editing = nid
         })
     }
     function commit(text) {
         const nid = editing
-        editing = 0
-        tree.forceActiveFocus()
+        closeEditor()
         if (!nid || text === editText) return
         dev.call(editWhat === "text" ? "setTextOf" : "setTag", [nid, text], r => { if (answer(r, "Not changed")) again.start() })
+    }
+    // The row's editor goes, and the keyboard is the tree's again: once it has gone. (While the
+    // editor has the keyboard the tree has it as well, as what the editor is in: asked for it
+    // then, nothing changed, and the editor stayed.)
+    function closeEditor() {
+        editing = 0
+        Qt.callLater(() => tree.forceActiveFocus())
     }
     function removeNode(nid) {
         const next = parentOf(nid)
@@ -375,6 +388,50 @@ FocusScope {
         return out
     }
 
+    // The quotation marks that an attribute's value is shown and edited between: those that are
+    // not in it (kweb_devtools.js, `attrText`).
+    function quoted(v) { return v.includes("\"") && !v.includes("'") ? "'" : "\"" }
+    // What a row shows, without its colours: {tag: the opening tag, or a text or a comment, starts:
+    // where each attribute begins in it, text: what the element holds, on its own row}.
+    function shownText(r) {
+        if (r.t !== 1) return {tag: r.t === 3 ? "\"" + r.text + "\"" : r.t === 8 ? "<!--" + r.text + "-->" : r.text, starts: [], text: ""}
+        let s = "<" + r.name, attrs = []
+        const starts = []
+        try { attrs = JSON.parse(r.attrs) } catch (e) {}
+        for (const a of attrs) {
+            starts.push(s.length + 1)
+            s += " " + a[0] + (a[1] === "" ? "" : "=" + quoted(a[1]) + a[1] + quoted(a[1]))
+        }
+        return {tag: s + ">", starts: starts, text: r.inl ? r.text : ""}
+    }
+    // The place in what is edited for one in what the row shows. Within an attribute, whose value
+    // may be shortened in the row, and written with some characters escaped.
+    function placeInEdited(r) {
+        if (r.t !== 1 || editWhat === "text") return Math.min(editAt, editText.length)
+        const shown = shownText(r)
+        let k = shown.starts.length - 1
+        while (k >= 0 && shown.starts[k] > editAt) k--
+        if (k < 0 || k >= editStarts.length) return Math.min(editAt, editText.length)
+        const end = k + 1 < editStarts.length ? editStarts[k + 1] - 1 : editText.length - 1
+        let at = editStarts[k]
+        for (let i = shown.starts[k]; i < editAt && at < end; i++) {
+            const c = shown.tag[i]
+            at += c === "\"" && editText.startsWith("&quot;", at) ? 6 : c === "&" && editText.startsWith("&amp;", at) ? 5 : 1
+        }
+        return Math.min(at, end)
+    }
+    // A double click at a place of a row's label: the tag is edited there, or the text it holds.
+    // (An item that shows text can't say which character is where; one that edits it can.)
+    function editAtPoint(r, width, x, y) {
+        const shown = shownText(r)
+        probe.width = width
+        probe.text = shown.tag + shown.text
+        const at = probe.positionAt(x, y)
+        if (shown.text !== "" && at >= shown.tag.length && at < probe.length) edit(r.nid, "text", at - shown.tag.length)
+        else edit(r.nid, "tag", r.t === 1 ? Math.min(at, shown.tag.length - 1) : Math.max(0, at - (r.t === 3 ? 1 : r.t === 8 ? 4 : 0)))
+    }
+    TextEdit { id: probe; visible: false; textFormat: TextEdit.PlainText; wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere; font.family: el.dev.mono }
+
     // A row's markup: names, attributes and values in the colours of code.
     function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
     function markup(r, chosen) {
@@ -385,7 +442,7 @@ FocusScope {
             let s = paint(tag, "&lt;" + esc(r.name))
             let attrs = []
             try { attrs = JSON.parse(r.attrs) } catch (e) {}
-            for (const a of attrs) s += " " + paint(name, esc(a[0])) + (a[1] === "" ? "" : paint(tag, "=") + paint(value, "\"" + linkedValue(r.name, a[0], a[1], attrs) + "\""))
+            for (const a of attrs) s += " " + paint(name, esc(a[0])) + (a[1] === "" ? "" : paint(tag, "=") + paint(value, quoted(a[1]) + linkedValue(r.name, a[0], a[1], attrs) + quoted(a[1])))
             s += paint(tag, "&gt;")
             if (r.inl) s += esc(r.text) + paint(tag, "&lt;/" + esc(r.name) + "&gt;")
             else if (r.kids > 0 && !r.open) s += "…" + paint(tag, "&lt;/" + esc(r.name) + "&gt;")
@@ -602,13 +659,17 @@ FocusScope {
     QQC2.Dialog {
         id: htmlEditor
         property int nid: 0
+        // (Settled as it opens: colouring changes what the text says of itself.)
+        property bool coloured: false
         function edit(id) {
-            el.dev.call("outer", [id], r => {
+            el.dev.call("markup", [id], r => {
                 if (!r) return
                 nid = id
+                coloured = r.text.length > 0 && r.text.length <= 100000
                 htmlText.text = r.text
                 open()
                 htmlText.forceActiveFocus()
+                htmlText.cursorPosition = 0
             })
         }
         parent: el
@@ -623,7 +684,18 @@ FocusScope {
             QQC2.TextArea {
                 id: htmlText
                 font.family: el.dev.mono
-                wrapMode: TextEdit.WrapAnywhere
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
+                // (Coloured as other code is; a very long one is plain, and quicker.)
+                Loader {
+                    active: htmlEditor.visible && htmlEditor.coloured
+                    source: "KwebDevHighlight.qml"
+                    onLoaded: {
+                        item.target = htmlText
+                        item.kind = "doc"
+                        item.dark = Qt.binding(() => Kirigami.ColorUtils.brightnessForColor(Kirigami.Theme.backgroundColor) === Kirigami.ColorUtils.Dark)
+                    }
+                }
                 // (Enter is a new line here: Ctrl+Enter is OK.)
                 Keys.onPressed: event => {
                     if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ControlModifier)) { event.accepted = true; htmlEditor.accept() }
@@ -811,7 +883,7 @@ FocusScope {
                         width: tree.width - (treeBar.visible ? treeBar.width : 0)
                         // A long tag or text wraps (at spaces, else anywhere: a long
                         // attribute value), and its row grows to hold it.
-                        height: Math.max(Math.round(treeMetrics.height), label.visible ? label.height : 0) + 4
+                        height: Math.max(Math.round(treeMetrics.height), label.visible ? label.height : 0, rowEditor.item ? rowEditor.item.implicitHeight : 0) + 4
                         Rectangle {
                             anchors.fill: parent
                             color: node.chosen ? Kirigami.Theme.highlightColor : hover.hovered ? Qt.alpha(Kirigami.Theme.highlightColor, 0.15) : "transparent"
@@ -855,29 +927,68 @@ FocusScope {
                                 if (node.kids > 0 && !node.close && point.position.x < label.x) el.toggle(node.nid)
                                 else el.select(node.nid)
                             }
-                            onDoubleTapped: (point, button) => { if (!node.close && point.position.x >= label.x) el.edit(node.nid, "tag") }
+                            onDoubleTapped: (point, button) => { if (!node.close && point.position.x >= label.x) el.editAtPoint(node, label.width, point.position.x - label.x, point.position.y - label.y) }
                         }
                         TapHandler {
                             acceptedButtons: Qt.RightButton
                             onTapped: { el.select(node.nid); menu.show(node) }
                         }
+                        // In the place of the label and wrapped as that is, so that all stays where it was.
                         Loader {
+                            id: rowEditor
                             active: node.edited
                             x: label.x
-                            y: 0
+                            y: 2
                             width: label.width
-                            sourceComponent: QQC2.TextField {
+                            // (What the editor has no use for, Up in its first line, is not for the
+                            // tree, which would move on to another row. Only while it is there: the
+                            // keyboard stays here after it, and goes on to the tree.)
+                            Keys.enabled: active
+                            Keys.onPressed: event => event.accepted = true
+                            sourceComponent: QQC2.TextArea {
+                                id: rowText
                                 font.family: el.dev.mono
+                                textFormat: TextEdit.PlainText
+                                wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
+                                color: el.dev.codeText
                                 text: el.editText
+                                padding: 0
                                 topPadding: 0
                                 bottomPadding: 0
-                                implicitHeight: node.height
-                                Component.onCompleted: { forceActiveFocus(); selectAll() }
-                                onAccepted: el.commit(text)
-                                Keys.onEscapePressed: { el.editing = 0; tree.forceActiveFocus() }
-                                // (Not on to the tree, which would move on to another row.)
-                                Keys.onUpPressed: {}
-                                Keys.onDownPressed: {}
+                                leftPadding: 0
+                                rightPadding: 0
+                                implicitHeight: contentHeight
+                                background: Rectangle {
+                                    x: -3
+                                    y: -1
+                                    width: rowText.width + 6
+                                    height: rowText.height + 2
+                                    color: el.dev.codeBackground
+                                    border.color: Kirigami.Theme.highlightColor
+                                    radius: 3
+                                }
+                                Component.onCompleted: {
+                                    forceActiveFocus()
+                                    if (el.editAt >= 0) {
+                                        cursorPosition = el.placeInEdited(node)
+                                        selectWord()
+                                    } else if (node.t === 1 && el.editWhat === "tag") cursorPosition = Math.max(0, length - 1)
+                                    else selectAll()
+                                }
+                                // Enter: done; with Shift, a new line. (A moment later: the editor goes
+                                // with it, which it may not while its key is still being handed on.)
+                                Keys.onPressed: event => {
+                                    const done = (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && !(event.modifiers & Qt.ShiftModifier)
+                                    if (done || event.key === Qt.Key_Escape) {
+                                        event.accepted = true
+                                        const what = text, nid = node.nid
+                                        Qt.callLater(() => {
+                                            if (el.editing !== nid) return
+                                            if (done) el.commit(what)
+                                            else el.closeEditor()
+                                        })
+                                    }
+                                }
                                 onActiveFocusChanged: if (!activeFocus && el.editing === node.nid) el.editing = 0
                             }
                         }
