@@ -1,6 +1,6 @@
 //! The folder the private pages' storage keeps its files in while the engine runs (the
-//! registry of their storage, and their IndexedDB databases; their local storage and
-//! cache API are in memory only). It is in the system's temporary folder, under a name
+//! registry of their storage, their IndexedDB databases and their Cache API's caches,
+//! servo-script's `cache_api`; their local storage is in memory only). It is in the system's temporary folder, under a name
 //! of kweb's, and goes when the engine shuts down ([`release`]); one left by a run that
 //! did not shut down (a crash) goes when the next engine starts ([`claim`]).
 //!

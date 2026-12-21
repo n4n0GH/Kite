@@ -1,3 +1,261 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/cache_api.rs b/servo-script/cache_api.rs
+--- a/servo-script/cache_api.rs
++++ b/servo-script/cache_api.rs
+@@ -0,0 +1,254 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The Cache API's store (`caches`, `dom/serviceworker/cache*.rs`): each origin's caches in
++//! a folder of its own under the profile's `caches/` (a container's under its own), as the origin
++//! private file system's (`opfs`): `names.json` lists the caches in the order they were made,
++//! each cache is a folder with `entries.json` and its bodies, one file each. Private views have
++//! none (`SecurityError`, as for the origin private file system). One lock for all, as pages and
++//! workers of a site on other threads share them.
++
++use std::path::{Path, PathBuf};
++use std::sync::Mutex;
++
++use serde::{Deserialize, Serialize};
++
++use crate::dom::bindings::error::Error;
++use crate::dom::globalscope::GlobalScope;
++
++static LOCK: Mutex<()> = Mutex::new(());
++
++/// A request and its response, kept.
++#[derive(Clone, Debug, Default, Deserialize, Serialize)]
++pub(crate) struct Entry {
++    /// The request's URL, without its fragment.
++    pub url: String,
++    pub method: String,
++    pub request_headers: Vec<(String, Vec<u8>)>,
++    pub status: u16,
++    pub status_text: Vec<u8>,
++    /// "basic", "cors", "default", "opaque", "opaqueredirect".
++    pub kind: String,
++    pub response_url: Option<String>,
++    pub redirected: bool,
++    pub response_headers: Vec<(String, Vec<u8>)>,
++    /// The body's file in the cache's folder; none for a response without a body.
++    pub body: Option<String>,
++}
++
++#[derive(Default, Deserialize, Serialize)]
++struct Names {
++    caches: Vec<(String, String)>,
++}
++
++/// What a query asks (CacheQueryOptions).
++#[derive(Clone, Copy, Default)]
++pub(crate) struct Options {
++    pub ignore_search: bool,
++    pub ignore_method: bool,
++    pub ignore_vary: bool,
++}
++
++/// The request a query is for.
++pub(crate) struct Asked {
++    pub url: String,
++    pub method: String,
++    pub headers: Vec<(String, Vec<u8>)>,
++}
++
++/// The folder of `global`'s origin's caches.
++pub(crate) fn origin_folder(global: &GlobalScope) -> Result<PathBuf, Error> {
++    crate::opfs::kind_folder(global, "caches").map_err(|_| Error::Security(Some("The Cache API is not available here".into())))
++}
++
++fn read_names(origin: &Path) -> Names {
++    std::fs::read(origin.join("names.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
++}
++
++fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Error> {
++    let fail = || Error::Operation(Some("The cache could not be written".into()));
++    let tmp = path.with_extension("tmp");
++    std::fs::write(&tmp, serde_json::to_vec(value).map_err(|_| fail())?).map_err(|_| fail())?;
++    std::fs::rename(&tmp, path).map_err(|_| fail())
++}
++
++fn read_entries(cache: &Path) -> Vec<Entry> {
++    std::fs::read(cache.join("entries.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
++}
++
++/// The names, in the order the caches were made.
++pub(crate) fn names(origin: &Path) -> Vec<String> {
++    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
++    read_names(origin).caches.into_iter().map(|(name, _)| name).collect()
++}
++
++/// The folder of the cache `name`, if there is one.
++pub(crate) fn find(origin: &Path, name: &str) -> Option<PathBuf> {
++    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
++    read_names(origin).caches.into_iter().find(|(at, _)| at == name).map(|(_, folder)| origin.join(folder))
++}
++
++/// The folder of the cache `name`, made if there was none.
++pub(crate) fn open(origin: &Path, name: &str) -> Result<PathBuf, Error> {
++    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
++    let mut names = read_names(origin);
++    if let Some((_, folder)) = names.caches.iter().find(|(at, _)| at == name) {
++        return Ok(origin.join(folder));
++    }
++    let folder = uuid::Uuid::new_v4().simple().to_string();
++    std::fs::create_dir_all(origin.join(&folder)).map_err(|_| Error::Operation(Some("The cache could not be made".into())))?;
++    names.caches.push((name.to_owned(), folder.clone()));
++    write_json(&origin.join("names.json"), &names)?;
++    Ok(origin.join(folder))
++}
++
++/// Deletes the cache `name`; whether there was one.
++pub(crate) fn delete(origin: &Path, name: &str) -> bool {
++    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
++    let mut names = read_names(origin);
++    let Some(at) = names.caches.iter().position(|(n, _)| n == name) else { return false };
++    names.caches.remove(at);
++    // (Its folder stays for the Cache objects that still have it, as in Firefox, until `tidy`.)
++    write_json(&origin.join("names.json"), &names).is_ok()
++}
++
++/// Removes the folders of caches that were deleted (at the engine's start: no object has them).
++pub(crate) fn tidy(root: &Path) {
++    let Ok(origins) = std::fs::read_dir(root) else { return };
++    for origin in origins.flatten() {
++        let listed: Vec<String> = read_names(&origin.path()).caches.into_iter().map(|(_, folder)| folder).collect();
++        let Ok(folders) = std::fs::read_dir(origin.path()) else { continue };
++        for folder in folders.flatten() {
++            let name = folder.file_name().to_string_lossy().into_owned();
++            if folder.path().is_dir() && !listed.contains(&name) {
++                let _ = std::fs::remove_dir_all(folder.path());
++            }
++        }
++    }
++}
++
++fn without_fragment(url: &str) -> &str {
++    url.split('#').next().unwrap_or(url)
++}
++
++fn without_query(url: &str) -> &str {
++    url.split('?').next().unwrap_or(url)
++}
++
++fn header<'a>(headers: &'a [(String, Vec<u8>)], name: &str) -> Option<&'a [u8]> {
++    headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_slice())
++}
++
++/// The field names a response's `Vary` lists.
++pub(crate) fn vary_names(headers: &[(String, Vec<u8>)]) -> Vec<String> {
++    headers
++        .iter()
++        .filter(|(n, _)| n.eq_ignore_ascii_case("vary"))
++        .flat_map(|(_, v)| String::from_utf8_lossy(v).split(',').map(|f| f.trim().to_ascii_lowercase()).collect::<Vec<_>>())
++        .filter(|f| !f.is_empty())
++        .collect()
++}
++
++/// <https://w3c.github.io/ServiceWorker/#request-matches-cached-item-algorithm>
++fn matches(asked: &Asked, entry: &Entry, options: Options) -> bool {
++    if !options.ignore_method && asked.method != "GET" {
++        return false;
++    }
++    let (mut a, mut b) = (without_fragment(&asked.url), without_fragment(&entry.url));
++    if options.ignore_search {
++        a = without_query(a);
++        b = without_query(b);
++    }
++    if a != b {
++        return false;
++    }
++    if options.ignore_vary {
++        return true;
++    }
++    for name in vary_names(&entry.response_headers) {
++        if name == "*" || header(&entry.request_headers, &name) != header(&asked.headers, &name) {
++            return false;
++        }
++    }
++    true
++}
++
++/// The entries that match (all of them for no request), in order.
++pub(crate) fn query(cache: &Path, asked: Option<&Asked>, options: Options) -> Vec<Entry> {
++    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
++    read_entries(cache).into_iter().filter(|e| asked.is_none_or(|a| matches(a, e, options))).collect()
++}
++
++pub(crate) fn body(cache: &Path, entry: &Entry) -> Option<Vec<u8>> {
++    std::fs::read(cache.join(entry.body.as_ref()?)).ok()
++}
++
++/// Puts entries in, each in place of those that match its request (all or none of them).
++pub(crate) fn put(cache: &Path, new: Vec<(Entry, Option<Vec<u8>>)>) -> Result<(), Error> {
++    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
++    if !cache.is_dir() {
++        // (A cache deleted meanwhile: its object goes on, with nothing kept.)
++        return Ok(());
++    }
++    let fail = || Error::Operation(Some("The cache could not be written".into()));
++    let mut entries = read_entries(cache);
++    let mut gone = Vec::new();
++    for (mut entry, bytes) in new {
++        let asked = Asked { url: entry.url.clone(), method: entry.method.clone(), headers: entry.request_headers.clone() };
++        let (kept, replaced): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|e| !matches(&asked, e, Options::default()));
++        entries = kept;
++        gone.extend(replaced.into_iter().filter_map(|e| e.body));
++        if let Some(bytes) = bytes {
++            let file = uuid::Uuid::new_v4().simple().to_string();
++            std::fs::write(cache.join(&file), bytes).map_err(|_| fail())?;
++            entry.body = Some(file);
++        }
++        entries.push(entry);
++    }
++    write_json(&cache.join("entries.json"), &entries)?;
++    for file in gone {
++        let _ = std::fs::remove_file(cache.join(file));
++    }
++    Ok(())
++}
++
++/// Deletes the entries that match; whether there were any.
++pub(crate) fn remove(cache: &Path, asked: &Asked, options: Options) -> Result<bool, Error> {
++    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
++    let entries = read_entries(cache);
++    let (gone, kept): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|e| matches(asked, e, options));
++    if gone.is_empty() {
++        return Ok(false);
++    }
++    write_json(&cache.join("entries.json"), &kept)?;
++    for file in gone.into_iter().filter_map(|e| e.body) {
++        let _ = std::fs::remove_file(cache.join(file));
++    }
++    Ok(true)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn matching() {
++        let entry = Entry {
++            url: "https://a.org/x?q=1".into(),
++            method: "GET".into(),
++            request_headers: vec![("accept-language".into(), b"de".to_vec())],
++            response_headers: vec![("Vary".into(), b"Accept-Language".to_vec())],
++            ..Default::default()
++        };
++        let asked = |url: &str, lang: &str| Asked { url: url.into(), method: "GET".into(), headers: vec![("Accept-Language".into(), lang.as_bytes().to_vec())] };
++        assert!(matches(&asked("https://a.org/x?q=1#f", "de"), &entry, Options::default()));
++        assert!(!matches(&asked("https://a.org/x?q=1", "en"), &entry, Options::default()));
++        assert!(matches(&asked("https://a.org/x?q=1", "en"), &entry, Options { ignore_vary: true, ..Default::default() }));
++        assert!(!matches(&asked("https://a.org/x", "de"), &entry, Options::default()));
++        assert!(matches(&asked("https://a.org/x", "de"), &entry, Options { ignore_search: true, ..Default::default() }));
++        let post = Asked { method: "POST".into(), ..asked("https://a.org/x?q=1", "de") };
++        assert!(!matches(&post, &entry, Options::default()));
++        assert!(matches(&post, &entry, Options { ignore_method: true, ..Default::default() }));
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/capture.rs b/servo-script/capture.rs
 --- a/servo-script/capture.rs
 +++ b/servo-script/capture.rs
@@ -46405,6 +46663,1044 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +    shows_nothing(node).then(|| EditingCaret::Empty(node.to_opaque()))
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/serviceworker/cache.rs b/servo-script/dom/serviceworker/cache.rs
+--- a/servo-script/dom/serviceworker/cache.rs
++++ b/servo-script/dom/serviceworker/cache.rs
+@@ -2,233 +2,436 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-use std::cell::RefCell;
+-use std::collections::VecDeque;
++//! (kweb) A cache of the Cache API, kept by `cache_api` (Servo's had `keys()` only, of names).
+ 
++use std::cell::{Cell, RefCell};
++use std::path::{Path, PathBuf};
++use std::rc::Rc;
++
++use bytes::Bytes;
+ use dom_struct::dom_struct;
++use http::header::{HeaderMap, HeaderName, HeaderValue};
+ use js::context::JSContext;
+-use script_bindings::domstring::TracedDOMString;
++use js::realm::CurrentRealm;
++use js::rust::HandleValue;
++use net_traits::http_status::HttpStatus;
+ use script_bindings::reflector::{Reflector, reflect_dom_object};
+ use script_bindings::root::DomRoot;
+-use servo_base::generic_channel::{GenericCallback, GenericSend};
+-use servo_url::ServoUrl;
+-use storage_traits::cache_storage::{CacheStorageThreadMessage, CacheStorageThreadResponse};
+ 
+-use crate::dom::bindings::codegen::Bindings::CacheBinding::CacheMethods;
+-use crate::dom::bindings::codegen::GenericBindings::CacheBinding::CacheQueryOptions;
++use crate::fetch::body::BodyMixin;
++use crate::cache_api::{self, Asked, Entry, Options};
++use crate::dom::bindings::codegen::Bindings::CacheBinding::{CacheMethods, CacheQueryOptions};
++use crate::dom::bindings::codegen::Bindings::HeadersBinding::HeadersMethods;
++use crate::dom::bindings::codegen::Bindings::RequestBinding::{RequestInit, RequestMethods};
++use crate::dom::bindings::codegen::Bindings::ResponseBinding::{ResponseMethods, ResponseType as DOMResponseType};
+ use crate::dom::bindings::codegen::UnionTypes::RequestOrUSVString;
+-use crate::dom::bindings::error::Error;
+-use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::bindings::error::{Error, Fallible};
+ use crate::dom::bindings::reflector::DomGlobal;
+-use crate::dom::bindings::str::DOMString;
++use crate::dom::bindings::str::USVString;
++use crate::dom::fetch::headers::Guard;
+ use crate::dom::fetch::request::Request;
++use crate::dom::fetch::response::Response;
+ use crate::dom::globalscope::GlobalScope;
+-use crate::dom::{Promise, RootedPromise, TracedPromise};
++use crate::dom::promisenativehandler::{Callback, PromiseNativeHandler};
++use crate::dom::{Promise, RootedPromise};
+ 
+ /// <https://w3c.github.io/ServiceWorker/#cache>
+ #[dom_struct]
+ pub(crate) struct Cache {
+     reflector_: Reflector,
++    /// Its folder in `cache_api`'s store.
++    folder: PathBuf,
++}
+ 
+-    /// The name used to identify
+-    /// <https://w3c.github.io/ServiceWorker/#dfn-relevant-request-response-list>
+-    name: TracedDOMString,
++impl Cache {
++    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope, folder: PathBuf) -> DomRoot<Cache> {
++        reflect_dom_object(cx, Box::new(Cache { reflector_: Reflector::new(), folder }), global)
++    }
++}
+ 
+-    #[no_trace]
+-    callback: RefCell<Option<GenericCallback<CacheStorageThreadResponse>>>,
++pub(crate) fn options_of(options: &CacheQueryOptions) -> Options {
++    Options { ignore_search: options.ignoreSearch, ignore_method: options.ignoreMethod, ignore_vary: options.ignoreVary }
++}
+ 
+-    // Dequeue of pending promises for backend operations.
+-    pending_promises: RefCell<VecDeque<TracedPromise>>,
++fn headers_list(map: &HeaderMap) -> Vec<(String, Vec<u8>)> {
++    map.iter().map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec())).collect()
+ }
+ 
+-impl Cache {
+-    fn new_inherited(name: DOMString) -> Cache {
+-        Cache {
+-            reflector_: Reflector::new(),
+-            name: name.traced(),
+-            callback: Default::default(),
+-            pending_promises: Default::default(),
++fn header_map(list: &[(String, Vec<u8>)]) -> HeaderMap {
++    let mut map = HeaderMap::new();
++    for (name, value) in list {
++        if let (Ok(name), Ok(value)) = (HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_bytes(value)) {
++            map.append(name, value);
+         }
+     }
++    map
++}
+ 
+-    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope, name: DOMString) -> DomRoot<Cache> {
+-        reflect_dom_object(cx, Box::new(Cache::new_inherited(name)), global)
+-    }
++/// A TypeError with Firefox's text.
++pub(crate) fn type_error(text: String) -> Error {
++    Error::Type(std::ffi::CString::new(text).unwrap_or_default())
++}
++
++/// The request a `RequestInfo` names (a new one for a string, as the specification's steps), for
++/// `op` ("Cache.match", for errors).
++pub(crate) fn request_of(cx: &mut JSContext, global: &GlobalScope, info: RequestOrUSVString, op: &str) -> Fallible<(DomRoot<Request>, Asked)> {
++    let request = match info {
++        RequestOrUSVString::Request(request) => request,
++        RequestOrUSVString::USVString(url) => {
++            if global.api_base_url().join(&url.0).is_err() {
++                return Err(type_error(format!("{op}: {} is not a valid URL.", url.0)));
++            }
++            Request::Constructor(cx, global, None, RequestOrUSVString::USVString(url), &RequestInit::empty())?
++        },
++    };
++    let asked = Asked {
++        url: request.Url().0.to_string(),
++        method: request.Method().as_str().unwrap_or("").to_owned(),
++        headers: headers_list(&request.Headers(cx).get_headers_list()),
++    };
++    Ok((request, asked))
++}
+ 
+-    /// Setup the callback to the backend service, if this hasn't been done already.
+-    pub(crate) fn get_or_setup_callback(&self) -> GenericCallback<CacheStorageThreadResponse> {
+-        if let Some(cb) = self.callback.borrow().as_ref() {
+-            return cb.clone();
++/// What is kept of a response for a request (without its body).
++fn entry_of(cx: &mut JSContext, asked: &Asked, response: &Response) -> Entry {
++    let url = response.Url().0.to_string();
++    Entry {
++        url: asked.url.split('#').next().unwrap_or("").to_owned(),
++        method: asked.method.clone(),
++        request_headers: asked.headers.clone(),
++        status: response.Status(),
++        status_text: response.StatusText().as_str().unwrap_or("").as_bytes().to_vec(),
++        kind: match response.Type() {
++            DOMResponseType::Basic => "basic",
++            DOMResponseType::Cors => "cors",
++            DOMResponseType::Default => "default",
++            DOMResponseType::Error => "error",
++            DOMResponseType::Opaque => "opaque",
++            DOMResponseType::Opaqueredirect => "opaqueredirect",
+         }
++        .into(),
++        response_url: (!url.is_empty()).then_some(url),
++        redirected: response.Redirected(),
++        response_headers: headers_list(&response.Headers(cx).get_headers_list()),
++        body: None,
++    }
++}
+ 
+-        let global = self.global();
+-        let response_listener = Trusted::new(self);
++/// A new response of what was kept.
++pub(crate) fn response_of(cx: &mut JSContext, global: &GlobalScope, folder: &Path, entry: &Entry) -> DomRoot<Response> {
++    let bytes = cache_api::body(folder, entry);
++    let response = if entry.body.is_some() { Response::new_fetch_response(cx, global) } else { Response::new(cx, global) };
++    let kind = match entry.kind.as_str() {
++        "basic" => DOMResponseType::Basic,
++        "cors" => DOMResponseType::Cors,
++        "opaque" => DOMResponseType::Opaque,
++        "opaqueredirect" => DOMResponseType::Opaqueredirect,
++        _ => DOMResponseType::Default,
++    };
++    response.set_status(&HttpStatus::new_raw(entry.status, entry.status_text.clone()));
++    response.Headers(cx).set_headers(header_map(&entry.response_headers));
++    // (Changeable, as in Firefox.)
++    response.Headers(cx).set_guard(Guard::Response);
++    if let Some(url) = entry.response_url.as_deref().and_then(|u| servo_url::ServoUrl::parse(u).ok()) {
++        response.set_final_url(url);
++    }
++    response.set_redirected(entry.redirected);
++    if let Some(bytes) = bytes {
++        response.stream_chunk(cx, Bytes::from(bytes));
++        response.finish(cx);
++    } else if entry.body.is_some() {
++        response.finish(cx);
++    }
++    // (Last: an opaque one keeps nothing to show.)
++    if kind != DOMResponseType::Default {
++        response.set_type(cx, kind);
++    }
++    response
++}
+ 
+-        let task_source = global
+-            .task_manager()
+-            .dom_manipulation_task_source()
+-            .to_sendable();
+-        let callback = GenericCallback::new(move |message| {
+-            let response_listener = response_listener.clone();
+-            let response = match message {
+-                Ok(inner) => Some(inner),
+-                Err(err) => {
+-                    error!("Error in Cache callback {:?}.", err);
+-                    None
+-                },
+-            };
+-            task_source.queue(task!(set_request_result_to_database: move |cx| {
+-                let cache = response_listener.root();
+-                cache.handle_response(cx, response)
+-            }));
+-        })
+-        .expect("Could not create Cache callback");
++/// A new request of what was kept (its headers can't be changed).
++fn request_from(cx: &mut JSContext, global: &GlobalScope, entry: &Entry) -> Option<DomRoot<Request>> {
++    let request = Request::Constructor(cx, global, None, RequestOrUSVString::USVString(USVString(entry.url.clone().into())), &RequestInit::empty()).ok()?;
++    let headers = request.Headers(cx);
++    headers.set_headers(header_map(&entry.request_headers));
++    headers.set_guard(Guard::Immutable);
++    Some(request)
++}
++
++/// Steps for when a promise settles.
++type Steps = Rc<dyn Fn(&mut CurrentRealm, HandleValue)>;
+ 
+-        *self.callback.borrow_mut() = Some(callback.clone());
++#[derive(JSTraceable, MallocSizeOf)]
++struct Settled {
++    #[ignore_malloc_size_of = "callbacks"]
++    #[no_trace]
++    steps: Steps,
++}
++
++impl Callback for Settled {
++    fn callback(&self, cx: &mut CurrentRealm, v: HandleValue) {
++        (self.steps)(cx, v)
++    }
++}
++
++fn when(cx: &mut CurrentRealm, global: &GlobalScope, promise: &Promise, done: Steps, failed: Steps) {
++    let handler = PromiseNativeHandler::new(cx, global, Some(Box::new(Settled { steps: done })), Some(Box::new(Settled { steps: failed })));
++    promise.append_native_handler(cx, &handler);
++}
+ 
+-        callback
++fn check_request(asked: &Asked, op: &str) -> Result<(), Error> {
++    if !(asked.url.starts_with("http:") || asked.url.starts_with("https:")) {
++        return Err(type_error(format!("{op}: Request URL {} must be either http:// or https://.", asked.url)));
+     }
++    if asked.method != "GET" {
++        return Err(type_error(format!("{op}: Invalid request method {}.", asked.method)));
++    }
++    Ok(())
++}
++
++/// Whether a response can be kept (`op` for errors: Firefox names put's, not add's).
++fn check_response(entry: &Entry, op: Option<&str>) -> Result<(), Error> {
++    let prefix = op.map(|op| format!("{op}: ")).unwrap_or_default();
++    if entry.status == 206 || (op.is_none() && !(200..300).contains(&entry.status)) {
++        return Err(type_error(format!(
++            "{prefix}Cache got {} response with bad status {} while trying to add request {}",
++            entry.kind,
++            entry.status,
++            entry.response_url.as_deref().unwrap_or("")
++        )));
++    }
++    if cache_api::vary_names(&entry.response_headers).iter().any(|f| f == "*") {
++        return Err(type_error(format!("{}: Invalid Response object with a 'Vary: *' header.", op.unwrap_or("Cache.add"))));
++    }
++    Ok(())
++}
+ 
+-    fn handle_response(&self, cx: &mut JSContext, response: Option<CacheStorageThreadResponse>) {
+-        let response = match response {
+-            Some(response) => response,
+-            None => {
+-                let Some(promise) = self
+-                    .pending_promises
+-                    .borrow_mut()
+-                    .pop_front()
+-                    .map(|promise| promise.root(cx))
+-                else {
+-                    error!("No pending promise for Cache response.");
++/// Reads the bodies of `responses` and puts them in with their entries, all at once.
++fn store(cx: &mut CurrentRealm, folder: PathBuf, promise: RootedPromise, entries: Vec<Entry>, responses: Vec<DomRoot<Response>>) {
++    let total = entries.len();
++    let bodies: Rc<RefCell<Vec<Option<Option<Vec<u8>>>>>> = Rc::new(RefCell::new(vec![None; total]));
++    let failed = Rc::new(Cell::new(false));
++    let entries = Rc::new(entries);
++    let finish: Rc<dyn Fn(&mut JSContext)> = {
++        let (bodies, entries, promise, folder) = (bodies.clone(), entries.clone(), promise.clone(), folder.clone());
++        Rc::new(move |cx: &mut JSContext| {
++            let bodies = std::mem::take(&mut *bodies.borrow_mut());
++            let new = entries.iter().cloned().zip(bodies.into_iter().map(Option::flatten)).collect();
++            match cache_api::put(&folder, new) {
++                Ok(()) => promise.resolve_native(cx, &()),
++                Err(error) => promise.reject_error(cx, error),
++            }
++        })
++    };
++    if total == 0 {
++        finish(cx);
++        return;
++    }
++    for (at, response) in responses.iter().enumerate() {
++        let got = {
++            let (bodies, finish, failed) = (bodies.clone(), finish.clone(), failed.clone());
++            move |cx: &mut JSContext, bytes: Option<Vec<u8>>| {
++                if failed.get() {
+                     return;
+-                };
+-                promise.reject_error(
+-                    cx,
+-                    Error::Operation(Some("No response from Cache backend.".to_string())),
+-                );
++                }
++                bodies.borrow_mut()[at] = Some(bytes);
++                if bodies.borrow().iter().all(Option::is_some) {
++                    finish(cx);
++                }
++            }
++        };
++        let Some(stream) = response.body() else {
++            got(cx, None);
++            continue;
++        };
++        let reader = match stream.acquire_default_reader(cx) {
++            Ok(reader) => reader,
++            Err(error) => {
++                failed.set(true);
++                promise.reject_error(cx, error);
+                 return;
+             },
+         };
+-        match response {
+-            // <https://w3c.github.io/ServiceWorker/#cache-keys>
+-            CacheStorageThreadResponse::KeysResult(results) => {
+-                // Step 5.4: Queue a task,
+-                // on promise’s relevant settings object’s responsible event loop using the DOM manipulation task source,
+-                // to perform the following steps:
+-                // Note: we are inside the task.
+-
+-                // Step 5.4.1: Let requestList be a list.
+-                let mut request_list: Vec<DomRoot<Request>> = Vec::new();
+-
+-                let Some(promise) = self
+-                    .pending_promises
+-                    .borrow_mut()
+-                    .pop_front()
+-                    .map(|promise| promise.root(cx))
+-                else {
+-                    debug_assert!(false, "No pending promise for Cache KeysResult response.");
+-                    return;
+-                };
+-
+-                // Step 5.4.2: For each request of requests:
+-                // Step 5.4.2.1: Add a new Request object associated with request
+-                // and a new associated Headers object whose guard is "immutable" to requestList.
+-                for url in results.unwrap_or_default() {
+-                    let Ok(url) = ServoUrl::parse(&url) else {
+-                        promise.reject_error(cx, Error::Type(c"Invalid URL".to_owned()));
+-                        return;
+-                    };
+-                    let request =
+-                        Request::new(cx, &self.global(), None, url, None /* state */);
+-                    // TODO: associate request with a header.
+-                    request_list.push(request);
++        let (promise, failed) = (promise.clone(), failed.clone());
++        reader.read_all_bytes(
++            cx,
++            Rc::new(move |cx, bytes| got(cx, Some(bytes))),
++            Rc::new(move |cx, value| {
++                if !failed.replace(true) {
++                    promise.reject(cx, value);
+                 }
++            }),
++        );
++    }
++}
+ 
+-                // Step 5.4.3: Resolve promise with a frozen array created from requestList, in realm.
+-                promise.resolve_native(cx, &request_list);
++impl CacheMethods<crate::DomTypeHolder> for Cache {
++    /// <https://w3c.github.io/ServiceWorker/#cache-match>
++    fn Match(&self, realm: &mut CurrentRealm, request: RequestOrUSVString, options: &CacheQueryOptions) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        let global = self.global();
++        match request_of(realm, &global, request, "Cache.match") {
++            Ok((_, asked)) => match cache_api::query(&self.folder, Some(&asked), options_of(options)).first() {
++                Some(entry) => {
++                    let response = response_of(realm, &global, &self.folder, entry);
++                    promise.resolve_native(realm, &response);
++                },
++                None => promise.resolve_native(realm, &()),
+             },
+-            CacheStorageThreadResponse::DeleteCacheResult(_result) => debug_assert!(
+-                false,
+-                "Unexpected DeleteCacheResult response in Cache handle_response."
+-            ),
+-            CacheStorageThreadResponse::HasCacheResult(_result) => debug_assert!(
+-                false,
+-                "Unexpected HasCacheResult response in Cache handle_response."
+-            ),
+-            CacheStorageThreadResponse::OpenCacheResult { .. } => debug_assert!(
+-                false,
+-                "Unexpected OpenCacheResult response in Cache handle_response."
+-            ),
++            Err(error) => promise.reject_error(realm, error),
++        }
++        promise
++    }
++
++    /// <https://w3c.github.io/ServiceWorker/#cache-matchall>
++    fn MatchAll(&self, realm: &mut CurrentRealm, request: Option<RequestOrUSVString>, options: &CacheQueryOptions) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        let global = self.global();
++        let asked = match request.map(|r| request_of(realm, &global, r, "Cache.matchAll")).transpose() {
++            Ok(asked) => asked.map(|(_, a)| a),
++            Err(error) => {
++                promise.reject_error(realm, error);
++                return promise;
++            },
++        };
++        let found = cache_api::query(&self.folder, asked.as_ref(), options_of(options));
++        let responses: Vec<DomRoot<Response>> = found.iter().map(|e| response_of(realm, &global, &self.folder, e)).collect();
++        promise.resolve_native(realm, &responses);
++        promise
++    }
++
++    /// <https://w3c.github.io/ServiceWorker/#cache-add>
++    fn Add(&self, realm: &mut CurrentRealm, request: RequestOrUSVString) -> RootedPromise {
++        self.add_all(realm, vec![request], "Cache.add")
++    }
++
++    /// <https://w3c.github.io/ServiceWorker/#cache-addAll>: fetched all at once, kept only if all
++    /// came, whole and ok.
++    fn AddAll(&self, realm: &mut CurrentRealm, requests: Vec<RequestOrUSVString>) -> RootedPromise {
++        self.add_all(realm, requests, "Cache.addAll")
++    }
++
++    /// <https://w3c.github.io/ServiceWorker/#cache-put>
++    fn Put(&self, realm: &mut CurrentRealm, request: RequestOrUSVString, response: &Response) -> RootedPromise {
++        self.put(realm, request, response)
++    }
++
++    /// <https://w3c.github.io/ServiceWorker/#cache-delete>
++    fn Delete(&self, realm: &mut CurrentRealm, request: RequestOrUSVString, options: &CacheQueryOptions) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        let global = self.global();
++        match request_of(realm, &global, request, "Cache.delete").and_then(|(_, a)| cache_api::remove(&self.folder, &a, options_of(options))) {
++            Ok(removed) => promise.resolve_native(realm, &removed),
++            Err(error) => promise.reject_error(realm, error),
+         }
++        promise
++    }
++
++    /// <https://w3c.github.io/ServiceWorker/#cache-keys>
++    fn Keys(&self, realm: &mut CurrentRealm, request: Option<RequestOrUSVString>, options: &CacheQueryOptions) -> RootedPromise {
++        self.keys(realm, request, options)
+     }
+ }
+ 
+-impl CacheMethods<crate::DomTypeHolder> for Cache {
+-    /// <https://w3c.github.io/ServiceWorker/#dom-cache-keys>
+-    fn Keys(
+-        &self,
+-        cx: &mut JSContext,
+-        request: Option<RequestOrUSVString>,
+-        _options: &CacheQueryOptions,
+-    ) -> RootedPromise {
+-        // Step 1: Let r be null.
+-        let mut r: Option<DomRoot<Request>> = None;
+-
+-        // Step 3: Let realm be this’s relevant realm.
+-        // Note: the global is used as the realm; step re-ordered to make it available in Step 2.
+-        let global = self.global();
+-
+-        // Step 4: Let promise be a new promise.
+-        // Note: step re-ordered to make it available in Step 2.
+-        let promise = Promise::new(cx, &global);
+-
+-        // Step 2: If the optional argument request is not omitted, then:
+-        if let Some(request) = request {
+-            // Step 2.1: If request is a Request object, then:
+-            if let RequestOrUSVString::Request(request) = request {
+-                // Step 2.1.1: Set r to request.
+-                r = Some(request);
+-            // Step 2.2: Else if request is a string, then:
+-            } else if let RequestOrUSVString::USVString(request_string) = request {
+-                // Step 2.2.1: Set r to the associated request of the result of
+-                // invoking the initial value of Request as
+-                // constructor with request as its argument.
+-                let Ok(url) = ServoUrl::parse(&request_string) else {
+-                    // If this throws an exception, return a promise rejected with that exception.
+-                    // Note: only the url parse can error.
+-                    promise.reject_error(cx, Error::Type(c"Invalid URL".to_owned()));
++impl Cache {
++    /// <https://w3c.github.io/ServiceWorker/#cache-addAll>: fetched all at once, kept only if all
++    /// came, whole and ok.
++    fn add_all(&self, realm: &mut CurrentRealm, requests: Vec<RequestOrUSVString>, op: &str) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        let global = self.global();
++        let mut asked = Vec::new();
++        for info in requests {
++            match request_of(realm, &global, info, op).and_then(|(request, a)| check_request(&a, op).map(|()| (request, a))) {
++                Ok(pair) => asked.push(pair),
++                Err(error) => {
++                    promise.reject_error(realm, error);
+                     return promise;
+-                };
+-                let request = Request::new(cx, &global, None, url, None /* state */);
+-                r = Some(request);
++                },
+             }
+         }
+-
+-        // TODO: use r in the backend.
+-        let _ = r;
+-
+-        // Step 5: Run these substeps in parallel:
+-        let callback = self.get_or_setup_callback();
+-        if global
+-            .storage_threads()
+-            .send(CacheStorageThreadMessage::Keys {
+-                cache_name: self.name.to_string(),
+-                callback,
+-                origin: global.origin().immutable().clone(),
+-            })
+-            .is_err()
+-        {
+-            promise.reject_error(
+-                cx,
+-                Error::Operation(Some("Could not run the parallel steps.".to_string())),
+-            );
++        let total = asked.len();
++        let got: Rc<RefCell<Vec<Option<(Entry, DomRoot<Response>)>>>> = Rc::new(RefCell::new((0..total).map(|_| None).collect()));
++        let failed = Rc::new(Cell::new(false));
++        if total == 0 {
++            promise.resolve_native(realm, &());
+             return promise;
+         }
++        for (at, (request, a)) in asked.into_iter().enumerate() {
++            let fetched = crate::fetch::fetch::Fetch(&global, RequestOrUSVString::Request(request), &RequestInit::empty(), realm);
++            let done: Steps = {
++                let (got, failed, promise, folder) = (got.clone(), failed.clone(), promise.clone(), self.folder.clone());
++                Rc::new(move |cx: &mut CurrentRealm, value: HandleValue| {
++                    if failed.get() {
++                        return;
++                    }
++                    let Ok(response) = crate::dom::bindings::conversions::root_from_handlevalue::<Response>(cx, value) else {
++                        failed.set(true);
++                        promise.reject_error(cx, Error::Type(c"The fetch gave no response".to_owned()));
++                        return;
++                    };
++                    let entry = entry_of(cx, &a, &response);
++                    let refused = check_response(&entry, None);
++                    if let Err(error) = refused {
++                        failed.set(true);
++                        promise.reject_error(cx, error);
++                        return;
++                    }
++                    got.borrow_mut()[at] = Some((entry, response));
++                    if got.borrow().iter().all(Option::is_some) {
++                        let (entries, responses) = std::mem::take(&mut *got.borrow_mut()).into_iter().flatten().unzip();
++                        store(cx, folder.clone(), promise.clone(), entries, responses);
++                    }
++                })
++            };
++            let refused: Steps = {
++                let (failed, promise) = (failed.clone(), promise.clone());
++                Rc::new(move |cx: &mut CurrentRealm, value: HandleValue| {
++                    if !failed.replace(true) {
++                        promise.reject(cx, value);
++                    }
++                })
++            };
++            when(realm, &global, &fetched, done, refused);
++        }
++        promise
++    }
+ 
+-        self.pending_promises
+-            .borrow_mut()
+-            .push_back(promise.to_traced());
++    fn put(&self, realm: &mut CurrentRealm, request: RequestOrUSVString, response: &Response) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        let global = self.global();
++        let asked = match request_of(realm, &global, request, "Cache.put").and_then(|(_, a)| check_request(&a, "Cache.put").map(|()| a)) {
++            Ok(asked) => asked,
++            Err(error) => {
++                promise.reject_error(realm, error);
++                return promise;
++            },
++        };
++        let entry = entry_of(realm, &asked, response);
++        if let Err(error) = check_response(&entry, Some("Cache.put")) {
++            promise.reject_error(realm, error);
++            return promise;
++        }
++        if response.is_disturbed() || response.is_locked() {
++            promise.reject_error(realm, Error::Type(c"Cache.put: Body has already been consumed.".to_owned()));
++            return promise;
++        }
++        store(realm, self.folder.clone(), promise.clone(), vec![entry], vec![DomRoot::from_ref(response)]);
++        promise
++    }
+ 
++    fn keys(&self, realm: &mut CurrentRealm, request: Option<RequestOrUSVString>, options: &CacheQueryOptions) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        let global = self.global();
++        let asked = match request.map(|r| request_of(realm, &global, r, "Cache.keys")).transpose() {
++            Ok(asked) => asked.map(|(_, a)| a),
++            Err(error) => {
++                promise.reject_error(realm, error);
++                return promise;
++            },
++        };
++        let found = cache_api::query(&self.folder, asked.as_ref(), options_of(options));
++        let requests: Vec<DomRoot<Request>> = found.iter().filter_map(|e| request_from(realm, &global, e)).collect();
++        promise.resolve_native(realm, &requests);
+         promise
+     }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/serviceworker/cachestorage.rs b/servo-script/dom/serviceworker/cachestorage.rs
+--- a/servo-script/dom/serviceworker/cachestorage.rs
++++ b/servo-script/dom/serviceworker/cachestorage.rs
+@@ -2,355 +2,107 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-use std::cell::RefCell;
+-use std::collections::VecDeque;
++//! (kweb) The Cache API's caches of an origin, kept by `cache_api` (Servo's sent names to a store
++//! that kept nothing else).
+ 
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
++use js::realm::CurrentRealm;
+ use script_bindings::reflector::{Reflector, reflect_dom_object};
+ use script_bindings::root::DomRoot;
+-use servo_base::generic_channel::{GenericCallback, GenericSend};
+-use servo_url::ImmutableOrigin;
+-use storage_traits::cache_storage::{CacheStorageThreadMessage, CacheStorageThreadResponse};
+-use storage_traits::client_storage::{StorageIdentifier, StorageProxyMap, StorageType};
+ 
+-use crate::dom::bindings::codegen::Bindings::CacheStorageBinding::CacheStorageMethods;
+-use crate::dom::bindings::error::Error;
+-use crate::dom::bindings::refcounted::Trusted;
++use crate::cache_api;
++use crate::dom::bindings::codegen::Bindings::CacheStorageBinding::{CacheStorageMethods, MultiCacheQueryOptions};
++use crate::dom::bindings::codegen::UnionTypes::RequestOrUSVString;
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::globalscope::GlobalScope;
+-use crate::dom::serviceworker::cache::Cache;
+-use crate::dom::{Promise, RootedPromise, TracedPromise};
++use crate::dom::serviceworker::cache::{Cache, options_of, request_of, response_of};
++use crate::dom::{Promise, RootedPromise};
+ 
+ /// <https://w3c.github.io/ServiceWorker/#cachestorage>
+ #[dom_struct]
+ pub(crate) struct CacheStorage {
+     reflector_: Reflector,
+-
+-    #[no_trace]
+-    callback: RefCell<Option<GenericCallback<CacheStorageThreadResponse>>>,
+-
+-    // Dequeue of pending promises for backend operations.
+-    pending_promises: RefCell<VecDeque<TracedPromise>>,
+ }
+ 
+ impl CacheStorage {
+-    fn new_inherited() -> CacheStorage {
+-        CacheStorage {
+-            reflector_: Reflector::new(),
+-            callback: Default::default(),
+-            pending_promises: Default::default(),
+-        }
+-    }
+-
+     pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<CacheStorage> {
+-        reflect_dom_object(cx, Box::new(CacheStorage::new_inherited()), global)
++        reflect_dom_object(cx, Box::new(CacheStorage { reflector_: Reflector::new() }), global)
+     }
++}
+ 
+-    /// Setup the callback to the backend service, if this hasn't been done already.
+-    fn get_or_setup_callback(&self) -> GenericCallback<CacheStorageThreadResponse> {
+-        if let Some(cb) = self.callback.borrow().as_ref() {
+-            return cb.clone();
+-        }
+-
++impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
++    /// <https://w3c.github.io/ServiceWorker/#cache-storage-match>
++    fn Match(&self, realm: &mut CurrentRealm, request: RequestOrUSVString, options: &MultiCacheQueryOptions) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
+         let global = self.global();
+-        let response_listener = Trusted::new(self);
+-
+-        let task_source = global
+-            .task_manager()
+-            .dom_manipulation_task_source()
+-            .to_sendable();
+-        let callback = GenericCallback::new(move |message| {
+-            let response_listener = response_listener.clone();
+-            let response = match message {
+-                Ok(inner) => Some(inner),
+-                Err(err) => {
+-                    error!("Error in CacheStorage callback {:?}.", err);
+-                    None
+-                },
++        let found = cache_api::origin_folder(&global).and_then(|origin| {
++            let (_, asked) = request_of(realm, &global, request, "CacheStorage.match")?;
++            let names = match &options.cacheName {
++                Some(name) => vec![name.to_string()],
++                None => cache_api::names(&origin),
+             };
+-            task_source.queue(task!(set_request_result_to_database: move |cx| {
+-                let cache_storage = response_listener.root();
+-                cache_storage.handle_response(cx, response)
+-            }));
+-        })
+-        .expect("Could not create CacheStorage callback");
+-
+-        *self.callback.borrow_mut() = Some(callback.clone());
+-
+-        callback
+-    }
+-
+-    fn handle_response(&self, cx: &mut JSContext, response: Option<CacheStorageThreadResponse>) {
+-        let response = match response {
+-            Some(response) => response,
+-            None => {
+-                let Some(promise) = self
+-                    .pending_promises
+-                    .borrow_mut()
+-                    .pop_front()
+-                    .map(|promise| promise.root(cx))
+-                else {
+-                    error!("No pending promise for CacheStorage response.");
+-                    return;
+-                };
+-                promise.reject_error(
+-                    cx,
+-                    Error::Operation(Some("No response from CacheStorage backend.".to_string())),
+-                );
+-                return;
+-            },
+-        };
+-        match response {
+-            // <https://w3c.github.io/ServiceWorker/#cache-storage-has>
+-            // the steps resolving the promise with the result.
+-            // Note: spec forgets to queue a task see <https://github.com/w3c/ServiceWorker/issues/1831>
+-            CacheStorageThreadResponse::HasCacheResult(result) => {
+-                let Some(promise) = self
+-                    .pending_promises
+-                    .borrow_mut()
+-                    .pop_front()
+-                    .map(|promise| promise.root(cx))
+-                else {
+-                    debug_assert!(false, "No pending promise for HasCacheResult response.");
+-                    return;
+-                };
+-                let Ok(has_cache) = result else {
+-                    promise.reject_error(
+-                        cx,
+-                        Error::Operation(Some(
+-                            result
+-                                .err()
+-                                .unwrap_or_else(|| "HasCacheResult error".to_string()),
+-                        )),
+-                    );
+-                    return;
+-                };
+-                // Step 2.1:For each key → value of the relevant name to cache map:
+-                // Step 2.1.1: If cacheName matches key, resolve promise with true and abort these steps.
+-                // Step 2.2: Resolve promise with false.
+-                // Note: promise resolved with the result obtained in parallel.
+-                promise.resolve_native(cx, &has_cache);
++            Ok(names.iter().filter_map(|name| cache_api::find(&origin, name)).find_map(|folder| {
++                let entry = cache_api::query(&folder, Some(&asked), options_of(&options.parent)).into_iter().next()?;
++                Some((folder, entry))
++            }))
++        });
++        match found {
++            Ok(Some((folder, entry))) => {
++                let response = response_of(realm, &global, &folder, &entry);
++                promise.resolve_native(realm, &response);
+             },
+-            // <https://w3c.github.io/ServiceWorker/#cache-storage-open>
+-            // the steps resolving the promise with the result.
+-            CacheStorageThreadResponse::OpenCacheResult { result, cache_name } => {
+-                let Some(promise) = self
+-                    .pending_promises
+-                    .borrow_mut()
+-                    .pop_front()
+-                    .map(|promise| promise.root(cx))
+-                else {
+-                    debug_assert!(false, "No pending promise for OpenCacheResult response.");
+-                    return;
+-                };
+-                if result.is_err() {
+-                    promise.reject_error(
+-                        cx,
+-                        Error::Operation(Some(
+-                            result
+-                                .err()
+-                                .unwrap_or_else(|| "OpenCacheResult error".to_string()),
+-                        )),
+-                    );
+-                    return;
+-                };
+-                // Resolve promise with a new Cache object that represents value.
+-                let cache = Cache::new(cx, &self.global(), DOMString::from(cache_name));
+-                promise.resolve_native(cx, &cache);
+-            },
+-            // <https://w3c.github.io/ServiceWorker/#dom-cachestorage-delete>
+-            CacheStorageThreadResponse::DeleteCacheResult(result) => {
+-                let Some(promise) = self
+-                    .pending_promises
+-                    .borrow_mut()
+-                    .pop_front()
+-                    .map(|promise| promise.root(cx))
+-                else {
+-                    debug_assert!(false, "No pending promise for DeleteCacheResult response.");
+-                    return;
+-                };
+-                let Ok(deleted) = result else {
+-                    promise.reject_error(
+-                        cx,
+-                        Error::Operation(Some(
+-                            result
+-                                .err()
+-                                .unwrap_or_else(|| "DeleteCacheResult error".to_string()),
+-                        )),
+-                    );
+-                    return;
+-                };
+-                promise.resolve_native(cx, &deleted);
+-            },
+-            CacheStorageThreadResponse::KeysResult(_) => debug_assert!(
+-                false,
+-                "Unexpected KeysResult response in CacheStorage handle_response."
+-            ),
++            Ok(None) => promise.resolve_native(realm, &()),
++            Err(error) => promise.reject_error(realm, error),
+         }
++        promise
+     }
+-}
+ 
+-/// <https://w3c.github.io/ServiceWorker/#relevant-name-to-cache-map>
+-fn relevant_name_to_cache_map(
+-    global: &GlobalScope,
+-    origin: ImmutableOrigin,
+-) -> Result<StorageProxyMap, Error> {
+-    // The relevant name to cache map for a CacheStorage object
+-    // is the name to cache map associated with the result of
+-    // running obtain a local storage bottle map with
+-    // the object’s relevant settings object and "caches".
+-    let handle = global.storage_threads().client_storage_handle();
+-    let message = handle
+-        .obtain_a_storage_bottle_map(
+-            StorageType::Local,
+-            global.webview_id(),
+-            StorageIdentifier::Caches,
+-            origin,
+-        )
+-        .recv();
+-    let Ok(response) = message else {
+-        return Err(Error::Operation(Some(
+-            "Could not obtain a local storage bottle map.".to_string(),
+-        )));
+-    };
+-    let Ok(proxy_map) = response else {
+-        return Err(Error::Operation(Some(
+-            "Could not obtain a local storage bottle map.".to_string(),
+-        )));
+-    };
+-    Ok(proxy_map)
+-}
+-
+-impl CacheStorageMethods<crate::DomTypeHolder> for CacheStorage {
+     /// <https://w3c.github.io/ServiceWorker/#cache-storage-has>
+-    fn Has(&self, cx: &mut JSContext, cache_name: DOMString) -> RootedPromise {
+-        let global = self.global();
+-
+-        // Step 1: Let promise be a new promise.
+-        let promise = Promise::new(cx, &global);
+-
+-        // Step 2: Run the following substeps in parallel:
+-        let callback = self.get_or_setup_callback();
+-        let origin = global.origin().immutable().clone();
+-        let proxy_map = match relevant_name_to_cache_map(&global, origin.clone()) {
+-            Ok(proxy_map) => proxy_map,
+-            Err(err) => {
+-                promise.reject_error(cx, err);
+-                return promise;
+-            },
+-        };
+-        if global
+-            .storage_threads()
+-            .send(CacheStorageThreadMessage::HasCache {
+-                cache_name: cache_name.to_string(),
+-                callback,
+-                proxy: proxy_map,
+-                origin,
+-            })
+-            .is_err()
+-        {
+-            promise.reject_error(
+-                cx,
+-                Error::Operation(Some("Could not run the parallel steps.".to_string())),
+-            );
+-            return promise;
++    fn Has(&self, realm: &mut CurrentRealm, name: DOMString) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        match cache_api::origin_folder(&self.global()) {
++            Ok(origin) => promise.resolve_native(realm, &cache_api::find(&origin, &name.to_string()).is_some()),
++            Err(error) => promise.reject_error(realm, error),
+         }
+-
+-        self.pending_promises
+-            .borrow_mut()
+-            .push_back(promise.to_traced());
+-
+         promise
+     }
+ 
+-    /// <https://w3c.github.io/ServiceWorker/#dom-cachestorage-open>
+-    fn Open(&self, cx: &mut JSContext, cache_name: DOMString) -> RootedPromise {
+-        // Step 1: Let promise be a new promise.
++    /// <https://w3c.github.io/ServiceWorker/#cache-storage-open>
++    fn Open(&self, realm: &mut CurrentRealm, name: DOMString) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
+         let global = self.global();
+-        let promise = Promise::new(cx, &global);
+-
+-        // Step 2: Run the following substeps in parallel:
+-        let callback = self.get_or_setup_callback();
+-        let origin = global.origin().immutable().clone();
+-        let proxy_map = match relevant_name_to_cache_map(&global, origin.clone()) {
+-            Ok(proxy_map) => proxy_map,
+-            Err(err) => {
+-                promise.reject_error(cx, err);
+-                return promise;
++        match cache_api::origin_folder(&global).and_then(|origin| cache_api::open(&origin, &name.to_string())) {
++            Ok(folder) => {
++                let cache = Cache::new(realm, &global, folder);
++                promise.resolve_native(realm, &cache);
+             },
+-        };
+-        if global
+-            .storage_threads()
+-            .send(CacheStorageThreadMessage::OpenCache {
+-                cache_name: cache_name.to_string(),
+-                callback,
+-                proxy: proxy_map,
+-                origin,
+-            })
+-            .is_err()
+-        {
+-            promise.reject_error(
+-                cx,
+-                Error::Operation(Some("Could not run the parallel steps.".to_string())),
+-            );
+-            return promise;
++            Err(error) => promise.reject_error(realm, error),
+         }
+-
+-        self.pending_promises
+-            .borrow_mut()
+-            .push_back(promise.to_traced());
+-
+-        // Step 3: Return promise.
+         promise
+     }
+ 
+-    /// <https://w3c.github.io/ServiceWorker/#dom-cachestorage-delete>
+-    fn Delete(&self, cx: &mut JSContext, cache_name: DOMString) -> RootedPromise {
+-        // Step 1: Let promise be the result of running the algorithm specified in has(cacheName) method with cacheName.
+-        // Step 2: Return the result of reacting to promise with a fulfillment handler that,
+-        // when called with argument cacheExists, performs the following substeps:
+-        // Step 2.1: If cacheExists is false, then
+-        // Step 2.1.1: Return false.
+-        // Note: we skip the promise, and will run the equivalent steps directly in the backend.
+-
+-        // Step 2.2: Let cacheJobPromise be a new promise.
+-        let global = self.global();
+-        let promise = Promise::new(cx, &global);
++    /// <https://w3c.github.io/ServiceWorker/#cache-storage-delete>
++    fn Delete(&self, realm: &mut CurrentRealm, name: DOMString) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        match cache_api::origin_folder(&self.global()) {
++            Ok(origin) => promise.resolve_native(realm, &cache_api::delete(&origin, &name.to_string())),
++            Err(error) => promise.reject_error(realm, error),
++        }
++        promise
++    }
+ 
+-        // Step 3: Run the following substeps in parallel:
+-        let callback = self.get_or_setup_callback();
+-        let origin = global.origin().immutable().clone();
+-        let proxy_map = match relevant_name_to_cache_map(&global, origin.clone()) {
+-            Ok(proxy_map) => proxy_map,
+-            Err(err) => {
+-                promise.reject_error(cx, err);
+-                return promise;
++    /// <https://w3c.github.io/ServiceWorker/#cache-storage-keys>
++    fn Keys(&self, realm: &mut CurrentRealm) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        match cache_api::origin_folder(&self.global()) {
++            Ok(origin) => {
++                let names: Vec<DOMString> = cache_api::names(&origin).into_iter().map(DOMString::from).collect();
++                promise.resolve_native(realm, &names);
+             },
+-        };
+-        if global
+-            .storage_threads()
+-            .send(CacheStorageThreadMessage::DeleteCache {
+-                cache_name: cache_name.to_string(),
+-                callback,
+-                proxy: proxy_map,
+-                origin,
+-            })
+-            .is_err()
+-        {
+-            promise.reject_error(
+-                cx,
+-                Error::Operation(Some("Could not run the parallel steps.".to_string())),
+-            );
+-            return promise;
++            Err(error) => promise.reject_error(realm, error),
+         }
+-
+-        self.pending_promises
+-            .borrow_mut()
+-            .push_back(promise.to_traced());
+-
+-        // Step 4: Return cacheJobPromise.
+         promise
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/serviceworker/notification.rs b/servo-script/dom/serviceworker/notification.rs
 --- a/servo-script/dom/serviceworker/notification.rs
 +++ b/servo-script/dom/serviceworker/notification.rs
@@ -79727,7 +81023,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/lib.rs b/servo-script/lib.rs
 --- a/servo-script/lib.rs
 +++ b/servo-script/lib.rs
-@@ -28,10 +28,30 @@
+@@ -28,10 +28,31 @@
  
  pub(crate) mod conversions;
  mod css;
@@ -79748,6 +81044,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +mod fingerprint;
 +pub mod rich_clipboard;
 +pub mod opfs;
++pub(crate) mod cache_api; // (kweb)
 +mod weblocks;
 +pub mod load_errors;
  mod fetch;
@@ -79758,7 +81055,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  mod drag;
  mod engine;
  mod event_loop;
-@@ -49,7 +69,23 @@
+@@ -49,7 +70,23 @@
  mod window_named_properties;
  mod xpath;
  
@@ -79782,7 +81079,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
  
-@@ -62,3 +98,15 @@
+@@ -62,3 +99,15 @@
  pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
  pub use crate::engine::handle::JSEngineSetup;
  pub use crate::engine::init::init;
@@ -80170,12 +81467,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/opfs.rs b/servo-script/opfs.rs
 --- a/servo-script/opfs.rs
 +++ b/servo-script/opfs.rs
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,207 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+//! (kweb) The origin private file system's files on disk (`navigator.storage.getDirectory()`, the
++//! (kweb) The origin private file system's files on disk (and where the Cache API's are) (`navigator.storage.getDirectory()`, the
 +//! DOM objects in `dom/opfs/`): each origin's in a folder of its own under the profile's `opfs/`,
 +//! a container's under its own (`containers/<name>/opfs/`). Private views have none, as in
 +//! Firefox (`SecurityError`). Files being written (`createWritable()`) are copies in `opfs/.swap/`
@@ -80190,33 +81487,64 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +static ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
 +
++/// The private views' folder (the engine's, gone when it ends): their caches, as in Firefox's
++/// private windows; they have no origin private file system.
++static PRIVATE_ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
++
++pub fn set_private_root(root: Option<PathBuf>) {
++    *PRIVATE_ROOT.write().unwrap_or_else(|e| e.into_inner()) = root;
++}
++
++/// Forgets what private views kept this way (the last of them has closed).
++pub fn clear_private() {
++    if let Some(root) = PRIVATE_ROOT.read().unwrap_or_else(|e| e.into_inner()).clone() {
++        for kind in KINDS {
++            let _ = std::fs::remove_dir_all(root.join(kind));
++        }
++    }
++}
++
 +/// Where profiles' files are (the engine's profile folder); `None`: no origin private file
 +/// system. Swap files left by an engine that ended without closing them are removed.
 +pub fn set_root(root: Option<PathBuf>) {
 +    if let Some(root) = &root {
 +        let _ = std::fs::remove_dir_all(root.join("opfs").join(".swap"));
++        crate::cache_api::tidy(&root.join("caches"));
++        for container in std::fs::read_dir(root.join("containers")).into_iter().flatten().flatten() {
++            crate::cache_api::tidy(&container.path().join("caches"));
++        }
 +    }
 +    *ROOT.write().unwrap_or_else(|e| e.into_inner()) = root;
 +}
 +
 +/// The folder of `global`'s origin, made if it is not there.
 +pub(crate) fn origin_folder(global: &GlobalScope) -> Result<PathBuf, Error> {
-+    let refused = || Error::Security(Some("The origin private file system is not available here".into()));
-+    let root = ROOT.read().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(refused)?;
++    kind_folder(global, "opfs").map_err(|_| Error::Security(Some("The origin private file system is not available here".into())))
++}
++
++/// What is kept this way, each in a folder of its own: the origin private file system's files,
++/// the Cache API's caches (`cache_api`).
++const KINDS: [&str; 2] = ["opfs", "caches"];
++
++/// The folder of `global`'s origin for `kind` (one of `KINDS`), made if it is not there.
++pub(crate) fn kind_folder(global: &GlobalScope, kind: &str) -> Result<PathBuf, ()> {
 +    let webview = global.webview_id();
-+    if webview.is_some_and(net_traits::site_rules::is_private_webview) {
-+        return Err(refused());
-+    }
++    let private = webview.is_some_and(net_traits::site_rules::is_private_webview);
++    let root = match private {
++        true if kind == "caches" => PRIVATE_ROOT.read().unwrap_or_else(|e| e.into_inner()).clone().ok_or(())?,
++        true => return Err(()),
++        false => ROOT.read().unwrap_or_else(|e| e.into_inner()).clone().ok_or(())?,
++    };
 +    let origin = global.origin();
 +    if !origin.is_tuple() {
-+        return Err(refused());
++        return Err(());
 +    }
 +    let base = match webview.and_then(net_traits::site_rules::container_of_webview) {
-+        Some(container) => container_folder(&root, &container),
-+        None => root,
++        Some(container) if !private => container_folder(&root, &container),
++        _ => root,
 +    };
-+    let folder = base.join("opfs").join(origin.immutable().ascii_serialization().replace(['/', '\\'], "_"));
-+    std::fs::create_dir_all(&folder).map_err(|_| refused())?;
++    let folder = base.join(kind).join(origin.immutable().ascii_serialization().replace(['/', '\\'], "_"));
++    std::fs::create_dir_all(&folder).map_err(|_| ())?;
 +    Ok(folder)
 +}
 +
@@ -80233,13 +81561,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        Some(name) => container_folder(&root, name),
 +        None => root,
 +    };
-+    let _ = std::fs::remove_dir_all(base.join("opfs"));
++    for kind in KINDS {
++        let _ = std::fs::remove_dir_all(base.join(kind));
++    }
 +}
 +
 +/// Forgets the files of the origins whose host `matches` (the profile's own).
 +pub fn clear_sites(matches: &dyn Fn(&str) -> bool) {
 +    let Some(root) = ROOT.read().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-+    let Ok(origins) = std::fs::read_dir(root.join("opfs")) else { return };
++    for kind in KINDS {
++        clear_sites_of(&root.join(kind), matches);
++    }
++}
++
++fn clear_sites_of(folder: &Path, matches: &dyn Fn(&str) -> bool) {
++    let Ok(origins) = std::fs::read_dir(folder) else { return };
 +    for origin in origins.flatten() {
 +        let name = origin.file_name().to_string_lossy().into_owned();
 +        // ("https:__www.example.com", "http:__127.0.0.1:8000", "http:__[::1]:8000".)

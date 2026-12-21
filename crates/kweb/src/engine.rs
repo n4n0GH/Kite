@@ -593,6 +593,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // The private pages' storage, in a folder of kweb's that goes with the engine
     // (`private_storage.rs`).
     if let Some(folder) = crate::private_storage::claim(&std::env::temp_dir()) {
+        // (The Cache API's of private views too: servo-script's `cache_api`.)
+        script::opfs::set_private_root(Some(folder.clone()));
         servo::set_private_storage_folder(folder);
     }
     let servo = ServoBuilder::default().opts(opts).preferences(preferences).protocol_registry(protocols).event_loop_waker(Box::new(Waker(waker))).build();
@@ -732,6 +734,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         // The last private view: what private browsing kept goes with it.
                         if page.private && !core.pages.borrow().values().any(|other| other.private) {
                             servo.site_data_manager().clear_private_data();
+                            script::opfs::clear_private();
                         }
                     };
                     if let Some(page) = closed {

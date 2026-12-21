@@ -1549,8 +1549,10 @@ impl Engine {
                 "http-cache.sqlite3-wal",
                 "http-cache.sqlite3-shm",
                 "opfs",
+                // (The Cache API's: site data, as in Firefox.)
+                "caches",
             ],
-            (true, false) => &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage", "opfs"],
+            (true, false) => &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage", "opfs", "caches"],
             (false, true) => &["cachestorage", "http-cache.sqlite3", "http-cache.sqlite3-wal", "http-cache.sqlite3-shm"],
             (false, false) => &[],
         };

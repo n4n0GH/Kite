@@ -10,6 +10,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'realm': ['DecodeAudioData', 'Resume'],
  },
  
+@@ -98,11 +98,11 @@
+ },
+ 
+ 'CacheStorage': {
+-    'cx': ['Has', 'Open', 'Delete'],
++    'realm': ['Match', 'Has', 'Open', 'Delete', 'Keys'],
+ },
+ 
+ 'Cache': {
+-    'cx': ['Keys'],
++    'realm': ['Match', 'MatchAll', 'Add', 'AddAll', 'Put', 'Delete', 'Keys'],
+ },
+ 
+ 'CanvasRenderingContext2D': {
 @@ -119,7 +119,7 @@
  },
  
@@ -2179,6 +2193,49 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -  [NewObject, Throws] ReadableStream textStream();
 +  [NewObject, Throws, Func="Window::not_under_firefox_identity"] ReadableStream textStream();
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CacheStorage.webidl b/servo-script-bindings/webidls/CacheStorage.webidl
+--- a/servo-script-bindings/webidls/CacheStorage.webidl
++++ b/servo-script-bindings/webidls/CacheStorage.webidl
+@@ -3,9 +3,17 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://w3c.github.io/ServiceWorker/#cachestorage
+-[Pref="dom_serviceworker_enabled", SecureContext, Exposed=(Window,Worker)]
++// (kweb) The whole of it, and without a pref.
++
++[SecureContext, Exposed=(Window,Worker)]
+ interface CacheStorage {
++  [NewObject] Promise<(Response or undefined)> match(RequestInfo request, optional MultiCacheQueryOptions options = {});
+   [NewObject] Promise<boolean> has(DOMString cacheName);
+   [NewObject] Promise<Cache> open(DOMString cacheName);
+   [NewObject] Promise<boolean> delete(DOMString cacheName);
++  [NewObject] Promise<sequence<DOMString>> keys();
++};
++
++dictionary MultiCacheQueryOptions : CacheQueryOptions {
++  DOMString cacheName;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Cache.webidl b/servo-script-bindings/webidls/Cache.webidl
+--- a/servo-script-bindings/webidls/Cache.webidl
++++ b/servo-script-bindings/webidls/Cache.webidl
+@@ -3,8 +3,16 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://w3c.github.io/ServiceWorker/#cache
+-[Pref="dom_serviceworker_enabled", SecureContext, Exposed=(Window,Worker)]
++// (kweb) The whole of it, and without a pref.
++
++[SecureContext, Exposed=(Window,Worker)]
+ interface Cache {
++  [NewObject] Promise<(Response or undefined)> match(RequestInfo request, optional CacheQueryOptions options = {});
++  [NewObject] Promise<sequence<Response>> matchAll(optional RequestInfo request, optional CacheQueryOptions options = {});
++  [NewObject] Promise<undefined> add(RequestInfo request);
++  [NewObject] Promise<undefined> addAll(sequence<RequestInfo> requests);
++  [NewObject] Promise<undefined> put(RequestInfo request, Response response);
++  [NewObject] Promise<boolean> delete(RequestInfo request, optional CacheQueryOptions options = {});
+   // [NewObject] Promise<FrozenArray<Request>> keys(optional RequestInfo request, optional CacheQueryOptions options = {});
+   // Workaround until FrozenArray get implemented.
+   [NewObject] Promise<sequence<Request>> keys(optional RequestInfo request, optional CacheQueryOptions options = {});
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CanvasRenderingContext2D.webidl b/servo-script-bindings/webidls/CanvasRenderingContext2D.webidl
 --- a/servo-script-bindings/webidls/CanvasRenderingContext2D.webidl
 +++ b/servo-script-bindings/webidls/CanvasRenderingContext2D.webidl
@@ -8880,6 +8937,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  // https://www.w3.org/TR/trusted-types/#extensions-to-the-windoworworkerglobalscope-interface
  partial interface mixin WindowOrWorkerGlobalScope {
    readonly attribute TrustedTypePolicyFactory trustedTypes;
+@@ -58,7 +63,8 @@
+ 
+ // https://w3c.github.io/ServiceWorker/#global-caches-attribute
+ partial interface mixin WindowOrWorkerGlobalScope {
+-  [Pref="dom_serviceworker_enabled", SecureContext, SameObject] readonly attribute CacheStorage caches;
++  // (kweb) Without a pref: kweb has the Cache API without service workers.
++  [SecureContext, SameObject] readonly attribute CacheStorage caches;
+ };
+ 
+ Window includes WindowOrWorkerGlobalScope;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Window.webidl b/servo-script-bindings/webidls/Window.webidl
 --- a/servo-script-bindings/webidls/Window.webidl
 +++ b/servo-script-bindings/webidls/Window.webidl
