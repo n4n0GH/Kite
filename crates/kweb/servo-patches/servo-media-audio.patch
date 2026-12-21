@@ -3817,7 +3817,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      fn process(&mut self, mut inputs: Chunk, info: &BlockInfo) -> Chunk {
          debug_assert!(inputs.len() == 1);
  
-@@ -142,6 +155,12 @@
+@@ -139,9 +152,20 @@
+         let block = &mut inputs.blocks[0];
+         let channels = block.chan_count();
+ 
++        // (kweb) A block of no channels has nothing to shape (and a resampler can't be made
++        // for none).
++        if channels == 0 {
++            return inputs;
++        }
          if self.oversample != OverSampleType::None {
              let rate: usize = info.sample_rate as usize;
              let sampling_factor = self.oversample.value();
