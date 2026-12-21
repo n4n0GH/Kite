@@ -1610,8 +1610,9 @@ has_current_data (KwebMseSrc * self, GstClockTime position,
 static gboolean
 has_future_data (KwebMseSrc * self, GstClockTime position, GstClockTime duration)
 {
-  if (!GST_CLOCK_TIME_IS_VALID (position)
-      || !GST_CLOCK_TIME_IS_VALID (duration)) {
+  /* kweb: a stream without a length (a live one, an MP4 that says none) never had enough
+   * to play. No length is the largest time there is, so the lesser of the two is right. */
+  if (!GST_CLOCK_TIME_IS_VALID (position)) {
     return FALSE;
   }
   GstClockTime target_position = MIN (position + THRESHOLD_FUTURE_DATA,
@@ -1640,8 +1641,9 @@ has_future_data (KwebMseSrc * self, GstClockTime position, GstClockTime duration
 static gboolean
 has_enough_data (KwebMseSrc * self, GstClockTime position, GstClockTime duration)
 {
-  if (!GST_CLOCK_TIME_IS_VALID (position)
-      || !GST_CLOCK_TIME_IS_VALID (duration)) {
+  /* kweb: a stream without a length (a live one, an MP4 that says none) never had enough
+   * to play. No length is the largest time there is, so the lesser of the two is right. */
+  if (!GST_CLOCK_TIME_IS_VALID (position)) {
     return FALSE;
   }
   GstClockTime target_position = MIN (position + THRESHOLD_ENOUGH_DATA,
@@ -1726,6 +1728,35 @@ position_past_start_gap (KwebMseSrc * self, GstClockTime position)
   return start;
 }
 
+/* kweb: of a stream that has ended: there is nothing after `position` that is still to come.
+ * Sound and picture seldom end together, and where the shorter of them has ended it has all
+ * it will have (the standard has its last range go on to the end of the longer one). It had
+ * "no data" there, so that the player was stopped to wait for more, and the video never
+ * ended: H.264 with AAC that is 45 ms shorter. */
+static gboolean
+has_all_there_will_be (KwebMseSrc * self, GstClockTime position)
+{
+  if (!GST_CLOCK_TIME_IS_VALID (position)) {
+    return FALSE;
+  }
+  KwebSourceBufferList *active =
+      kweb_media_source_get_active_source_buffers (self->media_source);
+  gboolean has_data = TRUE;
+  guint i = 0;
+  for (KwebSourceBuffer * buf; has_data
+      && (buf = kweb_source_buffer_list_index (active, i)) != NULL; i++) {
+    GArray *ranges = kweb_source_buffer_get_buffered (buf, NULL);
+    has_data = ranges != NULL && ranges->len > 0
+        && (g_array_index (ranges, KwebMediaSourceRange,
+            ranges->len - 1).end <= position
+        || kweb_source_buffer_is_buffered (buf, position));
+    g_clear_pointer (&ranges, g_array_unref);
+    gst_object_unref (buf);
+  }
+  g_object_unref (active);
+  return has_data && i > 0;
+}
+
 static void
 update_ready_state (KwebMseSrc * self)
 {
@@ -1751,7 +1782,7 @@ update_ready_state (KwebMseSrc * self)
 
   if (has_enough_data (self, position, duration)) {
     set_ready_state (self, KWEB_MSE_SRC_READY_STATE_HAVE_ENOUGH_DATA);
-  } else if (ended && has_current_data (self, position, duration)) {
+  } else if (ended && has_all_there_will_be (self, position)) {
     set_ready_state (self, KWEB_MSE_SRC_READY_STATE_HAVE_ENOUGH_DATA);
   } else if (has_future_data (self, position, duration)) {
     set_ready_state (self, KWEB_MSE_SRC_READY_STATE_HAVE_FUTURE_DATA);

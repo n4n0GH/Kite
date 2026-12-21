@@ -75,6 +75,9 @@ through it. They are written to be sent upstream.
 | Whoever asked what is buffered (a page's `buffered`, the source element ten times a second) had it found from every frame there is, one by one, each with the lock taken: 40 ms with an hour of a video there. A player's page asks at each picture while its controls are shown, so the pointer over an hour-long video on YouTube took a processor for itself (2026-12-21) | The ranges are kept, and follow each frame that comes; when frames are taken away they are found anew, once. A question takes 1 µs, whatever there is. `KWEB_MSE_CHECK_RANGES=1` compares what is kept with the frames at each question | `gstmediasourcetrackbuffer.c` (`ranges_append`, `ranges_insert`), `gstmediasourcesamplemap.c` |
 | The task that feeds a track went through all its frames four times a second, whether new ones had come or not | Only when frames have come or gone since | `gstsourcebuffer.c` (`track_feed_task`) |
 | A frame to be removed was looked for by its times, and another with the same ones taken out in its place now and then: a page that appends a stretch twice (another quality, a seek back) has two of each. The frame meant was never found again: it stayed in memory, and `buffered` went on naming it | The frame itself is taken out | `gstmediasourcesamplemap.c` (`remove_sample`) |
+| After the stream had ended, a position past the end of the shorter of sound and picture had "no data": the player was stopped to wait for more, and the video never ended (H.264 with AAC 45 ms shorter) | A buffer that has ended has all it will have (`has_all_there_will_be`; the standard has its last range go on to the end of the longest) | `gstmsesrc.c` (`update_ready_state`) |
+| The length of an MP4 in pieces that says none was that of its first piece (the demuxer's answer once that had gone through): a minute was two seconds long, for good, and a jump past them went to their end | Read from the header (`mvhd`, `mehd`); a header that says none gives none, not 0 | `gstappendpipeline.c` (`read_mp4_header`), `gstmediasource.c` (`on_duration_changed`) |
+| Without a length there was never "enough" or "future data": nothing played | No length is no limit | `gstmsesrc.c` (`has_future_data`, `has_enough_data`) |
 
 ## What kweb adds
 
@@ -131,6 +134,10 @@ gives the same frames byte for byte as GStreamer's; players pick the copy alone.
 - After `endOfStream()` the library has ended its append pipelines; whether a later
   append (a page seeking back and filling a gap) is taken has not been tried.
 - A frame that does not say how long it is is taken to last a sixtieth of a second.
+- While more may come, playback stops a second before the end of what there is
+  (`THRESHOLD_FUTURE_DATA`), and a jump to that very end is done only when more has come or
+  the stream is complete: the decoder keeps its last pictures back until then. Firefox plays
+  and shows up to the last picture.
 
 ## Licence
 

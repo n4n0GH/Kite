@@ -840,7 +840,8 @@ on_duration_changed (G_GNUC_UNUSED KwebSourceBuffer * source_buffer,
     }
     gst_object_unref (buf);
   }
-  if (current == max) {
+  /* kweb: (none says one: there is none, not one of 0) */
+  if (current == max || max == 0) {
     return;
   }
   /* kweb: the length a stream says it has is the media source's length only while

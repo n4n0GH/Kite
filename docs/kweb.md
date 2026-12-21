@@ -1550,6 +1550,14 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   build: 129 % of a core asked at each picture and 35 % not asked, now 5 % either way.
   `kwebt/buffered.py`; `site/cpu/longbar.html` is a player's bar of 40 chapters, which was
   not it.
+- **Videos reach their end** (2026-12-21). At the end the position is the length, whatever the
+  player said last (`stand_at_the_end` in `htmlmediaelement.rs`): it was a little short of it
+  for most, so "ended" came while `video.ended` stayed false and the video not paused, for
+  files too. Some media sources whose sound and picture don't end together never ended, nor
+  did a video sent to its very end. `play()` after the end of a sound now and then went on
+  "seeking" for ever (GstPlay says "done" with the place it remembers when the pipeline can't
+  tell; `connect_seek_done` in servo-media-gstreamer asks again). `kwebt/mseend.py`: 54
+  answers of Firefox's.
 - **`KWEB_DOM_TRACE=<part of a script's address>`** writes to the standard error stream
   what a script with such an address asks of the DOM (getters, setters, methods, with
   what they gave or threw, and names the window does not have). The page is not changed and

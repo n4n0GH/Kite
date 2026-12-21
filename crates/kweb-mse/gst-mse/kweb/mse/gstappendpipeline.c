@@ -112,6 +112,9 @@ struct _KwebAppendPipeline
   gboolean received_init_segment;
   gboolean have_outstanding_samples;
   InitSegment init_segment;
+  /* kweb: what an MP4's header says of its length (see read_mp4_header). */
+  gboolean mp4_header_read;
+  GstClockTime mp4_duration;
 
   gboolean encountered_error;
 
@@ -667,7 +670,11 @@ process_init_segment (KwebAppendPipeline * self)
     goto done;
   }
 
-  if (gst_element_query_duration (self->parsebin, GST_FORMAT_TIME, &duration)) {
+  if (self->mp4_header_read) {
+    duration = self->mp4_duration;
+    init_segment->duration = self->mp4_duration;
+  } else if (gst_element_query_duration (self->parsebin, GST_FORMAT_TIME,
+          &duration)) {
     init_segment->duration = MAX (0, duration);
   } else {
     init_segment->duration = GST_CLOCK_TIME_NONE;
@@ -939,10 +946,113 @@ error:
   return NULL;
 }
 
+/* kweb: an MP4 in pieces often says no length. The demuxer, asked for it when the header and
+ * a first piece have gone through, says that piece's: a minute of video was two seconds long,
+ * for good, and a jump past them went to their end. The length is the header's (the
+ * standard's "initialization segment received", step 2), or there is none: so it is read
+ * here, from a header that comes in one append, as pages append it. */
+static gboolean
+read_mp4_box (const guint8 ** data, gsize * size, guint32 * type,
+    const guint8 ** body, gsize * body_size)
+{
+  if (*size < 8) {
+    return FALSE;
+  }
+  guint64 length = GST_READ_UINT32_BE (*data);
+  gsize head = 8;
+  *type = GST_READ_UINT32_LE (*data + 4);
+  if (length == 1) {
+    if (*size < 16) {
+      return FALSE;
+    }
+    length = GST_READ_UINT64_BE (*data + 8);
+    head = 16;
+  } else if (length == 0) {
+    length = *size;
+  }
+  if (length < head || length > *size) {
+    return FALSE;
+  }
+  *body = *data + head;
+  *body_size = (gsize) length - head;
+  *data += length;
+  *size -= (gsize) length;
+  return TRUE;
+}
+
+static GstClockTime
+read_mp4_duration (const guint8 * moov, gsize size)
+{
+  guint32 type;
+  const guint8 *body;
+  gsize body_size;
+  guint32 timescale = 0;
+  guint64 whole = 0, in_pieces = 0;
+
+  while (read_mp4_box (&moov, &size, &type, &body, &body_size)) {
+    if (type == GST_MAKE_FOURCC ('m', 'v', 'h', 'd')) {
+      if (body_size >= 32 && body[0] == 1) {
+        timescale = GST_READ_UINT32_BE (body + 20);
+        whole = GST_READ_UINT64_BE (body + 24);
+      } else if (body_size >= 20 && body[0] == 0) {
+        timescale = GST_READ_UINT32_BE (body + 12);
+        whole = GST_READ_UINT32_BE (body + 16);
+        if (whole == G_MAXUINT32) {
+          whole = 0;
+        }
+      }
+    } else if (type == GST_MAKE_FOURCC ('m', 'v', 'e', 'x')) {
+      const guint8 *inner;
+      gsize inner_size;
+      while (read_mp4_box (&body, &body_size, &type, &inner, &inner_size)) {
+        if (type != GST_MAKE_FOURCC ('m', 'e', 'h', 'd')) {
+          continue;
+        }
+        if (inner_size >= 12 && inner[0] == 1) {
+          in_pieces = GST_READ_UINT64_BE (inner + 4);
+        } else if (inner_size >= 8 && inner[0] == 0) {
+          in_pieces = GST_READ_UINT32_BE (inner + 4);
+        }
+      }
+    }
+  }
+  guint64 duration = in_pieces != 0 ? in_pieces : whole;
+  if (timescale == 0 || duration == 0 || duration == G_MAXUINT64) {
+    return GST_CLOCK_TIME_NONE;
+  }
+  return gst_util_uint64_scale (duration, GST_SECOND, timescale);
+}
+
+static void
+read_mp4_header (KwebAppendPipeline * self, GstBuffer * buffer)
+{
+  GstMapInfo map;
+  if (!gst_buffer_map (buffer, &map, GST_MAP_READ)) {
+    return;
+  }
+  const guint8 *data = map.data;
+  gsize size = map.size;
+  guint32 type;
+  const guint8 *body;
+  gsize body_size;
+  /* (Other formats have no such box at their start.) */
+  while (read_mp4_box (&data, &size, &type, &body, &body_size)) {
+    if (type == GST_MAKE_FOURCC ('m', 'o', 'o', 'v')) {
+      GST_OBJECT_LOCK (self);
+      self->mp4_duration = read_mp4_duration (body, body_size);
+      self->mp4_header_read = TRUE;
+      GST_OBJECT_UNLOCK (self);
+      break;
+    }
+  }
+  gst_buffer_unmap (buffer, &map);
+}
+
 GstFlowReturn
 kweb_append_pipeline_append (KwebAppendPipeline * self, GstBuffer * buffer)
 {
   g_return_val_if_fail (KWEB_IS_APPEND_PIPELINE (self), GST_FLOW_ERROR);
+  read_mp4_header (self, buffer);
   GstFlowReturn push_result = gst_app_src_push_buffer (self->src, buffer);
   if (push_result != GST_FLOW_OK)
     return push_result;
@@ -1005,6 +1115,7 @@ kweb_append_pipeline_reset (KwebAppendPipeline * self)
 
   self->received_init_segment = FALSE;
   self->have_outstanding_samples = FALSE;
+  self->mp4_header_read = FALSE;
   self->encountered_error = FALSE;
   self->tracks = new_tracks_array ();
   init_segment_init (&self->init_segment);
