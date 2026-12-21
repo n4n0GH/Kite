@@ -796,8 +796,19 @@ KwebView {
         wt.window.pageLoaded(wt)
     }
     onLinkHovered: hoveredUrl => wt.hoveredLink = hoveredUrl.toString()
-    // (An address for another program: asked about, as for QtWebEngine's tabs.)
-    onExternalRequested: url => wt.externalPrompt = url
+    // (An address for another program: asked about, as for QtWebEngine's tabs; unless a site
+    // was allowed to open links of its kind, mailto: say, which goes to that site.)
+    onExternalRequested: url => {
+        const handler = wt.linkHandlerFor(url)
+        if (handler !== "") page.url = handler
+        else wt.externalPrompt = url
+    }
+    // A site asks to open links of a kind (navigator.registerProtocolHandler): asked in the
+    // bar and kept with the site's settings, as for QtWebEngine's pages (WebTab.qml,
+    // onRegisterProtocolHandlerRequested). (Unregistering: left as the user answered.)
+    onProtocolHandlerRequested: (scheme, url, registering) => {
+        if (registering) wt.askLinkHandler(scheme, url)
+    }
     onCrashedChanged: if (crashed) { wt.crashInfo = {kweb: true, reason: crashReason, how: "", at: Date.now()}; wt.crashed = true; dropContexts() }
     // What a page opens is a tab shown by kweb too. One nobody looks at opens its
     // tab in the background, as with QtWebEngine; so does a link the user opened in a

@@ -207,6 +207,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // `navigator.clipboard`'s readText and writeText, as Firefox has them: after the user
     // did something, and reading only once the user says so (`Event::ClipboardRead`).
     preferences.dom_async_clipboard_enabled = true;
+    // `navigator.registerProtocolHandler`, told to the browser (`Event::ProtocolHandler`).
+    preferences.dom_navigator_protocol_handlers_enabled = true;
     preferences.dom_wakelock_enabled = true;
     preferences.dom_geolocation_enabled = true;
     preferences.dom_notification_enabled = true;
@@ -1750,6 +1752,13 @@ impl WebViewDelegate for Delegate {
     }
 
     /// What a page asks the user for. (What kweb has nothing behind yet is refused.)
+    fn request_protocol_handler(&self, _: WebView, registration: servo::protocol_handler::ProtocolHandlerRegistration, request: servo::AllowOrDenyRequest) {
+        // (Refused for Servo, which would keep it nowhere: the browser keeps it.)
+        let register = matches!(registration.register_or_unregister, servo::RegisterOrUnregister::Register);
+        self.shared.push(Event::ProtocolHandler { scheme: registration.scheme, url: registration.url.as_str().replace("%25s", "%s"), register });
+        request.deny();
+    }
+
     fn request_permission(&self, _: WebView, request: servo::PermissionRequest) {
         let what = match request.feature() {
             servo::PermissionFeature::ScreenWakeLock(_) => crate::Permission::KeepScreenOn,

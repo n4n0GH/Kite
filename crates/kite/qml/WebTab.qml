@@ -1489,21 +1489,8 @@ Item {
                 // (Which also has it pass over the same request until then: a
                 // site set back to "Ask" asks again once Kite was restarted.)
                 onRegisterProtocolHandlerRequested: request => {
-                    const scheme = request.scheme, url = request.origin.toString()
                     request.reject()
-                    if (wt.window.privateMode || !wt.app.setting("privacy.protocolHandlers")) return
-                    const known = (JSON.parse(Browser.siteSettings(Browser.hostOf(url))).handlers || {})[scheme]
-                    if (known) {
-                        // (Its address for such links may be another by now.)
-                        if (known.decision === 1) Browser.setLinkHandler(scheme, url, 1)
-                        return
-                    }
-                    if (wt.pendingPermissions.some(p => p.protocolHandler === scheme)) return
-                    wt.pendingPermissions = wt.pendingPermissions.concat([{origin: wt.promptOrigin(url), originUrl: url, protocolHandler: scheme, permission: {
-                        permissionType: "protocolHandler:" + scheme,
-                        grant: () => wt.answerLinkHandler(scheme, url, 1),
-                        deny: () => wt.answerLinkHandler(scheme, url, 2),
-                    }}])
+                    wt.askLinkHandler(request.scheme, request.origin.toString())
                 }
 
                 onAuthenticationDialogRequested: request => {
@@ -1773,6 +1760,23 @@ Item {
         app.siteSettingsEdited(Browser.hostOf(url))
     }
     function linkHandlerFor(u) { return window.privateMode ? "" : Browser.linkHandlerTarget(u) }
+    // A site asks to open links of a kind (`url` has "%s" for the link), for either engine:
+    // asked in the bar once, then as answered.
+    function askLinkHandler(scheme, url) {
+        if (window.privateMode || !app.setting("privacy.protocolHandlers")) return
+        const known = (JSON.parse(Browser.siteSettings(Browser.hostOf(url))).handlers || {})[scheme]
+        if (known) {
+            // (Its address for such links may be another by now.)
+            if (known.decision === 1) Browser.setLinkHandler(scheme, url, 1)
+            return
+        }
+        if (pendingPermissions.some(p => p.protocolHandler === scheme)) return
+        pendingPermissions = pendingPermissions.concat([{origin: promptOrigin(url), originUrl: url, protocolHandler: scheme, permission: {
+            permissionType: "protocolHandler:" + scheme,
+            grant: () => answerLinkHandler(scheme, url, 1),
+            deny: () => answerLinkHandler(scheme, url, 2),
+        }}])
+    }
 
     // ---- Site permissions (the Page Info window; the address bar's site popup
     // shows the ones allowed or in use) ----
