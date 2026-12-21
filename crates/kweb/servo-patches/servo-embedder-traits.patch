@@ -1,7 +1,16 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-embedder-traits/embedder_controls.rs b/servo-embedder-traits/embedder_controls.rs
 --- a/servo-embedder-traits/embedder_controls.rs
 +++ b/servo-embedder-traits/embedder_controls.rs
-@@ -104,6 +104,13 @@
+@@ -88,7 +88,7 @@
+ /// A particular action associated with a [`ContextMenuItem`]. These actions are
+ /// context-sensitive, which means that some of them are available only for some
+ /// page elements.
+-#[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
++#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+ pub enum ContextMenuAction {
+     GoBack,
+     GoForward,
+@@ -104,6 +104,15 @@
      Copy,
      Paste,
      SelectAll,
@@ -12,10 +21,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
 +    ToggleMediaLoop,
 +    /// (kweb) Shows or hides the media element's controls (its `controls` attribute).
 +    ToggleMediaControls,
++    /// (kweb) Puts this in the place of the misspelled word the menu is for.
++    ReplaceMisspelledWord(String),
  }
  
  bitflags! {
-@@ -119,6 +126,14 @@
+@@ -119,6 +128,14 @@
          /// Whether or not the element this context menu was activated for was covered by
          /// a selection.
          const Selection = 1 << 4;
@@ -30,16 +41,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
      }
  }
  
-@@ -132,6 +147,8 @@
+@@ -132,6 +149,10 @@
      pub flags: ContextMenuElementInformationFlags,
      pub link_url: Option<Url>,
      pub image_url: Option<Url>,
 +    /// (kweb) The address of the `<video>` or `<audio>` the menu is for, if it has one.
 +    pub media_url: Option<Url>,
++    /// (kweb) The word there, if it is one that is in no dictionary.
++    pub misspelled_word: Option<String>,
  }
  
  /// Request to present an IME to the user when an editable element is focused. If `type` is
-@@ -189,24 +206,37 @@
+@@ -189,24 +210,37 @@
  }
  
  /// Request from Servo to the embedder with the details of the simple dialog to be displayed.

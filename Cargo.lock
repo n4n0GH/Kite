@@ -4766,6 +4766,7 @@ dependencies = [
  "image",
  "kweb-capture",
  "kweb-print",
+ "kweb-spelling",
  "libc",
  "log",
  "mime_guess",
@@ -4836,6 +4837,17 @@ dependencies = [
  "str0m",
  "turn-client-proto",
  "uuid 1.29.0",
+]
+
+[[package]]
+name = "kweb-spelling"
+version = "1.1.8"
+dependencies = [
+ "encoding_rs",
+ "log",
+ "spellbook",
+ "unicode-script",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -8548,6 +8560,7 @@ dependencies = [
  "kweb-capture",
  "kweb-print",
  "kweb-rtc",
+ "kweb-spelling",
  "libc",
  "log",
  "malloc_size_of_derive",
@@ -9146,6 +9159,16 @@ name = "speexdsp-resampler"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b72d540d5c565dbe1f891d7e21ceb21d2649508306782f1066989fccb0b363d3"
+
+[[package]]
+name = "spellbook"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0d204abcbdf8e88729306a8d0ca01a79d8a49969fe1f84696909d6dbc4321c1a"
+dependencies = [
+ "foldhash 0.2.0",
+ "hashbrown 0.17.1",
+]
 
 [[package]]
 name = "spki"

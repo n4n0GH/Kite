@@ -207,12 +207,15 @@ pub fn spell_dictionary_dir() -> Option<std::path::PathBuf> {
     .find(|d| d.is_dir())
 }
 
-/// The languages a dictionary folder has (its `.bdic` files' names), sorted.
+/// The languages a dictionary folder has (its `.bdic` files' names), sorted. (Not links that
+/// lead nowhere: a Flatpak has one for each language there is, and the files only of those
+/// that the system installs languages for.)
 pub fn spell_dictionaries(dir: &std::path::Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|e| e.path().is_file())
         .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".bdic")).map(str::to_owned))
         .collect();
     names.sort();
@@ -529,7 +532,9 @@ mod spell_tests {
         for f in ["en_US.bdic", "de_DE.bdic", "README", "en_US.aff"] {
             std::fs::write(dir.path().join(f), "").unwrap();
         }
-        assert_eq!(spell_dictionaries(dir.path()), ["de_DE", "en_US"]);
+        std::os::unix::fs::symlink("../share/locale/fr/fr_FR.bdic", dir.path().join("fr_FR.bdic")).unwrap();
+        std::os::unix::fs::symlink("de_DE.bdic", dir.path().join("de_AT.bdic")).unwrap();
+        assert_eq!(spell_dictionaries(dir.path()), ["de_AT", "de_DE", "en_US"]);
         assert!(spell_dictionaries(&dir.path().join("missing")).is_empty());
     }
 }

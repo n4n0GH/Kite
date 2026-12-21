@@ -76,6 +76,13 @@ fn main() {
     // (KWEB_ACID3_RULES=1: with the older rules Acid3 tests, see `Config::acid3_rules`.)
     // (KWEB_RTC=open: the other side of a call sees this computer's address.)
     kweb::set_web_rtc(true, std::env::var("KWEB_RTC").as_deref() != Ok("open"));
+    // (KWEB_SPELLING=<file.dic>[,<file.dic>…]: words in none of them are marked, but for those
+    // in KWEB_SPELLING_WORDS.)
+    let list = |name: &str| std::env::var(name).map(|list| list.split(',').map(str::to_owned).collect::<Vec<_>>()).unwrap_or_default();
+    kweb::spelling::configure(Some(kweb::spelling::Settings {
+        dictionaries: list("KWEB_SPELLING").into_iter().map(Into::into).collect(),
+        words: list("KWEB_SPELLING_WORDS"),
+    }));
     let engine = kweb::Engine::start(kweb::Config {
         acid3_rules: std::env::var_os("KWEB_ACID3_RULES").is_some(),
         // (KWEB_GPU=1: painted on the graphics card, read back; else in software.)
@@ -236,10 +243,11 @@ fn main() {
             let point = (n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0));
             match what.as_str() {
                 "move" => view.mouse_move(point.0, point.1),
-                "click" | "back" | "forward" => {
+                "click" | "back" | "forward" | "rightclick" => {
                     let button = match what.as_str() {
                         "back" => kweb::Button::Back,
                         "forward" => kweb::Button::Forward,
+                        "rightclick" => kweb::Button::Right,
                         _ => kweb::Button::Left,
                     };
                     view.mouse_move(point.0, point.1);
@@ -294,7 +302,7 @@ fn main() {
                 // ("compose 2 text": what an input method composes, with the caret at 2;
                 // "compose 2,0,3 text": the part from 0 to 3 being converted; "compose 0":
                 // taken back; "commit - text": it has become that; "finish": the input
-                // method is gone. "type - text": keys.)
+                // method is gone. "type - text": keys, "␣" for a space at an end.)
                 // ("mute" and "unmute": the tab's sound; "leave", "leaveback", "leaveforward": may
                 // the page be left? its answer comes as a script's.)
                 "mute" | "unmute" => view.set_muted(what == "mute"),
@@ -313,7 +321,7 @@ fn main() {
                         for down in [true, false] {
                             view.key(kweb::KeyInput {
                                 down,
-                                key: kweb::keys::Key::Character(character.to_string()),
+                                key: kweb::keys::Key::Character(character.to_string().replace('␣', " ")),
                                 code: kweb::keys::Code::Unidentified,
                                 location: kweb::keys::Location::Standard,
                                 modifiers: kweb::keys::Modifiers::empty(),
@@ -420,6 +428,16 @@ fn main() {
                         let text = answer.strip_prefix("ok:").map_or(d.value, str::to_owned);
                         view.answer_dialog(d.id, answer.starts_with("ok"), text, false);
                     }
+                }
+                // (A page's menu: closed again, or with KWEB_MENU=<n> the misspelled word under
+                // the pointer replaced by the suggestion of that number, from 0.)
+                kweb::Event::ContextMenu(menu) => {
+                    println!(
+                        "{at:>6} ms  menu     editable {} selection {} misspelled {:?} {:?}",
+                        menu.editable, menu.selection, menu.misspelled, menu.suggestions
+                    );
+                    let chosen = std::env::var("KWEB_MENU").ok().and_then(|n| menu.suggestions.get(n.parse::<usize>().ok()?).cloned());
+                    view.answer_menu(menu.id, chosen.map(kweb::MenuAction::Replace));
                 }
                 kweb::Event::TextField(field) => println!("{at:>6} ms  field    {field:?}"),
                 // (A page's read of the clipboard: allowed, unless KWEB_PASTE=no.)

@@ -67,6 +67,7 @@ which these are: what can go upstream is a report of each fault with a test page
 | `crates/kweb-rtc/` | Calls and data between browsers (WebRTC): what two sides agree on (JSEP), the connection (by `str0m`), names in place of addresses, sound and pictures packed and unpacked by GStreamer |
 | `crates/kweb-capture/` | The camera and the microphone: which there are, opening one, and what it gives for all who want it at once, by GStreamer |
 | `crates/kweb-print/` | A page's drawing list as a PDF file, for printing, with the krilla library ("Printing" below) |
+| `crates/kweb-spelling/` | Which words of a text no dictionary knows, and what they might have been: the system's Hunspell dictionaries, read with the `spellbook` library ("Spelling" below) |
 | `crates/kite/src/kwebview.rs` | kweb for C++: one engine for the process, views as handles, events as JSON, Qt's keys turned into the web's. Hooks up Kite's content blocker and the clipboard. |
 | `crates/kite/cpp/kwebview.h`, `.cpp` | `KwebView`, the Qt Quick item: shows the newest picture, sends pointer, wheel and keys. Its properties and methods carry `WebEngineView`'s names. |
 | `crates/kite/qml/KwebPage.qml` | A tab's page while kweb shows it: tells the tab what the page does, and answers "not yet" for what kweb lacks. |
@@ -1801,6 +1802,7 @@ walk through `WebTab.qml`):
 | Save Page | Done (below): complete, HTML only, MHTML. |
 | Find in page | Done (2026-12-13, work.txt: "there is no find in page search in kweb yet"). The find bar searches the page's text as it is shown: its shadow trees (closed ones too) and the frames of its origin, not what `display: none` or `visibility` hides, nor the text in form controls. A match may run over inline elements (`fo<i>ob</i>ar`), white space is collapsed, and without "Match case" neither case nor diacritics are told apart ("cafe" finds "Café"). Every match is marked yellow and the one the bar is at orange, as in Chromium; the page sees nothing of it (no selection, no `CSS.highlights` entry) until the bar closes, which leaves that match selected and a link it is in focused. Enter and Shift+Enter step through the page's matches and then a frame's, as Chromium goes frame by frame; the match is brought to the middle of the window and of any box that scrolls it; typing on stays where the bar was. The search is in the engine (`dom/findinpage.rs`, drawn with the Custom Highlight API's marks; about 20 ms on a page of 900 KB), the stepping in Kite's script world (`KwebPage.qml`). `kwebt/findpage.py`. Not searched yet: frames of other origins, text fields and text areas. |
 | Print | Done (2026-12-21, work.txt), see "Printing" below: Kite's print dialog and "Save Page as PDF", the page's own `print()`. |
+| Spelling | Done (2026-12-21, work.txt), see "Spelling" below: a red line under words that no dictionary knows, and others for them in the page menu. |
 | PDF documents | Shown with pdf.js (below), also in an `<embed>` or `<object>`. A file is opened by QtWebEngine (Kite keeps files with it), with Chromium's viewer. |
 | Certificate warnings | Done (2026-12-20, work.txt): Kite's warning, as for QtWebEngine's pages, with what is wrong in plain words. Going on holds for that certificate (by its SHA-256) of that host, until Kite ends or for good; the exceptions in Settings → Privacy → Certificate Exceptions hold in both engines (`kweb::set_certificate_exceptions`, asked on the network's threads about certificates that are not in order alone). No going on where the server has said it is only to be reached with a certificate in order (HSTS), or the issuer has taken it back. What a page loads from such a server fails without a word, as in other browsers, unless it was accepted. The lock in the address bar does not say "secure" of a page reached this way. Servo's error page had a button of its own that accepted a certificate for every host: gone. Test `kwebt/certwarn.py`. |
 | HTTP sign-in (a server that asks for a name and a password itself) | Done (2026-12-20, work.txt): Kite's dialog, with the logins it keeps, for pages and frames; Basic and Digest (MD5 and SHA-256, which routers and cameras ask for; servo-net `signin.rs`), and what an address names (`https://user:password@…`). It is sent along to that origin until Kite ends, and is written nowhere but in Kite's password store, if asked to remember. Not: Negotiate and NTLM, and a proxy that asks (its login belongs in its address). What scripts load is not asked for, only signed in to once the page was. Test `kwebt/signin.py`. |
@@ -2095,6 +2097,55 @@ screen as well: a table of `table-layout: fixed` whose first row is one cell ove
 text that may not wrap two inline boxes deep. Tests: `kwebt/printing.py` (the engine, with
 poppler's tools), `kwebt/printkite.py` (the dialog, with stand-ins for `lp` and `lpr`),
 `kwebt/savepdf.py`, `cargo test -p kweb-print` (the weighing of cuts).
+
+## Spelling
+
+Since 2026-12-21 (work.txt, line 11) what is typed in kweb's pages is checked as in QtWebEngine's:
+a word that is in no dictionary has a red wavy line under it, and a right click on it offers what it
+might have been, at the top of the page menu. (QtWebEngine's tabs had the lines before, and nothing in
+Kite's menu for them: they have the suggestions now as well.)
+
+**The dictionaries** are the ones that the system has for all its programs, Hunspell's (`.aff` and
+`.dic`), in `hunspell` and `myspell` under the data folders; QtWebEngine has a format of its own
+(`.bdic`), with the same words. Settings → Browsing lists the languages of both kinds, and only those
+whose files are there: a Flatpak's runtime has links for all languages, and files for the ones that
+Flatpak installs. `crates/kweb-spelling` reads them with `spellbook`, which follows Hunspell's rules,
+in Rust. They are read when a field with text in it has the focus for the first time, on a thread of their
+own: 10 ms and 7 MB for English, 70 ms and 36 MB for German. A few have a line that is wrong ("A/S" in the
+Danish one, a rule numbered 0 in the Turkish one): it is left out, as Hunspell does. Tried with 28
+languages' (`KWEB_DICTIONARIES=<folder> cargo test -p kweb-spelling -- --ignored --nocapture`).
+
+**What is a word** is said in `words.rs`: not addresses, e-mails, names of files, handles, tags, what
+has a digit in it or capitals within ("getElementById"), nor what is in a script that none of the
+chosen dictionaries is for. A word is right if one of them knows it, so two languages can be mixed. "Add
+to Dictionary" keeps a word for good (`web.spellcheckWords`), and Settings → Browsing takes it out again.
+
+**What is checked:** a textarea, a line of text or a search, editable content, once it has the focus; not
+where the page says `spellcheck="false"`, not a password, an address or a number, and not a line
+that says by `autocomplete` or `inputmode` that it is for a name or the like. A line is let go with the
+focus. (`spellcheck` tells pages what Firefox tells them, which leaves out fields of one line; QtWebEngine
+checks them, and so does this.) The word that is being typed has no line until the caret leaves it or
+nothing is typed for a second.
+
+**How:** servo-script `dom/document/spelling.rs` looks at the field with each update of the
+rendering. A text that is as it was costs nothing, and of one that has changed only the paragraphs
+that did are looked up. A word can be in more than one text node (a part of it bold). The lines
+are marks of the text, as find in page's are (`dom/highlight.rs`), so nothing of them is in the page
+for its scripts to see. In a text of 290,000 characters with 1,700 wrong words a key takes 105 ms
+instead of 85 in a textarea, 4 instead of 3 in editable content.
+
+**Another word in its place** is an edit of the user's, with `beforeinput` and `input` of the type
+`insertReplacementText`. In editable content they carry the word in `dataTransfer` and where it goes
+in `getTargetRanges()`, as in other browsers: editors that do the edit themselves (Lexical, which Reddit
+and others use) take it from there. The words are thought of on another thread, and the menu waits 0.4 s
+for them at most.
+
+**What is left:** grammar; the language of a page or a field (`lang`) is not looked at, all the chosen
+languages are used everywhere, as in QtWebEngine.
+
+Checked by `kwebt/spelling.py` (every kind of field, in the test renderer, with small dictionaries of
+its own), `kwebt/spellkite.py` (Kite itself, `kweb` and `qt`: typed, clicked, added, switched off and on),
+`cargo test -p kweb-spelling`.
 
 ## Sound and video
 

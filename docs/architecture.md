@@ -152,7 +152,7 @@ instead (`qml/ExtBridge.qml`).
 | `zmachine` | A Z-machine, version 3, and the story it runs, Zork I (`resources/zork1/`, MIT): the game behind the prompt of a crashed or failed tab's screen |
 | `filemanager` | Show in Folder: asking the file manager (`org.freedesktop.FileManager1`, which the Flatpak may talk to), or the portal from inside a sandbox that doesn't allow that, to open a file's folder with the file selected. With the portal, the connection is kept until the request has ended: xdg-desktop-portal stops answering if the caller leaves while the file manager is still starting. The activation token for its window on Wayland comes from `cpp/activation.cpp` |
 | `net` | Kite's own requests (lists, suggestions, add-ons, what extensions fetch through Kite): whose certificates they accept, how long they wait, and the way out they take. `Route` is that way, from "privacy.proxy": one answer for Chromium's switches, Kite's own client, the certificate lookup and yt-dlp. A proxy that is asked for and can't be used is no way out at all, never the direct one |
-| `util` | Small helpers: timestamps as Falkon stores them, atomic file writes, a URL's host, safe names for files others named, and spelling dictionary names (`resolve_spell_languages`) |
+| `util` | Small helpers: timestamps as Falkon stores them, atomic file writes, a URL's host, safe names for files others named, and the names of QtWebEngine's spelling dictionaries (`resolve_spell_languages`; kweb's are `crates/kweb-spelling`) |
 | `external` | Starting outside programs with Kite's environment and files kept from them: native messaging hosts and an external download manager (arguments split like a shell's, never run through one) |
 
 ### kite-core: the WebExtension platform

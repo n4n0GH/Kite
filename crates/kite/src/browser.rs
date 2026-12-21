@@ -409,7 +409,7 @@ pub mod qobject {
         #[cxx_name = "setQtWebEngineUserAgent"]
         fn set_qtwebengine_user_agent(self: &Browser, ua: &QString);
         /// The page script making a site's pages see its chosen user agent ("" = none).
-        /// The installed spelling dictionaries' languages (as a JSON list).
+        /// The installed spelling dictionaries' languages, for either engine (as a JSON list).
         #[qinvokable]
         #[cxx_name = "spellDictionaries"]
         fn spell_dictionaries(self: &Browser) -> QString;
@@ -1153,7 +1153,7 @@ fn may_change_setting(key: &str) -> bool {
     use kite_core::parental::Permission;
     const LOOKS: [&str; 6] = ["window.", "devtools.", "speeddial.", "toolbar.", "appearance.", "tabs."];
     // (The last two: what Save Page As notes of where it was used.)
-    const OPEN: [&str; 10] = [
+    const OPEN: [&str; 11] = [
         "shortcuts",
         "extensions.unpinned",
         "general.crashReportNotice",
@@ -1162,6 +1162,7 @@ fn may_change_setting(key: &str) -> bool {
         "browsing.fileFolderPath",
         "web.spellcheck",
         "web.spellcheckLanguages",
+        "web.spellcheckWords",
         "downloads.saveAsFolder",
         "downloads.saveAsFormat",
     ];
@@ -1249,6 +1250,8 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         #[cfg(feature = "kweb")]
         "engine.kwebFrameRate60" => crate::kwebview::frame_rate_cap_changed(),
         #[cfg(feature = "kweb")]
+        "web.spellcheck" | "web.spellcheckLanguages" | "web.spellcheckWords" => crate::kwebview::spelling_changed(),
+        #[cfg(feature = "kweb")]
         "engine.kwebHardwareVideo" => kweb::set_hardware_video_decoding(v.as_bool().unwrap_or(true)),
         "engine.kwebCrossOriginIsolation" => crate::kwebview::cross_origin_isolation_changed(),
         "privacy.webrtc" | "privacy.webrtcPublicOnly" => crate::kwebview::web_rtc_changed(),
@@ -1256,6 +1259,22 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         k if k.starts_with("privacy.") || k == "engine.kwebOwnNameOnYouTube" => a.privacy.apply(k, v),
         _ => {}
     }
+}
+
+/// The languages that QtWebEngine has a spelling dictionary for (its own `.bdic` files).
+fn qtwebengine_spell_dictionaries() -> Vec<String> {
+    kite_core::util::spell_dictionary_dir().map(|dir| kite_core::util::spell_dictionaries(&dir)).unwrap_or_default()
+}
+
+/// Those that any of Kite's engines has one for: kweb takes the system's Hunspell ones.
+fn all_spell_dictionaries() -> Vec<String> {
+    #[allow(unused_mut)]
+    let mut names = qtwebengine_spell_dictionaries();
+    #[cfg(feature = "kweb")]
+    names.extend(kweb::spelling::dictionaries::installed().into_keys());
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// Bookmarks from another browser's profile (`source`: a browser_import::Source),
@@ -2112,16 +2131,15 @@ impl qobject::Browser {
         *app().privacy.qtwebengine_user_agent.write().unwrap_or_else(|e| e.into_inner()) = ua.to_string();
     }
     fn spell_dictionaries(&self) -> QString {
-        js(&json!(kite_core::util::spell_dictionary_dir().map(|d| kite_core::util::spell_dictionaries(&d)).unwrap_or_default()))
+        js(&json!(all_spell_dictionaries()))
     }
     fn resolve_spell_languages(&self, languages: &QString) -> QString {
         let wanted: Vec<String> = serde_json::from_str(&languages.to_string()).unwrap_or_default();
-        let available = kite_core::util::spell_dictionary_dir().map(|d| kite_core::util::spell_dictionaries(&d)).unwrap_or_default();
-        js(&json!(kite_core::util::resolve_spell_languages(&wanted, &available)))
+        js(&json!(kite_core::util::resolve_spell_languages(&wanted, &all_spell_dictionaries())))
     }
     fn spell_check_languages(&self) -> QString {
         let wanted: Vec<String> = serde_json::from_value(app().shared.settings().get("web.spellcheckLanguages")).unwrap_or_default();
-        self.resolve_spell_languages(&q(serde_json::to_string(&wanted).unwrap_or_default()))
+        js(&json!(kite_core::util::resolve_spell_languages(&wanted, &qtwebengine_spell_dictionaries())))
     }
     fn accept_language(&self) -> QString {
         let languages = kite_core::util::page_languages(&app().shared.settings().get_str("web.languages"));

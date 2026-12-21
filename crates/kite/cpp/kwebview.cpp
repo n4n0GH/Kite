@@ -91,6 +91,7 @@ quint64 kweb_view_evaluate_in_document(KwebHandle *view, const char *script, qui
 quint64 kweb_view_fill_fields(KwebHandle *view, const char *document, const char *fields);
 quint64 kweb_view_evaluate_formatted(KwebHandle *view, const char *script, quint32 format);
 void kweb_view_answer_menu(KwebHandle *view, quint64 id, int action);
+void kweb_view_replace_misspelled(KwebHandle *view, quint64 id, const char *text, size_t len);
 void kweb_view_answer_select(KwebHandle *view, quint64 id, const quint32 *options, size_t count, int keep);
 void kweb_view_answer_files(KwebHandle *view, quint64 id, const char *paths);
 void kweb_view_answer_pick(KwebHandle *view, quint64 id, const char *value);
@@ -872,6 +873,12 @@ void KwebView::answerContextMenu(const QString &id, const QString &action)
     static const QHash<QString, int> actions = {{QStringLiteral("cut"), 1}, {QStringLiteral("copy"), 2}, {QStringLiteral("paste"), 3}, {QStringLiteral("selectAll"), 4},
                                                 {QStringLiteral("mediaPlayPause"), 5}, {QStringLiteral("mediaLoop"), 6}, {QStringLiteral("mediaControls"), 7}};
     kweb_view_answer_menu(m_view, id.toULongLong(), actions.value(action, 0));
+}
+
+void KwebView::answerContextMenuWithWord(const QString &id, const QString &word)
+{
+    const QByteArray text = word.toUtf8();
+    if (m_view) kweb_view_replace_misspelled(m_view, id.toULongLong(), text.constData(), size_t(text.size()));
 }
 
 void KwebView::answerSelect(const QString &id, const QVariant &options)

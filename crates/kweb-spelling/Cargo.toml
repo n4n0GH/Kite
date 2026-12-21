@@ -1,0 +1,17 @@
+[package]
+name = "kweb-spelling"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+description = "Spelling in what is typed in kweb's pages, by the system's Hunspell dictionaries"
+
+[dependencies]
+# (As old as many dictionaries are, they are in the encodings of their time.)
+encoding_rs = "0.8"
+log = "0.4"
+spellbook = "0.4"
+unicode-script = "0.5"
+unicode-segmentation = "1"

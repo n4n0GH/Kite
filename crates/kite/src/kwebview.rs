@@ -139,6 +139,23 @@ pub(crate) fn languages_changed() {
     kweb::set_languages((!languages.is_empty()).then_some((languages, header)));
 }
 
+/// The spelling of what is typed in kweb's pages (Settings → Browsing): the dictionaries of
+/// the languages chosen, and the user's own words.
+pub(crate) fn spelling_changed() {
+    let (on, languages, words) = {
+        let settings = app().shared.settings();
+        let list = |key: &str| serde_json::from_value::<Vec<String>>(settings.get(key)).unwrap_or_default();
+        (settings.get_bool("web.spellcheck"), list("web.spellcheckLanguages"), list("web.spellcheckWords"))
+    };
+    let settings = on.then(|| {
+        let mut installed = kweb::spelling::dictionaries::installed();
+        let names: Vec<String> = installed.keys().cloned().collect();
+        let dictionaries = kite_core::util::resolve_spell_languages(&languages, &names).iter().filter_map(|name| installed.remove(name)).collect();
+        kweb::spelling::Settings { dictionaries, words }
+    });
+    kweb::spelling::configure(settings);
+}
+
 /// Whether, and how long after, a tab that has gone to another site lets go of the pages
 /// it kept of the site it left (Settings → Browsing; `kweb::set_left_site_release`).
 /// At most 60 frames a second in kweb's pages, whatever the screen's rate (Settings →
@@ -439,6 +456,7 @@ fn engine() -> &'static kweb::Engine {
         kweb::set_keep_animation_frames(a.shared.settings().get_bool("tabs.keepAnimationFrames"));
         left_site_release_changed();
         frame_rate_cap_changed();
+        spelling_changed();
         kweb::set_hardware_video_decoding(a.shared.settings().get_bool("engine.kwebHardwareVideo"));
         cross_origin_isolation_changed();
         // Sites whose cookies were deleted before it ran, and those kept "until Kite
@@ -1125,7 +1143,8 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                         "media": m.media.as_ref().map_or("", |media| if media.video { "video" } else { "audio" }),
                         "mediaUrl": m.media.as_ref().and_then(|media| media.url.clone()).unwrap_or_default(),
                         "mediaLoop": m.media.as_ref().is_some_and(|media| media.looping),
-                        "mediaControls": m.media.as_ref().is_some_and(|media| media.controls)}),
+                        "mediaControls": m.media.as_ref().is_some_and(|media| media.controls),
+                        "misspelled": m.misspelled.unwrap_or_default(), "suggestions": m.suggestions}),
                     kweb::Event::Select(s) => json!({"t": "select", "id": s.id.to_string(), "x": s.x, "y": s.y, "width": s.width, "height": s.height, "multiple": s.multiple,
                         "rows": s.rows.iter().map(|r| json!({"label": r.label, "option": r.option.map_or(-1, |o| o as i64), "disabled": r.disabled, "selected": r.selected, "grouped": r.grouped})).collect::<Vec<_>>()}),
                     kweb::Event::Files(f) => json!({"t": "files", "id": f.id.to_string(), "multiple": f.multiple,
@@ -1461,6 +1480,20 @@ pub unsafe extern "C" fn kweb_view_answer_menu(h: *mut KwebHandle, id: u64, acti
                 _ => None,
             };
             (*h).view.answer_menu(id, action)
+        }
+    })
+}
+
+/// Another word was chosen for the misspelled one a context menu was for (`text` of `len`
+/// bytes, UTF-8; null: none was).
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_replace_misspelled(h: *mut KwebHandle, id: u64, text: *const u8, len: usize) {
+    crate::ffi::guard("kweb_view_replace_misspelled", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `text` is null or `len`
+        // bytes that C++ keeps for the call.
+        unsafe {
+            let word = (!text.is_null()).then(|| String::from_utf8_lossy(std::slice::from_raw_parts(text, len)).into_owned());
+            (*h).view.answer_menu(id, word.map(kweb::MenuAction::Replace))
         }
     })
 }

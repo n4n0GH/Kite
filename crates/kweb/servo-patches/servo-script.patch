@@ -465,7 +465,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [dependencies.keyboard-types]
  version = "0.8.3"
  features = [
-@@ -443,12 +449,24 @@
+@@ -443,12 +449,27 @@
  [dependencies.unicode-script]
  version = "0.5"
  
@@ -483,6 +483,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +[dependencies.kweb-print]
 +path = "../../../crates/kweb-print"
++
++[dependencies.kweb-spelling]
++path = "../../../crates/kweb-spelling"
 +
 +[dependencies.kweb-rtc]
 +path = "../../../crates/kweb-rtc"
@@ -15704,7 +15707,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/composition.rs b/servo-script/dom/document/composition.rs
 --- a/servo-script/dom/document/composition.rs
 +++ b/servo-script/dom/document/composition.rs
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,517 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -15815,6 +15818,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            background: AbsoluteColor::TRANSPARENT_BLACK,
 +            text: None,
 +            underline: thickness,
++            misspelled: false,
 +        };
 +        let (start, end) = (self.start.get(), self.start.get() + self.length.get());
 +        let mut marks = vec![(node.clone(), characters(start), characters(end), line(1))];
@@ -16140,7 +16144,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +
 +    /// What `element` is for an input method; none if it takes no text.
-+    fn text_field_kind(&self, element: &Element) -> Option<(FieldKind, bool)> {
++    pub(crate) fn text_field_kind(&self, element: &Element) -> Option<(FieldKind, bool)> {
 +        if let Some(input) = element.downcast::<HTMLInputElement>() {
 +            use crate::dom::html::form_controls::text_control::TextControlElement;
 +            let kind = match &*input.input_type() {
@@ -16369,7 +16373,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          for node in hit_test_result
              .node
              .inclusive_ancestors(ShadowIncluding::Yes)
-@@ -282,6 +372,13 @@
+@@ -282,9 +372,23 @@
              {
                  image_element = Some(DomRoot::from_ref(candidate_image_element))
              }
@@ -16382,8 +16386,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            }
          }
  
++        // (kweb) And a word that is in no dictionary (`spelling.rs`).
++        let misspelled_word = self
++            .window
++            .Document()
++            .misspelled_word_at(cx, hit_test_result);
++
          let mut info = ContextMenuElementInformation::default();
-@@ -328,6 +425,28 @@
++        info.misspelled_word = misspelled_word.as_ref().map(|word| word.text.clone());
+         let mut items = Vec::new();
+         if let Some(anchor_element) = anchor_element.as_ref() {
+             info.flags.insert(ContextMenuElementInformationFlags::Link);
+@@ -328,6 +432,28 @@
              ]);
          }
  
@@ -16412,24 +16426,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document = self.window.Document();
          let editing_context = document.editing_context(cx.no_gc(), &hit_test_result.node);
  
-@@ -392,6 +511,7 @@
+@@ -340,7 +466,8 @@
+         let can_cut = has_selection && editing_context.cutting_enabled();
+         let can_copy = has_selection && editing_context.copying_enabled();
+         let can_paste = editing_context.pasting_enabled();
+-        if can_paste {
++        // (kweb) In editable content as well, for the browser's menu: it is what one types in.
++        if can_paste || hit_test_result.node.is_editable_or_editing_host() {
+             info.flags
+                 .insert(ContextMenuElementInformationFlags::EditableText);
+         }
+@@ -392,6 +519,8 @@
                  node: hit_test_result.node.as_traced(),
                  anchor_element: anchor_element.map(|element| element.as_traced()),
                  image_element: image_element.map(|element| element.as_traced()),
 +                media_element: media_element.map(|element| element.as_traced()),
++                misspelled_word: misspelled_word.map(|word| word.to_traced()),
              }),
              EmbedderControlRequest::ContextMenu(ContextMenuRequest {
                  element_info: info,
-@@ -411,6 +531,8 @@
+@@ -411,6 +540,10 @@
      anchor_element: Option<Dom<HTMLAnchorElement>>,
      /// The first inclusive ancestor of this node that is an `<img>` if one exists.
      image_element: Option<Dom<HTMLImageElement>>,
 +    /// (kweb) The first inclusive ancestor that is a `<video>` or `<audio>`, if one exists.
 +    media_element: Option<Dom<crate::dom::html::htmlmediaelement::HTMLMediaElement>>,
++    /// (kweb) The word under the pointer that is in no dictionary, if it is one.
++    misspelled_word: Option<super::spelling::TracedMisspelledWord>,
  }
  
  impl ContextMenuNodes {
-@@ -455,7 +577,11 @@
+@@ -455,7 +588,11 @@
                      return;
                  };
                  if let Some(url) = anchor_element.full_href_url_for_user_interface() {
@@ -16442,7 +16469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  };
              },
              ContextMenuAction::CopyImageLink => {
-@@ -474,7 +600,11 @@
+@@ -474,7 +611,11 @@
                      return;
                  };
                  if let Some(url) = image_element.full_image_url_for_user_interface() {
@@ -16455,7 +16482,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
              },
              ContextMenuAction::Cut => {
-@@ -493,6 +623,35 @@
+@@ -493,6 +634,41 @@
                  let editing_context = document.editing_context(cx.no_gc(), &self.node);
                  editing_context.select_all(cx);
              },
@@ -16470,6 +16497,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    let _ = media_element.Play(&mut realm);
 +                } else {
 +                    media_element.Pause(cx);
++                }
++            },
++            ContextMenuAction::ReplaceMisspelledWord(with) => {
++                let word = self.misspelled_word.as_ref().map(|word| word.to_rooted());
++                if let Some(word) = word {
++                    document.replace_misspelled_word(cx, &word, &with);
 +                }
 +            },
 +            ContextMenuAction::ToggleMediaLoop => {
@@ -18699,7 +18732,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .collect();
  
          // The renderer should wait to display the frame until all canvas images are
-@@ -3428,8 +3872,65 @@
+@@ -3428,8 +3872,68 @@
              );
          }
  
@@ -18741,6 +18774,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            statistics = statistics_again;
 +        }
 +
++        // (kweb) The spelling of what is typed (`dom/document/spelling.rs`).
++        self.update_spelling(cx);
++
 +        // (kweb) The CSS Custom Highlight API: what text is marked may be another now
 +        // that a highlight has changed or the page is laid out; if it is, the page is
 +        // drawn anew (`dom/highlight.rs`).
@@ -18767,7 +18803,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -3517,6 +4018,12 @@
+@@ -3517,6 +4021,12 @@
          cx: &mut JSContext,
          depth: &ResizeObservationDepth,
      ) -> bool {
@@ -18780,7 +18816,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // As the interior of the loop can trigger garbage collection, we must clone the resize observers
          // before iterating them.
          let mut has_active_resize_observations = false;
-@@ -3605,7 +4112,7 @@
+@@ -3605,7 +4115,7 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#allowed-to-use>
@@ -18789,7 +18825,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. If document's browsing context is null, then return false.
          if !self.has_browsing_context {
              return false;
-@@ -3619,9 +4126,24 @@
+@@ -3619,9 +4129,24 @@
          // Step 3. If the result of running is feature enabled in document for origin on
          // feature, document, and document's origin is "Enabled", then return true.
          // Step 4. Return false.
@@ -18816,7 +18852,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Add an [`IntersectionObserver`] to the [`Document`], to be processed in the [`Document`]'s event loop.
-@@ -3657,12 +4179,77 @@
+@@ -3657,12 +4182,77 @@
          self.window()
              .reflow_for_non_flushing_update_the_rendering_queries(cx);
  
@@ -18894,7 +18930,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Step 2.1-2.2 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
      fn update_single_intersection_observer_steps(
          &self,
-@@ -4087,6 +4674,16 @@
+@@ -4087,6 +4677,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -18911,7 +18947,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4252,6 +4849,7 @@
+@@ -4252,6 +4852,7 @@
              document_or_shadow_root: DocumentOrShadowRoot::new(window),
              window: Dom::from_ref(window),
              has_browsing_context,
@@ -18919,7 +18955,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              implementation: Default::default(),
              content_type,
              last_modified,
-@@ -4275,6 +4873,7 @@
+@@ -4275,6 +4876,7 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -18927,7 +18963,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              anchors: Default::default(),
              applets: Default::default(),
              iframes: IFrameCollection::new(),
-@@ -4313,18 +4912,29 @@
+@@ -4313,18 +4915,29 @@
              ignore_opens_during_unload_counter: Default::default(),
              spurious_animation_frames: Cell::new(0),
              fullscreen_element: MutNullableDom::new(None),
@@ -18957,7 +18993,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              script_and_layout_blockers: Cell::new(0),
              delayed_tasks: Default::default(),
              shadow_roots: Default::default(),
-@@ -4350,6 +4960,7 @@
+@@ -4350,6 +4963,7 @@
              has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
              intersection_observer_task_queued: Cell::new(false),
              intersection_observers: Default::default(),
@@ -18965,7 +19001,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              highlighted_dom_node: Default::default(),
              lcp_candidates: DomRefCell::new(Default::default()),
              paint_timing_info: Cell::new(PaintTimingInfo::now()),
-@@ -4357,6 +4968,7 @@
+@@ -4357,6 +4971,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -18973,7 +19009,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4978,8 @@
+@@ -4366,6 +4981,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -18982,7 +19018,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +5000,9 @@
+@@ -4386,6 +5003,9 @@
              )),
              image_cache,
              history: Default::default(),
@@ -18992,7 +19028,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4582,6 +5199,44 @@
+@@ -4582,6 +5202,44 @@
          image_cache: StdArc<dyn ImageCache>,
      ) -> DomRoot<Document> {
          let timeline = DocumentTimeline::new(cx, window);
@@ -19037,7 +19073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document = reflect_dom_object_with_proto(
              cx,
              Box::new(Document::new_inherited(
-@@ -4633,6 +5288,16 @@
+@@ -4633,6 +5291,16 @@
          self.resource_fetch_timing.borrow()
      }
  
@@ -19054,7 +19090,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn navigation_timing(&self) -> Rc<NavigationTiming> {
          self.navigation_timing.clone()
      }
-@@ -4665,6 +5330,43 @@
+@@ -4665,6 +5333,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -19098,7 +19134,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4807,6 +5509,25 @@
+@@ -4807,6 +5512,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -19124,7 +19160,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5546,10 @@
+@@ -4825,6 +5549,10 @@
              return;
          }
  
@@ -19135,7 +19171,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5046,15 +5771,10 @@
+@@ -5046,15 +5774,10 @@
          debug_assert!(cssom_stylesheet.is_constructed());
  
          let sheet = cssom_stylesheet.style_stylesheet().clone();
@@ -19155,7 +19191,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.has_browsing_context() {
              self.add_stylesheet_to_stylist(
-@@ -5152,6 +5872,14 @@
+@@ -5152,6 +5875,14 @@
              .current_time_in_seconds()
      }
  
@@ -19170,7 +19206,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5943,9 @@
+@@ -5215,6 +5946,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -19180,7 +19216,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5326,6 +6057,26 @@
+@@ -5326,6 +6060,26 @@
          *self.declarative_refresh.borrow_mut() = Some(refresh);
      }
  
@@ -19207,7 +19243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#visibility-state>
      fn update_visibility_state(
          &self,
-@@ -5380,6 +6131,13 @@
+@@ -5380,6 +6134,13 @@
                  });
          }
  
@@ -19221,7 +19257,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7 Fire an event named visibilitychange at document, with its bubbles attribute initialized to true.
          self.upcast::<EventTarget>()
              .fire_bubbling_event(cx, atom!("visibilitychange"));
-@@ -5399,9 +6157,13 @@
+@@ -5399,9 +6160,13 @@
          self.has_trustworthy_ancestor_origin.get()
      }
  
@@ -19237,7 +19273,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://fetch.spec.whatwg.org/#determine-the-network-partition-key>
-@@ -5490,6 +6252,149 @@
+@@ -5490,6 +6255,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -19387,7 +19423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -5505,6 +6410,44 @@
+@@ -5505,6 +6413,44 @@
          self.favicon.borrow().clone()
      }
  
@@ -19432,7 +19468,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fullscreen_element(&self) -> Option<DomRoot<Element>> {
          self.fullscreen_element.get()
      }
-@@ -5579,6 +6522,14 @@
+@@ -5579,6 +6525,14 @@
          self.theme.get()
      }
  
@@ -19447,7 +19483,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_theme(&self, new_theme: Option<Theme>) {
          self.theme.set(new_theme);
          self.window.refresh_theme();
-@@ -6045,9 +6996,11 @@
+@@ -6045,9 +6999,11 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -19461,7 +19497,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )));
          }
  
-@@ -6682,6 +7635,12 @@
+@@ -6682,6 +7638,12 @@
          })
      }
  
@@ -19474,7 +19510,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -6791,6 +7750,10 @@
+@@ -6791,6 +7753,10 @@
          }
  
          let url = self.url();
@@ -19485,7 +19521,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (tx, rx) =
              profile_generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let _ = self
-@@ -6815,6 +7778,9 @@
+@@ -6815,6 +7781,9 @@
          if !cookie.is_valid_for_cookie() {
              return Ok(());
          }
@@ -19495,7 +19531,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let cookies = if let Some(cookie) = Cookie::parse(cookie.to_string()).ok().map(Serde) {
              vec![cookie]
-@@ -6840,6 +7806,33 @@
+@@ -6840,6 +7809,33 @@
          self.set_body_attribute(cx, &local_name!("bgcolor"), value)
      }
  
@@ -19529,7 +19565,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-fgcolor>
      fn FgColor(&self) -> DOMString {
          self.get_body_attribute(&local_name!("text"))
-@@ -7019,6 +8012,39 @@
+@@ -7019,6 +8015,39 @@
          )
      }
  
@@ -19569,7 +19605,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7270,6 +8296,20 @@
+@@ -7270,6 +8299,20 @@
          _show_ui: bool,
          value: TrustedHTMLOrString,
      ) -> Fallible<bool> {
@@ -19590,7 +19626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if command_id == "insertHTML" {
              TrustedHTML::get_trusted_type_compliant_string(
                  cx,
-@@ -7291,12 +8331,20 @@
+@@ -7291,12 +8334,20 @@
  
      /// <https://w3c.github.io/editing/docs/execCommand/#querycommandenabled()>
      fn QueryCommandEnabled(&self, cx: &mut JSContext, command_id: DOMString) -> bool {
@@ -19611,7 +19647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // > When the queryCommandSupported(command) method on the Document interface is invoked,
          // the user agent must return true if command is supported and available
          // within the current script on the current site, and false otherwise.
-@@ -7328,6 +8376,64 @@
+@@ -7328,6 +8379,64 @@
          SetOnfullscreenchange
      );
  
@@ -19676,7 +19712,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreenenabled>
      fn FullscreenEnabled(&self) -> bool {
          self.get_allow_fullscreen()
-@@ -7469,6 +8575,60 @@
+@@ -7469,6 +8578,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -19737,7 +19773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  fn update_with_current_instant(marker: &Cell<Option<CrossProcessInstant>>) {
-@@ -7677,3 +8837,15 @@
+@@ -7677,3 +8840,15 @@
          None
      }
  }
@@ -20377,7 +20413,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/mod.rs b/servo-script/dom/document/mod.rs
 --- a/servo-script/dom/document/mod.rs
 +++ b/servo-script/dom/document/mod.rs
-@@ -8,11 +8,13 @@
+@@ -8,15 +8,18 @@
  pub(crate) mod document;
  pub(crate) mod document_embedder_controls;
  pub(crate) mod document_event_handler;
@@ -20391,6 +20427,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod editing;
  pub(crate) mod focus;
  mod iframe_collection;
+ mod interactive_element_command;
++pub(crate) mod spelling; // (kweb)
+ mod tree_ordered_index_map;
+ pub(crate) mod visibilitystateentry;
+ pub(crate) mod websocket;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/pointerlock.rs b/servo-script/dom/document/pointerlock.rs
 --- a/servo-script/dom/document/pointerlock.rs
 +++ b/servo-script/dom/document/pointerlock.rs
@@ -20671,6 +20712,852 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        pointer_event.upcast::<Event>().set_composed(true);
 +        pointer_event.upcast::<Event>().fire(cx, element.upcast());
 +        event.upcast::<Event>().fire(cx, element.upcast());
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/spelling.rs b/servo-script/dom/document/spelling.rs
+--- a/servo-script/dom/document/spelling.rs
++++ b/servo-script/dom/document/spelling.rs
+@@ -0,0 +1,842 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Spelling: words that are in no dictionary have a red line under them in what is
++//! typed, and the context menu offers what they might have been. Servo has nothing of it.
++//!
++//! What is checked is a field that takes text and has the focus, or had it: a textarea, a
++//! line of text, editable content; not where the page says `spellcheck="false"`. That is
++//! seen to at each update of the rendering ([`Document::update_spelling`]): a field whose text
++//! is as it was costs nothing, and of one that has changed only the paragraphs that did are
++//! looked up again. The word that is being typed is left alone until the caret leaves it, or
++//! nothing is typed for a second.
++//!
++//! Which words are known the browser's dictionaries say (Kite's crate `kweb-spelling`). The
++//! page hears nothing of any of it, but for a word that is replaced: that is an edit like
++//! others, of the type "insertReplacementText".
++
++use std::cell::Cell;
++use std::hash::{Hash, Hasher};
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::time::{Duration, Instant};
++
++use embedder_traits::ImeEvent;
++use html5ever::LocalName;
++use js::context::JSContext;
++use layout_api::HitTestFlags;
++use rustc_hash::{FxHashMap, FxHasher};
++use script_bindings::cell::DomRefCell;
++use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
++use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
++use script_bindings::codegen::GenericBindings::WindowBinding::WindowMethods;
++use script_bindings::inheritance::Castable;
++use servo_base::text::{Utf16CodeUnits, Utf32CodeUnits};
++use style::color::AbsoluteColor;
++use style::computed_values::visibility::T as Visibility;
++
++use crate::dom::Document;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::characterdata::CharacterData;
++use crate::dom::datatransfer::DataTransfer;
++use crate::dom::document::editing::EditingContext;
++use crate::dom::element::Element;
++use crate::dom::execcommand::execcommands::DocumentExecCommandSupport;
++use crate::dom::html::form_controls::text_input::{
++    InputEventType, KeyReaction, SelectionDirection,
++};
++use crate::dom::html::htmlinputelement::HTMLInputElement;
++use crate::dom::html::htmlslotelement::HTMLSlotElement;
++use crate::dom::inputevent::{HitTestResult, InputEvent};
++use crate::dom::iterators::ShadowIncluding;
++use crate::dom::node::{Node, NodeTraits};
++use crate::dom::staticrange::StaticRange;
++use crate::dom::text::Text;
++use crate::dom::types::HTMLElement;
++use crate::dom::window::Window;
++use crate::drag::drag_data_store::{DragDataStore, Kind, Mode};
++use crate::ime::FieldKind;
++use crate::event_loop::script_thread::ScriptThread;
++
++/// How many fields of a document keep their marks. (The one with the focus is always one.)
++const MOST_FIELDS: usize = 8;
++/// How much of a field is checked, in characters, and how many words in it are marked.
++const MOST_CHARACTERS: usize = 300_000;
++const MOST_WORDS: usize = 5_000;
++
++/// How long nothing is typed until the word that was is no longer left alone: it may be the
++/// last one, and what was written is about to be sent.
++const PAUSE: Duration = Duration::from_secs(1);
++
++/// The fields of a window's document that are checked.
++#[derive(Default, JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++pub(crate) struct Spelling {
++    fields: DomRefCell<Vec<Field>>,
++    /// Text goes into editable content just now that takes the place of a word: the command
++    /// that puts it in tells the page so.
++    replacing: Cell<bool>,
++    /// A look at whether typing has paused is coming.
++    pausing: Cell<bool>,
++    waits: Waits,
++}
++
++/// To hear when the dictionaries have been read, or are others.
++#[derive(Default, JSTraceable, MallocSizeOf)]
++struct Waits {
++    number: Cell<u64>,
++    known: Cell<Option<u64>>,
++}
++
++impl Waits {
++    fn for_another(&self, window: &Window, generation: Option<u64>) {
++        static NUMBERS: AtomicU64 = AtomicU64::new(1);
++        if self.number.get() != 0 && self.known.get() == generation {
++            return;
++        }
++        if self.number.get() == 0 {
++            self.number.set(NUMBERS.fetch_add(1, Ordering::Relaxed));
++        }
++        self.known.set(generation);
++        // (By its number, not to keep a window that has gone.)
++        let pipeline = window.pipeline_id();
++        let source = window
++            .as_global_scope()
++            .task_manager()
++            .dom_manipulation_task_source()
++            .to_sendable();
++        kweb_spelling::when_changed(
++            self.number.get(),
++            generation,
++            Box::new(move || {
++                source.queue(task!(spelling_changed: move || {
++                    if let Some(document) = ScriptThread::find_document(pipeline) {
++                        document.window().set_find_highlights_stale();
++                    }
++                }));
++            }),
++        );
++    }
++}
++
++impl Drop for Waits {
++    fn drop(&mut self) {
++        if self.number.get() != 0 {
++            kweb_spelling::forget(self.number.get());
++        }
++    }
++}
++
++/// A stretch of a text node, by its place in [`Field::nodes`]: from this character to that.
++type Part = (u32, u32, u32);
++
++#[derive(JSTraceable, MallocSizeOf, PartialEq)]
++struct Word {
++    text: String,
++    /// Where it stands: in more than one node where a part of it is bold, say.
++    parts: Vec<Part>,
++}
++
++#[derive(JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++struct Field {
++    /// The text control, or the editing host.
++    element: Dom<Element>,
++    /// The text nodes of what was checked, and the words in it that are not known.
++    nodes: Vec<Dom<Node>>,
++    words: Vec<Word>,
++    /// The paragraphs that were looked up, by their text's hash: where in each such words
++    /// are, in characters.
++    paragraphs: FxHashMap<u64, Vec<(u32, u32)>>,
++    /// What was checked: the node it is in, its version, and the dictionaries' generation.
++    seen: Option<(usize, u64, u64)>,
++    /// All of its text, hashed.
++    text: u64,
++    /// Where the caret was (a place in `nodes` and a character).
++    caret: Option<(u32, u32)>,
++    /// The last thing that happened was that the text changed, not that the caret went
++    /// somewhere; and which word is therefore being typed.
++    typing: bool,
++    typed: Option<u32>,
++    /// When the text last changed.
++    #[ignore_malloc_size_of = "a time"]
++    changed: Instant,
++}
++
++/// A text in which words can stand, with where each of its characters is from.
++#[derive(Default)]
++struct Paragraph {
++    text: String,
++    at: Vec<(u32, u32)>,
++}
++
++/// The text of a field, by paragraphs.
++#[derive(Default)]
++struct Gathered {
++    nodes: Vec<DomRoot<Node>>,
++    paragraphs: Vec<Paragraph>,
++    paragraph: Paragraph,
++    characters: usize,
++}
++
++impl Gathered {
++    fn end_paragraph(&mut self) {
++        if !self.paragraph.text.is_empty() {
++            self.paragraphs.push(std::mem::take(&mut self.paragraph));
++        }
++    }
++
++    fn add_text(&mut self, node: &Node) {
++        let Some(data) = node.downcast::<CharacterData>().map(|data| data.data()) else {
++            return;
++        };
++        if data.is_empty() || self.characters >= MOST_CHARACTERS {
++            return;
++        }
++        let place = self.nodes.len() as u32;
++        self.nodes.push(DomRoot::from_ref(node));
++        for (index, character) in data.chars().enumerate() {
++            if character == '\n' {
++                self.end_paragraph();
++                continue;
++            }
++            self.paragraph.text.push(character);
++            self.paragraph.at.push((place, index as u32));
++            self.characters += 1;
++            if self.characters >= MOST_CHARACTERS {
++                break;
++            }
++        }
++    }
++
++    /// What is no text, but stands among it: no word goes on past it.
++    fn add_gap(&mut self) {
++        if !self.paragraph.text.is_empty() {
++            self.paragraph.text.push('\u{fffc}');
++            self.paragraph.at.push((u32::MAX, 0));
++        }
++    }
++
++    /// Editable content: as it is shown, block by block.
++    fn walk(&mut self, node: &Node, visible: bool, wanted: bool) {
++        if self.characters >= MOST_CHARACTERS {
++            return;
++        }
++        if node.is::<Text>() {
++            if visible && wanted {
++                self.add_text(node);
++            } else {
++                self.add_gap();
++            }
++            return;
++        }
++        let Some(element) = node.downcast::<Element>() else {
++            return;
++        };
++        let Some(style) = element.style_without_reflow() else {
++            return;
++        };
++        let display = style.get_box().display;
++        if display.is_none() {
++            return;
++        }
++        let visible = style.get_inherited_box().visibility == Visibility::Visible;
++        let inline = display.is_inline_flow() || display.is_contents();
++        if !inline {
++            self.end_paragraph();
++        }
++        let wanted = own_wish(element).unwrap_or(wanted);
++        if &**element.local_name() == "br" {
++            self.end_paragraph();
++        } else if &**element.local_name() == "wbr" {
++        } else if is_no_editable_text(element) {
++            self.add_gap();
++        } else if let Some(shadow_root) = element.shadow_root() {
++            for child in shadow_root.upcast::<Node>().children() {
++                self.walk(&child, visible, wanted);
++            }
++        } else if let Some(slot) = element.downcast::<HTMLSlotElement>() &&
++            slot.has_assigned_nodes()
++        {
++            let assigned: Vec<DomRoot<Node>> = slot
++                .assigned_nodes()
++                .iter()
++                .map(|slottable| slottable.0.as_rooted())
++                .collect();
++            for child in assigned {
++                self.walk(&child, visible, wanted);
++            }
++        } else {
++            for child in node.children() {
++                self.walk(&child, visible, wanted);
++            }
++        }
++        if !inline {
++            self.end_paragraph();
++        }
++    }
++}
++
++/// Something with a text of its own, a picture, or a part that is not to be edited ("a
++/// mention" in a message).
++fn is_no_editable_text(element: &Element) -> bool {
++    matches!(
++        &**element.local_name(),
++        "input" | "textarea" | "select" | "button" | "iframe" | "object" | "embed" | "video" |
++            "audio" | "canvas" | "img" | "meter" | "progress" | "svg" | "script" | "style"
++    ) || element
++        .get_attribute_string_value(&html5ever::local_name!("contenteditable"))
++        .is_some_and(|value| value.eq_ignore_ascii_case("false"))
++}
++
++/// What an element's `spellcheck` says, if it says anything (as `HTMLElement::Spellcheck`
++/// reads it).
++fn own_wish(element: &Element) -> Option<bool> {
++    if !element.is::<HTMLElement>() {
++        return None;
++    }
++    match element
++        .get_attribute_string_value(&html5ever::local_name!("spellcheck"))
++        .as_deref()
++    {
++        Some("true") => Some(true),
++        Some("false") => Some(false),
++        _ => None,
++    }
++}
++
++/// A field of one line that says it is for a name, an address, a number (`autocomplete`,
++/// `inputmode`): no words of a language.
++fn is_for_no_words(element: &Element) -> bool {
++    let says = |name: LocalName, no_words: &dyn Fn(&str) -> bool| {
++        element
++            .get_attribute_string_value(&name)
++            .is_some_and(|value| no_words(&value.trim().to_ascii_lowercase()))
++    };
++    element.is::<HTMLInputElement>() &&
++        (says(html5ever::local_name!("autocomplete"), &|value| {
++            !matches!(value, "" | "on" | "off")
++        }) || says(LocalName::from("inputmode"), &|value| {
++            matches!(value, "url" | "email" | "tel" | "numeric" | "decimal" | "none")
++        }))
++}
++
++/// Whether what is typed in an element is to be checked: yes where the page says nothing,
++/// also in a field of one line. (Pages are told by `spellcheck` what Firefox tells them,
++/// which leaves those out if it is not asked to do otherwise.)
++fn is_wanted(element: &Element) -> bool {
++    element
++        .upcast::<Node>()
++        .inclusive_ancestors(ShadowIncluding::Yes)
++        .find_map(|node| node.downcast::<Element>().and_then(own_wish))
++        .unwrap_or(true)
++}
++
++impl Field {
++    fn new(element: &Element) -> Self {
++        Self {
++            element: Dom::from_ref(element),
++            nodes: vec![],
++            words: vec![],
++            paragraphs: Default::default(),
++            seen: None,
++            text: 0,
++            caret: None,
++            typing: false,
++            typed: None,
++            changed: Instant::now(),
++        }
++    }
++
++    /// Checks what has changed. `caret` is where it is if the field has the focus. Returns
++    /// whether other words are marked now.
++    fn update(&mut self, generation: u64, caret: Option<(&Node, u32)>) -> bool {
++        let control = EditingContext::try_from(self.element.upcast::<Node>());
++        let root = match &control {
++            Ok(EditingContext::TextControl(control)) => {
++                control.text_control_element().value_text_node()
++            },
++            _ => Some(DomRoot::from_ref(self.element.upcast::<Node>())),
++        };
++        let seen = root.as_ref().map_or((0, 0, generation), |root| {
++            (
++                &**root as *const Node as usize,
++                root.inclusive_descendants_version(),
++                generation,
++            )
++        });
++        let (mut changed, mut text_changed) = (false, false);
++        if self.seen != Some(seen) {
++            let mut gathered = Gathered::default();
++            if let Some(root) = &root {
++                if control.is_ok() {
++                    gathered.add_text(root);
++                } else {
++                    gathered.walk(root, true, is_wanted(&self.element));
++                }
++            }
++            gathered.end_paragraph();
++            let text = hash_of_all(&gathered.paragraphs);
++            text_changed = self.seen.is_some() && self.text != text;
++            self.text = text;
++            if text_changed {
++                self.changed = Instant::now();
++            }
++            if self.seen.is_none_or(|(_, _, before)| before != generation) {
++                self.paragraphs.clear();
++            }
++            self.seen = Some(seen);
++            changed = self.check(gathered);
++        }
++
++        let caret = caret.and_then(|(node, at)| {
++            let place = self.nodes.iter().position(|known| **known == *node)?;
++            Some((place as u32, at))
++        });
++        self.typing = caret.is_some() && (text_changed || (self.typing && self.caret == caret));
++        self.caret = caret;
++        let typed = caret.filter(|_| self.typing).and_then(|(node, at)| {
++            self.words.iter().position(|word| {
++                word.parts
++                    .iter()
++                    .any(|(place, start, end)| *place == node && *start < at && at <= *end)
++            })
++        });
++        let typed = typed.map(|word| word as u32);
++        changed | (std::mem::replace(&mut self.typed, typed) != typed)
++    }
++
++    /// Looks up what is new in the text.
++    fn check(&mut self, gathered: Gathered) -> bool {
++        let mut before = std::mem::take(&mut self.paragraphs);
++        let mut words = vec![];
++        for paragraph in &gathered.paragraphs {
++            let hash = hash_of(&paragraph.text);
++            let known = match before.remove(&hash) {
++                Some(known) => Some(known),
++                None if self.paragraphs.contains_key(&hash) => None,
++                // (Not yet known: asked again once the dictionaries have been read.)
++                None => kweb_spelling::misspelled(&paragraph.text)
++                    .map(|found| found.into_iter().map(|at| (at.start, at.end)).collect()),
++            };
++            if let Some(known) = known {
++                self.paragraphs.insert(hash, known);
++            }
++            let Some(found) = self.paragraphs.get(&hash) else {
++                continue;
++            };
++            for (start, end) in found {
++                if words.len() >= MOST_WORDS {
++                    break;
++                }
++                let (start, end) = (*start as usize, *end as usize);
++                let mut parts: Vec<Part> = vec![];
++                for (node, index) in paragraph.at.get(start..end).unwrap_or_default() {
++                    match parts.last_mut() {
++                        Some(last) if last.0 == *node && last.2 == *index => last.2 += 1,
++                        _ => parts.push((*node, *index, *index + 1)),
++                    }
++                }
++                let text = paragraph.text.chars().skip(start).take(end - start).collect();
++                words.push(Word { text, parts });
++            }
++        }
++        let same = self.words == words &&
++            self.nodes.len() == gathered.nodes.len() &&
++            self.nodes
++                .iter()
++                .zip(&gathered.nodes)
++                .all(|(before, now)| **before == **now);
++        self.words = words;
++        self.nodes = gathered.nodes.iter().map(|node| Dom::from_ref(&**node)).collect();
++        !same
++    }
++
++    fn part(&self, part: &Part) -> Option<(DomRoot<Node>, u32, u32)> {
++        let node = self.nodes.get(part.0 as usize)?;
++        Some((DomRoot::from_ref(&**node), part.1, part.2))
++    }
++}
++
++fn hash_of(text: &str) -> u64 {
++    let mut hasher = FxHasher::default();
++    text.hash(&mut hasher);
++    hasher.finish()
++}
++
++fn hash_of_all(paragraphs: &[Paragraph]) -> u64 {
++    let mut hasher = FxHasher::default();
++    for paragraph in paragraphs {
++        paragraph.text.hash(&mut hasher);
++    }
++    hasher.finish()
++}
++
++impl Spelling {
++    pub(crate) fn has_marks(&self) -> bool {
++        self.fields.borrow().iter().any(|field| !field.words.is_empty())
++    }
++
++    pub(crate) fn replacing(&self) -> bool {
++        self.replacing.get()
++    }
++
++    /// The lines under the words, for `Window::update_highlights`.
++    pub(crate) fn marks(&self) -> Vec<(DomRoot<Node>, u32, u32, layout_api::HighlightColors)> {
++        let colors = layout_api::HighlightColors {
++            background: AbsoluteColor::TRANSPARENT_BLACK,
++            text: None,
++            underline: 0,
++            misspelled: true,
++        };
++        let fields = self.fields.borrow();
++        let words = fields.iter().flat_map(|field| {
++            let shown = move |(index, word): (usize, _)| {
++                (Some(index as u32) != field.typed).then_some((field, word))
++            };
++            field.words.iter().enumerate().filter_map(shown)
++        });
++        words
++            .flat_map(|(field, word)| word.parts.iter().filter_map(|part| field.part(part)))
++            .map(|(node, start, end)| (node, start, end, colors))
++            .collect()
++    }
++}
++
++/// A word that a context menu is for.
++pub(crate) struct MisspelledWord {
++    element: DomRoot<Element>,
++    pub(crate) text: String,
++    parts: Vec<(DomRoot<Node>, u32, u32)>,
++}
++
++impl MisspelledWord {
++    pub(crate) fn to_traced(&self) -> TracedMisspelledWord {
++        TracedMisspelledWord {
++            element: self.element.as_traced(),
++            text: self.text.clone(),
++            parts: self
++                .parts
++                .iter()
++                .map(|(node, start, end)| (node.as_traced(), *start, *end))
++                .collect(),
++        }
++    }
++}
++
++/// The same, as the menu keeps it while it is open.
++#[derive(JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++pub(crate) struct TracedMisspelledWord {
++    element: Dom<Element>,
++    text: String,
++    parts: Vec<(Dom<Node>, u32, u32)>,
++}
++
++impl TracedMisspelledWord {
++    pub(crate) fn to_rooted(&self) -> MisspelledWord {
++        MisspelledWord {
++            element: self.element.as_rooted(),
++            text: self.text.clone(),
++            parts: self
++                .parts
++                .iter()
++                .map(|(node, start, end)| (node.as_rooted(), *start, *end))
++                .collect(),
++        }
++    }
++}
++
++/// An offset in characters as one in UTF-16 code units.
++fn utf16_offset(text: &str, characters: u32) -> u32 {
++    text.chars()
++        .take(characters as usize)
++        .map(|character| character.len_utf16() as u32)
++        .sum()
++}
++
++impl Document {
++    /// The field that has the focus, if what is typed in it is to be checked.
++    fn field_to_check(&self) -> Option<DomRoot<Element>> {
++        let focused = self.focus_handler().focused_area().element().map(DomRoot::from_ref)?;
++        let node = focused.upcast::<Node>();
++        // (Links and buttons have the focus as well.)
++        let (kind, _) = self.text_field_kind(&focused)?;
++        if !matches!(kind, FieldKind::Text | FieldKind::Search) || is_for_no_words(&focused) {
++            return None;
++        }
++        let element = if EditingContext::try_from(node).is_ok() {
++            focused
++        } else {
++            let host = self
++                .selection()
++                .and_then(|selection| selection.focused_editing_host())
++                .or_else(|| node.editing_host_of())?;
++            DomRoot::downcast::<Element>(host)?
++        };
++        // (In editable content parts of it may be left out, or be all there is to check.)
++        (element.is::<HTMLElement>() &&
++            (is_wanted(&element) || EditingContext::try_from(element.upcast::<Node>()).is_err()))
++        .then_some(element)
++    }
++
++    /// Where the caret is in a field, if nothing is selected: in which text node, and at
++    /// which character.
++    fn caret_for_spelling(&self, cx: &mut JSContext, element: &Element) -> Option<(DomRoot<Node>, u32)> {
++        if let Ok(EditingContext::TextControl(control)) =
++            EditingContext::try_from(element.upcast::<Node>())
++        {
++            let control = control.text_control_element();
++            if control.text_input().has_uncollapsed_selection() {
++                return None;
++            }
++            let caret = control.text_input().edit_point_character_offset().0;
++            return Some((control.value_text_node()?, caret));
++        }
++        let selection = self.selection()?;
++        if !selection.IsCollapsed(cx) {
++            return None;
++        }
++        let (node, offset) = (selection.GetFocusNode(cx)?, selection.FocusOffset(cx));
++        let caret = {
++            let data = node.downcast::<CharacterData>()?.data();
++            Utf16CodeUnits(offset).to_utf32_code_units_in(&data).0
++        };
++        Some((node, caret))
++    }
++
++    /// Checks the spelling of what has changed in the fields that are checked.
++    pub(crate) fn update_spelling(&self, cx: &mut JSContext) {
++        let spelling = self.window().spelling();
++        let focused = self.field_to_check();
++        if focused.is_none() && spelling.fields.borrow().is_empty() {
++            return;
++        }
++        let generation = kweb_spelling::generation();
++        spelling.waits.for_another(self.window(), generation);
++        let Some(generation) = generation else {
++            let had_marks = spelling.has_marks();
++            spelling.fields.borrow_mut().clear();
++            if had_marks {
++                self.window().highlights_stale().set(true);
++            }
++            return;
++        };
++        let caret = focused
++            .as_ref()
++            .and_then(|element| self.caret_for_spelling(cx, element));
++        let mut fields = spelling.fields.borrow_mut();
++        let is_focused = |field: &Field| focused.as_deref() == Some(&*field.element);
++        let marked = |fields: &[Field]| fields.iter().map(|field| field.words.len()).sum::<usize>();
++        let before = marked(&fields);
++        // (A field of one line is let go with the focus: a search that was made is not
++        // still to be corrected.)
++        fields.retain(|field| {
++            field.element.upcast::<Node>().is_connected() &&
++                (is_focused(field) || !field.element.is::<HTMLInputElement>())
++        });
++        if let Some(element) = &focused &&
++            !fields.iter().any(is_focused)
++        {
++            if fields.len() >= MOST_FIELDS {
++                fields.remove(0);
++            }
++            fields.push(Field::new(element));
++        }
++        let mut changed = marked(&fields) != before;
++        for field in fields.iter_mut() {
++            let caret = caret.as_ref().filter(|_| is_focused(field));
++            changed |= field.update(generation, caret.map(|(node, at)| (&**node, *at)));
++        }
++        let left_alone = fields.iter().any(|field| field.typed.is_some());
++        drop(fields);
++        if changed {
++            self.window().highlights_stale().set(true);
++        }
++        if left_alone {
++            self.wait_for_pause(PAUSE);
++        }
++    }
++
++    /// Looks in a while whether nothing was typed since.
++    fn wait_for_pause(&self, time: Duration) {
++        if self.window().spelling().pausing.replace(true) {
++            return;
++        }
++        crate::printing::after(self.window(), time, |_, window| {
++            let spelling = window.spelling();
++            spelling.pausing.set(false);
++            let left = {
++                let mut fields = spelling.fields.borrow_mut();
++                let Some(field) = fields.iter_mut().find(|field| field.typed.is_some()) else {
++                    return;
++                };
++                let left = PAUSE.saturating_sub(field.changed.elapsed());
++                if left.is_zero() {
++                    field.typing = false;
++                    field.typed = None;
++                }
++                left
++            };
++            if left.is_zero() {
++                window.set_find_highlights_stale();
++            } else {
++                window.Document().wait_for_pause(left);
++            }
++        });
++    }
++
++    /// The word under the pointer that is in no dictionary, if there is one.
++    pub(crate) fn misspelled_word_at(
++        &self,
++        cx: &mut JSContext,
++        hit_test_result: &HitTestResult,
++    ) -> Option<MisspelledWord> {
++        // (The click may have given a field the focus only now; and what was just being
++        // typed is asked about now.)
++        self.update_spelling(cx);
++        if !self.window().spelling().has_marks() {
++            return None;
++        }
++        let point = hit_test_result.point_in_frame;
++        let place = self
++            .window()
++            .hit_test_from_point_in_viewport(HitTestFlags::IncludeDomPosition, point)?
++            .dom_position_for_selection?;
++        let node = &place.container;
++        let at = {
++            let data = node.downcast::<CharacterData>()?.data();
++            Utf16CodeUnits(place.offset).to_utf32_code_units_in(&data).0
++        };
++        let window = self.window();
++        let candidates: Vec<MisspelledWord> = {
++            let fields = window.spelling().fields.borrow();
++            fields
++                .iter()
++                .flat_map(|field| field.words.iter().map(move |word| (field, word)))
++                .filter_map(|(field, word)| {
++                    let parts: Vec<_> =
++                        word.parts.iter().filter_map(|part| field.part(part)).collect();
++                    let is_here = parts
++                        .iter()
++                        .any(|(part, start, end)| *part == *node && (*start..=*end).contains(&at));
++                    is_here.then(|| MisspelledWord {
++                        element: DomRoot::from_ref(&*field.element),
++                        text: word.text.clone(),
++                        parts,
++                    })
++                })
++                .collect()
++        };
++        // (Beside a word, the nearest place in the text is still at its end.)
++        candidates.into_iter().find(|word| {
++            word.parts.iter().any(|(node, start, end)| {
++                let range = Utf32CodeUnits(*start)..Utf32CodeUnits(*end);
++                window.text_rects_query(cx, node, range).into_iter().any(|rect| {
++                    let across = rect.min_x().to_f32_px()..=rect.max_x().to_f32_px();
++                    let down = rect.min_y().to_f32_px()..=rect.max_y().to_f32_px();
++                    across.contains(&point.x) && down.contains(&point.y)
++                })
++            })
++        })
++    }
++
++    /// Puts another word in the place of one, as an edit of the user's.
++    pub(crate) fn replace_misspelled_word(
++        &self,
++        cx: &mut JSContext,
++        word: &MisspelledWord,
++        with: &str,
++    ) {
++        // (Nothing is to be composed there meanwhile.)
++        self.handle_ime_event(cx, ImeEvent::Finish);
++        // It must still be there.
++        let mut places = vec![];
++        let mut there = String::new();
++        for (node, start, end) in &word.parts {
++            let Some(data) = node.downcast::<CharacterData>().map(|data| data.data()) else {
++                return;
++            };
++            there.extend(data.chars().skip(*start as usize).take((end - start) as usize));
++            places.push((utf16_offset(&data, *start), utf16_offset(&data, *end)));
++        }
++        let (Some((first, ..)), Some((last, ..))) = (word.parts.first(), word.parts.last()) else {
++            return;
++        };
++        let (Some((start, _)), Some((_, end))) = (places.first(), places.last()) else {
++            return;
++        };
++        if there != word.text || !first.is_connected() || !last.is_connected() {
++            return;
++        }
++        if let Ok(EditingContext::TextControl(control)) =
++            EditingContext::try_from(word.element.upcast::<Node>())
++        {
++            let control = control.text_control_element();
++            if control.read_only_or_disabled() {
++                return;
++            }
++            control.text_input_mut().set_selection_range_utf16(
++                Utf16CodeUnits(*start),
++                Utf16CodeUnits(*end),
++                SelectionDirection::Forward,
++            );
++            control.maybe_update_shared_selection();
++            let kind = InputEventType::InsertReplacementText;
++            if control.fire_beforeinput_event(cx, Some(with), kind) {
++                return;
++            }
++            control.text_input_mut().insert(with);
++            control.handle_key_reaction(cx, KeyReaction::DispatchInput(Some(with.into()), kind));
++            return;
++        }
++        let Some(selection) = self.GetSelection(cx) else {
++            return;
++        };
++        if selection.SetBaseAndExtent(cx, first, *start, last, *end).is_err() {
++            return;
++        }
++        let spelling = self.window().spelling();
++        spelling.replacing.set(true);
++        self.exec_command_for_command_id(
++            cx,
++            DOMString::from_static("inserttext"),
++            DOMString::from(with),
++        );
++        spelling.replacing.set(false);
++        super::editing::reveal_editing_caret(cx, self);
++    }
++
++    /// The events of a word that is replaced in editable content carry the text as what
++    /// is dropped or pasted there does, and say where it goes
++    /// (<https://w3c.github.io/input-events/#interface-InputEvent-Attributes>).
++    pub(crate) fn describe_replacement(
++        &self,
++        cx: &mut JSContext,
++        event: &InputEvent,
++        text: &DOMString,
++        place: Option<&crate::dom::range::Range>,
++    ) {
++        let mut store = DragDataStore::new();
++        let _ = store.add(Kind::Text {
++            data: text.clone(),
++            type_: DOMString::from_static("text/plain"),
++        });
++        store.set_mode(Mode::ReadOnly);
++        let store = std::rc::Rc::new(std::cell::RefCell::new(Some(store)));
++        let data_transfer = DataTransfer::new(cx, self.window(), store);
++        event.set_data_transfer(Some(&data_transfer));
++        if let Some(place) = place {
++            let range = StaticRange::new(
++                cx,
++                self,
++                &place.start_container(),
++                place.start_offset(),
++                &place.end_container(),
++                place.end_offset(),
++            );
++            event.set_target_ranges(vec![range]);
++        }
 +    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/tree_ordered_index_map.rs b/servo-script/dom/document/tree_ordered_index_map.rs
@@ -23415,12 +24302,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/inputevent.rs b/servo-script/dom/event/inputevent.rs
 --- a/servo-script/dom/event/inputevent.rs
 +++ b/servo-script/dom/event/inputevent.rs
-@@ -16,9 +16,12 @@
+@@ -8,6 +8,7 @@
+ use euclid::Point2D;
+ use js::context::JSContext;
+ use js::rust::HandleObject;
++use script_bindings::cell::DomRefCell;
+ use script_bindings::domstring::TracedDOMString;
+ use script_bindings::reflector::reflect_dom_object_with_proto;
+ use style::Atom;
+@@ -16,9 +17,12 @@
  use crate::dom::bindings::codegen::Bindings::InputEventBinding::{self, InputEventMethods};
  use crate::dom::bindings::codegen::Bindings::UIEventBinding::UIEvent_Binding::UIEventMethods;
  use crate::dom::bindings::error::Fallible;
+-use crate::dom::bindings::root::DomRoot;
 +use crate::dom::bindings::inheritance::Castable;
- use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
  use crate::dom::bindings::str::DOMString;
  use crate::dom::datatransfer::DataTransfer;
 +use crate::dom::element::Element;
@@ -23428,7 +24324,71 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::node::Node;
  use crate::dom::selection_range::RootedSelectionBoundary;
  use crate::dom::staticrange::StaticRange;
-@@ -152,3 +155,24 @@
+@@ -31,6 +35,9 @@
+     data: Option<TracedDOMString>,
+     is_composing: bool,
+     input_type: TracedDOMString,
++    /// (kweb) What comes or goes, where that is not told by `data`; and where.
++    data_transfer: MutNullableDom<DataTransfer>,
++    target_ranges: DomRefCell<Vec<Dom<StaticRange>>>,
+ }
+ 
+ impl InputEvent {
+@@ -53,6 +60,8 @@
+                 data: data.map(|domstring| domstring.traced()),
+                 is_composing: flags.intersects(InputEventFlags::COMPOSING),
+                 input_type: input_type.traced(),
++                data_transfer: Default::default(),
++                target_ranges: Default::default(),
+             }),
+             window,
+             proto,
+@@ -66,6 +75,16 @@
+         );
+         event
+     }
++
++    /// (kweb)
++    pub(crate) fn set_data_transfer(&self, data_transfer: Option<&DataTransfer>) {
++        self.data_transfer.set(data_transfer);
++    }
++
++    /// (kweb)
++    pub(crate) fn set_target_ranges(&self, ranges: Vec<DomRoot<StaticRange>>) {
++        *self.target_ranges.borrow_mut() = ranges.iter().map(|range| range.as_traced()).collect();
++    }
+ }
+ 
+ impl InputEventMethods<crate::DomTypeHolder> for InputEvent {
+@@ -98,6 +117,9 @@
+             init.data.clone(),
+             init.inputType.clone(),
+         );
++        // (kweb) And these, which Servo left out.
++        event.set_data_transfer(init.dataTransfer.as_deref());
++        event.set_target_ranges(init.targetRanges.clone());
+         Ok(event)
+     }
+ 
+@@ -119,13 +141,15 @@
+     /// <https://w3c.github.io/input-events/#dom-inputevent-datatransfer>
+     fn GetDataTransfer(&self) -> Option<DomRoot<DataTransfer>> {
+         // TODO: Populate dataTransfer for contenteditable
+-        None
++        // (kweb: done for a word that is replaced, `dom/document/spelling.rs`.)
++        self.data_transfer.get()
+     }
+ 
+     /// <https://w3c.github.io/input-events/#dom-inputevent-gettargetranges>
+     fn GetTargetRanges(&self) -> Vec<DomRoot<StaticRange>> {
+         // TODO: Populate targetRanges for contenteditable
+-        Vec::new()
++        // (kweb: done for a word that is replaced, `dom/document/spelling.rs`.)
++        self.target_ranges.borrow().iter().map(|range| range.as_rooted()).collect()
+     }
+ 
+     /// <https://dom.spec.whatwg.org/#dom-event-istrusted>
+@@ -152,3 +176,24 @@
      pub point_in_frame: Point2D<f32, CSSPixel>,
      pub point_relative_to_initial_containing_block: Point2D<f32, CSSPixel>,
  }
@@ -24844,7 +25804,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/execcommands.rs b/servo-script/dom/execcommand/execcommands.rs
 --- a/servo-script/dom/execcommand/execcommands.rs
 +++ b/servo-script/dom/execcommand/execcommands.rs
-@@ -275,6 +275,26 @@
+@@ -275,6 +275,32 @@
          let Some((command, mut selection)) = self.check_support_and_enabled(cx, &command_id) else {
              return false;
          };
@@ -24856,12 +25816,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // browser and then took it out again as none of its own, in an empty paragraph:
 +        // nothing could be typed into a new comment.
 +        let inserted_text = matches!(command, CommandName::InsertText).then(|| value.clone()).filter(|text| !text.is_empty());
++        // (kweb) A word put in the place of a misspelled one: told by `dataTransfer`
++        // (`dom/document/spelling.rs`).
++        let replacement = window.spelling().replacing().then(|| value.clone());
++        let inserted_text = inserted_text.filter(|_| replacement.is_none());
 +        // (kweb) Text an input method composes goes in by the same command, and is told as
 +        // what it is; it cannot be cancelled (`dom/document/composition.rs`).
 +        let composed = window.composition().inserting();
 +        let input_type = || {
 +            if composed {
 +                DOMString::from_static("insertCompositionText")
++            } else if replacement.is_some() {
++                DOMString::from_static("insertReplacementText")
 +            } else {
 +                mapped_value_of_command(command)
 +            }
@@ -24871,7 +25837,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 4. If command is not in the Miscellaneous commands section:
          let affected_editing_host = if !is_command_listed_in_miscellaneous_section(command) {
              // Step 4.1. Let affected editing host be the editing host that is an inclusive ancestor
-@@ -296,11 +316,15 @@
+@@ -296,12 +322,20 @@
                  window,
                  None,
                  atom!("beforeinput"),
@@ -24888,9 +25854,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                inserted_text.clone(),
 +                input_type(),
              );
++            if let Some(replacement) = &replacement {
++                let place = selection.active_range(cx);
++                self.describe_replacement(cx, &event, replacement, place.as_deref());
++            }
              let event = event.upcast::<Event>();
              // Step 4.3. If the value returned by the previous step is false, return false.
-@@ -341,17 +365,20 @@
+             if !event.fire(cx, affected_editing_host.upcast()) {
+@@ -341,18 +375,24 @@
          // Step 7. If the action modified DOM tree, then fire an event named "input" at affected editing
          // host using InputEvent, with its isTrusted and bubbles attributes initialized to true,
          // inputType attribute initialized to the mapped value of command, and its data attribute initialized to null.
@@ -24912,12 +25883,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                inserted_text,
 +                input_type(),
              );
++            if let Some(replacement) = &replacement {
++                self.describe_replacement(cx, &event, replacement, None);
++            }
              let event = event.upcast::<Event>();
              event.set_trusted(true);
+             event.fire(cx, affected_editing_host.upcast());
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/findinpage.rs b/servo-script/dom/findinpage.rs
 --- a/servo-script/dom/findinpage.rs
 +++ b/servo-script/dom/findinpage.rs
-@@ -0,0 +1,458 @@
+@@ -0,0 +1,460 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -25002,11 +25977,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            background: AbsoluteColor::srgb_legacy(255, 255, 0, 1.0),
 +            text: Some(black),
 +            underline: 0,
++            misspelled: false,
 +        };
 +        let active = layout_api::HighlightColors {
 +            background: AbsoluteColor::srgb_legacy(255, 150, 50, 1.0),
 +            text: Some(black),
 +            underline: 0,
++            misspelled: false,
 +        };
 +        let nodes = self.nodes.borrow();
 +        let mut marks = Vec::new();
@@ -26630,7 +27607,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/highlight.rs b/servo-script/dom/highlight.rs
 --- a/servo-script/dom/highlight.rs
 +++ b/servo-script/dom/highlight.rs
-@@ -0,0 +1,460 @@
+@@ -0,0 +1,472 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -27013,8 +27990,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    pub(crate) fn update_highlights(&self, laid_out: bool) -> bool {
 +        let registry = self.highlight_registry().get();
 +        let composed = self.composition().marks();
-+        let found = self.find_state().has_marks() || !composed.is_empty();
++        let found = self.find_state().has_marks() ||
++            !composed.is_empty() ||
++            self.spelling().has_marks();
 +        if registry.is_none() && !found && !self.highlights_shown().get() {
++            // (Seen to: left stale, the next change would be taken for one that has an
++            // update coming already, and wait for whatever else brings one.)
++            self.highlights_stale().set(false);
 +            return false;
 +        }
 +        let stale = self.highlights_stale().replace(false);
@@ -27067,8 +28049,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // is now: it may have changed since the search.)
 +        if found {
 +            let mut lengths: FxHashMap<usize, u32> = FxHashMap::default();
-+            // (And the line under what an input method composes.)
-+            for (node, start, end, colors) in self.find_state().marks().into_iter().chain(composed) {
++            // (And the lines under what an input method composes, and under words that are
++            // in no dictionary.)
++            let marks = self
++                .find_state()
++                .marks()
++                .into_iter()
++                .chain(composed)
++                .chain(self.spelling().marks());
++            for (node, start, end, colors) in marks {
 +                if !node.is_connected() {
 +                    continue;
 +                }
@@ -33498,24 +34487,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[no_trace]
      pub(crate) previous_selection_range: Range<RopeIndex>,
      #[no_trace]
-@@ -170,6 +183,8 @@
+@@ -170,6 +183,10 @@
      DeleteByCut,
      DeleteContentBackward,
      DeleteContentForward,
 +    /// (kweb) Text dropped on the control (`drag/dnd.rs`).
 +    InsertFromDrop,
++    /// (kweb) Another word put in the place of one that was misspelled.
++    InsertReplacementText,
  }
  
  impl InputEventType {
-@@ -182,6 +197,7 @@
+@@ -182,6 +199,8 @@
              Self::DeleteByCut => "deleteByCut",
              Self::DeleteContentBackward => "deleteContentBackward",
              Self::DeleteContentForward => "deleteContentForward",
 +            Self::InsertFromDrop => "insertFromDrop",
++            Self::InsertReplacementText => "insertReplacementText",
          }
      }
  
-@@ -217,6 +233,8 @@
+@@ -217,6 +236,8 @@
              min_length: Default::default(),
              selection_direction: SelectionDirection::None,
              was_last_change_by_set_content: true,
@@ -33524,7 +34516,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              previous_selection_range: Default::default(),
              selection_for_layout: None,
          }
-@@ -226,6 +244,12 @@
+@@ -226,6 +247,12 @@
          self.edit_point
      }
  
@@ -33537,7 +34529,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub fn selection_origin(&self) -> Option<RopeIndex> {
          self.selection_origin
      }
-@@ -459,6 +483,35 @@
+@@ -459,6 +486,35 @@
          self.update_selection_direction();
      }
  
@@ -33573,7 +34565,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub fn modify_selection_or_edit_point(
          &mut self,
          amount: isize,
-@@ -559,7 +612,13 @@
+@@ -559,7 +615,13 @@
                  KeyReaction::DispatchInput(Some(text), InputEventType::InsertText)
              },
              EditingAction::InsertCompositionText(text) => {
@@ -33588,7 +34580,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  KeyReaction::DispatchInput(Some(text), InputEventType::InsertCompositionText)
              },
              EditingAction::EndComposition(..) => {
-@@ -596,17 +655,6 @@
+@@ -596,17 +658,6 @@
          }
      }
  
@@ -33606,7 +34598,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn edit_point_for_hit_test_result(&self, hit_test_result: &HitTestResult) -> RopeIndex {
          hit_test_result
              .dom_position_for_selection
-@@ -644,6 +692,15 @@
+@@ -644,6 +695,15 @@
          self.update_selection_direction();
      }
  
@@ -33622,7 +34614,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handle a "mousedown" event that happened on this [`TextInput`], belonging to the
      /// given [`Node`].
      ///
-@@ -711,7 +768,15 @@
+@@ -711,7 +771,15 @@
      /// Newline stripping only happens for incremental updates to the [`Rope`] as `<input>`
      /// elements currently need to store unsanitized values while being created.
      pub fn set_content(&mut self, content: DOMString) {
@@ -46962,7 +47954,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.focused_editing_host().is_some()
 +    }
 +
-+    fn focused_editing_host(&self) -> Option<DomRoot<Node>> {
++    pub(crate) fn focused_editing_host(&self) -> Option<DomRoot<Node>> {
 +        let node = DomRoot::from_ref(&*self.range.borrow().as_ref()?.start.container);
 +        if !node.is_connected() {
 +            return None;
@@ -73770,7 +74762,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -440,6 +631,18 @@
+@@ -440,6 +631,20 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -73785,11 +74777,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    find_state: crate::dom::findinpage::FindState,
 +    /// (kweb) What an input method composes here (`dom/document/composition.rs`).
 +    composition: crate::dom::document::composition::Composition,
++    /// (kweb) Words here that are in no dictionary (`dom/document/spelling.rs`).
++    spelling: crate::dom::document::spelling::Spelling,
 +
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -453,6 +656,16 @@
+@@ -453,6 +658,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -73806,7 +74800,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -462,6 +675,11 @@
+@@ -462,6 +677,11 @@
      /// no longer active or when the `WebView` that contains them is hidden.
      throttled: Cell<bool>,
  
@@ -73818,7 +74812,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A shared marker for the validity of any cached layout values. A value of true
      /// indicates that any such values remain valid; any new layout that invalidates
      /// those values will cause the marker to be set to false.
-@@ -492,6 +710,29 @@
+@@ -492,6 +712,29 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -73848,7 +74842,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +765,11 @@
+@@ -524,6 +767,11 @@
  }
  
  impl Window {
@@ -73860,7 +74854,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -533,6 +779,11 @@
+@@ -533,6 +781,11 @@
          self.webview_state.id
      }
  
@@ -73872,7 +74866,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -571,6 +822,10 @@
+@@ -571,6 +824,10 @@
          self.stop_geolocation_watches();
          self.as_global_scope()
              .remove_web_messaging_and_dedicated_workers_infra();
@@ -73883,7 +74877,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.current_state.set(WindowState::Zombie);
          self.as_global_scope()
              .task_manager()
-@@ -594,6 +849,34 @@
+@@ -594,6 +851,34 @@
          }
      }
  
@@ -73918,7 +74912,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The `Geolocation` object of this `Window`'s `Navigator`.
      pub(crate) fn maybe_geolocation(&self) -> Option<DomRoot<Geolocation>> {
          self.navigator.get()?.maybe_geolocation()
-@@ -818,6 +1101,14 @@
+@@ -818,6 +1103,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -73933,7 +74927,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +1121,30 @@
+@@ -830,6 +1123,30 @@
          nodes.remove();
      }
  
@@ -73964,7 +74958,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1178,23 @@
+@@ -863,6 +1180,23 @@
          &self.paint_api
      }
  
@@ -73988,7 +74982,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -904,6 +1236,11 @@
+@@ -904,6 +1238,11 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#nav-stop>
@@ -74000,7 +74994,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn stop_loading(&self, cx: &mut JSContext) {
          // 1. Let document be navigable's active document.
          let document = self.Document();
-@@ -981,19 +1318,34 @@
+@@ -981,19 +1320,34 @@
          // Step 2: If window's relevant settings object's origin and window's relevant settings
          // object's top-level origin are not same origin-domain, then return true.
          //
@@ -74041,7 +75035,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5: Return false.
          false
-@@ -1018,6 +1370,33 @@
+@@ -1018,6 +1372,33 @@
          &self.close_watcher_manager
      }
  
@@ -74075,7 +75069,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn perform_a_microtask_checkpoint(&self, cx: &mut JSContext) {
          self.script_thread().perform_a_microtask_checkpoint(cx);
      }
-@@ -1041,6 +1420,11 @@
+@@ -1041,6 +1422,11 @@
      }
  
      /// Part of <https://fetch.spec.whatwg.org/#populate-request-from-client>
@@ -74087,7 +75081,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn request_client(&self, no_gc: Option<&NoGC>) -> RequestClient {
          // Step 1.2.2. If global is a Window object and global’s navigable is not null,
          // then set request’s traversable for user prompts to global’s navigable’s traversable navigable.
-@@ -1274,23 +1658,14 @@
+@@ -1274,23 +1660,14 @@
          // Step 6: If userPromptHandler is "none", then:
          //  1. Show message to the user, treating U+000A LF as a line break.
          //  2. Optionally, pause while waiting for the user to acknowledge the message.
@@ -74114,7 +75108,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1330,6 +1705,7 @@
+@@ -1330,6 +1707,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Confirm {
              id: self.Document().embedder_controls().next_control_id(),
@@ -74122,7 +75116,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1381,6 +1757,7 @@
+@@ -1381,6 +1759,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Prompt {
              id: self.Document().embedder_controls().next_control_id(),
@@ -74130,7 +75124,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              default: String::from(default),
              response_sender: sender,
-@@ -1536,6 +1913,10 @@
+@@ -1536,6 +1915,10 @@
          if window_proxy.is_closing() {
              return;
          }
@@ -74141,7 +75135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Note: check the length of the "session history", as opposed to the joint session history?
          // see https://github.com/whatwg/html/issues/3734
          if let Ok(history_length) = self.History(cx).GetLength() {
-@@ -1579,6 +1960,11 @@
+@@ -1579,6 +1962,11 @@
          self.Document().history(cx)
      }
  
@@ -74153,7 +75147,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1633,11 +2019,15 @@
+@@ -1633,11 +2021,15 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-localstorage>
@@ -74171,7 +75165,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2. Let map be the result of running obtain a local storage bottle map
-@@ -1656,7 +2046,7 @@
+@@ -1656,7 +2048,7 @@
          self.local_storage.set(Some(&storage));
  
          // Step 6. Return storage.
@@ -74180,7 +75174,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://cookiestore.spec.whatwg.org/#Window>
-@@ -1692,7 +2082,15 @@
+@@ -1692,7 +2084,15 @@
              return None;
          }
          // Step 7.
@@ -74197,7 +75191,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1880,6 +2278,11 @@
+@@ -1880,6 +2280,11 @@
      // https://html.spec.whatwg.org/multipage/#windoweventhandlers
      window_event_handlers!();
  
@@ -74209,7 +75203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://developer.mozilla.org/en-US/docs/Web/API/Window/screen>
      fn Screen(&self, cx: &mut JSContext) -> DomRoot<Screen> {
          self.screen.or_init(|| Screen::new(cx, self))
-@@ -1897,6 +2300,188 @@
+@@ -1897,6 +2302,188 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -74398,7 +75392,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2618,61 @@
+@@ -2033,10 +2620,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -74460,7 +75454,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2680,14 @@
+@@ -2044,6 +2682,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -74475,7 +75469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2825,10 @@
+@@ -2181,7 +2827,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -74487,7 +75481,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2250,6 +2897,15 @@
+@@ -2250,6 +2899,15 @@
          self.client_window().min.x
      }
  
@@ -74503,7 +75497,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +3023,19 @@
+@@ -2367,6 +3025,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -74523,7 +75517,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2534,6 +3203,29 @@
+@@ -2534,6 +3205,33 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -74550,10 +75544,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        &self.composition
 +    }
 +
++    pub(crate) fn spelling(&self) -> &crate::dom::document::spelling::Spelling {
++        &self.spelling
++    }
++
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +3323,493 @@
+@@ -2631,11 +3329,493 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -75049,7 +76047,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3835,8 @@
+@@ -2661,6 +3841,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -75058,7 +76056,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2740,9 +3916,7 @@
+@@ -2740,9 +3922,7 @@
          // layouts (for queries and scrolling) are not blocked, as they do not display
          // anything and script expects the layout to be up-to-date after they run.
          let pipeline_id = self.pipeline_id();
@@ -75069,7 +76067,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              debug!("Suppressing pre-load-event reflow pipeline {pipeline_id}");
              return Default::default();
          }
-@@ -2800,7 +3974,7 @@
+@@ -2800,7 +3980,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -75078,7 +76076,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +4001,7 @@
+@@ -2827,6 +4007,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -75086,7 +76084,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2835,11 +4010,17 @@
+@@ -2835,11 +4016,17 @@
              origin: self.origin().immutable().clone(),
              reflow_goal,
              animation_timeline_value: document.current_animation_timeline_value(),
@@ -75105,7 +76103,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2848,7 +4029,28 @@
+@@ -2848,7 +4035,28 @@
              accessibility,
          };
  
@@ -75135,7 +76133,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +4065,35 @@
+@@ -2863,11 +4071,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -75173,7 +76171,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2880,7 +4106,17 @@
+@@ -2880,7 +4112,17 @@
              );
          }
  
@@ -75192,7 +76190,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              document
                  .iframes()
                  .handle_new_iframe_sizes_after_layout(cx, self, iframe_sizes);
-@@ -2888,6 +4124,51 @@
+@@ -2888,6 +4130,51 @@
  
          document.update_animations_post_reflow();
  
@@ -75244,7 +76242,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3013,7 +4294,8 @@
+@@ -3013,7 +4300,8 @@
      }
  
      pub(crate) fn layout_blocked(&self) -> bool {
@@ -75254,7 +76252,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn flush_ancestor_layouts_if_necessary(&self, cx: &mut JSContext) {
-@@ -3067,6 +4349,28 @@
+@@ -3067,6 +4355,28 @@
          );
      }
  
@@ -75283,7 +76281,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4428,26 @@
+@@ -3124,14 +4434,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -75311,7 +76309,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4478,41 @@
+@@ -3162,6 +4484,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -75353,7 +76351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4603,9 @@
+@@ -3252,6 +4609,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -75363,7 +76361,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3389,6 +4743,12 @@
+@@ -3389,6 +4749,12 @@
          self.layout().hit_test(flags, point)
      }
  
@@ -75376,7 +76374,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn query_effective_overflow(&self, node: &Node) -> Option<AxesOverflow> {
          self.layout_reflow_deprecated(QueryMsg::EffectiveOverflow);
          self.query_effective_overflow_without_reflow(node)
-@@ -3505,6 +4865,13 @@
+@@ -3505,6 +4871,13 @@
      /// Handle a potential change to the [`ViewportDetails`] of this [`Window`],
      /// triggering a reflow if any change occurred.
      pub(crate) fn set_viewport_details(&self, viewport_details: ViewportDetails) {
@@ -75390,7 +76388,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.viewport_details.set(viewport_details);
          if !self.layout_mut().set_viewport_details(viewport_details) {
              return;
-@@ -3517,6 +4884,66 @@
+@@ -3517,6 +4890,66 @@
          self.viewport_details.get()
      }
  
@@ -75457,7 +76455,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn get_or_init_visual_viewport(
          &self,
          cx: &mut JSContext,
-@@ -3663,6 +5090,84 @@
+@@ -3663,6 +5096,84 @@
          self.parent_info.is_none()
      }
  
@@ -75542,7 +76540,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +5283,28 @@
+@@ -3778,6 +5289,28 @@
          self.throttled.get()
      }
  
@@ -75571,7 +76569,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3794,6 +5321,11 @@
+@@ -3794,6 +5327,11 @@
          self.navigation_start.get()
      }
  
@@ -75583,7 +76581,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3859,14 +5391,26 @@
+@@ -3859,14 +5397,26 @@
  
          if !changed_web_fonts.added_font_faces.is_empty() {
              fonts.switch_to_loading(cx);
@@ -75615,7 +76613,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
-@@ -3924,10 +5468,8 @@
+@@ -3924,10 +5474,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -75626,7 +76624,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +5531,114 @@
+@@ -3989,14 +5537,114 @@
              }
          }
  
@@ -75746,7 +76744,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(unsafe_code)]
      fn handle_accessibility_actions(
          &self,
-@@ -4150,8 +5792,14 @@
+@@ -4150,8 +5798,14 @@
              script_chan: control_chan,
          };
  
@@ -75761,7 +76759,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5834,7 @@
+@@ -4186,6 +5840,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -75769,7 +76767,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4195,7 +5844,12 @@
+@@ -4195,7 +5850,12 @@
              unhandled_resize_event: Default::default(),
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
@@ -75782,7 +76780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4211,8 +5865,33 @@
+@@ -4211,8 +5871,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -75816,7 +76814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5900,20 @@
+@@ -4221,11 +5906,21 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -75825,6 +76823,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            highlights_shown: Cell::new(false),
 +            find_state: Default::default(),
 +            composition: Default::default(),
++            spelling: Default::default(),
              exists_mut_observer: Cell::new(false),
              paint_api,
              user_scripts,
@@ -75837,7 +76836,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5923,13 @@
+@@ -4235,6 +5930,13 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -75851,7 +76850,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +6202,43 @@
+@@ -4507,6 +6209,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -75895,7 +76894,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HasOrigin for Window {
-@@ -4514,3 +6246,70 @@
+@@ -4514,3 +6253,70 @@
          Window::origin(self)
      }
  }
@@ -83599,7 +84598,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +}
 +
 +/// Does something in a while, on the page's thread.
-+fn after(
++pub(crate) fn after(
 +    window: &Window,
 +    duration: Duration,
 +    then: impl FnOnce(&mut JSContext, &Window) + Send + 'static,

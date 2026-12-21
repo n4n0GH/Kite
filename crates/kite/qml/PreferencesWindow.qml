@@ -1171,7 +1171,7 @@ ManagerWindow {
           SectionHeader { text: "kweb" }
           Form {
             Check { Kirigami.FormData.label: "Engine:"; text: "Show web pages with kweb (experimental)"; key: "engine.kweb" }
-            Hint { text: "kweb is Kite's own engine, built on Servo. Many sites don't work in it yet. Its pages follow the proxy, the content blocker, cookie rules, clearing data, Do Not Track, Global Privacy Control, https-only, Safe Browsing, removing tracking parameters, the Referer, languages, user agents, JavaScript, images and local storage settings, fingerprint protection, DNS over HTTPS and forced dark mode, as QtWebEngine's do. Saved logins and addresses are filled in as well. Not yet: extensions (but for their content scripts, below) and spell checking. Applies to tabs opened from now on; a single tab is switched with “Switch this tab's engine” in the command palette or the “kweb” mark in the address bar. Private windows use it too, with their cookies, storage and cache kept apart and gone when the last private window closes, and so do container tabs, each container with its own." }
+            Hint { text: "kweb is Kite's own engine, built on Servo. Many sites don't work in it yet. Its pages follow the proxy, the content blocker, cookie rules, clearing data, Do Not Track, Global Privacy Control, https-only, Safe Browsing, removing tracking parameters, the Referer, languages, user agents, JavaScript, images and local storage settings, fingerprint protection, DNS over HTTPS and forced dark mode, as QtWebEngine's do. Saved logins and addresses are filled in as well, and spelling is checked. Not yet: extensions (but for their content scripts, below). Applies to tabs opened from now on; a single tab is switched with “Switch this tab's engine” in the command palette or the “kweb” mark in the address bar. Private windows use it too, with their cookies, storage and cache kept apart and gone when the last private window closes, and so do container tabs, each container with its own." }
           }
           SectionHeader { text: "Memory" }
           Form {
@@ -1366,8 +1366,30 @@ ManagerWindow {
             }
             Hint {
                 text: spellLangs.available.length > 0
-                    ? "The menu offers the languages with a dictionary installed on this computer. More come with your distribution's QtWebEngine dictionary packages."
-                    : "No spelling dictionaries were found, so nothing is checked. Your distribution's QtWebEngine dictionary packages add them."
+                    ? "The menu offers the languages with a dictionary installed on this computer. More come with your distribution's Hunspell dictionary packages, or in a Flatpak with the languages that Flatpak installs. Pages shown by QtWebEngine need its own kind of dictionary, which many of those packages also have."
+                    : "No spelling dictionaries were found, so nothing is checked. Your distribution's Hunspell dictionary packages add them, or in a Flatpak the languages that Flatpak installs."
+            }
+            // The words added from the page menu (kweb's pages: QtWebEngine has no such list).
+            ColumnLayout {
+                id: spellWords
+                readonly property var words: w.get("web.spellcheckWords") || []
+                Kirigami.FormData.label: "Your words:"
+                Kirigami.FormData.labelAlignment: Qt.AlignTop
+                Layout.fillWidth: true
+                Layout.maximumWidth: Kirigami.Units.gridUnit * 24
+                spacing: 0
+                visible: words.length > 0
+                enabled: spellOn.checked
+                Repeater {
+                    model: spellWords.words
+                    delegate: ListRow {
+                        required property string modelData
+                        RowLayout {
+                            QQC2.Label { text: modelData; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight }
+                            RowButton { icon.name: "edit-delete"; text: "Remove " + modelData; onClicked: w.set("web.spellcheckWords", spellWords.words.filter(word => word !== modelData)) }
+                        }
+                    }
+                }
             }
 
             // ---- form autofill ("browsing.formFill", formfill.rs) ----

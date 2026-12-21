@@ -162,8 +162,9 @@ in December 2026 it goes up to 6.10.
   printing and saving; or downloaded instead, if you turn that off (Settings → Browsing).
 * **Settings:** laid out like System Settings, with changes waiting for Apply (or Cancel) at the
   bottom; leaving a page with changes asks first. A search field (Ctrl+F) finds settings, their
-  choices and hints, plugins' and Parental Controls' too. Spell checking uses the system's QtWebEngine
-  dictionaries, listed in Settings → Browsing.
+  choices and hints, plugins' and Parental Controls' too. Spell checking uses the system's
+  dictionaries (Hunspell's for kweb, QtWebEngine's own kind for QtWebEngine), listed in Settings →
+  Browsing; a right click on a marked word offers others for it.
 * **Languages for pages:** sites are asked for pages in your system's languages, as other browsers
   ask (`Accept-Language`, and `navigator.languages` for the page); or in the ones you list, the
   one you'd like most first (Settings → Browsing).
@@ -472,8 +473,7 @@ against.
   window only stays on top under KDE Plasma, which is asked to keep it there.
 * Google refuses to sign in browsers it doesn't know, so on `accounts.google.com` alone Kite appears as
   Firefox (Settings → Privacy, on by default).
-* kweb is experimental: it lacks spell checking (listed under its switch in Settings), and some
-  sites refuse it or show it wrongly. QtWebEngine stays the default.
+* kweb is experimental: some sites refuse it or show it wrongly. QtWebEngine stays the default.
 * Translation (the Translate plugin) is of selected text only, not whole pages, and needs a
   processor with AVX2.
 * Not available: sync (settings and bookmarks can be exported to files to carry over), card autofill,

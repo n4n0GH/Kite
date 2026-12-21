@@ -131,6 +131,7 @@ pub fn defaults() -> Map<String, Value> {
         "web.doNotTrack": true,
         "web.spellcheck": true,
         "web.spellcheckLanguages": ["en-US"],
+        "web.spellcheckWords": [],            // the user's own words (kweb's pages)
         // Privacy
         "privacy.saveHistory": true,
         "privacy.cookies": "noThirdParty",    // "all" | "noThirdParty" | "none"

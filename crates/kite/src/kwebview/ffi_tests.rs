@@ -169,6 +169,8 @@ fn in_a_process_of_its_own() {
         kweb_view_answer_select(h, u64::MAX, std::ptr::null(), 3, 0);
         kweb_view_answer_select(h, u64::MAX, std::ptr::null(), 0, 0);
         kweb_view_answer_menu(h, u64::MAX, 1);
+        kweb_view_replace_misspelled(h, u64::MAX, b"word".as_ptr(), 4);
+        kweb_view_replace_misspelled(h, u64::MAX, std::ptr::null(), 4);
         kweb_view_answer_files(h, u64::MAX, std::ptr::null());
         kweb_view_answer_pick(h, u64::MAX, std::ptr::null());
         kweb_view_answer_dialog(h, u64::MAX, 1, std::ptr::null(), 1);

@@ -527,6 +527,10 @@ pub struct MenuRequest {
     pub selection: bool,
     /// The `<video>` or `<audio>` under the pointer, if there is one.
     pub media: Option<MenuMedia>,
+    /// The word under the pointer, if it is one typed there that is in no dictionary, and
+    /// what it might have been, the likeliest first ([`MenuAction::Replace`]).
+    pub misspelled: Option<String>,
+    pub suggestions: Vec<String>,
 }
 
 /// The media element a context menu is for.
@@ -543,7 +547,7 @@ pub struct MenuMedia {
 
 /// What only the engine can do for a context menu's entry. The rest (opening a link in
 /// a tab, copying an address) the browser does itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuAction {
     Cut,
     Copy,
@@ -553,6 +557,8 @@ pub enum MenuAction {
     MediaPlayPause,
     MediaLoop,
     MediaControls,
+    /// This word in the place of the misspelled one.
+    Replace(String),
 }
 
 /// A drop-down list (`<select>`) was opened: what it offers, and where the element is.
@@ -569,6 +575,10 @@ pub struct SelectRequest {
     /// Several options can be chosen at once.
     pub multiple: bool,
 }
+
+/// Which words are right in what is typed in pages: [`spelling::configure`] says by which
+/// dictionaries that is checked. Nothing is until then.
+pub use kweb_spelling as spelling;
 
 /// The paper that a page is printed on ([`View::print`]).
 pub use kweb_print::Settings as PrintSettings;

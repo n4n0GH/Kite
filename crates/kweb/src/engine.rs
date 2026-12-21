@@ -1261,6 +1261,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                     Some(MenuAction::MediaPlayPause) => menu.select(ContextMenuAction::ToggleMediaPlayPause),
                     Some(MenuAction::MediaLoop) => menu.select(ContextMenuAction::ToggleMediaLoop),
                     Some(MenuAction::MediaControls) => menu.select(ContextMenuAction::ToggleMediaControls),
+                    Some(MenuAction::Replace(word)) => menu.select(ContextMenuAction::ReplaceMisspelledWord(word)),
                     None => menu.dismiss(),
                 }
             }
@@ -1830,7 +1831,7 @@ impl WebViewDelegate for Delegate {
             EmbedderControl::ContextMenu(menu) => {
                 let info = menu.element_info();
                 let at = menu.position().min;
-                Event::ContextMenu(MenuRequest {
+                let mut request = MenuRequest {
                     id,
                     x: at.x,
                     y: at.y,
@@ -1846,7 +1847,24 @@ impl WebViewDelegate for Delegate {
                             controls: info.flags.contains(ContextMenuElementInformationFlags::MediaControls),
                         }
                     }),
-                })
+                    misspelled: info.misspelled_word.clone(),
+                    suggestions: vec![],
+                };
+                // (To think of other words takes a moment: not here, where all pages would wait
+                // for it.)
+                if let Some(word) = request.misspelled.clone() {
+                    self.controls.borrow_mut().insert(id, control);
+                    let shared = self.shared.clone();
+                    let think = move || {
+                        request.suggestions = kweb_spelling::suggestions_within(&word, std::time::Duration::from_millis(400));
+                        shared.push(Event::ContextMenu(request));
+                    };
+                    if let Err(error) = std::thread::Builder::new().name("kweb-menu".into()).spawn(think) {
+                        log::warn!("kweb: no suggestions: {error}");
+                    }
+                    return;
+                }
+                Event::ContextMenu(request)
             }
             EmbedderControl::SelectElement(select) => {
                 let chosen = select.selected_options();

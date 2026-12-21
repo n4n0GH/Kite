@@ -415,7 +415,8 @@ KwebView {
                         : request.image ? ContextMenuRequest.MediaTypeImage : ContextMenuRequest.MediaTypeNone
             const flags = (request.mediaLoop ? ContextMenuRequest.MediaLoop : 0) | (request.mediaControls ? ContextMenuRequest.MediaControls : 0)
             wt.pageContextMenu().show({linkUrl: request.link, mediaUrl: request.media ? request.mediaUrl : request.image, mediaType: media, mediaFlags: flags,
-                                       selectedText: text || "", isContentEditable: request.editable, linkText: "", position: Qt.point(request.x, request.y)})
+                                       selectedText: text || "", isContentEditable: request.editable, linkText: "", position: Qt.point(request.x, request.y),
+                                       misspelledWord: request.misspelled, spellCheckerSuggestions: request.suggestions})
         }
         // (The engine only says that text is selected there. The text is the page's to tell.)
         if (request.selection) runJavaScript("String(window.getSelection())", show)
@@ -429,6 +430,10 @@ KwebView {
         else if (name === "cut") cut()
         else if (name === "paste") paste()
         else notYet("select everything from here")
+    }
+    // (As QtWebEngine's view has it.)
+    function replaceMisspelledWord(word) {
+        if (_menu) { const id = _menu.id; _menu = null; answerContextMenuWithWord(id, word) }
     }
     // From the page menu when it closes. A moment later: the entry that was clicked,
     // if one was, gets its turn first.

@@ -25,6 +25,9 @@ QQC2.Menu {
     // The selected text, if it is an address without being a link on the page.
     property string selectionLink: ""
     property bool editable: false
+    // A word typed there that is in no dictionary, and what it might have been.
+    property string misspelled: ""
+    property var suggestions: []
     property var extItems: []
     property var info: ({})
 
@@ -44,6 +47,8 @@ QQC2.Menu {
         selection = request.selectedText.trim()
         selectionLink = !linkUrl && selection ? Browser.selectionUrl(selection) : ""
         editable = request.isContentEditable
+        misspelled = request.misspelledWord || ""
+        suggestions = misspelled ? Array.from(request.spellCheckerSuggestions || []) : []
         const contexts = []
         if (linkUrl) contexts.push("link")
         if (mediaType === ContextMenuRequest.MediaTypeImage) contexts.push("image")
@@ -66,6 +71,31 @@ QQC2.Menu {
     // (kweb waits to hear what became of the menu: KwebPage.qml.)
     onClosed: if (tab && tab.shownByKweb) tab.view.contextMenuClosed()
     function saveAs(a) { tab.app.askBeforeNextDownload(); act(a) }
+
+    // Spelling
+    Instantiator {
+        model: menu.suggestions
+        delegate: QQC2.MenuItem {
+            required property string modelData
+            text: PlainText.menuText(modelData)
+            font.bold: true
+            onTriggered: menu.tab.view.replaceMisspelledWord(modelData)
+        }
+        onObjectAdded: (i, o) => menu.insertItem(i, o)
+        onObjectRemoved: (i, o) => menu.removeItem(o)
+    }
+    QQC2.MenuItem { visible: !!menu.misspelled && menu.suggestions.length === 0; height: visible ? implicitHeight : 0; text: "No Suggestions"; enabled: false }
+    // (QtWebEngine has no say in what words it knows.)
+    QQC2.MenuItem {
+        visible: !!menu.misspelled && menu.tab.shownByKweb; height: visible ? implicitHeight : 0
+        text: PlainText.menuText("Add “" + (menu.misspelled.length > 24 ? menu.misspelled.substring(0, 24) + "…" : menu.misspelled) + "” to Dictionary")
+        icon.name: "list-add"
+        onTriggered: {
+            const words = menu.tab.app.setting("web.spellcheckWords") || []
+            if (!words.includes(menu.misspelled)) Browser.setSetting("web.spellcheckWords", JSON.stringify(words.concat([menu.misspelled])))
+        }
+    }
+    QQC2.MenuSeparator { visible: !!menu.misspelled; height: visible ? implicitHeight : 0 }
 
     // Navigation (page)
     QQC2.MenuItem { visible: !menu.linkUrl && !menu.selection && !menu.mediaUrl && !menu.editable; height: visible ? implicitHeight : 0; text: "Reload"; icon.name: "view-refresh"; onTriggered: menu.tab.view.reload() }

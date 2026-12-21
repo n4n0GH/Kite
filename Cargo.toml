@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kite-core", "crates/kite", "crates/kweb", "crates/kweb-mse", "crates/kweb-capture", "crates/kweb-rtc", "crates/kweb-print"]
+members = ["crates/kite-core", "crates/kite", "crates/kweb", "crates/kweb-mse", "crates/kweb-capture", "crates/kweb-rtc", "crates/kweb-print", "crates/kweb-spelling"]
 # (Servo's crates as kweb patches them: dependencies, not parts of Kite.)
 exclude = ["third_party"]
 
@@ -26,6 +26,10 @@ url = "2"
 # which stutters video playback. Argon2 key derivation is deliberately
 # expensive too. Kite's own crates stay quick to rebuild.
 [profile.dev.package."*"]
+opt-level = 3
+
+# (Small, and it reads whole dictionaries.)
+[profile.dev.package.kweb-spelling]
 opt-level = 3
 
 # kweb's own changes to Servo (crates/kweb/servo-patches). The crates they touch

@@ -195,6 +195,8 @@ public:
     // What became of a context menu (contextMenuRequested): "cut", "copy", "paste" or
     // "selectAll" for kweb to do, anything else when it was closed or Kite did the entry.
     Q_INVOKABLE void answerContextMenu(const QString &id, const QString &action);
+    // Or this word was chosen for the misspelled one that the menu was for.
+    Q_INVOKABLE void answerContextMenuWithWord(const QString &id, const QString &word);
     // What was chosen in a drop-down list (selectRequested): the options' numbers.
     // Not a list: the list stays as it was.
     Q_INVOKABLE void answerSelect(const QString &id, const QVariant &options);
@@ -278,8 +280,9 @@ Q_SIGNALS:
     // A page saves a file: {id, url, name, mime, total (-1: not known)}. It goes on to a
     // file of its own until acceptDownload names the place for it, or cancelDownload.
     void downloadRequested(const QVariantMap &download);
-    // A right click: {id, x, y (in the item), link, image, editable, selection}. To be
-    // answered with answerContextMenu.
+    // A right click: {id, x, y (in the item), link, image, editable, selection, misspelled
+    // (a word typed there that is in no dictionary), suggestions (for it)}. To be answered
+    // with answerContextMenu.
     void contextMenuRequested(const QVariantMap &request);
     // A drop-down list was opened: {id, x, y, width, height (the element, in the item),
     // multiple, rows: [{label, option (-1: a group's heading), disabled, selected,
