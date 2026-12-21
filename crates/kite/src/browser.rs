@@ -1240,6 +1240,7 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         "web.localStorage" => kweb::set_local_storage(v.as_bool().unwrap_or(true)),
         #[cfg(feature = "kweb")]
         "tabs.releaseIdleVideos" => kweb::set_idle_video_release(v.as_bool().unwrap_or(true).then_some(15)),
+        "tabs.keepAnimationFrames" => kweb::set_keep_animation_frames(v.as_bool().unwrap_or(true)),
         #[cfg(feature = "kweb")]
         "engine.kwebReleaseLeftSites" | "engine.kwebLeftSiteSeconds" => crate::kwebview::left_site_release_changed(),
         #[cfg(feature = "kweb")]

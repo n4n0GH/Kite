@@ -436,6 +436,7 @@ fn engine() -> &'static kweb::Engine {
         kweb::set_local_storage(a.shared.settings().get_bool("web.localStorage"));
         dns_changed(&a.shared.settings());
         kweb::set_idle_video_release(a.shared.settings().get_bool("tabs.releaseIdleVideos").then_some(15));
+        kweb::set_keep_animation_frames(a.shared.settings().get_bool("tabs.keepAnimationFrames"));
         left_site_release_changed();
         frame_rate_cap_changed();
         kweb::set_hardware_video_decoding(a.shared.settings().get_bool("engine.kwebHardwareVideo"));

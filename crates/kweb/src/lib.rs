@@ -1195,6 +1195,13 @@ pub fn set_idle_video_release(after_secs: Option<u64>) {
     let _ = after_secs;
 }
 
+/// Keep the frames of animated pictures once decoded (on at the start), within a budget of an
+/// eighth of the memory (a gigabyte at most), or decode them anew at each loop (off). See
+/// servo-pixels' `stream`.
+pub fn set_keep_animation_frames(keep: bool) {
+    pixels::stream::set_keep_frames(keep);
+}
+
 /// Whether video is decoded on the graphics card where it can be (VA-API, through
 /// GStreamer's `va` decoders); off: on the processor, as Servo has it. On at the start.
 /// Holds for videos started from then on; can be called at any time, from any thread.

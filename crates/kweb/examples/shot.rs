@@ -162,6 +162,10 @@ fn main() {
         engine.set_cookies(cookies);
     }
     // (KWEB_PRIVATE=1: a private view.)
+    // (KWEB_KEEP_FRAMES=0: animated pictures' frames decoded anew at each loop.)
+    if std::env::var("KWEB_KEEP_FRAMES").as_deref() == Ok("0") {
+        kweb::set_keep_animation_frames(false);
+    }
     // (KWEB_CONTAINER=name: a view of that container.)
     let container = std::env::var("KWEB_CONTAINER").ok();
     // (KWEB_DARK=1: the page is told that the user prefers a dark look.)

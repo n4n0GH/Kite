@@ -1555,7 +1555,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/stream.rs b/servo-pixels/stream.rs
 --- a/servo-pixels/stream.rs
 +++ b/servo-pixels/stream.rs
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,412 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -1575,9 +1575,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +//! is no going to a frame without the ones before it: when decoding does not keep up,
 +//! the animation plays behind its clock, every frame late, and skips none. Nobody asking
 +//! for [`IDLE`] ends the thread and lets go of the frames it had ready.
++//!
++//! The frames decoded as the animation plays are kept (unless [`set_keep_frames`] is off),
++//! within a budget for all pictures together ([`budget`]): once a loop has been decoded,
++//! the thread ends and the animation plays from memory, with no decoding at all. Decoding
++//! frame by frame cost a core's tenth for a GIF of 800x600 (QtWebEngine half of that), and
++//! pages with many GIFs (forums, image boards) are what would slow a computer down. A
++//! picture larger than a third of the budget is only ever streamed (the screen recordings
++//! of gigabytes); when the budget is spent, the frames of pictures not shown for
++//! [`UNSHOWN`] are let go for the new one, else the new one streams.
 +
 +use std::collections::VecDeque;
-+use std::sync::{Arc, Condvar, Mutex};
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
++use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 +use std::time::{Duration, Instant};
 +
 +use crate::rgba8_premultiply_inplace;
@@ -1591,6 +1601,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +/// How long the frames decoded in advance are kept while nobody asks for one.
 +const IDLE: Duration = Duration::from_secs(3);
 +
++/// Whether frames are kept once decoded (Kite's "tabs.keepAnimationFrames").
++static KEEP: AtomicBool = AtomicBool::new(true);
++
++/// What the frames kept come to, all pictures together.
++static USED: AtomicUsize = AtomicUsize::new(0);
++
++/// The pictures that keep frames, for letting go of those not shown.
++static KEEPERS: Mutex<Vec<Weak<FrameStream>>> = Mutex::new(Vec::new());
++
++/// How long a picture that keeps frames has not been shown before they may go for another.
++const UNSHOWN: Duration = Duration::from_secs(30);
++
++/// Keep the frames of animated pictures once decoded (on), or decode them anew at each loop
++/// (off: what is kept goes at once).
++pub fn set_keep_frames(keep: bool) {
++    KEEP.store(keep, Ordering::Relaxed);
++    if !keep {
++        let keepers: Vec<Arc<FrameStream>> = KEEPERS.lock().unwrap_or_else(|e| e.into_inner()).drain(..).filter_map(|w| w.upgrade()).collect();
++        for stream in keepers {
++            stream.let_go();
++        }
++    }
++}
++
++/// What the frames kept may come to: an eighth of the memory, a gigabyte at most.
++pub fn budget() -> usize {
++    static BUDGET: OnceLock<usize> = OnceLock::new();
++    *BUDGET.get_or_init(|| {
++        let total = std::fs::read_to_string("/proc/meminfo")
++            .ok()
++            .and_then(|info| {
++                let line = info.lines().find(|l| l.starts_with("MemTotal:"))?;
++                line.split_whitespace().nth(1)?.parse::<usize>().ok()
++            })
++            .map_or(4 << 30, |kb| kb * 1024);
++        (total / 8).min(1 << 30)
++    })
++}
++
++/// What the frames kept come to now, all pictures together.
++pub fn kept_total() -> usize {
++    USED.load(Ordering::Relaxed)
++}
++
++/// A picture's frames kept, by their place in the file.
++#[derive(Default)]
++struct Kept {
++    frames: Vec<Option<Arc<Vec<u8>>>>,
++    filled: usize,
++    /// What was taken of the budget for them (all frames'), 0 when none is kept.
++    reserved: usize,
++}
++
++impl Kept {
++    fn whole(&self) -> bool {
++        self.reserved > 0 && self.filled == self.frames.len()
++    }
++}
++
 +pub struct FrameStream {
 +    /// The file. Without one (a picture decoded for something that shows its first
 +    /// frame only) there are no further frames.
@@ -1601,6 +1670,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    count: usize,
 +    state: Mutex<State>,
 +    wake: Condvar,
++    kept: Mutex<Kept>,
++}
++
++impl Drop for FrameStream {
++    fn drop(&mut self) {
++        let reserved = std::mem::take(&mut self.kept.get_mut().unwrap_or_else(|e| e.into_inner()).reserved);
++        USED.fetch_sub(reserved, Ordering::Relaxed);
++    }
 +}
 +
 +struct State {
@@ -1627,7 +1704,74 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +                running: false,
 +            }),
 +            wake: Condvar::new(),
++            kept: Default::default(),
 +        })
++    }
++
++    /// Takes the budget for keeping all frames, if it can be had (letting go of the frames of
++    /// pictures not shown for a while if need be). Whether the frames are to be kept.
++    fn reserve(self: &Arc<Self>) -> bool {
++        let total = self.frame_len.saturating_mul(self.count);
++        if self.kept.lock().unwrap_or_else(|e| e.into_inner()).reserved > 0 {
++            return true;
++        }
++        if !KEEP.load(Ordering::Relaxed) || total == 0 || total > budget() / 3 {
++            return false;
++        }
++        let take = || USED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| (used + total <= budget()).then_some(used + total)).is_ok();
++        if !take() {
++            self.let_go_of_unshown();
++            if !take() {
++                return false;
++            }
++        }
++        {
++            let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
++            kept.frames = vec![None; self.count];
++            kept.filled = 0;
++            kept.reserved = total;
++        }
++        let mut keepers = KEEPERS.lock().unwrap_or_else(|e| e.into_inner());
++        keepers.retain(|w| w.strong_count() > 0);
++        keepers.push(Arc::downgrade(self));
++        true
++    }
++
++    /// Lets go of the frames kept by pictures (not this one) that were not shown for a while.
++    fn let_go_of_unshown(self: &Arc<Self>) {
++        let keepers: Vec<Arc<FrameStream>> = KEEPERS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(|w| w.upgrade()).collect();
++        for stream in keepers {
++            if Arc::ptr_eq(&stream, self) {
++                continue;
++            }
++            let unshown = stream.state.lock().unwrap_or_else(|e| e.into_inner()).asked.elapsed() > UNSHOWN;
++            if unshown {
++                stream.let_go();
++            }
++        }
++    }
++
++    /// Lets go of the frames kept, and of the budget for them.
++    fn let_go(&self) {
++        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
++        let reserved = std::mem::take(&mut kept.reserved);
++        kept.frames = Vec::new();
++        kept.filled = 0;
++        drop(kept);
++        USED.fetch_sub(reserved, Ordering::Relaxed);
++    }
++
++    /// Keeps frame `at` of the file, if frames are kept.
++    fn keep(&self, at: usize, pixels: &Arc<Vec<u8>>) -> bool {
++        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
++        if kept.reserved == 0 || at >= kept.frames.len() {
++            return false;
++        }
++        if kept.frames[at].is_none() {
++            kept.frames[at] = Some(pixels.clone());
++            kept.filled += 1;
++        }
++        kept.whole()
 +    }
 +
 +    /// The file the frames are decoded from.
@@ -1639,9 +1783,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        self.encoded.lock().unwrap_or_else(|e| e.into_inner()).is_some()
 +    }
 +
-+    /// How much the frames decoded in advance come to now.
++    /// How much the frames decoded in advance, and those kept, come to now.
 +    pub fn held(&self) -> usize {
-+        self.state.lock().unwrap_or_else(|e| e.into_inner()).ready.len() * self.frame_len
++        let ready = self.state.lock().unwrap_or_else(|e| e.into_inner()).ready.len();
++        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner()).filled;
++        (ready + kept) * self.frame_len
 +    }
 +
 +    /// The frame to show when the animation's clock is at frame `index`: the latest one
@@ -1656,6 +1802,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        state.asked = Instant::now();
 +        // The clock's frame, at or after the one shown: the animation only goes on.
 +        let wanted = state.shown + (index as u64 % count + count - state.shown % count) % count;
++        // A whole loop kept: the clock's frame, from memory.
++        {
++            let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
++            if kept.whole() {
++                if wanted == state.shown {
++                    return None;
++                }
++                state.shown = wanted;
++                state.ready.clear();
++                return kept.frames[(wanted % count) as usize].clone();
++            }
++        }
 +        let mut found = None;
 +        while state.ready.front().is_some_and(|(number, _)| *number <= wanted) {
 +            found = state.ready.pop_front();
@@ -1686,6 +1844,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +            return;
 +        };
 +        let count = self.count as u64;
++        let keeping = self.reserve();
 +        let mut frames = None;
 +        // The number of the frame the decoder gives next.
 +        let mut number = from - from % count;
@@ -1736,14 +1895,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +            if number % count == 0 {
 +                frames = None;
 +            }
-+            if this < from || pixels.len() != self.frame_len {
++            if pixels.len() != self.frame_len || (this < from && !keeping) {
 +                continue;
 +            }
 +            // Premultiplied, as the frames of an animation kept whole are.
 +            rgba8_premultiply_inplace(&mut pixels);
++            let pixels = Arc::new(pixels);
++            // (A whole loop kept: the animation plays from memory, this thread is done.)
++            if keeping && self.keep((this % count) as usize, &pixels) {
++                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
++                state.ready.clear();
++                state.running = false;
++                return;
++            }
++            if this < from {
++                continue;
++            }
 +            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
 +            if this > state.shown {
-+                state.ready.push_back((this, Arc::new(pixels)));
++                state.ready.push_back((this, pixels));
 +            }
 +        }
 +    }

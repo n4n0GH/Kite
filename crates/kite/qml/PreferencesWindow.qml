@@ -1155,6 +1155,11 @@ ManagerWindow {
                 Hint {
                     text: "A video that is paused, has ended or was never played keeps its picture and gives up its decoder after 15 seconds (some 80 MB for a 1080p video); played again, it takes a moment to go on. In kweb; live streams keep theirs."
                 }
+                // ("tabs.keepAnimationFrames", kweb::set_keep_animation_frames)
+                Check { Kirigami.FormData.label: "Animated pictures:"; text: "Keep their frames once played, for less processor use"; key: "tabs.keepAnimationFrames" }
+                Hint {
+                    text: "Large animated GIFs are decoded frame by frame as they play. With this on, the frames are kept after the first loop, so pages full of GIFs don't keep the processor busy; it takes memory, up to an eighth of the computer's (1 GB at most) for all pictures together, and the frames of pictures you have scrolled away from go first. Very large ones (screen recordings) are always decoded as they play. In kweb."
+                }
             }
         }
     }
