@@ -2309,6 +2309,12 @@ that moves), release build:
 | An animated GIF of 800×600, 150 frames | 7.8 % | 7.6 % | 2.9 % |
 | A 1080p H.264 video | 25.5 % | 11.8 % (graphics card; 18.6 % on the processor) | 15.4 to 17.0 % |
 
+Again on 2026-12-21 (release build, one run each; kweb / QtWebEngine): the article 0.0 / 0.0 %,
+the clock 0.1 / 0.6 %, the spinner 9.0 / 5.2 %, the fading box 9.8 / 5.2 %, the skeleton bars
+11.9 / 12.6 %, `requestAnimationFrame` 9.2 / 8.4 %, the GIF 8.8 / 4.5 %, the video 9.6 / 16.6 %.
+What is left: `transform` and `opacity` animations (a display list a frame, where WebRender
+could change a bound property) and the GIF (decoded frame by frame, for memory).
+
 The most of it was the frame clock: Servo's ticks 120 times a second, whatever the
 screen, so on the 60 Hz screen every frame was worked out and drawn twice. kweb now
 gives each view a clock at its screen's refresh rate (`crates/kweb/src/clock.rs`,
@@ -2638,6 +2644,24 @@ BBC News and the Guardian; three rounds):
 | Processor while idle (one core = 100 %) | 9.4 % | 46 % |
 | Processor time to load them | 10.6 s | 34.9 s |
 | Speedometer 3.1 | 23.7 | 14.4 |
+
+Again on 2026-12-21 (work.txt: "measure kweb against qtwebengine again"), the same way
+with a release build of that night's work on the same five sites (the Guardian's
+international front page; which of its pages the first run had is not recorded), sound
+sent nowhere:
+
+| | QtWebEngine | kweb |
+|---|---|---|
+| Start to a local page's load | 0.73 s | 0.52 s |
+| Memory with the five sites, all processes | 782 MB | 713 MB |
+| Processor while idle (one core = 100 %) | 25.8 % | 18.4 % |
+| Processor time to load them | 19.6 s | 17.3 s |
+| Speedometer 3.1 | 25.5 | 15.1 |
+
+kweb is now ahead in all but Speedometer. The idle level of both differs from the first
+run's because the pages did (what moved on them that day); within a run the two engines
+saw the same pages. Without the Guardian (four sites): memory 622 and 636 MB, idle 0.1 %
+for both, loading 3.7 and 3.9 s. Logs in `membench/results/engines-2026-12-21*.log`.
 
 The idle processor time was two pages in view, Wikipedia's animated banner and the
 Guardian, mostly their script; the other three idle at about 0 in both. Where kweb's
