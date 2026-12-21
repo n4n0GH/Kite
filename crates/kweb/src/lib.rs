@@ -124,6 +124,8 @@ pub struct Notice {
     /// It stays until the user has seen to it.
     pub stays: bool,
     pub silent: bool,
+    /// What stands on its buttons, two at most. Pressing one is a click ([`View::notice_clicked`]).
+    pub buttons: Vec<String>,
 }
 
 /// What a [`RequestFilter`] answers: at once, or with the work that finds out, which is

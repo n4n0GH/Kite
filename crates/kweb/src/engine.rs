@@ -368,6 +368,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     icon: notice.icon.as_deref().and_then(icon_of),
                     stays: notice.stays,
                     silent: notice.silent,
+                    buttons: notice.buttons,
                 }),
             ),
             Word::Close(id, notice) => (id, Event::NoticeClosed(notice)),

@@ -842,11 +842,12 @@ KwebView {
     onNoPlace: why => wt.window.toast(why === 1 ? "The system's location service has refused Kite. It decides by the system's own settings." : "This system has no location service (GeoClue), so the site can't be told where you are.", "mark-location", 8000)
     // Notifications of the page, as the desktop shows them: by their number, until they are gone.
     property var _notices: ({})
-    onNoticeShown: (id, origin, title, body, icon, stays) => {
-        const p = page
+    onNoticeShown: (id, origin, title, body, icon, stays, buttons) => {
+        const p = page, clicked = token => { wt.app.noticeToken = token; p.noticeIs(id, 0) }
         const notice = wt.app.showNotification(title, Browser.hostOf(origin) + (body !== "" ? "\n" + body : ""), icon,
-            () => { wt.app.noticeToken = notice.xdgActivationToken || ""; p.noticeIs(id, 0) },
-            () => { if (p && p._notices[id]) { delete p._notices[id]; p.noticeIs(id, 1) } }, null, stays ? -1 : 0)
+            () => clicked(notice.xdgActivationToken || ""),
+            () => { if (p && p._notices[id]) { delete p._notices[id]; p.noticeIs(id, 1) } },
+            Array.from(buttons, label => ({label: label, run: clicked})), stays ? -1 : 0)
         _notices[id] = notice
     }
     onNoticeClosed: id => { const n = _notices[id]; delete _notices[id]; if (n) n.close() }

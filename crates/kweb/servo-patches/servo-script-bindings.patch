@@ -6118,11 +6118,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    readonly attribute boolean requireInteraction;
  
    [Constant]
-   readonly attribute boolean? silent;
- 
+-  readonly attribute boolean? silent;
+-
 -  // [Cached, Frozen, Pure]
 -  readonly attribute /*FrozenArray<<unsigned long>*/any vibrate;
--
++  readonly attribute boolean silent;
+ 
 -  readonly attribute EpochTimeStamp timestamp;
 +  // (kweb) No image, badge, renotify, vibrate and timestamp, which Firefox hasn't: it
 +  // reads them from the options and leaves it at that.

@@ -1029,7 +1029,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                     }
                     kweb::Event::Notice(notice) => {
                         let shown = json!({"t": "notice", "id": notice.id.to_string(), "origin": notice.origin, "title": notice.title, "body": notice.body,
-                                           "stays": notice.stays, "silent": notice.silent, "icon": notice.icon.is_some()});
+                                           "stays": notice.stays, "silent": notice.silent, "icon": notice.icon.is_some(), "buttons": notice.buttons});
                         if let Some(icon) = notice.icon {
                             h.notice_icons.lock().unwrap_or_else(|e| e.into_inner()).insert(notice.id, icon);
                         }

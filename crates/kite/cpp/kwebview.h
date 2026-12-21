@@ -243,8 +243,9 @@ Q_SIGNALS:
     // The page was let know where the user is, and the system can't say: 1 its location
     // service refused Kite, 2 there is none.
     void noPlace(int why);
-    // The page shows a notification (`icon`: a file, "" for none), and takes one away.
-    void noticeShown(const QString &id, const QString &origin, const QString &title, const QString &body, const QString &icon, bool stays);
+    // The page shows a notification (`icon`: a file, "" for none; `buttons`: what stands on
+    // them, pressing one is a click), and takes one away.
+    void noticeShown(const QString &id, const QString &origin, const QString &title, const QString &body, const QString &icon, bool stays, const QStringList &buttons);
     void noticeClosed(const QString &id);
     // One was clicked, and the page has nothing against coming to the front.
     void broughtUp();

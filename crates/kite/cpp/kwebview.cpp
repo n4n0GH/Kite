@@ -1186,7 +1186,7 @@ void KwebView::pump()
             m_notices.insert(id, icon);
             if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::noticeShown)))
                 Q_EMIT noticeShown(id, e.value(QLatin1String("origin")).toString(), e.value(QLatin1String("title")).toString(), e.value(QLatin1String("body")).toString(), icon,
-                                   e.value(QLatin1String("stays")).toBool());
+                                   e.value(QLatin1String("stays")).toBool(), e.value(QLatin1String("buttons")).toVariant().toStringList());
             else
                 noticeIs(id, 2);
         } else if (t == QLatin1String("noticeClosed")) {

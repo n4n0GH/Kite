@@ -1565,6 +1565,10 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
     `close`, `close()`, tags. A click brings the page to the front unless it prevents that.
     They go with their page. One without a picture never showed, and the page stood still
     while the user was asked.
+  - *Buttons, and options that go against each other* (2026-12-21): `new Notification()` threw,
+    as the standard has it, for `actions`, for `renotify` without a tag and for `silent`
+    together with `vibrate`. Firefox takes all three, so kweb does: up to two buttons are
+    shown, and pressing one is a `click` which doesn't say which it was, as there.
   - *Frames*: one of another site never shows notifications, and asks for the place only if
     its element says so (`allow="geolocation"`). What the user allows a page was any frame's.
   - Not there: the Push API and a service worker's notifications

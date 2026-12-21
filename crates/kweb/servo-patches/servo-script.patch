@@ -47782,7 +47782,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use servo_url::{ImmutableOrigin, ServoUrl};
  use uuid::Uuid;
  
-@@ -36,8 +37,9 @@
+@@ -36,27 +37,33 @@
      NotificationPermission, NotificationPermissionCallback,
  };
  use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::{
@@ -47792,8 +47792,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
  use crate::dom::bindings::codegen::UnionTypes::UnsignedLongOrUnsignedLongSequence;
  use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::frozenarray::CachedFrozenArray;
  use crate::dom::bindings::inheritance::Castable;
-@@ -50,13 +52,18 @@
+ use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::bindings::str::{DOMString, USVString};
+-use crate::dom::bindings::utils::to_frozen_array;
+ use crate::dom::csp::{GlobalCspReporting, Violation};
  use crate::dom::eventtarget::EventTarget;
  use crate::dom::globalscope::GlobalScope;
  use crate::dom::performanceresourcetiming::InitiatorType;
@@ -47814,7 +47820,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  // TODO: Service Worker API (persistent notification)
  // https://notifications.spec.whatwg.org/#service-worker-api
  
-@@ -115,6 +122,10 @@
+@@ -100,6 +107,9 @@
+     require_interaction: bool,
+     /// <https://notifications.spec.whatwg.org/#actions>
+     actions: Vec<Action>,
++    /// (kweb) `actions` as the page has it, the same list each time.
++    #[ignore_malloc_size_of = "mozjs"]
++    frozen_actions: CachedFrozenArray,
+     /// Pending image, icon, badge, action icon resource request's id
+     #[no_trace] // RequestId is not traceable
+     pending_request_ids: DomRefCell<FxHashSet<RequestId>>,
+@@ -115,6 +125,10 @@
      #[conditional_malloc_size_of]
      #[no_trace]
      badge_resource: DomRefCell<Option<Arc<RasterImage>>>,
@@ -47825,7 +47841,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl Notification {
-@@ -243,102 +254,89 @@
+@@ -205,17 +219,9 @@
+         let max_actions = Notification::MaxActions(global);
+         for action in options.actions.iter().take(max_actions as usize) {
+             actions.push(Action {
+-                id: Uuid::new_v4().simple().to_string(),
+                 name: action.action.clone(),
+                 title: action.title.clone(),
+-                // If entry["icon"] exists, then parse it using baseURL, and if that does not return failure
+-                // set action’s icon URL to the return value. (Otherwise action’s icon URL remains null.)
+-                icon_url: action.icon.as_ref().and_then(|icon_url| {
+-                    ServoUrl::parse_with_base(Some(&base_url), icon_url.as_ref())
+-                        .map(|url| USVString::from(url.to_string()))
+-                        .ok()
+-                }),
+-                icon_resource: DomRefCell::new(None),
++                // (kweb) No picture: Firefox leaves it out as well.
+             });
+         }
+ 
+@@ -239,106 +245,99 @@
+             tag: tag.traced(),
+             require_interaction,
+             actions,
++            frozen_actions: CachedFrozenArray::new(),
+             pending_request_ids: DomRefCell::new(Default::default()),
              image_resource: DomRefCell::new(None),
              icon_resource: DomRefCell::new(None),
              badge_resource: DomRefCell::new(None),
@@ -47889,6 +47929,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                icon: self.icon_resource.borrow().clone(),
 +                stays: self.require_interaction,
 +                silent: self.silent == Some(true),
++                buttons: self
++                    .actions
++                    .iter()
++                    .map(|action| action.title.to_string())
++                    .collect(),
 +            },
 +            global.pipeline_id(),
 +            self.tag.to_string(),
@@ -48000,7 +48045,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -404,37 +402,75 @@
+@@ -360,15 +359,11 @@
+         }
+ 
+         // step 2: Check options.actions must be empty
+-        if !options.actions.is_empty() {
+-            return Err(Error::Type(
+-                c"Actions are only supported for persistent notifications.".to_owned(),
+-            ));
+-        }
++        // (kweb) As in Firefox they need not be: they are buttons, and pressing one is a click.
+ 
+         // step 3: Create a notification with a settings object
+         let notification =
+-            create_notification_with_settings_object(cx, global, title, options, proto)?;
++            create_notification_with_settings_object(cx, global, title, options, proto);
+ 
+         // TODO: Run step 5.1, 5.2 in parallel
+         // step 5.1: If the result of getting the notifications permission state is not "granted",
+@@ -404,37 +399,75 @@
          // Step 2: Let promise be a new promise in this’s relevant Realm.
          let promise = Promise::new(cx, global);
  
@@ -48103,7 +48166,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          promise
      }
-@@ -479,13 +515,6 @@
+@@ -479,13 +512,6 @@
          self.tag.clone().root()
      }
  
@@ -48117,7 +48180,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://notifications.spec.whatwg.org/#dom-notification-icon>
      fn Icon(&self) -> USVString {
          // step 1: If there is no this’s notification’s icon URL, then return the empty string.
-@@ -493,18 +522,6 @@
+@@ -493,21 +519,10 @@
          self.icon.clone().unwrap_or_default()
      }
  
@@ -48134,12 +48197,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -    }
 -
      /// <https://notifications.spec.whatwg.org/#dom-notification-silent>
-     fn GetSilent(&self) -> Option<bool> {
-         self.silent
-@@ -544,16 +561,6 @@
-         to_frozen_array(cx, frozen_actions.as_slice(), retval);
+-    fn GetSilent(&self) -> Option<bool> {
+-        self.silent
++    fn Silent(&self) -> bool {
++        // (kweb) Not said is false in Firefox.
++        self.silent == Some(true)
      }
  
+     /// <https://notifications.spec.whatwg.org/#dom-notification-requireinteraction>
+@@ -522,36 +537,20 @@
+ 
+     /// <https://notifications.spec.whatwg.org/#dom-notification-actions>
+     fn Actions(&self, cx: &mut JSContext, retval: MutableHandleValue) {
+-        // step 1: Let frozenActions be an empty list of type NotificationAction.
+-        let mut frozen_actions: Vec<NotificationAction> = Vec::new();
+-
+-        // step 2: For each entry of this’s notification’s actions
+-        for action in self.actions.iter() {
+-            let action = NotificationAction {
+-                action: action.name.clone(),
+-                title: action.title.clone(),
+-                // If entry’s icon URL is non-null,
+-                // then set action["icon"] to entry’s icon URL, icon_url, serialized.
+-                icon: action.icon_url.clone(),
+-            };
+-
+-            // TODO: step 2.5: Call Object.freeze on action, to prevent accidental mutation by scripts.
+-            // step 2.6: Append action to frozenActions.
+-            frozen_actions.push(action);
+-        }
+-
+-        // step 3: Return the result of create a frozen array from frozenActions.
+-        to_frozen_array(cx, frozen_actions.as_slice(), retval);
+-    }
+-
 -    /// <https://notifications.spec.whatwg.org/#dom-notification-vibrate>
 -    fn Vibrate(&self, cx: &mut JSContext, retval: MutableHandleValue) {
 -        to_frozen_array(cx, self.vibration_pattern.as_slice(), retval);
@@ -48148,12 +48239,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -    /// <https://notifications.spec.whatwg.org/#dom-notification-timestamp>
 -    fn Timestamp(&self) -> u64 {
 -        self.timestamp
--    }
--
++        self.frozen_actions.get_or_init(
++            cx,
++            || {
++                self.actions
++                    .iter()
++                    .map(|action| NotificationAction {
++                        action: action.name.clone(),
++                        title: action.title.clone(),
++                        icon: None,
++                    })
++                    .collect()
++            },
++            retval,
++        );
+     }
+ 
      /// <https://notifications.spec.whatwg.org/#dom-notification-close>
-     fn Close(&self) {
-         // TODO: If notification is a persistent notification and notification was closed by the end user
-@@ -561,11 +568,11 @@
+@@ -561,11 +560,11 @@
  
          // If notification is a non-persistent notification
          // then queue a task to fire an event named close on the Notification object representing notification.
@@ -48170,7 +48273,68 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -701,27 +708,6 @@
+@@ -573,17 +572,10 @@
+ /// <https://notifications.spec.whatwg.org/#actions>
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct Action {
+-    id: String,
+     /// <https://notifications.spec.whatwg.org/#action-name>
+     name: DOMString,
+     /// <https://notifications.spec.whatwg.org/#action-title>
+     title: DOMString,
+-    /// <https://notifications.spec.whatwg.org/#action-icon-url>
+-    icon_url: Option<USVString>,
+-    /// <https://notifications.spec.whatwg.org/#action-icon-resource>
+-    #[no_trace]
+-    #[conditional_malloc_size_of]
+-    icon_resource: DomRefCell<Option<Arc<RasterImage>>>,
+ }
+ 
+ /// <https://notifications.spec.whatwg.org/#create-a-notification-with-a-settings-object>
+@@ -593,7 +585,7 @@
+     title: DOMString,
+     options: &NotificationOptions,
+     proto: Option<HandleObject>,
+-) -> Fallible<DomRoot<Notification>> {
++) -> DomRoot<Notification> {
+     // step 1: Let origin be settings’s origin.
+     let origin = global.origin().immutable().clone();
+     // step 2: Let baseURL be settings’s API base URL.
+@@ -629,21 +621,11 @@
+     base_url: ServoUrl,
+     fallback_timestamp: u64,
+     proto: Option<HandleObject>,
+-) -> Fallible<DomRoot<Notification>> {
++) -> DomRoot<Notification> {
+     // If options["silent"] is true and options["vibrate"] exists, then throw a TypeError.
+-    if options.silent.is_some() && options.vibrate.is_some() {
+-        return Err(Error::Type(
+-            c"Can't specify vibration patterns when setting notification to silent.".to_owned(),
+-        ));
+-    }
+     // If options["renotify"] is true and options["tag"] is the empty string, then throw a TypeError.
+-    if options.renotify && options.tag.is_empty() {
+-        return Err(Error::Type(
+-            c"tag must be set to renotify as an existing notification.".to_owned(),
+-        ));
+-    }
+-
+-    Ok(Notification::new(
++    // (kweb) Neither, as in Firefox, which knows nothing of `vibrate` and `renotify`.
++    Notification::new(
+         cx,
+         global,
+         title,
+@@ -652,7 +634,7 @@
+         base_url,
+         fallback_timestamp,
+         proto,
+-    ))
++    )
+ }
+ 
+ /// <https://w3c.github.io/vibration/#dfn-validate-and-normalize>
+@@ -701,33 +683,11 @@
      }
  }
  
@@ -48198,7 +48362,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[derive(Clone, Debug, Eq, Hash, PartialEq)]
  enum ResourceType {
      Image,
-@@ -850,13 +836,7 @@
+     Icon,
+     Badge,
+-    ActionIcon(String), // action id
+ }
+ 
+ struct ResourceFetchListener {
+@@ -850,13 +810,7 @@
      /// <https://notifications.spec.whatwg.org/#fetch-steps>
      fn fetch_resources_and_show_when_ready(&self) {
          let mut pending_requests: Vec<(RequestBuilder, ResourceType)> = vec![];
@@ -48213,7 +48383,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(icon_url) = &self.icon &&
              let Ok(url) = ServoUrl::parse(icon_url)
          {
-@@ -864,13 +844,6 @@
+@@ -864,23 +818,11 @@
              self.pending_request_ids.borrow_mut().insert(request.id);
              pending_requests.push((request, ResourceType::Icon));
          }
@@ -48224,12 +48394,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -            self.pending_request_ids.borrow_mut().insert(request.id);
 -            pending_requests.push((request, ResourceType::Badge));
 -        }
-         for action in self.actions.iter() {
-             if let Some(icon_url) = &action.icon_url &&
-                 let Ok(url) = ServoUrl::parse(icon_url)
-@@ -881,6 +854,10 @@
-             }
-         }
+-        for action in self.actions.iter() {
+-            if let Some(icon_url) = &action.icon_url &&
+-                let Ok(url) = ServoUrl::parse(icon_url)
+-            {
+-                let request = self.build_resource_request(&url);
+-                self.pending_request_ids.borrow_mut().insert(request.id);
+-                pending_requests.push((request, ResourceType::ActionIcon(action.id.clone())));
+-            }
+-        }
  
 +        // (kweb) It was shown as the last of them had come; one without any never was.
 +        if pending_requests.is_empty() {
@@ -48238,7 +48411,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          for (request, resource_type) in pending_requests {
              self.fetch_and_show_when_ready(request, resource_type);
          }
-@@ -1003,7 +980,9 @@
+@@ -991,11 +933,6 @@
+             ResourceType::Badge => {
+                 *self.badge_resource.borrow_mut() = image;
+             },
+-            ResourceType::ActionIcon(id) => {
+-                if let Some(action) = self.actions.iter().find(|&action| *action.id == *id) {
+-                    *action.icon_resource.borrow_mut() = image;
+-                }
+-            },
+         }
+ 
+         let mut pending_requests_id = self.pending_request_ids.borrow_mut();
+@@ -1003,7 +940,9 @@
  
          // <https://notifications.spec.whatwg.org/#notification-show-steps>
          // step 2: Wait for any fetches to complete and notification’s resources to be set
@@ -81414,7 +81599,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/notices.rs b/servo-script/notices.rs
 --- a/servo-script/notices.rs
 +++ b/servo-script/notices.rs
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,147 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -81441,6 +81626,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// Until the user has seen to it.
 +    pub stays: bool,
 +    pub silent: bool,
++    /// What stands on its buttons. (Pressing one is a click.)
++    pub buttons: Vec<String>,
 +}
 +
 +/// What the embedder is told.
