@@ -18568,7 +18568,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7 Fire an event named visibilitychange at document, with its bubbles attribute initialized to true.
          self.upcast::<EventTarget>()
              .fire_bubbling_event(cx, atom!("visibilitychange"));
-@@ -5490,6 +6228,149 @@
+@@ -5399,9 +6137,13 @@
+         self.has_trustworthy_ancestor_origin.get()
+     }
+ 
++    /// (Only for mixed content.) (kweb) As Firefox: a page of the computer's own over plain
++    /// http (http://127.0.0.1, localhost) is trustworthy, but does not keep its plain requests
++    /// elsewhere from loading (fetch/methods.rs, `do_settings_prohibit_mixed_security_contexts`).
+     pub(crate) fn has_trustworthy_ancestor_or_current_origin(&self) -> bool {
+-        self.has_trustworthy_ancestor_origin.get() ||
+-            self.origin().immutable().is_potentially_trustworthy()
++        let origin = self.origin().immutable().clone();
++        let plain = matches!(&origin, servo_url::ImmutableOrigin::Tuple(scheme, ..) if scheme == "http" || scheme == "ws");
++        self.has_trustworthy_ancestor_origin.get() || (origin.is_potentially_trustworthy() && !plain)
+     }
+ 
+     /// <https://fetch.spec.whatwg.org/#determine-the-network-partition-key>
+@@ -5490,6 +6232,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -18718,7 +18734,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -5505,6 +6386,44 @@
+@@ -5505,6 +6390,44 @@
          self.favicon.borrow().clone()
      }
  
@@ -18763,7 +18779,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fullscreen_element(&self) -> Option<DomRoot<Element>> {
          self.fullscreen_element.get()
      }
-@@ -6045,9 +6964,11 @@
+@@ -6045,9 +6968,11 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -18777,7 +18793,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )));
          }
  
-@@ -6682,6 +7603,12 @@
+@@ -6682,6 +7607,12 @@
          })
      }
  
@@ -18790,7 +18806,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -6791,6 +7718,10 @@
+@@ -6791,6 +7722,10 @@
          }
  
          let url = self.url();
@@ -18801,7 +18817,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (tx, rx) =
              profile_generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let _ = self
-@@ -6815,6 +7746,9 @@
+@@ -6815,6 +7750,9 @@
          if !cookie.is_valid_for_cookie() {
              return Ok(());
          }
@@ -18811,7 +18827,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let cookies = if let Some(cookie) = Cookie::parse(cookie.to_string()).ok().map(Serde) {
              vec![cookie]
-@@ -6840,6 +7774,33 @@
+@@ -6840,6 +7778,33 @@
          self.set_body_attribute(cx, &local_name!("bgcolor"), value)
      }
  
@@ -18845,7 +18861,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-fgcolor>
      fn FgColor(&self) -> DOMString {
          self.get_body_attribute(&local_name!("text"))
-@@ -7019,6 +7980,39 @@
+@@ -7019,6 +7984,39 @@
          )
      }
  
@@ -18885,7 +18901,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7270,6 +8264,20 @@
+@@ -7270,6 +8268,20 @@
          _show_ui: bool,
          value: TrustedHTMLOrString,
      ) -> Fallible<bool> {
@@ -18906,7 +18922,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if command_id == "insertHTML" {
              TrustedHTML::get_trusted_type_compliant_string(
                  cx,
-@@ -7291,12 +8299,20 @@
+@@ -7291,12 +8303,20 @@
  
      /// <https://w3c.github.io/editing/docs/execCommand/#querycommandenabled()>
      fn QueryCommandEnabled(&self, cx: &mut JSContext, command_id: DOMString) -> bool {
@@ -18927,7 +18943,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // > When the queryCommandSupported(command) method on the Document interface is invoked,
          // the user agent must return true if command is supported and available
          // within the current script on the current site, and false otherwise.
-@@ -7328,6 +8344,64 @@
+@@ -7328,6 +8348,64 @@
          SetOnfullscreenchange
      );
  
@@ -18992,7 +19008,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreenenabled>
      fn FullscreenEnabled(&self) -> bool {
          self.get_allow_fullscreen()
-@@ -7469,6 +8543,60 @@
+@@ -7469,6 +8547,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -19053,7 +19069,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  fn update_with_current_instant(marker: &Cell<Option<CrossProcessInstant>>) {
-@@ -7677,3 +8805,15 @@
+@@ -7677,3 +8809,15 @@
          None
      }
  }

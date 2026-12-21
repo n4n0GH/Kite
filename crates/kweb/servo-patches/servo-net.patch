@@ -1198,6 +1198,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          return false;
      }
  
+@@ -1399,7 +1425,11 @@
+     // Step 1. If settings’ origin is a potentially trustworthy origin,
+     // then return "Prohibits Mixed Security Contexts".
+     // NOTE: Workers created from a data: url are secure if they were created from secure contexts
+-    if origin.is_potentially_trustworthy() || origin.is_for_data_worker_from_secure_context() {
++    // (kweb) As Firefox: a page of the computer's own over plain http (http://127.0.0.1,
++    // localhost) is trustworthy, but its plain requests elsewhere (a router's or a dev server's
++    // WebSocket by name) are not blocked as mixed content.
++    let plain = matches!(origin, servo_url::ImmutableOrigin::Tuple(scheme, ..) if scheme == "http" || scheme == "ws");
++    if (origin.is_potentially_trustworthy() && !plain) || origin.is_for_data_worker_from_secure_context() {
+         return MixedSecurityProhibited::Prohibited;
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/filemanager_thread.rs b/servo-net/filemanager_thread.rs
 --- a/servo-net/filemanager_thread.rs
 +++ b/servo-net/filemanager_thread.rs

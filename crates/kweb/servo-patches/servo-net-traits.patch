@@ -55,7 +55,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  };
  
  /// <https://fetch.spec.whatwg.org/#document-accept-header-value>
-@@ -625,6 +628,26 @@
+@@ -546,8 +549,10 @@
+ 
+ impl FetchTaskTarget for ProfileGenericCallback<WebSocketNetworkEvent> {
+     fn process_request_body(&mut self, _: &Request) {}
+-    fn process_response(&mut self, _: &Request, response: &Response) {
++    fn process_response(&mut self, request: &Request, response: &Response) {
+         if response.is_network_error() {
++            // (kweb) Why, for those who look.
++            log::debug!("WebSocket to {} failed: {:?}", request.current_url(), response.get_network_error());
+             let _ = self.send(WebSocketNetworkEvent::Fail);
+         }
+     }
+@@ -625,6 +630,26 @@
          receiver.recv().unwrap()
      }
  
@@ -82,7 +94,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      pub fn clear_cookies_for_sites(&self, sites: &[&str]) {
          let sites = sites.iter().map(|site| site.to_string()).collect();
          let (sender, receiver) = generic_channel::channel().unwrap();
-@@ -849,6 +872,11 @@
+@@ -849,6 +874,11 @@
      ),
      RemoveCookieListener(CookieStoreId),
      ListCookies(GenericSender<Vec<SiteDescriptor>>),
@@ -94,7 +106,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Get a history state by a given history state id
      GetHistoryState(HistoryStateId, GenericSender<Option<Vec<u8>>>),
      /// Set a history state for a given history state id
-@@ -884,6 +912,22 @@
+@@ -884,6 +914,22 @@
      pub new_token_sender: GenericSender<Uuid>,
  }
  
@@ -117,7 +129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  #[derive(Clone, Debug, Deserialize, Serialize)]
  pub struct SiteDescriptor {
      pub name: String,
-@@ -1383,7 +1427,21 @@
+@@ -1383,7 +1429,21 @@
      }
  
      pub fn from_hyper_error(error: &HyperError, certificate: Option<CertificateDer>) -> Self {
@@ -140,7 +152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          match certificate {
              Some(certificate) => NetworkError::SslValidation(error_string, certificate.to_vec()),
              _ => NetworkError::HttpError(error_string),
-@@ -1445,6 +1503,11 @@
+@@ -1445,6 +1505,11 @@
          return;
      }
  
