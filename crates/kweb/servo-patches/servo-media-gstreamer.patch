@@ -91,7 +91,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  use std::sync::mpsc::{Receiver, channel};
  
  use byte_slice_cast::*;
-@@ -14,6 +16,120 @@
+@@ -14,6 +16,123 @@
  
  use crate::media_stream::GStreamerMediaStream;
  
@@ -139,6 +139,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            .caps(&caps(gstreamer_audio::AudioLayout::NonInterleaved))
 +            .sync(false)
 +            .build();
++        // (Not waiting for a first block to start: a track's source gives a paused pipeline one
++        // buffer, and Web Audio's quanta of 128 frames make no whole block after resampling.)
++        sink.set_property("async", false);
 +        sink.set_callbacks(
 +            gstreamer_app::AppSinkCallbacks::builder()
 +                .new_sample(move |sink| {

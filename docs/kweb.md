@@ -1642,7 +1642,8 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   (VP9 and MP4 refused, as there), and its errors. Canvases give their pictures as they change
   (`captureStream()`, at most at the rate asked for), and Web Audio's
   `createMediaStreamDestination()` its sound: both are tracks like a camera's, to be shown,
-  recorded or sent in a call. Not there: a Web Audio stream read by Web Audio again (silent).
+  recorded or sent in a call, and heard by Web Audio again (`createMediaStreamSource`; its reader
+  started without waiting for a first block, which Web Audio's small buffers never made).
   `kwebt/record.py`, against what Firefox did.
 - **One page's fault is one tab's.** On pokebonk.com (2026-12-20) WebRender gave up on a box
   that clips a layer turned in space, where the layer holds shapes it draws in tiles: the
