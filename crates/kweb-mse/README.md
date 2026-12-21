@@ -81,6 +81,15 @@ through it. They are written to be sent upstream.
 
 ## What kweb adds
 
+**Protected media** (2026-12-22): `parsebin` in the append pipeline would put a decryptor
+after the demuxer of an encrypted stream (a Common Encryption MP4), where it would wait for
+the page's key and hold the append up; encrypted streams are taken as they are instead
+(`autoplug-select` says "expose" for elements of the "Decryptor" kind, `gstappendpipeline.c`),
+and decrypted as they are played: `src/decryptor.rs`, kweb's decryptor element
+(`kwebdecrypt`, registered with the AV1 parser), with the keys of `kweb-eme`.
+`examples/decrypt.rs` plays a file through it.
+
+
 Not a fault of the library's, but something it has no way to do: **a media source that
 outlives its pipeline.** A paused video's decoder and decoded pictures are most of what
 its player takes (some 40 MB at 1080p, with Firefox's thread numbers), and kweb lets

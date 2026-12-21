@@ -4801,13 +4801,26 @@ name = "kweb-editing"
 version = "1.1.8"
 
 [[package]]
+name = "kweb-eme"
+version = "1.1.8"
+dependencies = [
+ "aes",
+ "base64 0.22.1",
+ "cbc",
+ "ctr",
+ "serde_json",
+]
+
+[[package]]
 name = "kweb-mse"
 version = "1.1.8"
 dependencies = [
  "cc",
  "glib",
  "gstreamer",
+ "gstreamer-base",
  "gstreamer-play",
+ "kweb-eme",
  "pkg-config",
 ]
 
@@ -8115,6 +8128,7 @@ dependencies = [
  "gstreamer-video",
  "gstreamer-webrtc",
  "kweb-capture",
+ "kweb-eme",
  "kweb-mse",
  "log",
  "servo-base",
@@ -8563,6 +8577,7 @@ dependencies = [
  "kurbo",
  "kweb-capture",
  "kweb-editing",
+ "kweb-eme",
  "kweb-print",
  "kweb-rtc",
  "kweb-spelling",

@@ -12,6 +12,8 @@ description = "Media Source Extensions for kweb: GStreamer's Media Source librar
 [dependencies]
 glib = "0.22"
 gstreamer = "0.25"
+gstreamer-base = "0.25"
+kweb-eme = { path = "../kweb-eme" }
 
 [build-dependencies]
 cc = "1"

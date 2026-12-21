@@ -465,7 +465,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [dependencies.keyboard-types]
  version = "0.8.3"
  features = [
-@@ -443,12 +449,30 @@
+@@ -443,12 +449,33 @@
  [dependencies.unicode-script]
  version = "0.5"
  
@@ -483,6 +483,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +[dependencies.kweb-print]
 +path = "../../../crates/kweb-print"
++
++[dependencies.kweb-eme]
++path = "../../../crates/kweb-eme"
 +
 +[dependencies.kweb-editing]
 +path = "../../../crates/kweb-editing"
@@ -24571,6 +24574,768 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod attributes;
  pub(crate) mod create;
  #[expect(clippy::module_inception, reason = "The interface name is element")]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediaencryptedevent.rs b/servo-script/dom/eme/mediaencryptedevent.rs
+--- a/servo-script/dom/eme/mediaencryptedevent.rs
++++ b/servo-script/dom/eme/mediaencryptedevent.rs
+@@ -0,0 +1,85 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) <https://w3c.github.io/encrypted-media/#mediaencryptedevent>: a media element found
++//! init data in its media ("cenc": the `pssh` boxes of an init segment).
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use js::typedarray::{ArrayBufferU8, HeapArrayBuffer};
++use script_bindings::domstring::TracedDOMString;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use script_bindings::trace::RootedTraceableBox;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::buffer_source::HeapBufferSource;
++use crate::dom::bindings::codegen::Bindings::EncryptedMediaExtensionsBinding::{MediaEncryptedEventInit, MediaEncryptedEventMethods};
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::event::Event;
++use crate::dom::globalscope::GlobalScope;
++
++#[dom_struct]
++pub(crate) struct MediaEncryptedEvent {
++    event: Event,
++    init_data_type: TracedDOMString,
++    #[ignore_malloc_size_of = "a JS object"]
++    init_data: HeapBufferSource<ArrayBufferU8>,
++}
++
++impl MediaEncryptedEvent {
++    /// An `encrypted` event of the element's, with init data of a type.
++    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope, kind: &str, data: &[u8]) -> DomRoot<Self> {
++        let event = Self::new_with_proto(cx, global, None, DOMString::from(kind));
++        let _ = event.init_data.set_data(cx, data);
++        event.upcast::<Event>().init_event(Atom::from("encrypted"), false, false);
++        event
++    }
++
++    fn new_with_proto(cx: &mut JSContext, global: &GlobalScope, proto: Option<HandleObject>, kind: DOMString) -> DomRoot<Self> {
++        reflect_dom_object_with_proto(
++            cx,
++            Box::new(Self { event: Event::new_inherited(), init_data_type: kind.traced(), init_data: HeapBufferSource::default() }),
++            global,
++            proto,
++        )
++    }
++}
++
++impl MediaEncryptedEventMethods<crate::DomTypeHolder> for MediaEncryptedEvent {
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &crate::dom::window::Window,
++        proto: Option<HandleObject>,
++        type_: DOMString,
++        init: &MediaEncryptedEventInit,
++    ) -> DomRoot<Self> {
++        let event = Self::new_with_proto(cx, window.upcast(), proto, init.initDataType.clone());
++        // (A copy of the page's buffer.)
++        if let Some(data) = init.initData.as_ref() {
++            let bytes = data.to_vec().unwrap_or_default();
++            let _ = event.init_data.set_data(cx, &bytes);
++        }
++        event.upcast::<Event>().init_event(Atom::from(type_), init.parent.bubbles, init.parent.cancelable);
++        event
++    }
++
++    fn InitDataType(&self) -> DOMString {
++        self.init_data_type.clone().root()
++    }
++
++    fn GetInitData(&self) -> Option<RootedTraceableBox<HeapArrayBuffer>> {
++        if !self.init_data.is_initialized() {
++            return None;
++        }
++        self.init_data.get_typed_array().ok()
++    }
++
++    fn IsTrusted(&self) -> bool {
++        self.event.IsTrusted()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeyerror.rs b/servo-script/dom/eme/mediakeyerror.rs
+--- a/servo-script/dom/eme/mediakeyerror.rs
++++ b/servo-script/dom/eme/mediakeyerror.rs
+@@ -0,0 +1,27 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Firefox's `MediaKeyError`: an event, never fired by Clear Key (`MediaKeySession.error`
++//! is null).
++
++use dom_struct::dom_struct;
++
++use crate::dom::bindings::codegen::Bindings::EncryptedMediaExtensionsBinding::MediaKeyErrorMethods;
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::event::Event;
++
++#[dom_struct]
++pub(crate) struct MediaKeyError {
++    event: Event,
++}
++
++impl MediaKeyErrorMethods<crate::DomTypeHolder> for MediaKeyError {
++    fn SystemCode(&self) -> u32 {
++        0
++    }
++
++    fn IsTrusted(&self) -> bool {
++        self.event.IsTrusted()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeymessageevent.rs b/servo-script/dom/eme/mediakeymessageevent.rs
+--- a/servo-script/dom/eme/mediakeymessageevent.rs
++++ b/servo-script/dom/eme/mediakeymessageevent.rs
+@@ -0,0 +1,84 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) <https://w3c.github.io/encrypted-media/#mediakeymessageevent>: what a session wants
++//! sent to the license server.
++
++use std::cell::Cell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use js::typedarray::{ArrayBufferU8, HeapArrayBuffer};
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use script_bindings::trace::RootedTraceableBox;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::buffer_source::HeapBufferSource;
++use crate::dom::bindings::codegen::Bindings::EncryptedMediaExtensionsBinding::{
++    MediaKeyMessageEventInit, MediaKeyMessageEventMethods, MediaKeyMessageType,
++};
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::event::Event;
++use crate::dom::globalscope::GlobalScope;
++
++#[dom_struct]
++pub(crate) struct MediaKeyMessageEvent {
++    event: Event,
++    #[ignore_malloc_size_of = "an enum"]
++    message_type: Cell<MediaKeyMessageType>,
++    #[ignore_malloc_size_of = "a JS object"]
++    message: HeapBufferSource<ArrayBufferU8>,
++}
++
++impl MediaKeyMessageEvent {
++    /// A session's `message` event.
++    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope, message_type: MediaKeyMessageType, message: &[u8]) -> DomRoot<Self> {
++        let event = Self::new_with_proto(cx, global, None, message_type);
++        let _ = event.message.set_data(cx, message);
++        event.upcast::<Event>().init_event(Atom::from("message"), false, false);
++        event
++    }
++
++    fn new_with_proto(cx: &mut JSContext, global: &GlobalScope, proto: Option<HandleObject>, message_type: MediaKeyMessageType) -> DomRoot<Self> {
++        reflect_dom_object_with_proto(
++            cx,
++            Box::new(Self { event: Event::new_inherited(), message_type: Cell::new(message_type), message: HeapBufferSource::default() }),
++            global,
++            proto,
++        )
++    }
++}
++
++impl MediaKeyMessageEventMethods<crate::DomTypeHolder> for MediaKeyMessageEvent {
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &crate::dom::window::Window,
++        proto: Option<HandleObject>,
++        type_: DOMString,
++        init: &MediaKeyMessageEventInit,
++    ) -> DomRoot<Self> {
++        let event = Self::new_with_proto(cx, window.upcast(), proto, init.messageType);
++        // (A copy of the page's buffer.)
++        let bytes = init.message.to_vec().unwrap_or_default();
++        let _ = event.message.set_data(cx, &bytes);
++        event.upcast::<Event>().init_event(Atom::from(type_), init.parent.bubbles, init.parent.cancelable);
++        event
++    }
++
++    fn MessageType(&self) -> MediaKeyMessageType {
++        self.message_type.get()
++    }
++
++    fn Message(&self, _cx: &mut JSContext) -> RootedTraceableBox<HeapArrayBuffer> {
++        self.message.get_typed_array().expect("a message's buffer")
++    }
++
++    fn IsTrusted(&self) -> bool {
++        self.event.IsTrusted()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeysession.rs b/servo-script/dom/eme/mediakeysession.rs
+--- a/servo-script/dom/eme/mediakeysession.rs
++++ b/servo-script/dom/eme/mediakeysession.rs
+@@ -0,0 +1,176 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) <https://w3c.github.io/encrypted-media/#mediakeysession-interface>: a Clear Key session
++//! (`kweb_eme::clearkey`). Its steps answer at once; what the page hears (`message`,
++//! `keystatuseschange`) and the promises come in a task afterwards, as in Firefox.
++
++use std::cell::RefCell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::realm::CurrentRealm;
++use script_bindings::cell::DomRefCell;
++use script_bindings::reflector::reflect_dom_object;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::buffer_source::get_buffer_source_slice;
++use crate::dom::bindings::codegen::Bindings::EncryptedMediaExtensionsBinding::{
++    MediaKeyMessageType, MediaKeySessionClosedReason, MediaKeySessionMethods,
++};
++use crate::dom::bindings::codegen::UnionTypes::ArrayBufferViewOrArrayBuffer;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::eme::{MediaKeyError, MediaKeyMessageEvent, MediaKeyStatusMap, MediaKeys, error_of};
++use crate::dom::event::Event;
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
++
++#[dom_struct]
++pub(crate) struct MediaKeySession {
++    eventtarget: EventTarget,
++    media_keys: Dom<MediaKeys>,
++    #[no_trace]
++    #[ignore_malloc_size_of = "a session of kweb-eme's"]
++    session: DomRefCell<kweb_eme::clearkey::Session>,
++    key_statuses: Dom<MediaKeyStatusMap>,
++    closed: RefCell<TracedPromise>,
++}
++
++impl MediaKeySession {
++    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope, media_keys: &MediaKeys) -> DomRoot<Self> {
++        let closed = Promise::new(cx, global);
++        let key_statuses = MediaKeyStatusMap::new(cx, global);
++        reflect_dom_object(
++            cx,
++            Box::new(Self {
++                eventtarget: EventTarget::new_inherited(),
++                media_keys: Dom::from_ref(media_keys),
++                session: DomRefCell::new(kweb_eme::clearkey::Session::new(media_keys.id())),
++                key_statuses: Dom::from_ref(&*key_statuses),
++                closed: RefCell::new(closed.to_traced()),
++            }),
++            global,
++        )
++    }
++
++    /// In a task the promise settled; in the next, what `fire` does (an event): the order of
++    /// Firefox's, whose page hears that `generateRequest` is done before the `message`.
++    fn later(&self, promise: &RootedPromise, outcome: Result<(), crate::dom::bindings::error::Error>, fire: impl FnOnce(&mut JSContext, &Self) + Send + 'static) {
++        let this = Trusted::new(self);
++        let promise = TrustedPromise::new(promise);
++        let global = self.global();
++        let task_manager = global.task_manager();
++        let task_source = task_manager.media_element_task_source();
++        task_source.queue(task!(media_key_session_promise: move |cx| {
++            let promise = promise.root(cx);
++            match outcome {
++                Ok(()) => promise.resolve_native(cx, &()),
++                Err(error) => promise.reject_error(cx, error),
++            }
++        }));
++        task_source.queue(task!(media_key_session_event: move |cx| {
++            fire(cx, &this.root());
++        }));
++    }
++
++    /// The key statuses as the session has them; `keystatuseschange` if they changed.
++    fn statuses_changed(&self, cx: &mut JSContext) {
++        let statuses = self.session.borrow().key_statuses().to_vec();
++        if self.key_statuses.set(&statuses) {
++            self.upcast::<EventTarget>().fire_event(cx, Atom::from("keystatuseschange"));
++        }
++    }
++
++    /// Closed, as by `close()` or by its `MediaKeys` going.
++    fn close_now(&self, cx: &mut JSContext) {
++        if self.session.borrow().state == kweb_eme::clearkey::State::Closed {
++            return;
++        }
++        self.session.borrow_mut().close();
++        self.statuses_changed(cx);
++        let closed = self.closed.borrow().root(cx);
++        closed.resolve_native(cx, &MediaKeySessionClosedReason::Closed_by_application);
++    }
++}
++
++impl MediaKeySessionMethods<crate::DomTypeHolder> for MediaKeySession {
++    fn GetError(&self) -> Option<DomRoot<MediaKeyError>> {
++        None
++    }
++
++    fn SessionId(&self) -> DOMString {
++        DOMString::from(self.session.borrow().id.as_str())
++    }
++
++    fn Expiration(&self) -> f64 {
++        f64::NAN
++    }
++
++    fn Closed(&self, cx: &JSContext) -> RootedPromise {
++        self.closed.borrow().root(cx)
++    }
++
++    fn KeyStatuses(&self) -> DomRoot<MediaKeyStatusMap> {
++        DomRoot::from_ref(&*self.key_statuses)
++    }
++
++    event_handler!(keystatuseschange, GetOnkeystatuseschange, SetOnkeystatuseschange);
++    event_handler!(message, GetOnmessage, SetOnmessage);
++
++    fn GenerateRequest(&self, cx: &mut CurrentRealm, init_data_type: DOMString, init_data: ArrayBufferViewOrArrayBuffer) -> RootedPromise {
++        let promise = Promise::new_in_realm(cx);
++        let data = get_buffer_source_slice(&init_data, cx.no_gc()).to_vec();
++        let answer = self.session.borrow_mut().generate_request(&init_data_type.str(), &data);
++        match answer {
++            Ok(message) => self.later(&promise, Ok(()), move |cx, this| {
++                let event = MediaKeyMessageEvent::new(cx, &this.global(), MediaKeyMessageType::License_request, &message);
++                event.upcast::<Event>().set_trusted(true);
++                event.upcast::<Event>().fire(cx, this.upcast());
++            }),
++            Err(refusal) => promise.reject_error(cx, error_of(refusal)),
++        }
++        promise
++    }
++
++    fn Load(&self, cx: &mut CurrentRealm, _session_id: DOMString) -> RootedPromise {
++        let promise = Promise::new_in_realm(cx);
++        promise.reject_error(cx, crate::dom::bindings::error::Error::NotSupported(Some("Operation is not supported".into())));
++        promise
++    }
++
++    fn Update(&self, cx: &mut CurrentRealm, response: ArrayBufferViewOrArrayBuffer) -> RootedPromise {
++        let promise = Promise::new_in_realm(cx);
++        let data = get_buffer_source_slice(&response, cx.no_gc()).to_vec();
++        let answer = self.session.borrow_mut().update(&data).map(|_| ());
++        match answer {
++            Ok(()) => self.later(&promise, Ok(()), |cx, this| this.statuses_changed(cx)),
++            Err(refusal) => promise.reject_error(cx, error_of(refusal)),
++        }
++        promise
++    }
++
++    fn Close(&self, cx: &mut CurrentRealm) -> RootedPromise {
++        let promise = Promise::new_in_realm(cx);
++        if self.session.borrow().state == kweb_eme::clearkey::State::New {
++            // (Not begun: there is nothing to close, and it is closed.)
++            self.session.borrow_mut().close();
++        }
++        self.later(&promise, Ok(()), |cx, this| this.close_now(cx));
++        promise
++    }
++
++    fn Remove(&self, cx: &mut CurrentRealm) -> RootedPromise {
++        let promise = Promise::new_in_realm(cx);
++        match self.session.borrow().remove() {
++            Ok(()) => promise.resolve_native(cx, &()),
++            Err(refusal) => promise.reject_error(cx, error_of(refusal)),
++        }
++        promise
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeys.rs b/servo-script/dom/eme/mediakeys.rs
+--- a/servo-script/dom/eme/mediakeys.rs
++++ b/servo-script/dom/eme/mediakeys.rs
+@@ -0,0 +1,90 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) <https://w3c.github.io/encrypted-media/#mediakeys-interface>: the keys of a key system
++//! for media elements; its sessions' keys are in `kweb_eme::keys` under its number.
++
++use std::cell::Cell;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::realm::CurrentRealm;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::EncryptedMediaExtensionsBinding::{
++    MediaKeySessionType, MediaKeyStatus, MediaKeysMethods, MediaKeysPolicy,
++};
++use crate::dom::bindings::codegen::UnionTypes::ArrayBufferViewOrArrayBuffer;
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::eme::MediaKeySession;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::promise::{Promise, RootedPromise};
++
++#[dom_struct]
++pub(crate) struct MediaKeys {
++    reflector_: Reflector,
++    key_system: String,
++    /// Its number in the key store, which forgets its keys when it goes.
++    #[no_trace]
++    #[ignore_malloc_size_of = "a number"]
++    id: KeysOf,
++    /// A media element has it (`setMediaKeys`): another cannot.
++    bound: Cell<bool>,
++}
++
++impl MediaKeys {
++    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope, key_system: String) -> DomRoot<Self> {
++        reflect_dom_object(
++            cx,
++            Box::new(Self { reflector_: Reflector::new(), key_system, id: KeysOf(kweb_eme::keys::new_media_keys()), bound: Cell::new(false) }),
++            global,
++        )
++    }
++
++    pub(crate) fn id(&self) -> u64 {
++        self.id.0
++    }
++
++    pub(crate) fn bound(&self) -> &Cell<bool> {
++        &self.bound
++    }
++}
++
++/// The number of `MediaKeys` in the key store: their keys are forgotten with them.
++struct KeysOf(u64);
++
++impl Drop for KeysOf {
++    fn drop(&mut self) {
++        kweb_eme::keys::forget(self.0);
++    }
++}
++
++impl MediaKeysMethods<crate::DomTypeHolder> for MediaKeys {
++    fn KeySystem(&self) -> DOMString {
++        DOMString::from(self.key_system.as_str())
++    }
++
++    fn CreateSession(&self, cx: &mut JSContext, session_type: MediaKeySessionType) -> Fallible<DomRoot<MediaKeySession>> {
++        // (Clear Key keeps nothing: only temporary sessions, as in Firefox.)
++        if session_type != MediaKeySessionType::Temporary {
++            return Err(Error::NotSupported(Some("Operation is not supported".into())));
++        }
++        Ok(MediaKeySession::new(cx, &self.global(), self))
++    }
++
++    fn GetStatusForPolicy(&self, cx: &mut CurrentRealm, _policy: &MediaKeysPolicy) -> RootedPromise {
++        let promise = Promise::new_in_realm(cx);
++        promise.resolve_native(cx, &MediaKeyStatus::Usable);
++        promise
++    }
++
++    fn SetServerCertificate(&self, cx: &mut CurrentRealm, _certificate: ArrayBufferViewOrArrayBuffer) -> RootedPromise {
++        let promise = Promise::new_in_realm(cx);
++        promise.reject_error(cx, Error::NotSupported(Some("Operation is not supported".into())));
++        promise
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeystatusmap.rs b/servo-script/dom/eme/mediakeystatusmap.rs
+--- a/servo-script/dom/eme/mediakeystatusmap.rs
++++ b/servo-script/dom/eme/mediakeystatusmap.rs
+@@ -0,0 +1,103 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) <https://w3c.github.io/encrypted-media/#mediakeystatusmap-interface>: a session's keys
++//! by their ids, with their statuses.
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::MutableHandleValue;
++use js::typedarray::ArrayBufferU8;
++use script_bindings::cell::DomRefCell;
++use js::conversions::ToJSValConvertible;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::buffer_source::{create_buffer_source, get_buffer_source_slice};
++use crate::dom::bindings::codegen::Bindings::EncryptedMediaExtensionsBinding::{MediaKeyStatus, MediaKeyStatusMapMethods};
++use crate::dom::bindings::codegen::UnionTypes::ArrayBufferViewOrArrayBuffer;
++use crate::dom::bindings::iterable::Iterable;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::globalscope::GlobalScope;
++
++#[dom_struct]
++pub(crate) struct MediaKeyStatusMap {
++    reflector_: Reflector,
++    #[ignore_malloc_size_of = "key ids and statuses"]
++    entries: DomRefCell<Vec<(kweb_eme::KeyId, MediaKeyStatus)>>,
++}
++
++impl MediaKeyStatusMap {
++    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<Self> {
++        reflect_dom_object(cx, Box::new(Self { reflector_: Reflector::new(), entries: Default::default() }), global)
++    }
++
++    /// The session's keys now; whether that is another than before.
++    pub(crate) fn set(&self, entries: &[(kweb_eme::KeyId, kweb_eme::clearkey::KeyStatus)]) -> bool {
++        let entries: Vec<_> = entries
++            .iter()
++            .map(|(id, status)| {
++                (*id, match status {
++                    kweb_eme::clearkey::KeyStatus::Usable => MediaKeyStatus::Usable,
++                    kweb_eme::clearkey::KeyStatus::Released => MediaKeyStatus::Released,
++                })
++            })
++            .collect();
++        let changed = *self.entries.borrow() != entries;
++        *self.entries.borrow_mut() = entries;
++        changed
++    }
++
++    fn find(&self, cx: &mut JSContext, id: &ArrayBufferViewOrArrayBuffer) -> Option<MediaKeyStatus> {
++        let id = get_buffer_source_slice(id, cx.no_gc());
++        self.entries.borrow().iter().find(|(known, _)| known[..] == id[..]).map(|(_, status)| *status)
++    }
++}
++
++impl MediaKeyStatusMapMethods<crate::DomTypeHolder> for MediaKeyStatusMap {
++    fn Size(&self) -> u32 {
++        self.entries.borrow().len() as u32
++    }
++
++    fn Has(&self, cx: &mut JSContext, key_id: ArrayBufferViewOrArrayBuffer) -> bool {
++        self.find(cx, &key_id).is_some()
++    }
++
++    fn Get(&self, cx: &mut JSContext, key_id: ArrayBufferViewOrArrayBuffer, mut retval: MutableHandleValue) {
++        match self.find(cx, &key_id) {
++            Some(status) => status.to_jsval(cx, retval),
++            None => retval.set(js::jsval::UndefinedValue()),
++        }
++    }
++}
++
++/// A key's id as the iterator gives it: a new `ArrayBuffer` of its bytes.
++pub(crate) struct KeyIdBuffer(kweb_eme::KeyId);
++
++impl ToJSValConvertible for KeyIdBuffer {
++    fn to_jsval(&self, cx: &mut JSContext, mut rval: MutableHandleValue) {
++        rooted!(&in(cx) let mut buffer = std::ptr::null_mut::<js::jsapi::JSObject>());
++        if create_buffer_source::<ArrayBufferU8>(cx, &self.0, buffer.handle_mut()).is_ok() {
++            rval.set(js::jsval::ObjectValue(buffer.get()));
++        } else {
++            rval.set(js::jsval::UndefinedValue());
++        }
++    }
++}
++
++impl Iterable for MediaKeyStatusMap {
++    type Key = KeyIdBuffer;
++    type Value = MediaKeyStatus;
++
++    fn get_iterable_length(&self, _cx: &mut JSContext) -> u32 {
++        self.entries.borrow().len() as u32
++    }
++
++    fn get_value_at_index(&self, _cx: &mut JSContext, index: u32) -> MediaKeyStatus {
++        self.entries.borrow()[index as usize].1
++    }
++
++    fn get_key_at_index(&self, _cx: &mut JSContext, index: u32) -> KeyIdBuffer {
++        KeyIdBuffer(self.entries.borrow()[index as usize].0)
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeysystemaccess.rs b/servo-script/dom/eme/mediakeysystemaccess.rs
+--- a/servo-script/dom/eme/mediakeysystemaccess.rs
++++ b/servo-script/dom/eme/mediakeysystemaccess.rs
+@@ -0,0 +1,129 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) <https://w3c.github.io/encrypted-media/#mediakeysystemaccess-interface> and
++//! `navigator.requestMediaKeySystemAccess`.
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::realm::CurrentRealm;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::bindings::codegen::Bindings::EncryptedMediaExtensionsBinding::{
++    MediaKeySystemAccessMethods, MediaKeySystemConfiguration, MediaKeySystemMediaCapability, MediaKeysRequirement,
++};
++use crate::dom::bindings::error::Error;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::eme::MediaKeys;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::promise::{Promise, RootedPromise};
++
++#[dom_struct]
++pub(crate) struct MediaKeySystemAccess {
++    reflector_: Reflector,
++    key_system: String,
++    #[no_trace]
++    #[ignore_malloc_size_of = "a configuration"]
++    configuration: kweb_eme::config::Configuration,
++}
++
++impl MediaKeySystemAccess {
++    fn new(cx: &mut JSContext, global: &GlobalScope, key_system: String, configuration: kweb_eme::config::Configuration) -> DomRoot<Self> {
++        reflect_dom_object(cx, Box::new(Self { reflector_: Reflector::new(), key_system, configuration }), global)
++    }
++
++    /// `navigator.requestMediaKeySystemAccess`: the first configuration offered that the key
++    /// system can do, with what the media element can play.
++    pub(crate) fn request(cx: &mut CurrentRealm, key_system: DOMString, offered: Vec<MediaKeySystemConfiguration>) -> RootedPromise {
++        let global = GlobalScope::from_current_realm(cx);
++        let promise = Promise::new_in_realm(cx);
++        let offered: Vec<kweb_eme::config::Configuration> = offered.iter().map(configuration_of).collect();
++        let playable = |kind: &str| {
++            !matches!(servo_media::ServoMedia::get().can_play_type(kind), servo_media::SupportsMediaType::No)
++        };
++        match kweb_eme::config::supported(&key_system.str(), &offered, playable) {
++            Ok(configuration) => {
++                let access = Self::new(cx, &global, key_system.to_string(), configuration);
++                promise.resolve_native(cx, &access);
++            },
++            Err(kweb_eme::config::Refusal::TypeError(text)) => {
++                promise.reject_error(cx, Error::Type(script_bindings::cformat!("{}", text)))
++            },
++            Err(kweb_eme::config::Refusal::NotSupported(text)) => promise.reject_error(cx, Error::NotSupported(Some(text.into()))),
++        }
++        promise
++    }
++}
++
++fn requirement_of(requirement: MediaKeysRequirement) -> kweb_eme::config::Requirement {
++    match requirement {
++        MediaKeysRequirement::Required => kweb_eme::config::Requirement::Required,
++        MediaKeysRequirement::Optional => kweb_eme::config::Requirement::Optional,
++        MediaKeysRequirement::Not_allowed => kweb_eme::config::Requirement::NotAllowed,
++    }
++}
++
++fn configuration_of(offered: &MediaKeySystemConfiguration) -> kweb_eme::config::Configuration {
++    let capabilities = |list: &[MediaKeySystemMediaCapability]| {
++        list.iter()
++            .map(|capability| kweb_eme::config::Capability {
++                content_type: capability.contentType.to_string(),
++                encryption_scheme: capability.encryptionScheme.as_ref().map(|scheme| scheme.to_string()),
++                robustness: capability.robustness.to_string(),
++            })
++            .collect()
++    };
++    kweb_eme::config::Configuration {
++        label: offered.label.to_string(),
++        init_data_types: offered.initDataTypes.iter().map(|kind| kind.to_string()).collect(),
++        audio: capabilities(&offered.audioCapabilities),
++        video: capabilities(&offered.videoCapabilities),
++        distinctive_identifier: requirement_of(offered.distinctiveIdentifier),
++        persistent_state: requirement_of(offered.persistentState),
++        session_types: offered.sessionTypes.as_ref().map(|kinds| kinds.iter().map(|kind| kind.to_string()).collect()),
++    }
++}
++
++impl MediaKeySystemAccessMethods<crate::DomTypeHolder> for MediaKeySystemAccess {
++    fn KeySystem(&self) -> DOMString {
++        DOMString::from(self.key_system.as_str())
++    }
++
++    fn GetConfiguration(&self) -> MediaKeySystemConfiguration {
++        let given = &self.configuration;
++        let capabilities = |list: &[kweb_eme::config::Capability]| {
++            list.iter()
++                .map(|capability| MediaKeySystemMediaCapability {
++                    contentType: DOMString::from(capability.content_type.as_str()),
++                    encryptionScheme: capability.encryption_scheme.as_deref().map(DOMString::from),
++                    robustness: DOMString::from(capability.robustness.as_str()),
++                })
++                .collect()
++        };
++        let requirement = |requirement: kweb_eme::config::Requirement| match requirement {
++            kweb_eme::config::Requirement::Required => MediaKeysRequirement::Required,
++            kweb_eme::config::Requirement::Optional => MediaKeysRequirement::Optional,
++            kweb_eme::config::Requirement::NotAllowed => MediaKeysRequirement::Not_allowed,
++        };
++        MediaKeySystemConfiguration {
++            label: DOMString::from(given.label.as_str()),
++            initDataTypes: given.init_data_types.iter().map(|kind| DOMString::from(kind.as_str())).collect(),
++            audioCapabilities: capabilities(&given.audio),
++            videoCapabilities: capabilities(&given.video),
++            distinctiveIdentifier: requirement(given.distinctive_identifier),
++            persistentState: requirement(given.persistent_state),
++            sessionTypes: given.session_types.as_ref().map(|kinds| kinds.iter().map(|kind| DOMString::from(kind.as_str())).collect()),
++        }
++    }
++
++    fn CreateMediaKeys(&self, cx: &mut CurrentRealm) -> RootedPromise {
++        let global = self.global();
++        let promise = Promise::new_in_realm(cx);
++        let keys = MediaKeys::new(cx, &global, self.key_system.clone());
++        promise.resolve_native(cx, &keys);
++        promise
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mod.rs b/servo-script/dom/eme/mod.rs
+--- a/servo-script/dom/eme/mod.rs
++++ b/servo-script/dom/eme/mod.rs
+@@ -0,0 +1,36 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Encrypted Media Extensions: the page's objects. The key system's logic (Clear Key),
++//! the keys and the decryption are Kite's `kweb-eme`; GStreamer's decryptor element is in
++//! `kweb-mse`.
++
++pub(crate) mod mediaencryptedevent;
++pub(crate) mod mediakeyerror;
++pub(crate) mod mediakeymessageevent;
++pub(crate) mod mediakeys;
++pub(crate) mod mediakeysession;
++pub(crate) mod mediakeystatusmap;
++pub(crate) mod mediakeysystemaccess;
++
++pub(crate) use mediaencryptedevent::MediaEncryptedEvent;
++pub(crate) use mediakeyerror::MediaKeyError;
++pub(crate) use mediakeymessageevent::MediaKeyMessageEvent;
++pub(crate) use mediakeys::MediaKeys;
++pub(crate) use mediakeysession::MediaKeySession;
++pub(crate) use mediakeystatusmap::MediaKeyStatusMap;
++pub(crate) use mediakeysystemaccess::MediaKeySystemAccess;
++
++use crate::dom::bindings::error::Error;
++
++/// A refusal of `kweb-eme`'s, as the error a promise is rejected with (Firefox's words).
++pub(crate) fn error_of(refusal: kweb_eme::clearkey::Refusal) -> Error {
++    use kweb_eme::clearkey::Refusal;
++    match refusal {
++        Refusal::TypeError(text) => Error::Type(script_bindings::cformat!("{}", text)),
++        Refusal::InvalidState(text) => Error::InvalidState(Some(text.into())),
++        Refusal::NotSupported(text) => Error::NotSupported(Some(text.into())),
++        Refusal::InvalidAccess(text) => Error::InvalidAccess(Some(text.into())),
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/contentvisibilityautostatechangeevent.rs b/servo-script/dom/event/contentvisibilityautostatechangeevent.rs
 --- a/servo-script/dom/event/contentvisibilityautostatechangeevent.rs
 +++ b/servo-script/dom/event/contentvisibilityautostatechangeevent.rs
@@ -31650,12 +32415,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -227,6 +234,14 @@
+@@ -227,6 +234,25 @@
      event_handler: RefCell<Option<Arc<Mutex<HTMLMediaElementEventHandler>>>>,
      /// <https://html.spec.whatwg.org/multipage/#show-poster-flag>
      show_poster: Cell<bool>,
 +    /// (kweb) The media source this element plays, once it has taken one.
 +    media_source: MutNullableDom<MediaSource>,
++    /// (kweb) Protected media: the page's keys (`setMediaKeys`), and what looks for init data
++    /// in the media fetched and in each source buffer's (`dom/eme`), with the init data that
++    /// had an `encrypted` event already.
++    media_keys: MutNullableDom<crate::dom::eme::MediaKeys>,
++    #[no_trace]
++    #[ignore_malloc_size_of = "a scanner"]
++    init_data_scanner: DomRefCell<kweb_eme::initdata::Mp4Scanner>,
++    #[no_trace]
++    #[ignore_malloc_size_of = "scanners"]
++    source_init_data_scanners: DomRefCell<rustc_hash::FxHashMap<u32, kweb_eme::initdata::Mp4Scanner>>,
++    init_data_told: DomRefCell<Vec<Vec<u8>>>,
 +    /// (kweb) What the player last said the media source has around the playback
 +    /// position, as a ready state: kept for when the element can take it up.
 +    media_source_ready_state: Cell<Option<ReadyState>>,
@@ -31665,7 +32441,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-media-duration>
      duration: Cell<f64>,
      /// <https://html.spec.whatwg.org/multipage/#current-playback-position>
-@@ -359,15 +374,23 @@
+@@ -359,15 +385,23 @@
          let id = Uuid::new_v4().to_string();
          let document = self.owner_document();
          document.register_media_controls(&id, &shadow_root);
@@ -31693,7 +32469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              warn!("Could not render media controls {:?}", e);
              return;
          }
-@@ -407,7 +430,13 @@
+@@ -407,7 +441,13 @@
          document: &Document,
      ) -> Self {
          Self {
@@ -31708,17 +32484,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              network_state: Cell::new(NetworkState::Empty),
              ready_state: Cell::new(ReadyState::HaveNothing),
              src_object: Default::default(),
-@@ -436,6 +465,9 @@
+@@ -436,6 +476,13 @@
              audio_renderer: Default::default(),
              event_handler: Default::default(),
              show_poster: Cell::new(true),
 +            media_source: Default::default(),
++            media_keys: Default::default(),
++            init_data_scanner: Default::default(),
++            source_init_data_scanners: Default::default(),
++            init_data_told: Default::default(),
 +            media_source_ready_state: Cell::new(None),
 +            stands_at_end: Cell::new(false),
              duration: Cell::new(f64::NAN),
              current_playback_position: Cell::new(0.),
              official_playback_position: Cell::new(0.),
-@@ -483,7 +515,18 @@
+@@ -483,7 +530,18 @@
              .as_ref()
              .is_some_and(|player| !player.lock().unwrap().paused());
  
@@ -31738,7 +32518,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if let Some(ref player) = *self.player.borrow() {
                  let player = player.lock().unwrap();
  
-@@ -498,6 +541,8 @@
+@@ -498,6 +556,8 @@
                  }
              }
          } else if is_playing &&
@@ -31747,7 +32527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let Some(ref player) = *self.player.borrow() &&
              let Err(error) = player.lock().unwrap().pause()
          {
-@@ -550,6 +595,7 @@
+@@ -550,6 +610,7 @@
              return;
          }
          self.paused.set(true);
@@ -31755,7 +32535,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(ref mut current_fetch_context) = *self.current_fetch_context.borrow_mut() {
              current_fetch_context.cancel(CancelReason::Abort);
          }
-@@ -622,6 +668,24 @@
+@@ -622,6 +683,24 @@
          // Step 2. Let other cues be a list of cues, initialized to contain
          // all the cues of hidden and showing text tracks of the media element
          // that are not present in current cues.
@@ -31780,7 +32560,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let Some(text_tracks_list) = self.text_tracks_list.get() else {
              return;
          };
-@@ -673,18 +737,7 @@
+@@ -673,18 +752,7 @@
                  vec![]
              };
  
@@ -31800,7 +32580,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 7. If all of the cues in current cues have their text track cue active flag set,
          // none of the cues in other cues have their text track cue active flag set,
-@@ -874,12 +927,15 @@
+@@ -874,12 +942,15 @@
              );
          }
  
@@ -31816,7 +32596,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // Step 3.2. If the show poster flag is true, set the element's show poster flag to
              // false and run the time marches on steps.
-@@ -946,6 +1002,7 @@
+@@ -946,6 +1017,7 @@
          if !self.Paused() {
              // Step 2.1. Change the value of paused to true.
              self.paused.set(true);
@@ -31824,7 +32604,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // Step 2.2. Take pending play promises and let promises be the result.
              self.take_pending_play_promises(Err(Error::Abort(Some(
-@@ -1024,6 +1081,7 @@
+@@ -1024,6 +1096,7 @@
          let old_ready_state = self.ready_state.get();
          let was_potentially_playing = self.is_potentially_playing();
          self.ready_state.set(ready_state);
@@ -31832,7 +32612,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > When the ready state of a media element whose networkState is not NETWORK_EMPTY changes,
          // > the user agent must follow the steps given below:
-@@ -1098,7 +1156,11 @@
+@@ -1098,7 +1171,11 @@
                  // > to fire an event named waiting at the element.
                  if was_potentially_playing &&
                      !self.ended_playback(LoopCondition::Included) &&
@@ -31845,7 +32625,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      !self.is_paused_for_user_interaction() &&
                      !self.is_paused_for_in_band_content()
                  {
-@@ -1149,6 +1211,7 @@
+@@ -1149,6 +1226,7 @@
                  if self.eligible_for_autoplay() {
                      // Step 1. Set the paused attribute to false.
                      self.paused.set(false);
@@ -31853,7 +32633,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                      // Step 2. If the element's show poster flag is true, set it to false and run the
                      // time marches on steps.
-@@ -1185,6 +1248,7 @@
+@@ -1185,6 +1263,7 @@
      fn invoke_resource_selection_algorithm(&self, cx: &mut JSContext) {
          // Step 1. Set the element's networkState attribute to the NETWORK_NO_SOURCE value.
          self.network_state.set(NetworkState::NoSource);
@@ -31861,7 +32641,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Set the element's show poster flag to true.
          self.show_poster.set(true);
-@@ -1253,6 +1317,7 @@
+@@ -1253,6 +1332,7 @@
  
              // Step 6.none.1. Set the networkState to NETWORK_EMPTY.
              self.network_state.set(NetworkState::Empty);
@@ -31869,7 +32649,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // Step 6.none.2. Set the element's delaying-the-load-event flag to false. This stops
              // delaying the load event.
-@@ -1264,6 +1329,7 @@
+@@ -1264,6 +1344,7 @@
  
          // Step 7. Set the media element's networkState to NETWORK_LOADING.
          self.network_state.set(NetworkState::Loading);
@@ -31877,7 +32657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 8. Queue a media element task given the media element to fire an event named
          // loadstart at the media element.
-@@ -1327,6 +1393,16 @@
+@@ -1327,6 +1408,16 @@
          // attribute to the result of applying the URL serializer to urlRecord.
          *self.current_src.safe_borrow_mut(cx.no_gc()) = url_record.as_str().into();
  
@@ -31894,7 +32674,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 9.attribute.5. If urlRecord is not failure, then run the resource fetch
          // algorithm with urlRecord. If that algorithm returns without aborting this one,
          // then the load failed.
-@@ -1499,6 +1575,7 @@
+@@ -1499,6 +1590,7 @@
          // Step 9.children.18. Waiting: Set the element's networkState attribute to the
          // NETWORK_NO_SOURCE value.
          self.network_state.set(NetworkState::NoSource);
@@ -31902,7 +32682,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 9.children.19. Set the element's show poster flag to true.
          self.show_poster.set(true);
-@@ -1599,6 +1676,7 @@
+@@ -1552,7 +1644,40 @@
+         }
+     }
+ 
++    /// (kweb) Init data in the media as it comes (the `pssh` boxes of an MP4's init segment):
++    /// an `encrypted` event for each that was not told yet. `buffer`: a source buffer's media.
++    pub(crate) fn find_init_data(&self, buffer: Option<u32>, data: &[u8]) {
++        let found = match buffer {
++            None => self.init_data_scanner.borrow_mut().feed(data),
++            Some(buffer) => self.source_init_data_scanners.borrow_mut().entry(buffer).or_default().feed(data),
++        };
++        for init_data in found {
++            if self.init_data_told.borrow().contains(&init_data) {
++                continue;
++            }
++            self.init_data_told.borrow_mut().push(init_data.clone());
++            let this = Trusted::new(self);
++            self.owner_global().task_manager().media_element_task_source().queue(task!(media_encrypted: move |cx| {
++                let this = this.root();
++                let event = crate::dom::eme::MediaEncryptedEvent::new(cx, &this.owner_global(), "cenc", &init_data);
++                event.upcast::<Event>().set_trusted(true);
++                event.upcast::<Event>().fire(cx, this.upcast());
++            }));
++        }
++    }
++
++    /// (kweb) A source buffer's media begins anew (`abort()`, or it is removed).
++    pub(crate) fn restart_init_data(&self, buffer: u32) {
++        self.source_init_data_scanners.borrow_mut().remove(&buffer);
++    }
++
+     fn fetch_request(&self, cx: &JSContext, offset: Option<u64>, seek_lock: Option<SeekLock>) {
++        // (kweb) Init data is looked for from the media's start only.
++        *self.init_data_scanner.borrow_mut() = if offset.unwrap_or(0) == 0 {
++            Default::default()
++        } else {
++            kweb_eme::initdata::Mp4Scanner::finished()
++        };
+         if self.resource_url.borrow().is_none() && self.blob_url.borrow().is_none() {
+             error!("Missing request url");
+             if let Some(seek_lock) = seek_lock {
+@@ -1599,6 +1724,7 @@
          *current_fetch_context = Some(HTMLMediaElementFetchContext::new(
              request.id,
              global.core_resource_thread(),
@@ -31910,7 +32731,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ));
          let listener =
              HTMLMediaElementFetchListener::new(self, request.id, url, offset.unwrap_or(0));
-@@ -1664,6 +1742,7 @@
+@@ -1664,6 +1790,7 @@
                  if self.Preload() == "none" && !self.autoplaying.get() {
                      // Step 5.remote.1.1. Set the networkState to NETWORK_IDLE.
                      self.network_state.set(NetworkState::Idle);
@@ -31918,7 +32739,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                      // Step 5.remote.1.2. Queue a media element task given the media element to fire
                      // an event named suspend at the element.
-@@ -1703,11 +1782,16 @@
+@@ -1703,11 +1830,16 @@
                  // Steps 5.remote.2-5.remote.8
                  self.fetch_request(cx, None, None);
              },
@@ -31936,7 +32757,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              *self.blob_url.borrow_mut() =
                                  Some(ServoUrl::parse(&blob_url.str()).expect("infallible"));
                              self.fetch_request(cx, None, None);
-@@ -1735,6 +1819,93 @@
+@@ -1735,6 +1867,93 @@
          }
      }
  
@@ -32030,7 +32851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Queues a task to run the [dedicated media source failure steps][steps].
      ///
      /// [steps]: https://html.spec.whatwg.org/multipage/#dedicated-media-source-failure-steps
-@@ -1768,6 +1939,7 @@
+@@ -1768,6 +1987,7 @@
                      // Step 3. Set the element's networkState attribute to the NETWORK_NO_SOURCE
                      // value.
                      this.network_state.set(NetworkState::NoSource);
@@ -32038,7 +32859,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                      // Step 4. Set the element's show poster flag to true.
                      this.show_poster.set(true);
-@@ -1835,6 +2007,7 @@
+@@ -1835,6 +2055,7 @@
          // Reset the flag that signals whether loadeddata was ever fired for
          // this invokation of the load algorithm.
          self.fired_loadeddata_event.set(false);
@@ -32046,7 +32867,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // TODO Step 1. Set this element's is currently stalled to false.
  
-@@ -1900,6 +2073,7 @@
+@@ -1900,6 +2121,7 @@
              if !self.Paused() {
                  // Step 7.6.1. Set the paused attribute to true.
                  self.paused.set(true);
@@ -32054,7 +32875,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  // Step 7.6.2. Take pending play promises and reject pending play promises with the
                  // result and an "AbortError" DOMException.
-@@ -1911,6 +2085,7 @@
+@@ -1911,6 +2133,7 @@
  
              // Step 7.7. If seeking is true, set it to false.
              self.seeking.set(false);
@@ -32062,7 +32883,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              self.current_seek_position.set(f64::NAN);
  
-@@ -2063,6 +2238,7 @@
+@@ -2063,6 +2286,7 @@
  
          // Step 9.children.25. Set the networkState back to NETWORK_LOADING.
          self.network_state.set(NetworkState::Loading);
@@ -32070,7 +32891,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 9.children.26. Jump back to the find next candidate step above.
          self.select_next_source_child(cx);
-@@ -2101,6 +2277,7 @@
+@@ -2101,6 +2325,7 @@
  
          // Step 3. Set the element's networkState attribute to the NETWORK_IDLE value.
          self.network_state.set(NetworkState::Idle);
@@ -32078,7 +32899,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 4. Set the element's delaying-the-load-event flag to false. This stops delaying
          // the load event.
-@@ -2130,6 +2307,8 @@
+@@ -2130,6 +2355,8 @@
  
          // Step 4. Set the seeking IDL attribute to true.
          self.seeking.set(true);
@@ -32087,7 +32908,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5. If the seek was in response to a DOM method call or setting of an IDL attribute,
          // then continue the script. The remainder of these steps must be run in parallel.
-@@ -2151,6 +2330,7 @@
+@@ -2151,6 +2378,7 @@
  
          if seekable.is_empty() {
              self.seeking.set(false);
@@ -32095,7 +32916,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return;
          }
  
-@@ -2207,6 +2387,11 @@
+@@ -2207,6 +2435,11 @@
  
          self.current_seek_position.set(time);
  
@@ -32107,7 +32928,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 12. Wait until the user agent has established whether or not the media data for the
          // new playback position is available, and, if it is, until it has decoded enough data to
          // play back that position.
-@@ -2223,6 +2408,7 @@
+@@ -2223,6 +2456,7 @@
  
          // Step 14. Set the seeking IDL attribute to false.
          self.seeking.set(false);
@@ -32115,7 +32936,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.current_seek_position.set(f64::NAN);
  
-@@ -2236,6 +2422,23 @@
+@@ -2236,6 +2470,23 @@
          // Step 17. Queue a media element task given the media element to fire an event named seeked
          // at the element.
          self.queue_media_element_task_to_fire_event(atom!("seeked"));
@@ -32139,7 +32960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#poster-frame>
-@@ -2262,12 +2465,14 @@
+@@ -2262,12 +2513,14 @@
                  if let Some(ref src_object) = *self.src_object.borrow() {
                      match src_object {
                          SrcObject::MediaStream(_) => StreamType::Stream,
@@ -32154,7 +32975,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => StreamType::Seekable,
          };
  
-@@ -2356,6 +2561,8 @@
+@@ -2346,6 +2599,11 @@
+                 warn!("Could not set download buffering: {error:?}");
+             }
+ 
++            // (kweb) The page's keys, for protected media.
++            if let Some(media_keys) = self.media_keys.get() {
++                player_guard.set_media_keys(Some(media_keys.id()));
++            }
++
+             if let Err(error) = player_guard.set_mute(self.is_muted()) {
+                 warn!("Could not set mute state: {error:?}");
+             }
+@@ -2356,6 +2614,8 @@
              }
              id
          };
@@ -32163,7 +32996,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          *self.player.borrow_mut() = Some(player);
  
-@@ -2389,6 +2596,14 @@
+@@ -2389,6 +2649,14 @@
          self.video_renderer.lock().unwrap().reset();
          *self.event_handler.borrow_mut() = None;
  
@@ -32178,7 +33011,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(video_element) = self.downcast::<HTMLVideoElement>() {
              video_element.set_natural_dimensions(no_gc, None, None);
          }
-@@ -2436,8 +2651,13 @@
+@@ -2436,8 +2704,13 @@
              // Either: The current playback position is the end of the media resource, and the
              // direction of playback is forwards, and the media element does not have a loop
              // attribute specified.
@@ -32192,7 +33025,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      (loop_condition == LoopCondition::Ignored || !self.Loop())
              },
              // Or: The current playback position is the earliest possible position, and the
-@@ -2446,6 +2666,25 @@
+@@ -2446,6 +2719,25 @@
          }
      }
  
@@ -32218,7 +33051,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#reaches-the-end>
      fn end_of_playback_in_forwards_direction(&self, cx: &mut JSContext) {
          // When the current playback position reaches the end of the media resource when the
-@@ -2461,6 +2700,13 @@
+@@ -2461,6 +2753,13 @@
              return;
          }
  
@@ -32232,7 +33065,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 2. As defined above, the ended IDL attribute starts returning true once the event
          // loop returns to step 1.
  
-@@ -2487,6 +2733,7 @@
+@@ -2487,6 +2786,7 @@
                      !this.Paused() {
                      // Step 3.2.1. Set the paused attribute to true.
                      this.paused.set(true);
@@ -32240,7 +33073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                      // Step 3.2.2. Fire an event named pause at the media element.
                      this.upcast::<EventTarget>().fire_event(cx, atom!("pause"));
-@@ -2722,11 +2969,16 @@
+@@ -2722,11 +3022,16 @@
          // in principle infinite), update the duration attribute to the value positive Infinity.
          // Note: The user agent will queue a media element task given the media element to fire an
          // event named durationchange at the element at this point.
@@ -32262,7 +33095,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.queue_media_element_task_to_fire_event(atom!("durationchange"));
  
          // Step 5. For video elements, set the videoWidth and videoHeight attributes, and queue a
-@@ -2744,6 +2996,14 @@
+@@ -2744,6 +3049,14 @@
          // Step 6. Set the readyState attribute to HAVE_METADATA.
          self.change_ready_state(cx, ReadyState::HaveMetadata);
  
@@ -32277,7 +33110,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7. Let jumped be false.
          let mut jumped = false;
  
-@@ -2797,6 +3057,12 @@
+@@ -2797,6 +3110,12 @@
      }
  
      fn playback_duration_changed(&self, duration: Option<Duration>) {
@@ -32290,7 +33123,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
  
          if self.duration.get() == duration {
-@@ -2837,38 +3103,50 @@
+@@ -2837,38 +3156,50 @@
              return;
          }
  
@@ -32358,7 +33191,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
              return;
          }
-@@ -2904,7 +3182,8 @@
+@@ -2904,7 +3235,8 @@
  
      fn playback_position_changed(&self, cx: &mut JSContext, position: f64) {
          // Abort the following steps of the current time update if seeking is in progress.
@@ -32368,7 +33201,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return;
          }
  
-@@ -2961,13 +3240,25 @@
+@@ -2961,13 +3293,25 @@
          match *state {
              PlaybackState::Paused => {
                  media_session_playback_state = MediaSessionPlaybackState::Paused;
@@ -32396,7 +33229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      self.change_ready_state(cx, ReadyState::HaveEnoughData);
                  }
              },
-@@ -3267,6 +3558,27 @@
+@@ -3267,6 +3611,27 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#concept-media-muted>
@@ -32424,7 +33257,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn is_muted(&self) -> bool {
          // > A media element is muted if any of the following are true:
          // > * The direction of playback is backwards.
-@@ -3283,6 +3595,14 @@
+@@ -3283,6 +3648,14 @@
      }
  }
  
@@ -32439,7 +33272,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
      /// <https://html.spec.whatwg.org/multipage/#dom-media-networkstate>
      fn NetworkState(&self) -> u16 {
-@@ -3348,6 +3668,7 @@
+@@ -3348,6 +3721,7 @@
  
          // Step 2. Set element's muted state to value.
          self.muted_state.set(Some(value));
@@ -32447,7 +33280,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(ref player) = *self.player.borrow() &&
              let Err(error) = player.lock().unwrap().set_mute(value)
-@@ -3374,19 +3695,24 @@
+@@ -3374,19 +3748,24 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
@@ -32476,7 +33309,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          *self.src_object.borrow_mut() = value.map(|value| value.into());
          self.media_element_load_algorithm(cx);
      }
-@@ -3534,6 +3860,8 @@
+@@ -3424,6 +3803,42 @@
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-media-error>
++    /// (kweb) <https://w3c.github.io/encrypted-media/#dom-htmlmediaelement-mediakeys>
++    fn GetMediaKeys(&self) -> Option<DomRoot<crate::dom::eme::MediaKeys>> {
++        self.media_keys.get()
++    }
++
++    /// (kweb) <https://w3c.github.io/encrypted-media/#dom-htmlmediaelement-setmediakeys>: as
++    /// Firefox, one element a `MediaKeys`; the player is told.
++    fn SetMediaKeys(&self, cx: &mut CurrentRealm, media_keys: Option<&crate::dom::eme::MediaKeys>) -> RootedPromise {
++        let promise = Promise::new_in_realm(cx);
++        let current = self.media_keys.get();
++        if current.as_deref() == media_keys {
++            promise.resolve_native(cx, &());
++            return promise;
++        }
++        if media_keys.is_some_and(|keys| keys.bound().get()) {
++            promise.reject_error(cx, Error::QuotaExceeded { quota: None, requested: None });
++            return promise;
++        }
++        if let Some(current) = current {
++            current.bound().set(false);
++        }
++        if let Some(keys) = media_keys {
++            keys.bound().set(true);
++        }
++        self.media_keys.set(media_keys);
++        if let Some(player) = self.player.borrow().as_ref() {
++            player.lock().unwrap().set_media_keys(media_keys.map(|keys| keys.id()));
++        }
++        promise.resolve_native(cx, &());
++        promise
++    }
++
++    // (kweb) Encrypted Media Extensions.
++    event_handler!(encrypted, GetOnencrypted, SetOnencrypted);
++    event_handler!(waitingforkey, GetOnwaitingforkey, SetOnwaitingforkey);
++
+     fn GetError(&self) -> Option<DomRoot<MediaError>> {
+         self.error.get()
+     }
+@@ -3534,6 +3949,8 @@
          // Step 2. Set playbackRate to the new value, and if the element is potentially playing,
          // change the playback speed.
          self.playback_rate.set(*value);
@@ -32485,7 +33361,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.is_potentially_playing() &&
              let Some(ref player) = *self.player.borrow() &&
-@@ -3748,6 +4076,9 @@
+@@ -3748,6 +4165,9 @@
              local_name!("autoplay") | local_name!("loop") => {
                  self.update_keep_alive();
              },
@@ -32495,7 +33371,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("controls") => {
                  if mutation.new_value(attr).is_some() {
                      self.render_controls(cx);
-@@ -3885,6 +4216,8 @@
+@@ -3885,6 +4305,8 @@
  enum Resource {
      Object,
      Url(ServoUrl),
@@ -32504,7 +33380,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  #[derive(Debug, MallocSizeOf, PartialEq)]
-@@ -3902,6 +4235,8 @@
+@@ -3902,6 +4324,8 @@
      locked: Cell<bool>,
      /// Temporary storage for incoming data.
      buffers: VecDeque<DataBuffer>,
@@ -32513,7 +33389,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl BufferedDataSource {
-@@ -3909,6 +4244,7 @@
+@@ -3909,6 +4333,7 @@
          BufferedDataSource {
              locked: Cell::new(true),
              buffers: VecDeque::default(),
@@ -32521,7 +33397,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -3938,10 +4274,16 @@
+@@ -3938,10 +4363,16 @@
          while let Some(buffer) = self.buffers.pop_front() {
              match buffer {
                  DataBuffer::Payload(payload) => {
@@ -32539,7 +33415,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  },
                  DataBuffer::EndOfStream => {
                      if let Err(error) = player.lock().unwrap().end_of_stream() {
-@@ -3984,6 +4326,8 @@
+@@ -3984,6 +4415,8 @@
      origin_clean: bool,
      /// The buffered data source which to be processed by media backend.
      data_source: RefCell<BufferedDataSource>,
@@ -32548,7 +33424,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Fetch controller. Allows cancelling the current fetch request by
      /// manually calling its .cancel() method or automatically on Drop.
      fetch_controller: FetchController,
-@@ -3993,9 +4337,11 @@
+@@ -3993,9 +4426,11 @@
      fn new(
          request_id: RequestId,
          core_resource_thread: CoreResourceThread,
@@ -32560,7 +33436,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              cancel_reason: None,
              is_seekable: false,
              origin_clean: true,
-@@ -4008,6 +4354,11 @@
+@@ -4008,6 +4443,11 @@
          self.request_id
      }
  
@@ -32572,7 +33448,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn is_seekable(&self) -> bool {
          self.is_seekable
      }
-@@ -4226,6 +4577,14 @@
+@@ -4191,6 +4631,8 @@
+ 
+             if let Err(e) = {
+                 let mut data_source = current_fetch_context.data_source().borrow_mut();
++                // (kweb) Init data, for an `encrypted` event.
++                element.find_init_data(None, &payload);
+                 data_source.add_buffer_to_queue(DataBuffer::Payload(payload.to_vec()));
+                 data_source
+                     .process_into_player_from_queue(element.player.borrow().as_ref().unwrap())
+@@ -4226,6 +4668,14 @@
      ) {
          let element = self.element.root();
  
@@ -32587,7 +33472,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // <https://html.spec.whatwg.org/multipage/#media-data-processing-steps-list>
          if status.is_ok() && self.fetched_content_length != 0 {
              // => "Once the entire media resource has been fetched..."
-@@ -4268,6 +4627,7 @@
+@@ -4268,6 +4718,7 @@
              // Step 2. Set the networkState to NETWORK_IDLE and fire an event named suspend at the
              // media element.
              element.network_state.set(NetworkState::Idle);
@@ -32595,7 +33480,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              element
                  .upcast::<EventTarget>()
-@@ -4416,7 +4776,7 @@
+@@ -4416,7 +4867,7 @@
              PlayerEvent::MetadataUpdated(ref metadata) => {
                  element.playback_metadata_updated(cx, metadata)
              },
@@ -32604,7 +33489,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              PlayerEvent::PositionChanged(position) => {
                  element.playback_position_changed(cx, position)
              },
-@@ -4426,6 +4786,20 @@
+@@ -4426,6 +4877,23 @@
              PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
              PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
              PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx.no_gc()),
@@ -32619,13 +33504,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    source.buffer_update(cx, buffer, update);
 +                }
 +            },
++            PlayerEvent::WaitingForKey => {
++                element.upcast::<EventTarget>().fire_event(cx, Atom::from("waitingforkey"));
++            },
 +            PlayerEvent::SourceReadyState(state) => {
 +                element.media_source_ready_state_changed(cx, state)
 +            },
          }
      }
  }
-@@ -4438,3 +4812,72 @@
+@@ -4438,3 +4906,72 @@
          assert_in_script();
      }
  }
@@ -41459,7 +42347,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediasource.rs b/servo-script/dom/media/mediasource.rs
 --- a/servo-script/dom/media/mediasource.rs
 +++ b/servo-script/dom/media/mediasource.rs
-@@ -0,0 +1,387 @@
+@@ -0,0 +1,392 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -41595,6 +42483,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// <https://w3c.github.io/media-source/#mediasource-attach>, the first part: a media
 +    /// element takes this as its source. Not done (`false`) when this is some element's
 +    /// source already. It is open once the element's player says so ([`Self::opened`]).
++    /// (kweb) The element it is attached to.
++    pub(crate) fn element(&self) -> Option<DomRoot<HTMLMediaElement>> {
++        self.element.get()
++    }
++
 +    pub(crate) fn attach(&self, element: &HTMLMediaElement) -> bool {
 +        if self.ready_state.get() != ReadyState::Closed || self.element.get().is_some() {
 +            return false;
@@ -42525,7 +43418,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/sourcebuffer.rs b/servo-script/dom/media/sourcebuffer.rs
 --- a/servo-script/dom/media/sourcebuffer.rs
 +++ b/servo-script/dom/media/sourcebuffer.rs
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,356 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -42781,6 +43674,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let player = self.player(&source)?;
 +        source.reopen();
 +        let data = get_buffer_source_slice(&data, cx.no_gc()).to_vec();
++        // (kweb) Init data, for an `encrypted` event of the element's.
++        if let Some(element) = source.element() {
++            element.find_init_data(Some(self.id), &data);
++        }
 +        player
 +            .lock()
 +            .unwrap()
@@ -42798,6 +43695,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            return Err(Error::InvalidState(Some(
 +                "The media source is not open".into(),
 +            )));
++        }
++        // (kweb) Its media begins anew, for the init data too.
++        if let Some(element) = source.element() {
++            element.restart_init_data(self.id);
 +        }
 +        if self.updating.replace(false) {
 +            // The player takes a piece whole, so there is nothing of it to stop: what
@@ -43977,13 +44878,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod selection;
  pub(crate) mod selection_range;
  pub(crate) mod serviceworker;
-@@ -335,10 +343,17 @@
+@@ -335,10 +343,19 @@
  pub(crate) mod url;
  pub(crate) use self::url::*;
  pub(crate) mod userscripts;
 +pub(crate) mod worlds;
  pub(crate) mod values;
  pub(crate) mod visualviewport;
++pub(crate) mod eme; // (kweb)
++pub(crate) use self::eme::*;
  pub(crate) mod wakelock;
  pub(crate) use self::wakelock::*;
 +pub(crate) mod weblocks; // (kweb)
@@ -43995,7 +44898,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[cfg(feature = "webgl")]
  pub(crate) mod webgl;
  #[cfg(feature = "webgl")]
-@@ -361,6 +376,8 @@
+@@ -361,6 +378,8 @@
  pub(crate) use self::webrtc::*;
  pub(crate) mod webvtt;
  pub(crate) use self::webvtt::*;
@@ -46249,10 +47152,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          .with_global_scope(&global)
          .method(http::Method::POST)
          .body(request_body)
-@@ -627,6 +738,20 @@
+@@ -627,6 +738,30 @@
              .or_init(|| ServoInternals::new(cx, &self.global()))
      }
  
++    /// (kweb) <https://w3c.github.io/encrypted-media/#navigator-extension-requestmediakeysystemaccess>
++    fn RequestMediaKeySystemAccess(
++        &self,
++        realm: &mut js::realm::CurrentRealm,
++        key_system: DOMString,
++        configurations: Vec<crate::dom::bindings::codegen::Bindings::EncryptedMediaExtensionsBinding::MediaKeySystemConfiguration>,
++    ) -> crate::dom::promise::RootedPromise {
++        crate::dom::eme::MediaKeySystemAccess::request(realm, key_system, configurations)
++    }
++
 +    /// (kweb) <https://webaudio.github.io/web-midi-api/#dom-navigator-requestmidiaccess>: Kite
 +    /// asks the user and has the devices (`dom::midi::client`). The page's own document only.
 +    fn RequestMIDIAccess(&self, realm: &mut js::realm::CurrentRealm, options: &crate::dom::bindings::codegen::Bindings::WebMIDIBinding::MIDIOptions) -> crate::dom::promise::RootedPromise {
@@ -46270,7 +47183,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-registerprotocolhandler>
      fn RegisterProtocolHandler(&self, scheme: DOMString, url: USVString) -> Fallible<()> {
          // Step 1. Let (normalizedScheme, normalizedURLString) be the result of
-@@ -651,20 +776,6 @@
+@@ -651,20 +786,6 @@
          Ok(())
      }
  
@@ -46291,7 +47204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-useractivation>
      fn UserActivation(&self, cx: &mut js::context::JSContext) -> DomRoot<UserActivation> {
          self.user_activation
-@@ -675,6 +786,11 @@
+@@ -675,6 +796,11 @@
      fn WakeLock(&self, cx: &mut js::context::JSContext) -> DomRoot<WakeLock> {
          self.wake_lock.or_init(|| WakeLock::new(cx, &self.global()))
      }

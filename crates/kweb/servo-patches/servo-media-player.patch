@@ -1,7 +1,7 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-player/lib.rs b/servo-media-player/lib.rs
 --- a/servo-media-player/lib.rs
 +++ b/servo-media-player/lib.rs
-@@ -86,6 +86,14 @@
+@@ -86,6 +86,16 @@
      /// The player has performed a seek to the given time offset in seconds.
      SeekDone(f64),
      StateChanged(PlaybackState),
@@ -13,10 +13,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    /// (kweb) How much of the media around the playback position the media source has:
 +    /// the numbers of `HTMLMediaElement.readyState`.
 +    SourceReadyState(u8),
++    /// (kweb) Encrypted media waits for a key that the page's `MediaKeys` do not have yet.
++    WaitingForKey,
  }
  
  #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-@@ -94,6 +102,66 @@
+@@ -94,6 +104,66 @@
      Stream,
      /// The stream is seekable.
      Seekable,
@@ -83,7 +85,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  pub trait Player: Send + MediaInstance {
-@@ -131,4 +199,81 @@
+@@ -131,4 +201,84 @@
      fn render_use_gl(&self) -> bool;
      fn set_audio_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
      fn set_video_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
@@ -100,6 +102,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    fn source_remove_buffer(&self, _buffer: SourceBufferId) -> Result<(), SourceError> {
 +        no_media_source()
 +    }
++    /// (kweb) The page's `MediaKeys` that this player decrypts with (their number in
++    /// `kweb_eme::keys`), or none.
++    fn set_media_keys(&self, _media_keys: Option<u64>) {}
 +    /// Hands a source buffer the next piece of its stream. It is taken in the background.
 +    fn source_append(&self, _buffer: SourceBufferId, _data: Vec<u8>) -> Result<(), SourceError> {
 +        no_media_source()

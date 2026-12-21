@@ -839,6 +839,22 @@ av1_caps_query_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
   return GST_PAD_PROBE_HANDLED;
 }
 
+/* kweb: encrypted streams (Common Encryption) are kept as they are: parsebin would put
+ * a decryptor after the demuxer, which waits there for the page's key. Samples are
+ * decrypted as they are played, in the player's pipeline (kweb_mse::decryptor). The
+ * values of parsebin's GstAutoplugSelectResult: 0 try, 1 expose. */
+static gint
+on_autoplug_select (GstElement * parsebin, GstPad * pad, GstCaps * caps,
+    GstElementFactory * factory, gpointer user_data)
+{
+  const gchar *klass =
+      gst_element_factory_get_metadata (factory, GST_ELEMENT_METADATA_KLASS);
+  if (klass != NULL && g_strrstr (klass, "Decryptor") != NULL) {
+    return 1;
+  }
+  return 0;
+}
+
 static void
 kweb_append_pipeline_init (KwebAppendPipeline * self)
 {
@@ -868,6 +884,8 @@ kweb_append_pipeline_init (KwebAppendPipeline * self)
       self, 0);
   g_signal_connect (parsebin, "autoplug-query", G_CALLBACK (on_autoplug_query),
       NULL);
+  g_signal_connect (parsebin, "autoplug-select",
+      G_CALLBACK (on_autoplug_select), NULL);
 
   self->received_init_segment = FALSE;
   self->encountered_error = FALSE;

@@ -27,6 +27,8 @@ use glib::prelude::*;
 use glib::translate::*;
 use gstreamer as gst;
 
+pub mod decryptor;
+
 mod ffi {
     use super::*;
     use glib::ffi::{gboolean, GArray, GError, GType};
@@ -108,6 +110,10 @@ pub fn register_parsers() -> Result<(), glib::BoolError> {
         // SAFETY: the parser's type function, with the C signature declared above; it
         // registers the type once and gives its GType.
         result = gst::Element::register(None, "kwebav1parse", rank, unsafe { glib::Type::from_glib(ffi::kweb_av1_parse_get_type()) });
+        // (And kweb's decryptor, for protected media.)
+        if result.is_ok() {
+            result = decryptor::register();
+        }
         // GStreamer's own is not to be picked at all: `parsebin` keeps a parser from
         // following itself, not another one that takes its output, and plugged it after
         // the copy, where it cut the stream into frames as before. (In this process only;
