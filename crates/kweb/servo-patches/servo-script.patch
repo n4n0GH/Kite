@@ -5742,6 +5742,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        Some(rect)
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/clipboard/clipboardevent.rs b/servo-script/dom/clipboard/clipboardevent.rs
+--- a/servo-script/dom/clipboard/clipboardevent.rs
++++ b/servo-script/dom/clipboard/clipboardevent.rs
+@@ -124,7 +124,10 @@
+             .data_store()?
+             .iter_item_list()
+             .find_map(|item| match item {
+-                Kind::Text { data, .. } if !data.is_empty() => Some(data.to_string()),
++                // (kweb: not HTML, where the clipboard has nothing else.)
++                Kind::Text { data, type_ } if !data.is_empty() && *type_ == *"text/plain" => {
++                    Some(data.to_string())
++                },
+                 _ => None,
+             })
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/clipboard/clipboarditem.rs b/servo-script/dom/clipboard/clipboarditem.rs
 --- a/servo-script/dom/clipboard/clipboarditem.rs
 +++ b/servo-script/dom/clipboard/clipboarditem.rs
@@ -16482,7 +16497,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
              },
              ContextMenuAction::Cut => {
-@@ -493,6 +634,41 @@
+@@ -489,10 +630,49 @@
+                 let editing_context = document.editing_context(cx.no_gc(), &self.node);
+                 document.handle_clipboard_action(cx, &editing_context, ClipboardAction::Paste);
+             },
++            ContextMenuAction::PasteAsText => {
++                let editing_context = document.editing_context(cx.no_gc(), &self.node);
++                document.handle_clipboard_action(cx, &editing_context, ClipboardAction::PasteAsText);
++            },
+             ContextMenuAction::SelectAll => {
                  let editing_context = document.editing_context(cx.no_gc(), &self.node);
                  editing_context.select_all(cx);
              },
@@ -19626,7 +19649,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if command_id == "insertHTML" {
              TrustedHTML::get_trusted_type_compliant_string(
                  cx,
-@@ -7291,12 +8334,20 @@
+@@ -7286,17 +8329,25 @@
+             }
+         };
+ 
+-        Ok(self.exec_command_for_command_id(cx, command_id, value))
++        Ok(self.exec_command_of_page(cx, command_id, value))
+     }
  
      /// <https://w3c.github.io/editing/docs/execCommand/#querycommandenabled()>
      fn QueryCommandEnabled(&self, cx: &mut JSContext, command_id: DOMString) -> bool {
@@ -19929,7 +19958,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use layout_api::{QueryMsg, SegmentGranularity};
  use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
-@@ -145,10 +144,9 @@
+@@ -116,8 +115,9 @@
+         let clipboard_event_type = match action {
+             ClipboardAction::Copy => ClipboardEventType::Copy,
+             ClipboardAction::Cut => ClipboardEventType::Cut,
+-            ClipboardAction::Paste => ClipboardEventType::Paste,
++            ClipboardAction::Paste | ClipboardAction::PasteAsText => ClipboardEventType::Paste,
+         };
++        let as_text = action == ClipboardAction::PasteAsText;
+ 
+         // The script_triggered flag is set if the action runs because of a script, e.g. document.execCommand()
+         let script_triggered = false;
+@@ -134,7 +134,7 @@
+ 
+         // Step 2. Fire a clipboard event
+         let event_target = editing_context.event_target();
+-        let clipboard_event = self.fire_clipboard_event(cx, &event_target, clipboard_event_type);
++        let clipboard_event = self.fire_clipboard_event(cx, &event_target, clipboard_event_type, as_text);
+ 
+         let event = clipboard_event.upcast::<Event>();
+         if !event.DefaultPrevented() {
+@@ -145,17 +145,28 @@
                      // Implementations should create alternate text/html and text/plain
                      // clipboard formats when content in a web page is selected.
                      if let Some(selection) = editing_context.selection_content(cx) {
@@ -19942,8 +19991,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                        self.copy_to_clipboard(selection, html);
                      }
                      // Step 3.2. Fire a clipboard event named clipboardchange
-                     self.fire_clipboard_event(cx, &event_target, ClipboardEventType::Change);
-@@ -170,10 +168,8 @@
+-                    self.fire_clipboard_event(cx, &event_target, ClipboardEventType::Change);
++                    self.fire_clipboard_event(cx, &event_target, ClipboardEventType::Change, false);
+ 
+                     // This is how `true` is returned from this function.
+                     event.mark_as_handled();
+                 },
++                // (kweb) In editable content (`pasting.rs`).
++                ClipboardEventType::Cut if matches!(editing_context, EditingContext::Document(_)) => {
++                    if self.cut_from_editable_content(cx) {
++                        self.fire_clipboard_event(cx, &event_target, ClipboardEventType::Change, false);
++                        event.mark_as_handled();
++                    }
++                },
++                ClipboardEventType::Paste if matches!(editing_context, EditingContext::Document(_)) => {
++                    if self.paste_into_editable_content(cx, &clipboard_event) {
++                        event.mark_as_handled();
++                    }
++                },
+                 ClipboardEventType::Cut => {
+                     if let Some(selection) = editing_context.selection_content(cx) &&
+                         editing_context.cutting_enabled()
+@@ -170,17 +181,15 @@
                          // Step 3.1.1. Copy the selected contents, if any, to the clipboard.
                          // Implementations should create alternate text/html and text/plain
                          // clipboard formats when content in a web page is selected.
@@ -19956,7 +20025,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                          // Step 3.1.2. Remove the contents of the selection from the document
                          // and collapse the selection.
-@@ -289,13 +285,25 @@
+                         editing_context.remove_the_contents_of_the_selection(cx);
+ 
+                         // Step 3.1.3. Fire a clipboard event named clipboardchange
+-                        self.fire_clipboard_event(cx, &event_target, ClipboardEventType::Change);
++                        self.fire_clipboard_event(cx, &event_target, ClipboardEventType::Change, false);
+ 
+                         // Step 3.1.4. Queue tasks to fire any events that should fire due to
+                         // the modification, see §5.3 Integration with other scripts and
+@@ -241,7 +250,7 @@
+                     }
+ 
+                     // Step 4.2 Fire a clipboard event named clipboardchange
+-                    self.fire_clipboard_event(cx, &event_target, ClipboardEventType::Change);
++                    self.fire_clipboard_event(cx, &event_target, ClipboardEventType::Change, false);
+                 },
+                 // Step 4.1 Return false.
+                 ClipboardEventType::Paste => (),
+@@ -260,6 +269,7 @@
+         cx: &mut JSContext,
+         target: &EventTarget,
+         clipboard_event_type: ClipboardEventType,
++        as_text: bool,
+     ) -> DomRoot<ClipboardEvent> {
+         let clipboard_event = ClipboardEvent::new(
+             cx,
+@@ -289,13 +299,29 @@
                  drag_data_store.set_mode(Mode::ReadWrite);
              },
              ClipboardEventType::Paste => {
@@ -19969,7 +20063,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -                    .unwrap_or_default();
 +                // (kweb) All the clipboard holds of text, HTML and pictures, when the
 +                // embedder gives it (a picture is a file, "image.png", as in Firefox).
-+                let rich = crate::rich_clipboard::read();
++                // (Or its text alone, if that is asked for.)
++                let mut rich = crate::rich_clipboard::read();
++                if as_text && let Some(kinds) = &mut rich {
++                    kinds.retain(|(kind, _)| kind == "text/plain");
++                }
 +                let text_contents = match &rich {
 +                    Some(kinds) => kinds
 +                        .iter()
@@ -19989,25 +20087,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  // Step 7.1.1
                  drag_data_store.set_mode(Mode::ReadOnly);
-@@ -304,9 +312,25 @@
+@@ -303,10 +329,30 @@
+                 if trusted {
                      // Step 7.1.2.1 For each clipboard-part on the OS clipboard:
  
++                    // (kweb: HTML comes before the text, as Firefox and Chromium list them.)
++                    let has_text = rich.is_none() || !text_contents.is_empty();
++                    let (html, others): (Vec<_>, Vec<_>) =
++                        rich.into_iter().flatten().partition(|(kind, _)| kind == "text/html");
++                    for (_, bytes) in html {
++                        let data = DOMString::from(String::from_utf8_lossy(&bytes).into_owned());
++                        let _ = drag_data_store.add(Kind::Text { data, type_: DOMString::from_static("text/html") });
++                    }
                      // Step 7.1.2.1.1 If clipboard-part contains plain text, then
 -                    let data = DOMString::from(text_contents);
 -                    let type_ = DOMString::from_static("text/plain");
 -                    let _ = drag_data_store.add(Kind::Text { data, type_ });
 +                    // (kweb: not as an empty item when there is none, as Firefox.)
-+                    if rich.is_none() || !text_contents.is_empty() {
++                    if has_text {
 +                        let data = DOMString::from(text_contents);
 +                        let type_ = DOMString::from_static("text/plain");
 +                        let _ = drag_data_store.add(Kind::Text { data, type_ });
 +                    }
-+                    for (kind, bytes) in rich.into_iter().flatten() {
++                    for (kind, bytes) in others {
 +                        match kind.as_str() {
-+                            "text/html" => {
-+                                let data = DOMString::from(String::from_utf8_lossy(&bytes).into_owned());
-+                                let _ = drag_data_store.add(Kind::Text { data, type_: DOMString::from_static("text/html") });
-+                            },
 +                            "image/png" => {
 +                                let name = DOMString::from_static("image.png");
 +                                let _ = drag_data_store.add(Kind::File { bytes, name, type_: kind });
@@ -20018,13 +20121,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                      // Step 7.1.2.1.2 TODO If clipboard-part represents file references, then for each file reference
                      // Step 7.1.2.1.3 TODO If clipboard-part contains HTML- or XHTML-formatted text then
-@@ -341,8 +365,40 @@
+@@ -341,8 +387,40 @@
          DomRoot::from(clipboard_event)
      }
  
 +    /// (kweb) The selection copied: its text, and its HTML where there is some, all at once
 +    /// where the embedder takes more than text.
-+    fn copy_to_clipboard(&self, text: String, html: Option<String>) {
++    pub(crate) fn copy_to_clipboard(&self, text: String, html: Option<String>) {
 +        let mut kinds = vec![("text/plain".to_owned(), text.clone().into_bytes())];
 +        kinds.extend(html.map(|html| ("text/html".to_owned(), html.into_bytes())));
 +        if !crate::rich_clipboard::write(kinds) {
@@ -20059,7 +20162,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1
          if drag_data_store.list_len() > 0 {
              // Step 1.1 Clear the clipboard.
-@@ -359,7 +415,7 @@
+@@ -359,7 +437,7 @@
                              data.to_string(),
                          ));
                      },
@@ -20068,7 +20171,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          // Step 1.2.2 If data is of a type listed in the mandatory data types list, then
                          // Step 1.2.2.1 Place part on clipboard with the appropriate OS clipboard format description
                          // Step 1.2.3 Else this is left to the implementation
-@@ -394,8 +450,36 @@
+@@ -394,8 +472,36 @@
          // This function does not do any checks for whether or not we are actually inside an
          // editing host, since those checks are performed by exec_command_for_command_id either way.
          let (command, argument) = match editing_action {
@@ -20107,7 +20210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              EditingAction::StartComposition |
              EditingAction::EndComposition(..) => return false,
              EditingAction::SelectAll | EditingAction::Clipboard(_) => {
-@@ -434,7 +518,6 @@
+@@ -434,7 +540,6 @@
              // > with value equal to the text the user provided. If the user inserts multiple
              // > characters at once or in quick succession, this specification does not define
              // > whether it is treated as one insertion or several consecutive insertions.
@@ -20115,7 +20218,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              EditingAction::InsertText(text) | EditingAction::InsertCompositionText(text) => (
                  DOMString::from_static("inserttext"),
                  DOMString::from(text.as_str()),
-@@ -523,7 +606,7 @@
+@@ -523,7 +628,7 @@
  }
  
  impl TextControlElementEditingContext {
@@ -20124,7 +20227,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match self {
              TextControlElementEditingContext::TextArea(text_area) => &**text_area,
              TextControlElementEditingContext::Input(input) => &**input,
-@@ -606,6 +689,30 @@
+@@ -606,6 +711,51 @@
          }
      }
  
@@ -20146,6 +20249,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            for script in scripts {
 +                script.remove_self(cx);
 +            }
++            // What the whole of it is in, up to the block: a word that is bold there is copied as
++            // a bold one, a link's text as the link.
++            use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
++            use crate::dom::bindings::codegen::Bindings::RangeBinding::RangeMethods;
++            let mut around = range.CommonAncestorContainer();
++            loop {
++                if around.is_block_node() || around.is_editing_host() {
++                    break;
++                }
++                let next = around.GetParentNode();
++                if around.is::<crate::dom::html::htmlelement::HTMLElement>() &&
++                    let Ok(shell) = around.CloneNode(cx, false)
++                {
++                    for child in fragment.upcast::<Node>().children().collect::<Vec<_>>() {
++                        let _ = shell.AppendChild(cx, &child);
++                    }
++                    let _ = fragment.upcast::<Node>().AppendChild(cx, &shell);
++                }
++                let Some(next) = next else { break };
++                around = next;
++            }
 +            let serialized = fragment.upcast::<Node>().fragment_serialization_algorithm(cx, false).ok()?;
 +            html.push_str(&serialized.to_string());
 +        }
@@ -20155,7 +20279,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn has_uncollapsed_selection(&self) -> bool {
          match self {
              EditingContext::TextControl(element) => {
-@@ -719,6 +826,22 @@
+@@ -719,6 +869,22 @@
          }
      }
  
@@ -20178,7 +20302,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fire_paste_events(&self, text_content: &str) {
          match self {
              EditingContext::TextControl(element) => {
-@@ -780,7 +903,13 @@
+@@ -738,9 +904,11 @@
+                 let Some(selection) = document.GetSelection(cx) else {
+                     return;
+                 };
+-                if let Some(node) = document
+-                    .GetBody()
+-                    .map(DomRoot::upcast::<Node>)
++                // (kweb) Where the caret is in editable content, all of that, as in other
++                // browsers: with the whole page selected nothing could be cut or deleted.
++                if let Some(node) = selection
++                    .focused_editing_host()
++                    .or_else(|| document.GetBody().map(DomRoot::upcast::<Node>))
+                     .or_else(|| document.GetDocumentElement().map(DomRoot::upcast::<Node>))
+                 {
+                     let _ = selection.SelectAllChildren(cx, &node);
+@@ -780,7 +948,13 @@
              EditingContext::TextControl(element) => element
                  .text_control_element()
                  .perform_editing_action(cx, action),
@@ -20193,7 +20332,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -895,6 +1024,22 @@
+@@ -816,6 +990,10 @@
+         .shortcut(CMD_OR_CONTROL, 'V', || {
+             Some(EditingAction::Clipboard(ClipboardAction::Paste))
+         })
++        // (kweb) Without the look it has, as in Firefox and Chromium.
++        .shortcut(CMD_OR_CONTROL | Modifiers::SHIFT, 'V', || {
++            Some(EditingAction::Clipboard(ClipboardAction::PasteAsText))
++        })
+         // TODO: Figure out if the bit about Option+Enter works and whether or not this
+         //       ends up providing the correct behavior on Mac. (i.e. whether or not
+         //       Shift should be accepted in addition to Option.)
+@@ -895,6 +1073,22 @@
                  update_selection,
              ))
          })
@@ -20216,7 +20366,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          .shortcut(Modifiers::empty(), Key::Named(NamedKey::Home), || {
              Some(EditingAction::MoveCursor(
                  EditingDirection::Backward,
-@@ -985,10 +1130,150 @@
+@@ -985,10 +1179,150 @@
          .flatten()
  }
  
@@ -20413,7 +20563,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/mod.rs b/servo-script/dom/document/mod.rs
 --- a/servo-script/dom/document/mod.rs
 +++ b/servo-script/dom/document/mod.rs
-@@ -8,15 +8,18 @@
+@@ -8,15 +8,19 @@
  pub(crate) mod document;
  pub(crate) mod document_embedder_controls;
  pub(crate) mod document_event_handler;
@@ -20428,10 +20578,190 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod focus;
  mod iframe_collection;
  mod interactive_element_command;
++pub(crate) mod pasting; // (kweb)
 +pub(crate) mod spelling; // (kweb)
  mod tree_ordered_index_map;
  pub(crate) mod visibilitystateentry;
  pub(crate) mod websocket;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/pasting.rs b/servo-script/dom/document/pasting.rs
+--- a/servo-script/dom/document/pasting.rs
++++ b/servo-script/dom/document/pasting.rs
+@@ -0,0 +1,175 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Pasting into editable content and cutting from it, by the keyboard, a menu or the
++//! browser. Servo did it for text controls only: in editable content nothing happened unless
++//! the page did it itself.
++//!
++//! What the clipboard has as HTML goes in as such, without what could run or change more
++//! than itself ([`Sanitizer::for_pasting`]); else its text, line by line; else its picture.
++//! The page hears `beforeinput` and `input` of the types "insertFromPaste" and "deleteByCut",
++//! as in Firefox.
++
++use base64::Engine as _;
++use js::context::JSContext;
++use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
++use script_bindings::inheritance::Castable;
++
++use crate::dom::Document;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::clipboardevent::ClipboardEvent;
++use crate::dom::document::editing::{EditingContext, reveal_editing_caret};
++use crate::dom::documentfragment::DocumentFragment;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::execcommand::basecommand::CommandName;
++use crate::dom::execcommand::commands::delete::execute_delete_command;
++use crate::dom::execcommand::commands::inserthtml::{insert_fragment, insert_text_as_lines};
++use crate::dom::execcommand::execcommands::ToldAs;
++use crate::dom::node::Node;
++use crate::dom::sanitizer::Sanitizer;
++use crate::drag::drag_data_store::Kind;
++
++/// What the clipboard has that can be put into a page.
++struct Pasted {
++    html: String,
++    text: String,
++    /// A picture, as an address.
++    picture: Option<String>,
++}
++
++impl Pasted {
++    fn of(event: &ClipboardEvent) -> Option<Self> {
++        let data_transfer = event.clipboard_data()?;
++        let store = data_transfer.data_store()?;
++        let text_of = |wanted: &str| {
++            store
++                .iter_item_list()
++                .find_map(|item| match item {
++                    Kind::Text { data, type_ } if *type_ == *wanted => Some(data.to_string()),
++                    _ => None,
++                })
++                .unwrap_or_default()
++        };
++        let picture = store.iter_item_list().find_map(|item| match item {
++            Kind::File { bytes, type_, .. } if type_.starts_with("image/") => {
++                let bytes = base64::engine::general_purpose::STANDARD.encode(bytes);
++                Some(format!("data:{type_};base64,{bytes}"))
++            },
++            _ => None,
++        });
++        Some(Self {
++            html: text_of("text/html"),
++            text: text_of("text/plain"),
++            picture,
++        })
++    }
++}
++
++/// The part of the clipboard's HTML that was copied: programs put a whole page around it, with
++/// marks.
++fn copied_part(html: &str) -> &str {
++    let (start, end) = ("<!--StartFragment-->", "<!--EndFragment-->");
++    let html = html.split_once(start).map_or(html, |(_, rest)| rest);
++    html.rsplit_once(end).map_or(html, |(part, _)| part)
++}
++
++impl Document {
++    fn fragment_to_paste(&self, cx: &mut JSContext, html: &str) -> Option<DomRoot<DocumentFragment>> {
++        let context = self.create_element(cx, "div");
++        let fragment = context.parse_fragment(DOMString::from(copied_part(html)), cx).ok()?;
++        let sanitizer = Sanitizer::for_pasting(cx, self.window()).ok()?;
++        sanitizer.sanitize(cx, fragment.upcast::<Node>(), true).ok()?;
++        let has_content = fragment.upcast::<Node>().children().next().is_some();
++        has_content.then_some(fragment)
++    }
++
++    /// What the clipboard has goes where the caret is. Returns whether it could.
++    pub(crate) fn paste_into_editable_content(
++        &self,
++        cx: &mut JSContext,
++        event: &ClipboardEvent,
++    ) -> bool {
++        let Some(host) = self.editing_host_of_selection(cx) else {
++            return false;
++        };
++        let Some(pasted) = Pasted::of(event) else {
++            return false;
++        };
++        let text_only = host.is_in_plaintext_only_state();
++        if pasted.text.is_empty() && (text_only || (pasted.html.is_empty() && pasted.picture.is_none())) {
++            return false;
++        }
++        let data_transfer = event.clipboard_data();
++        let told = ToldAs {
++            input_type: "insertFromPaste",
++            data_transfer: data_transfer.as_deref(),
++        };
++        let done = self.edit_as(cx, CommandName::Paste, &told, |cx, selection| {
++            let fragment = (!text_only && !pasted.html.is_empty())
++                .then(|| self.fragment_to_paste(cx, &pasted.html))
++                .flatten();
++            if let Some(fragment) = fragment {
++                return insert_fragment(cx, self, selection, &fragment);
++            }
++            if !pasted.text.is_empty() {
++                return insert_text_as_lines(cx, self, selection, &pasted.text);
++            }
++            let Some(picture) = pasted.picture.as_ref().filter(|_| !text_only) else {
++                return false;
++            };
++            let image = self.create_element(cx, "img");
++            image.set_string_attribute(cx, &html5ever::local_name!("src"), DOMString::from(picture.as_str()));
++            image.set_string_attribute(cx, &html5ever::local_name!("alt"), DOMString::new());
++            let fragment = DocumentFragment::new(cx, self);
++            let _ = fragment.upcast::<Node>().AppendChild(cx, image.upcast());
++            insert_fragment(cx, self, selection, &fragment)
++        });
++        if done {
++            reveal_editing_caret(cx, self);
++        }
++        done
++    }
++
++    /// What is selected goes to the clipboard, and from the page unless that says no.
++    pub(crate) fn cut_from_editable_content(&self, cx: &mut JSContext) -> bool {
++        if self.editing_host_of_selection(cx).is_none() {
++            return false;
++        }
++        let context = EditingContext::Document(DomRoot::from_ref(self));
++        if !context.has_uncollapsed_selection() {
++            return false;
++        }
++        let text = context.selection_content(cx).unwrap_or_default();
++        let html = context.selection_html(cx);
++        self.copy_to_clipboard(text, html);
++        let told = ToldAs {
++            input_type: "deleteByCut",
++            data_transfer: None,
++        };
++        if self.edit_as(cx, CommandName::Cut, &told, |cx, selection| {
++            execute_delete_command(cx, self, selection)
++        }) {
++            reveal_editing_caret(cx, self);
++        }
++        true
++    }
++
++    /// The editing host that the selection, or the caret, is in with both its ends.
++    pub(crate) fn editing_host_of_selection(&self, cx: &mut JSContext) -> Option<DomRoot<Node>> {
++        let range = self.selection()?.active_range(cx)?;
++        let host = range.start_container().editing_host_of()?;
++        (range.end_container().editing_host_of()? == host).then_some(host)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::copied_part;
++
++    #[test]
++    fn marks() {
++        assert_eq!(copied_part("<b>a</b>"), "<b>a</b>");
++        assert_eq!(copied_part("<html><!--StartFragment--><b>a</b><!--EndFragment--></html>"), "<b>a</b>");
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/pointerlock.rs b/servo-script/dom/document/pointerlock.rs
 --- a/servo-script/dom/document/pointerlock.rs
 +++ b/servo-script/dom/document/pointerlock.rs
@@ -20717,7 +21047,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/spelling.rs b/servo-script/dom/document/spelling.rs
 --- a/servo-script/dom/document/spelling.rs
 +++ b/servo-script/dom/document/spelling.rs
-@@ -0,0 +1,842 @@
+@@ -0,0 +1,811 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -20762,16 +21092,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use crate::dom::datatransfer::DataTransfer;
 +use crate::dom::document::editing::EditingContext;
 +use crate::dom::element::Element;
-+use crate::dom::execcommand::execcommands::DocumentExecCommandSupport;
++use crate::dom::execcommand::basecommand::CommandName;
++use crate::dom::execcommand::execcommands::ToldAs;
 +use crate::dom::html::form_controls::text_input::{
 +    InputEventType, KeyReaction, SelectionDirection,
 +};
 +use crate::dom::html::htmlinputelement::HTMLInputElement;
 +use crate::dom::html::htmlslotelement::HTMLSlotElement;
-+use crate::dom::inputevent::{HitTestResult, InputEvent};
++use crate::dom::inputevent::HitTestResult;
 +use crate::dom::iterators::ShadowIncluding;
 +use crate::dom::node::{Node, NodeTraits};
-+use crate::dom::staticrange::StaticRange;
 +use crate::dom::text::Text;
 +use crate::dom::types::HTMLElement;
 +use crate::dom::window::Window;
@@ -20794,9 +21124,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 +pub(crate) struct Spelling {
 +    fields: DomRefCell<Vec<Field>>,
-+    /// Text goes into editable content just now that takes the place of a word: the command
-+    /// that puts it in tells the page so.
-+    replacing: Cell<bool>,
 +    /// A look at whether typing has paused is coming.
 +    pausing: Cell<bool>,
 +    waits: Waits,
@@ -21198,10 +21525,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.fields.borrow().iter().any(|field| !field.words.is_empty())
 +    }
 +
-+    pub(crate) fn replacing(&self) -> bool {
-+        self.replacing.get()
-+    }
-+
 +    /// The lines under the words, for `Window::update_highlights`.
 +    pub(crate) fn marks(&self) -> Vec<(DomRoot<Node>, u32, u32, layout_api::HighlightColors)> {
 +        let colors = layout_api::HighlightColors {
@@ -21517,47 +21840,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if selection.SetBaseAndExtent(cx, first, *start, last, *end).is_err() {
 +            return;
 +        }
-+        let spelling = self.window().spelling();
-+        spelling.replacing.set(true);
-+        self.exec_command_for_command_id(
-+            cx,
-+            DOMString::from_static("inserttext"),
-+            DOMString::from(with),
-+        );
-+        spelling.replacing.set(false);
-+        super::editing::reveal_editing_caret(cx, self);
-+    }
-+
-+    /// The events of a word that is replaced in editable content carry the text as what
-+    /// is dropped or pasted there does, and say where it goes
-+    /// (<https://w3c.github.io/input-events/#interface-InputEvent-Attributes>).
-+    pub(crate) fn describe_replacement(
-+        &self,
-+        cx: &mut JSContext,
-+        event: &InputEvent,
-+        text: &DOMString,
-+        place: Option<&crate::dom::range::Range>,
-+    ) {
++        // (Its events carry the word as what is dropped or pasted there does.)
 +        let mut store = DragDataStore::new();
 +        let _ = store.add(Kind::Text {
-+            data: text.clone(),
++            data: DOMString::from(with),
 +            type_: DOMString::from_static("text/plain"),
 +        });
 +        store.set_mode(Mode::ReadOnly);
 +        let store = std::rc::Rc::new(std::cell::RefCell::new(Some(store)));
 +        let data_transfer = DataTransfer::new(cx, self.window(), store);
-+        event.set_data_transfer(Some(&data_transfer));
-+        if let Some(place) = place {
-+            let range = StaticRange::new(
-+                cx,
-+                self,
-+                &place.start_container(),
-+                place.start_offset(),
-+                &place.end_container(),
-+                place.end_offset(),
-+            );
-+            event.set_target_ranges(vec![range]);
-+        }
++        let told = ToldAs {
++            input_type: "insertReplacementText",
++            data_transfer: Some(&data_transfer),
++        };
++        self.edit_as(cx, CommandName::InsertText, &told, |cx, selection| {
++            CommandName::InsertText.execute(cx, self, selection, DOMString::from(with))
++        });
++        super::editing::reveal_editing_caret(cx, self);
 +    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/tree_ordered_index_map.rs b/servo-script/dom/document/tree_ordered_index_map.rs
@@ -25038,10 +25337,628 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .map_or(0, |event| event.LayerY())
 +    }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/basecommand.rs b/servo-script/dom/execcommand/basecommand.rs
+--- a/servo-script/dom/execcommand/basecommand.rs
++++ b/servo-script/dom/execcommand/basecommand.rs
+@@ -32,6 +32,7 @@
+ use crate::dom::execcommand::commands::hilitecolor::execute_hilitecolor_command;
+ use crate::dom::execcommand::commands::indent::execute_indent_command;
+ use crate::dom::execcommand::commands::inserthorizontalrule::execute_insert_horizontal_rule_command;
++use crate::dom::execcommand::commands::inserthtml::execute_insert_html_command;
+ use crate::dom::execcommand::commands::insertimage::execute_insert_image_command;
+ use crate::dom::execcommand::commands::insertlinebreak::execute_insert_line_break_command;
+ use crate::dom::execcommand::commands::insertparagraph::execute_insert_paragraph_command;
+@@ -649,6 +650,10 @@
+                     return true;
+                 }
+                 let start_container = range.start_container();
++                // (kweb: only at its very start; after a `<br>` in it there is one to delete.)
++                if *start_container == *editing_host && range.start_offset() != 0 {
++                    return true;
++                }
+                 if *start_container == *editing_host {
+                     // TODO: This should return true. However, that crashes deletes at the start
+                     // of the editing host. There currently is no way to distinguish between a
+@@ -752,6 +757,7 @@
+             CommandName::InsertHorizontalRule => {
+                 execute_insert_horizontal_rule_command(cx, document, selection)
+             },
++            CommandName::InsertHtml => execute_insert_html_command(cx, document, selection, value),
+             CommandName::InsertImage => {
+                 execute_insert_image_command(cx, document, selection, value)
+             },
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/commands/inserthtml.rs b/servo-script/dom/execcommand/commands/inserthtml.rs
+--- a/servo-script/dom/execcommand/commands/inserthtml.rs
++++ b/servo-script/dom/execcommand/commands/inserthtml.rs
+@@ -0,0 +1,435 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The insertHTML command, which Servo did not have, and what pasting needs of it:
++//! some content put in where the caret is.
++//!
++//! The standard's steps
++//! (<https://w3c.github.io/editing/docs/execCommand/#the-inserthtml-command>) put it in as it
++//! is and mend what may not stand there. What comes of that here is as in Firefox: what is
++//! inline goes into the text; a paragraph in a paragraph parts it, with the pasted ones in
++//! between. Where Firefox leaves something behind or nests what may not be nested, it is as
++//! in Chromium: an empty line is replaced, and in a heading that is edited by itself
++//! paragraphs become lines.
++
++use js::context::JSContext;
++use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
++use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
++use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
++use script_bindings::codegen::GenericBindings::TextBinding::TextMethods;
++use script_bindings::inheritance::Castable;
++
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::characterdata::CharacterData;
++use crate::dom::document::Document;
++use crate::dom::documentfragment::DocumentFragment;
++use crate::dom::element::Element;
++use crate::dom::execcommand::contenteditable::node::{
++    NodeOrString, is_allowed_child, is_element_with_inline_contents, split_the_parent,
++};
++use crate::dom::execcommand::contenteditable::selection::SelectionDeletionStripWrappers;
++use crate::dom::html::htmlbrelement::HTMLBRElement;
++use crate::dom::html::htmlelement::HTMLElement;
++use crate::dom::iterators::ShadowIncluding;
++use crate::dom::node::{Node, NodeTraits};
++use crate::dom::selection::Selection;
++use crate::dom::text::Text;
++
++/// <https://w3c.github.io/editing/docs/execCommand/#the-inserthtml-command>
++pub(crate) fn execute_insert_html_command(
++    cx: &mut JSContext,
++    document: &Document,
++    selection: &Selection,
++    value: DOMString,
++) -> bool {
++    let context = document.create_element(cx, "div");
++    let Ok(fragment) = context.parse_fragment(value, cx) else {
++        return false;
++    };
++    let as_text = selection
++        .active_range(cx)
++        .and_then(|range| range.start_container().editing_host_of())
++        .is_some_and(|host| host.is_in_plaintext_only_state());
++    if as_text {
++        let text = fragment.upcast::<Node>().GetTextContent().unwrap_or_default();
++        return insert_text_as_lines(cx, document, selection, &text.str());
++    }
++    insert_fragment(cx, document, selection, &fragment)
++}
++
++/// Text from elsewhere, where the caret is: its lines as lines.
++pub(crate) fn insert_text_as_lines(
++    cx: &mut JSContext,
++    document: &Document,
++    selection: &Selection,
++    text: &str,
++) -> bool {
++    use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
++    let start = selection.active_range(cx).map(|range| range.start_container());
++    // (What the text it goes into does with spaces and ends of lines.)
++    let collapse = start
++        .and_then(|start| start.inclusive_ancestors(ShadowIncluding::No).find_map(DomRoot::downcast::<Element>))
++        .and_then(|element| element.style())
++        .map(|style| style.get_inherited_text().white_space_collapse);
++    let keeps_spaces = matches!(
++        collapse,
++        Some(WhiteSpaceCollapse::Preserve | WhiteSpaceCollapse::BreakSpaces)
++    );
++    let keeps_lines = keeps_spaces || collapse == Some(WhiteSpaceCollapse::PreserveBreaks);
++    let text = text.replace("\r\n", "\n").replace('\r', "\n");
++    let fragment = DocumentFragment::new(cx, document);
++    let mut add = |cx: &mut JSContext, node: &Node| {
++        let _ = fragment.upcast::<Node>().AppendChild(cx, node);
++    };
++    if keeps_spaces {
++        let text = document.CreateTextNode(cx, DOMString::from(text));
++        add(cx, text.upcast());
++    } else {
++        let lines: Vec<&str> = text.split('\n').collect();
++        let lines: Vec<String> = lines
++            .iter()
++            .enumerate()
++            .map(|(index, line)| shown_as_written(line, index > 0, index + 1 < lines.len()))
++            .collect();
++        if keeps_lines {
++            let text = document.CreateTextNode(cx, DOMString::from(lines.join("\n")));
++            add(cx, text.upcast());
++        } else {
++            for (index, line) in lines.into_iter().enumerate() {
++                if index > 0 {
++                    let br = document.create_element(cx, "br");
++                    add(cx, br.upcast());
++                }
++                if !line.is_empty() {
++                    let text = document.CreateTextNode(cx, DOMString::from(line));
++                    add(cx, text.upcast());
++                }
++            }
++        }
++    }
++    insert_fragment(cx, document, selection, &fragment)
++}
++
++/// A line of text with the spaces it has, where spaces next to each other are shown as one,
++/// and at the start or the end of a line not at all: every other one, and the ones there, are
++/// made such that do not break. (`starts`, `ends`: a line of its own begins, or ends, here.)
++fn shown_as_written(line: &str, starts: bool, ends: bool) -> String {
++    const FIXED: char = '\u{a0}';
++    // (A tab is four spaces, as in Firefox.)
++    let line = line.replace('\t', "    ");
++    let characters: Vec<char> = line.chars().collect();
++    let mut shown = String::with_capacity(line.len());
++    let mut at = 0;
++    while at < characters.len() {
++        if characters[at] != ' ' {
++            shown.push(characters[at]);
++            at += 1;
++            continue;
++        }
++        let run = characters[at..].iter().take_while(|character| **character == ' ').count();
++        let at_edge = |index: usize| {
++            (index == 0 && at == 0 && starts) ||
++                (index + 1 == run && at + run == characters.len() && ends)
++        };
++        for index in 0..run {
++            let fixed = (run > 1 && index % 2 == 0) || at_edge(index);
++            shown.push(if fixed { FIXED } else { ' ' });
++        }
++        at += run;
++    }
++    shown
++}
++
++/// A paragraph, a list, a table and the like, by its name: it may not be on the page yet.
++fn is_block(node: &Node) -> bool {
++    node.is_prohibited_paragraph_child()
++}
++
++/// Only what is between the tags of a page's source.
++fn is_blank(node: &Node) -> bool {
++    node.downcast::<Text>()
++        .is_some_and(|text| text.data().chars().all(|c| matches!(c, ' ' | '\n' | '\t' | '\r')))
++}
++
++fn has_name(node: &Node, names: &[&str]) -> bool {
++    node.downcast::<HTMLElement>()
++        .is_some_and(|element| names.contains(&&**element.upcast::<Element>().local_name()))
++}
++
++/// From a node up to the editing host it is in.
++fn up_to_host<'a>(node: &Node, host: &'a Node) -> impl Iterator<Item = DomRoot<Node>> + 'a {
++    let mut next = Some(DomRoot::from_ref(node));
++    std::iter::from_fn(move || {
++        let node = next.take()?;
++        if *node != *host {
++            next = node.GetParentNode();
++        }
++        Some(node)
++    })
++}
++
++/// Whether `child` may be a child of `parent`, by the names of what is around it within the
++/// editing host. (What is around the host is the page's own doing.)
++fn fits(cx: &JSContext, child: &Node, parent: &Node, host: &Node) -> bool {
++    let Some(parent_element) = parent.downcast::<HTMLElement>() else {
++        return true;
++    };
++    let name = parent_element.upcast::<Element>().local_name().to_string();
++    if !is_allowed_child(NodeOrString::from_node(child, cx.no_gc()), NodeOrString::String(name)) {
++        return false;
++    }
++    // (A link in a link is none, and bold in bold bolder still: beside each other, as other
++    // browsers put them.)
++    let once = ["a", "b", "code", "em", "i", "s", "strong", "sub", "sup", "u"]
++        .into_iter()
++        .find(|name| has_name(child, &[*name]));
++    if !is_block(child) && once.is_none() {
++        return true;
++    }
++    !up_to_host(parent, host).any(|around| {
++        (is_block(child) && is_element_with_inline_contents(&around)) ||
++            once.is_some_and(|name| has_name(&around, &[name]))
++    })
++}
++
++/// Whether the caret can be in it, after its last child.
++fn takes_caret(node: &Node) -> bool {
++    node.is_editable() &&
++        node.is::<HTMLElement>() &&
++        node.downcast::<Element>()
++            .is_some_and(|element| !element.is_void() && !element.is_replaced_or_control())
++}
++
++/// Blocks where there can be none: their text, each beginning a line.
++fn as_lines(cx: &mut JSContext, document: &Document, nodes: &[DomRoot<Node>], into: &Node) {
++    fn add(cx: &mut JSContext, document: &Document, node: &Node, into: &Node, breaks: &mut bool) {
++        let holds_blocks = node
++            .traverse_preorder(ShadowIncluding::No)
++            .any(|inside| is_block(&inside));
++        if !holds_blocks {
++            if std::mem::take(breaks) && into.children_count() > 0 {
++                let br = document.create_element(cx, "br");
++                let _ = into.AppendChild(cx, br.upcast());
++            }
++            let _ = into.AppendChild(cx, node);
++            return;
++        }
++        *breaks |= is_block(node);
++        for child in node.children().collect::<Vec<_>>() {
++            if !is_blank(&child) {
++                add(cx, document, &child, into, breaks);
++            }
++        }
++        *breaks |= is_block(node);
++    }
++    let mut breaks = false;
++    for node in nodes {
++        add(cx, document, node, into, &mut breaks);
++    }
++}
++
++/// Puts `second`'s text at the end of `first`'s, and it is gone. (Where they meet a word went
++/// through both.)
++fn merge_texts(cx: &mut JSContext, first: &Node, second: &Node) {
++    let (Some(first), Some(text)) = (first.downcast::<CharacterData>(), second.downcast::<CharacterData>())
++    else {
++        return;
++    };
++    let data = text.data().to_string();
++    first.append_data(cx, &data);
++    second.remove_self(cx);
++}
++
++/// What a fragment holds goes where the caret is, in the place of what is selected; the caret
++/// is after it.
++pub(crate) fn insert_fragment(
++    cx: &mut JSContext,
++    document: &Document,
++    selection: &Selection,
++    fragment: &DocumentFragment,
++) -> bool {
++    selection.delete_the_selection(
++        cx,
++        document,
++        Default::default(),
++        SelectionDeletionStripWrappers::NoStrip,
++        Default::default(),
++    );
++    let Some(range) = selection.active_range(cx) else {
++        return true;
++    };
++    let (start, offset) = (range.start_container(), range.start_offset());
++    let Some(host) = start.editing_host_of() else {
++        return true;
++    };
++
++    // What is put in. Between blocks there is no text that is only spaces: it is not shown,
++    // and would be a paragraph of its own once one is parted there.
++    let fragment = fragment.upcast::<Node>();
++    let mut nodes: Vec<DomRoot<Node>> = fragment.children().collect();
++    if nodes.iter().any(|node| is_block(node)) {
++        nodes.retain(|node| !is_blank(node));
++    }
++    // A list in an entry of a list: its entries among the others. Entries where there is no
++    // list: one of their own.
++    let in_entry = up_to_host(&start, &host).take_while(|around| **around != *host).any(|around| has_name(&around, &["li"]));
++    if in_entry &&
++        let [list] = &*nodes &&
++        has_name(list, &["ul", "ol"])
++    {
++        nodes = list.children().filter(|node| !is_blank(node)).collect();
++    } else if !in_entry && !nodes.is_empty() && nodes.iter().all(|node| has_name(node, &["li"])) {
++        let list = DomRoot::upcast::<Node>(document.create_element(cx, "ul"));
++        for node in &nodes {
++            let _ = list.AppendChild(cx, node);
++        }
++        nodes = vec![list];
++    }
++    let holder = DomRoot::upcast::<Node>(DocumentFragment::new(cx, document));
++    let has_place = nodes.iter().all(|node| {
++        !is_block(node) || up_to_host(&start, &host).any(|around| around.is::<Element>() && fits(cx, node, &around, &host))
++    });
++    if has_place {
++        for node in &nodes {
++            let _ = holder.AppendChild(cx, node);
++        }
++    } else {
++        as_lines(cx, document, &nodes, &holder);
++    }
++    let nodes: Vec<DomRoot<Node>> = holder.children().collect();
++    let (Some(first), Some(last)) = (nodes.first().cloned(), nodes.last().cloned()) else {
++        return true;
++    };
++
++    // Where it goes: before this child of that. (And the `<br>` that held the line open, if it
++    // was empty, goes in the end.)
++    let placeholder = start.placeholder_at(offset);
++    let (parent, mut before) = if let Some(text) = start.downcast::<Text>() {
++        let Some(parent) = start.GetParentNode() else {
++            return true;
++        };
++        let before = if offset == 0 {
++            Some(start.clone())
++        } else if offset == start.len() {
++            start.GetNextSibling()
++        } else {
++            text.SplitText(cx, offset).ok().map(DomRoot::upcast::<Node>)
++        };
++        (parent, before)
++    } else {
++        let before = start.children().nth(offset as usize);
++        (start, before)
++    };
++    // (The `<br>` that holds an empty line open has done its duty.)
++    if parent.children_count() == 1 &&
++        let Some(only) = parent.children().next() &&
++        only.is::<HTMLBRElement>()
++    {
++        only.remove_self(cx);
++        before = None;
++    }
++    if parent.InsertBefore(cx, &holder, before.as_deref()).is_err() {
++        return false;
++    }
++
++    // What may not stand there parts what it is in, up to where it may.
++    let mut index = 0;
++    while index < nodes.len() {
++        let node = &nodes[index];
++        let Some(parent) = node.GetParentNode() else {
++            index += 1;
++            continue;
++        };
++        if *parent == *host || !parent.is_editable() || fits(cx, node, &parent, &host) {
++            index += 1;
++            continue;
++        }
++        // Those that follow it and may not stand there either go with it. (Once it is out they
++        // are the first in there, and need no more than to be put before it; the last sees to
++        // what is left. Each noted with the selection as well would count them all each time.)
++        let run: Vec<&Node> = nodes[index..]
++            .iter()
++            .take_while(|node| {
++                node.GetParentNode().as_deref() == Some(&*parent) && !fits(cx, node, &parent, &host)
++            })
++            .map(|node| &**node)
++            .collect();
++        let (Some((first_of_run, rest)), Some(outer)) = (run.split_first(), parent.GetParentNode()) else {
++            index += 1;
++            continue;
++        };
++        split_the_parent(cx, &[*first_of_run]);
++        if let Some((last_of_run, between)) = rest.split_last() {
++            for node in between {
++                let _ = outer.InsertBefore(cx, node, Some(&parent));
++            }
++            split_the_parent(cx, &[*last_of_run]);
++        }
++        if node.GetParentNode().as_deref() == Some(&*parent) {
++            index += 1;
++        }
++    }
++
++    // The caret: after the last of it, in it if there is text to go on with.
++    let mut end = last.clone();
++    let (mut caret, mut at) = loop {
++        if end.is::<Text>() {
++            break (end.clone(), end.len());
++        }
++        if let Some(inner) = end.children().last().filter(|_| takes_caret(&end)) {
++            end = inner;
++            continue;
++        }
++        let Some(parent) = end.GetParentNode() else {
++            return true;
++        };
++        // (A line that ends where its block does is not seen without another after it.)
++        if end.is::<HTMLBRElement>() && end.GetNextSibling().is_none_or(|next| next.is_block_node()) {
++            let br = document.create_element(cx, "br");
++            let _ = parent.InsertBefore(cx, br.upcast(), end.GetNextSibling().as_deref());
++        }
++        break (parent, end.index() + 1);
++    };
++
++    // Text goes on from the text before it, and into the text after it.
++    let mut begins = None;
++    if first.is::<Text>() &&
++        let Some(previous) = first.GetPreviousSibling() &&
++        previous.is::<Text>()
++    {
++        let length = previous.len();
++        merge_texts(cx, &previous, &first);
++        if *caret == *first {
++            caret = previous.clone();
++            at += length;
++        } else if first.GetParentNode().is_none() && !caret.is::<Text>() && caret == parent {
++            at -= 1;
++        }
++        begins = Some((previous, length));
++    }
++    if caret.is::<Text>() &&
++        at == caret.len() &&
++        let Some(next) = caret.GetNextSibling() &&
++        next.is::<Text>()
++    {
++        merge_texts(cx, &caret, &next);
++    }
++    if selection.Collapse(cx, Some(&caret), at).is_err() {
++        return true;
++    }
++    if let Some(placeholder) = placeholder {
++        placeholder.remove_if_extraneous(cx);
++    }
++    // Spaces that meet there are made to show, or to break again.
++    if let Some((node, offset)) = begins {
++        node.canonicalize_whitespace(cx, offset, false);
++    }
++    if let Some(range) = selection.active_range(cx) {
++        range
++            .start_container()
++            .canonicalize_whitespace(cx, range.start_offset(), false);
++    }
++    true
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/commands/insertlinebreak.rs b/servo-script/dom/execcommand/commands/insertlinebreak.rs
+--- a/servo-script/dom/execcommand/commands/insertlinebreak.rs
++++ b/servo-script/dom/execcommand/commands/insertlinebreak.rs
+@@ -13,6 +13,7 @@
+ use crate::dom::element::Element;
+ use crate::dom::execcommand::contenteditable::node::{NodeOrString, is_allowed_child};
+ use crate::dom::execcommand::contenteditable::selection::SelectionDeletionStripWrappers;
++use crate::dom::html::htmlbrelement::HTMLBRElement;
+ use crate::dom::selection::Selection;
+ use crate::dom::text::Text;
+ 
+@@ -130,7 +131,18 @@
+ 
+     // Step 10. If br is a collapsed line break, call createElement("br") on the context object and
+     //          let extra br be the result, then call insertNode(extra br) on the active range.
+-    // TODO: Implement this.
++    // (kweb) At the end of its block it shows nothing without another, and the caret stayed on
++    // the line it was on.
++    if br_node
++        .downcast::<HTMLBRElement>()
++        .is_some_and(|br| br.is_extraneous_line_break())
++    {
++        let extra = document.create_element(cx, "br");
++        if let Some(parent) = br_node.GetParentNode() {
++            let _ = parent.InsertBefore(cx, extra.upcast(), br_node.GetNextSibling().as_deref());
++            let _ = selection.Collapse(cx, Some(&parent), 1 + br_node.index());
++        }
++    }
+ 
+     // Step 11. Return true.
+     true
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/commands/insertparagraph.rs b/servo-script/dom/execcommand/commands/insertparagraph.rs
+--- a/servo-script/dom/execcommand/commands/insertparagraph.rs
++++ b/servo-script/dom/execcommand/commands/insertparagraph.rs
+@@ -45,6 +45,28 @@
+     if !node.is_editable_or_editing_host() {
+         return true;
+     }
++    // (kweb) How what is typed here looks, for a new paragraph with nothing in it: bold goes on.
++    let look: Vec<DomRoot<Node>> = node
++        .inclusive_ancestors(ShadowIncluding::No)
++        .skip_while(|around| around.is::<Text>())
++        .take_while(|around| {
++            node_matches_local_name!(
++                around,
++                local_name!("b") |
++                    local_name!("code") |
++                    local_name!("em") |
++                    local_name!("font") |
++                    local_name!("i") |
++                    local_name!("s") |
++                    local_name!("span") |
++                    local_name!("strike") |
++                    local_name!("strong") |
++                    local_name!("sub") |
++                    local_name!("sup") |
++                    local_name!("u")
++            ) && !around.is_editing_host()
++        })
++        .collect();
+     // Step 4. If node is a Text node, and offset is neither 0 nor the length of node,
+     // call splitText(offset) on node.
+     if offset != 0 &&
+@@ -117,20 +139,21 @@
+         // Step 11.2. Block-extend the active range, and let new range be the result.
+         let new_range = selection.expect_active_range(cx).block_extend(cx, document);
+         // Step 11.4. Append to node list the first node in tree order that is contained in new range and is an allowed child of "p", if any.
+-        let mut node_list = if let Some(eligible_node) = new_range
+-            .contained_children(cx.no_gc())
+-            .ok()
+-            .and_then(|contained_children| {
+-                contained_children
+-                    .contained_children
+-                    .into_iter()
+-                    .find(|node| {
+-                        is_allowed_child(
+-                            NodeOrString::from_node(node, cx.no_gc()),
+-                            NodeOrString::String("p".to_owned()),
+-                        )
+-                    })
+-            }) {
++        // (kweb: among all that are contained in it, as it says, not only the children of what
++        // holds them all: for text right in the editing host that is the host itself, and Enter
++        // in the middle of such a text parted it with an empty line and left its end below.)
++        let eligible_node = new_range
++            .contained_nodes(cx.no_gc())
++            .find(|contained| {
++                contained.same_editing_host(&node) &&
++                    contained.is_editable() &&
++                    is_allowed_child(
++                        NodeOrString::from_node(contained, cx.no_gc()),
++                        NodeOrString::String("p".to_owned()),
++                    )
++            })
++            .map(|contained| contained.as_rooted());
++        let mut node_list = if let Some(eligible_node) = eligible_node {
+             vec![eligible_node]
+         } else {
+             // Step 11.3. Let node list be a list of nodes, initially empty.
+@@ -438,7 +461,38 @@
+         }
+     }
+     // Step 34. Call collapse(new container, 0) on the context object's selection.
+-    let _ = selection.Collapse(cx, Some(&new_container_node), 0);
++    if !look.is_empty() &&
++        new_container_node.children_count() == 1 &&
++        let Some(only) = new_container_node.children().next() &&
++        only.is::<HTMLBRElement>()
++    {
++        let mut inside = only;
++        for around in &look {
++            let Ok(shell) = around.CloneNode(cx, false) else {
++                break;
++            };
++            if let Some(element) = shell.downcast::<Element>() {
++                element.remove_attribute_by_name(cx, &local_name!("id"));
++            }
++            let _ = shell.AppendChild(cx, &inside);
++            inside = shell;
++        }
++        let _ = new_container_node.AppendChild(cx, &inside);
++    }
++    // (kweb: in the text it begins with, not before the `<b>` that is in: what is typed there
++    // is bold as well.)
++    let mut start = new_container_node;
++    while let Some(first) = start.children().next() &&
++        first.is_editable() &&
++        first.is_inline_node() &&
++        (first.is::<Text>() ||
++            first.downcast::<Element>().is_some_and(|element| {
++                !element.is_void() && !element.is_replaced_or_control()
++            }))
++    {
++        start = first;
++    }
++    let _ = selection.Collapse(cx, Some(&start), 0);
+     // Step 35. Return true.
+     true
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/commands/inserttext.rs b/servo-script/dom/execcommand/commands/inserttext.rs
 --- a/servo-script/dom/execcommand/commands/inserttext.rs
 +++ b/servo-script/dom/execcommand/commands/inserttext.rs
-@@ -141,7 +141,18 @@
+@@ -91,6 +91,9 @@
+         offset = 0;
+     }
+ 
++    // (kweb) The `<br>` that held the line open, if it was empty: see below.
++    let placeholder = node.placeholder_at(offset);
++
+     // Step 9. Record current overrides, and let overrides be the result.
+     let overrides = CommandName::record_current_overrides(document);
+ 
+@@ -141,7 +144,18 @@
      // Step 14. Otherwise:
      else {
          // Step 14.1. If node has only one child, which is a collapsed line break, remove its child from it.
@@ -25061,6 +25978,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 14.2. Let text be the result of calling createTextNode(value) on the context object.
          let text = document.CreateTextNode(cx, value.clone());
+@@ -191,6 +205,11 @@
+         unreachable!("Must always be able to CollapseToEnd here.");
+     }
+ 
++    // (kweb) With text on the line it shows nothing.
++    if let Some(placeholder) = placeholder {
++        placeholder.remove_if_extraneous(cx);
++    }
++
+     // Step 20. Return true.
+     true
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/commands/mod.rs b/servo-script/dom/execcommand/commands/mod.rs
+--- a/servo-script/dom/execcommand/commands/mod.rs
++++ b/servo-script/dom/execcommand/commands/mod.rs
+@@ -14,6 +14,7 @@
+ pub(crate) mod hilitecolor;
+ pub(crate) mod indent;
+ pub(crate) mod inserthorizontalrule;
++pub(crate) mod inserthtml; // (kweb)
+ pub(crate) mod insertimage;
+ pub(crate) mod insertlinebreak;
+ pub(crate) mod insertparagraph;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/contenteditable/caret.rs b/servo-script/dom/execcommand/contenteditable/caret.rs
 --- a/servo-script/dom/execcommand/contenteditable/caret.rs
 +++ b/servo-script/dom/execcommand/contenteditable/caret.rs
@@ -25662,6 +26602,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    };
 +    Some((end(to, to < anchor), Some(end(anchor, anchor < to))))
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/contenteditable/element.rs b/servo-script/dom/execcommand/contenteditable/element.rs
+--- a/servo-script/dom/execcommand/contenteditable/element.rs
++++ b/servo-script/dom/execcommand/contenteditable/element.rs
+@@ -23,6 +23,24 @@
+ use crate::dom::node::node::{Node, NodeTraits};
+ 
+ impl Element {
++    /// (kweb) Something that is seen whatever is in it: a video, a button.
++    pub(crate) fn is_replaced_or_control(&self) -> bool {
++        matches!(
++            *self.local_name(),
++            local_name!("audio") |
++                local_name!("button") |
++                local_name!("canvas") |
++                local_name!("iframe") |
++                local_name!("meter") |
++                local_name!("object") |
++                local_name!("progress") |
++                local_name!("select") |
++                local_name!("svg") |
++                local_name!("textarea") |
++                local_name!("video")
++        )
++    }
++
+     pub(crate) fn resolved_display_value(&self) -> Option<DisplayOutside> {
+         self.style().map(|style| style.get_box().display.outside())
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/contenteditable/mod.rs b/servo-script/dom/execcommand/contenteditable/mod.rs
 --- a/servo-script/dom/execcommand/contenteditable/mod.rs
 +++ b/servo-script/dom/execcommand/contenteditable/mod.rs
@@ -25676,7 +26644,188 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/contenteditable/node.rs b/servo-script/dom/execcommand/contenteditable/node.rs
 --- a/servo-script/dom/execcommand/contenteditable/node.rs
 +++ b/servo-script/dom/execcommand/contenteditable/node.rs
-@@ -1990,9 +1990,7 @@
+@@ -141,7 +141,7 @@
+ ];
+ 
+ /// <https://w3c.github.io/editing/docs/execCommand/#element-with-inline-contents>
+-fn is_element_with_inline_contents(element: &Node) -> bool {
++pub(crate) fn is_element_with_inline_contents(element: &Node) -> bool {
+     // > An element with inline contents is an HTML element whose local name is a name of an element with inline contents.
+     let Some(html_element) = element.downcast::<HTMLElement>() else {
+         return false;
+@@ -443,8 +443,10 @@
+     if !first_child_is_in_node_list && last_child_is_in_node_list {
+         // Step 6.1. For each node in node list, in reverse order,
+         // insert node into the parent of original parent immediately after original parent, preserving ranges.
++        // (kweb: in their order, as each goes before the same node here. In reverse, as the
++        // standard has it for "immediately after original parent", they came out reversed.)
+         let next_of_original_parent = original_parent.GetNextSibling();
+-        for node in node_list.iter().rev() {
++        for node in node_list.iter() {
+             move_preserving_ranges(cx, node, |cx| {
+                 parent_of_original_parent.InsertBefore(cx, node, next_of_original_parent.as_deref())
+             });
+@@ -908,9 +910,138 @@
+     }
+ }
+ 
++/// (kweb) What is next to a place in a line, before it or after it.
++pub(crate) enum Beside {
++    /// Something that is seen, on the same line.
++    Content,
++    LineBreak(DomRoot<Node>),
++    /// The start or the end of the block it is in, or another block.
++    Edge,
++}
++
++/// What is before or after a place in the block it is in, passing over what is not seen: from
++/// `sibling` on, which is in `parent`.
++fn beside(sibling: Option<DomRoot<Node>>, parent: Option<DomRoot<Node>>, forward: bool) -> Beside {
++    let next = |node: &Node| {
++        if forward {
++            node.GetNextSibling()
++        } else {
++            node.GetPreviousSibling()
++        }
++    };
++    let (mut sibling, mut parent) = (sibling, parent);
++    loop {
++        let Some(mut current) = sibling else {
++            let Some(around) = parent else {
++                return Beside::Edge;
++            };
++            if around.is_block_node() || around.is_editing_host() {
++                return Beside::Edge;
++            }
++            sibling = next(&around);
++            parent = around.GetParentNode();
++            continue;
++        };
++        loop {
++            if let Some(text) = current.downcast::<Text>() {
++                if !text.data().is_empty() && !text.is_whitespace_node() {
++                    return Beside::Content;
++                }
++                break;
++            }
++            let Some(element) = current.downcast::<Element>() else {
++                break;
++            };
++            if element.is::<HTMLBRElement>() {
++                return Beside::LineBreak(current);
++            }
++            if current.is_block_node() {
++                return Beside::Edge;
++            }
++            if element.resolved_display_value() == Some(DisplayOutside::None) {
++                break;
++            }
++            // (A picture, a field, a part that is not to be edited.)
++            if element.is_void() || !current.is_editable() || element.is_replaced_or_control() {
++                return Beside::Content;
++            }
++            let inside = if forward {
++                current.children().next()
++            } else {
++                current.children().last()
++            };
++            match inside {
++                Some(inside) => current = inside,
++                None => break,
++            }
++        }
++        sibling = next(&current);
++        parent = current.GetParentNode();
++    }
++}
++
++impl Node {
++    /// (kweb) What is before or after the place at `offset` in this node, on its line.
++    pub(crate) fn beside_place(&self, offset: u32, forward: bool) -> Beside {
++        if let Some(text) = self.downcast::<CharacterData>() {
++            let data = text.data();
++            let there: String = {
++                let mut units = data.encode_utf16();
++                let units: Vec<u16> = if forward {
++                    units.skip(offset as usize).collect()
++                } else {
++                    units.by_ref().take(offset as usize).collect()
++                };
++                String::from_utf16_lossy(&units)
++            };
++            if self.is::<Text>() && !there.is_empty() {
++                return Beside::Content;
++            }
++            let sibling = if forward {
++                self.GetNextSibling()
++            } else {
++                self.GetPreviousSibling()
++            };
++            return beside(sibling, self.GetParentNode(), forward);
++        }
++        let sibling = if forward {
++            self.children().nth(offset as usize)
++        } else {
++            offset
++                .checked_sub(1)
++                .and_then(|index| self.children().nth(index as usize))
++        };
++        beside(sibling, Some(DomRoot::from_ref(self)), forward)
++    }
++
++    /// (kweb) The `<br>` that holds the line open where the place at `offset` in this node is,
++    /// if there is nothing else on that line and it ends there. It has done its duty once
++    /// there is: see [`Self::remove_if_extraneous`].
++    pub(crate) fn placeholder_at(&self, offset: u32) -> Option<DomRoot<Node>> {
++        if matches!(self.beside_place(offset, false), Beside::Content) {
++            return None;
++        }
++        match self.beside_place(offset, true) {
++            Beside::LineBreak(br) => Some(br),
++            _ => None,
++        }
++    }
++
++    /// (kweb) A `<br>` that shows nothing (any more) goes.
++    pub(crate) fn remove_if_extraneous(&self, cx: &mut JSContext) {
++        if self.has_parent() &&
++            self.is_editable() &&
++            self.downcast::<HTMLBRElement>()
++                .is_some_and(|br| br.is_extraneous_line_break())
++        {
++            self.remove_self(cx);
++        }
++    }
++}
++
+ impl HTMLBRElement {
+     /// <https://w3c.github.io/editing/docs/execCommand/#extraneous-line-break>
+-    fn is_extraneous_line_break(&self) -> bool {
++    pub(crate) fn is_extraneous_line_break(&self) -> bool {
+         let node = self.upcast::<Node>();
+         // > An extraneous line break is a br that has no visual effect, in that removing it from the DOM would not change layout,
+         // except that a br that is the sole child of an li is not extraneous.
+@@ -921,8 +1052,17 @@
+         {
+             return false;
+         }
+-        // TODO: Figure out what this actually makes it have no visual effect
+-        !node.is_block_node()
++        // (kweb) At the end of its block, with something on the line it ends: there it shows
++        // nothing. Servo took each one for such ("TODO: Figure out what this actually makes it
++        // have no visual effect"), so that the lines it parts were one to all of this:
++        // Backspace at the start of a line took the line before it away as well.
++        matches!(
++            beside(node.GetNextSibling(), node.GetParentNode(), true),
++            Beside::Edge
++        ) && matches!(
++            beside(node.GetPreviousSibling(), node.GetParentNode(), false),
++            Beside::Content
++        )
+     }
+ }
+ 
+@@ -1990,9 +2130,7 @@
                  // and the end offsetth code unit of end node's data is a space (0x0020):
                  // call deleteData(end offset, 1) on end node, then continue this loop from the beginning.
                  let has_space_at_offset = text
@@ -25687,7 +26836,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .is_some_and(|c| c == '\u{0020}');
                  if fix_collapsed_space && collapse_spaces && has_space_at_offset {
                      if text
-@@ -2007,9 +2005,7 @@
+@@ -2007,9 +2145,7 @@
                  // Step 7.3.2. Set collapse spaces to true if the end offsetth code unit of
                  // end node's data is a space (0x0020), false otherwise.
                  collapse_spaces = text
@@ -25698,7 +26847,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .is_some_and(|c| c == '\u{0020}');
                  // Step 7.3.3. Add one to end offset.
                  end_offset += 1;
-@@ -2110,7 +2106,7 @@
+@@ -2110,7 +2246,7 @@
              // Step 10.3.1. Remove the first code unit from replacement whitespace, and let element be that code unit.
              if let Some(element) = replacement_whitespace_chars.next() {
                  // Step 10.3.2. If element is not the same as the start offsetth code unit of start node's data:
@@ -25710,7 +26859,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/contenteditable/range.rs b/servo-script/dom/execcommand/contenteditable/range.rs
 --- a/servo-script/dom/execcommand/contenteditable/range.rs
 +++ b/servo-script/dom/execcommand/contenteditable/range.rs
-@@ -14,7 +14,7 @@
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use js::context::{JSContext, NoGC};
++use rustc_hash::FxHashSet;
+ use script_bindings::inheritance::Castable;
+ use script_bindings::str::DOMString;
+ 
+@@ -10,11 +11,12 @@
+ use crate::dom::bindings::codegen::Bindings::NodeBinding::NodeMethods;
+ use crate::dom::bindings::codegen::Bindings::RangeBinding::RangeMethods;
+ use crate::dom::bindings::root::{DomRoot, UnrootedDom};
++use crate::dom::characterdata::CharacterData;
+ use crate::dom::document::Document;
  use crate::dom::execcommand::basecommand::{
      BoolOrOptionalString, CommandName, RecordedStateOfCommand,
  };
@@ -25719,7 +26881,175 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::html::htmllielement::HTMLLIElement;
  use crate::dom::iterators::ShadowIncluding;
  use crate::dom::node::Node;
-@@ -317,7 +317,13 @@
+@@ -69,13 +71,127 @@
+             .unwrap_or(ancestor_container)
+     }
+ 
++    /// (kweb) The nodes that the range reaches, in tree order: from the first one that begins
++    /// in it (or the text it begins in) to the last. What is contained in it in any way is
++    /// among these, or holds the first of them ([`Self::around_reached`]). Each node of the
++    /// whole editing host was compared with the range before, which for siblings counts them:
++    /// after each letter that was typed, and in a long text that took seconds.
++    fn reached<'a>(&self, no_gc: &'a NoGC) -> Vec<UnrootedDom<'a, Node>> {
++        let root = self.ancestor_for_effectively_contained();
++        let root = &*UnrootedDom::from_ref(&*root, no_gc);
++        // The next node in tree order that is not in this one.
++        let after = |node: &Node| {
++            node.inclusive_ancestors_unrooted(no_gc, ShadowIncluding::No)
++                .take_while(|node| **node != *root)
++                .find_map(|node| node.get_next_sibling_unrooted(no_gc))
++        };
++        // Where a boundary point is: before this node.
++        let at = |container: &Node, offset: u32, takes_text: bool| {
++            if container.is::<CharacterData>() {
++                if takes_text {
++                    return Some(UnrootedDom::from_ref(container, no_gc));
++                }
++                return after(container);
++            }
++            container
++                .children_unrooted(no_gc)
++                .nth(offset as usize)
++                .or_else(|| after(container))
++        };
++        let end = at(&self.end_container(), self.end_offset(), false);
++        let mut reached = Vec::new();
++        let mut next = at(&self.start_container(), self.start_offset(), true);
++        while let Some(node) = next.take_if(|node| end.as_ref() != Some(node)) {
++            next = node
++                .children_unrooted(no_gc)
++                .next()
++                .or_else(|| after(&node));
++            reached.push(node);
++        }
++        reached
++    }
++
++    /// (kweb) What holds the first of the nodes that the range reaches, from the editing host
++    /// down.
++    fn around_reached<'a>(
++        &self,
++        no_gc: &'a NoGC,
++        reached: &[UnrootedDom<'a, Node>],
++    ) -> Vec<UnrootedDom<'a, Node>> {
++        let root = self.ancestor_for_effectively_contained();
++        let Some(first) = reached.first() else {
++            return Vec::new();
++        };
++        let mut around = Vec::new();
++        for node in first.ancestors_unrooted(no_gc) {
++            let is_root = **node == *root;
++            around.push(node);
++            if is_root {
++                break;
++            }
++        }
++        around.reverse();
++        around
++    }
++
++    /// (kweb) Whether nodes that the range reaches are contained in it: all but the text it
++    /// begins in, and what it ends in with all that holds that.
++    fn is_reached_contained(&self) -> impl Fn(&Node) -> bool + use<> {
++        let start = self.start_container();
++        let ends_in: Vec<DomRoot<Node>> = self
++            .end_container()
++            .inclusive_ancestors(ShadowIncluding::No)
++            .collect();
++        move |node| *node != *start && !ends_in.iter().any(|end| **end == *node)
++    }
++
++    /// (kweb) All nodes that are effectively contained in the range
++    /// ([`Self::is_effectively_contained_node`]), in tree order. What holds others is asked
++    /// after them, so that each is looked at once.
++    fn effectively_contained_nodes<'a>(&self, no_gc: &'a NoGC) -> Vec<UnrootedDom<'a, Node>> {
++        if self.collapsed() {
++            return Vec::new();
++        }
++        let reached = self.reached(no_gc);
++        let mut nodes = self.around_reached(no_gc, &reached);
++        let first_reached = nodes.len();
++        nodes.extend(reached);
++
++        let is_contained = self.is_reached_contained();
++        let (start, end) = (self.start_container(), self.end_container());
++        let is_partly_contained_text = |node: &Node| {
++            node.is::<Text>() &&
++                ((*node == *start && node.len() != self.start_offset()) ||
++                    (*node == *end && self.end_offset() != 0))
++        };
++        let begins_or_ends_within = |node: &Node| {
++            (start.is::<Text>() && self.start_offset() != 0 && node.is_ancestor_of(&start)) ||
++                (end.is::<Text>() && self.end_offset() != end.len() && node.is_ancestor_of(&end))
++        };
++        let address = |node: &Node| node as *const Node as usize;
++        let mut found: FxHashSet<usize> = FxHashSet::default();
++        for (index, node) in nodes.iter().enumerate().rev() {
++            if (index >= first_reached && is_contained(node)) ||
++                is_partly_contained_text(node) ||
++                (node.children_count() > 0 &&
++                    node.children_unrooted(no_gc).all(|child| found.contains(&address(&child))) &&
++                    !begins_or_ends_within(node))
++            {
++                found.insert(address(node));
++            }
++        }
++        nodes.retain(|node| found.contains(&address(node)));
++        nodes
++    }
++
+     pub(crate) fn first_formattable_contained_node(&self, no_gc: &NoGC) -> Option<DomRoot<Node>> {
+         if self.collapsed() {
+             return None;
+         }
+ 
+-        self.ancestor_for_effectively_contained()
+-            .traverse_preorder_unrooted(no_gc, ShadowIncluding::No)
++        // (Text, a picture or a line's end: nothing that holds another.)
++        self.reached(no_gc)
++            .into_iter()
+             .find(|child| {
+                 child.is_formattable(no_gc) && self.is_effectively_contained_node(no_gc, child)
+             })
+@@ -93,13 +209,16 @@
+ 
+         // Make sure to keep track of the tree nodes before, since `callback` might modify
+         // the underyling tree and then the iterator would prematurely stop.
+-        let children = self
+-            .ancestor_for_effectively_contained()
+-            .traverse_preorder(ShadowIncluding::No)
+-            .collect::<Vec<DomRoot<Node>>>();
++        let root = self.ancestor_for_effectively_contained();
++        let children: Vec<DomRoot<Node>> = self
++            .effectively_contained_nodes(cx.no_gc())
++            .iter()
++            .map(|node| node.as_rooted())
++            .collect();
+ 
+         for child in children {
+-            if self.is_effectively_contained_node(cx.no_gc(), &child) {
++            // (What a callback has taken out is no longer in the range.)
++            if root.is_inclusive_ancestor_of(&child) {
+                 callback(cx, &child);
+             }
+         }
+@@ -108,10 +227,11 @@
+     pub(crate) fn contained_nodes<'a>(
+         &self,
+         no_gc: &'a NoGC,
+-    ) -> impl Iterator<Item = UnrootedDom<'a, Node>> {
+-        self.CommonAncestorContainer()
+-            .traverse_preorder_unrooted(no_gc, ShadowIncluding::No)
+-            .filter(|node| self.contains(no_gc, node))
++    ) -> impl Iterator<Item = UnrootedDom<'a, Node>> + use<'a> {
++        let is_contained = self.is_reached_contained();
++        self.reached(no_gc)
++            .into_iter()
++            .filter(move |node| is_contained(node))
+     }
+ 
+     /// <https://w3c.github.io/editing/docs/execCommand/#block-extend>
+@@ -317,7 +437,13 @@
                              CommandName::CreateLink => {
                                  let value_override =
                                      context_object.value_override(&CommandName::CreateLink);
@@ -25734,7 +27064,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                      CommandName::CreateLink.execute(
                                          cx,
                                          context_object,
-@@ -333,20 +339,23 @@
+@@ -333,20 +459,23 @@
                              CommandName::FontSize => {
                                  let value_override =
                                      context_object.value_override(&CommandName::FontSize);
@@ -25769,6 +27099,117 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                          })
                                          .unwrap_or(DOMString::from_static("7"));
                                      // Step 2.6. Take the action for "fontSize", with value equal to override.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/contenteditable/selection.rs b/servo-script/dom/execcommand/contenteditable/selection.rs
+--- a/servo-script/dom/execcommand/contenteditable/selection.rs
++++ b/servo-script/dom/execcommand/contenteditable/selection.rs
+@@ -19,7 +19,7 @@
+ use crate::dom::document::Document;
+ use crate::dom::execcommand::basecommand::CommandName;
+ use crate::dom::execcommand::contenteditable::node::{
+-    NodeOrString, is_allowed_child, move_preserving_ranges, record_the_values, restore_the_values,
++    Beside, NodeOrString, is_allowed_child, move_preserving_ranges, record_the_values, restore_the_values,
+     split_the_parent,
+ };
+ use crate::dom::html::htmlbrelement::HTMLBRElement;
+@@ -173,6 +173,48 @@
+         strip_wrappers: SelectionDeletionStripWrappers,
+         direction: SelectionDeleteDirection,
+     ) {
++        let deletes = self.active_range(cx).is_some_and(|range| !range.collapsed());
++        self.delete_the_selection_itself(cx, context_object, block_merging, strip_wrappers, direction);
++        if deletes {
++            self.hold_line_open(cx, context_object);
++        }
++    }
++
++    /// (kweb) The line the caret is on has nothing (any more) and is the last of its block, or
++    /// the only one: without a `<br>` it is not shown, and nor is the caret.
++    pub(crate) fn hold_line_open(&self, cx: &mut JSContext, document: &Document) {
++        let Some(range) = self.active_range(cx).filter(|range| range.collapsed()) else {
++            return;
++        };
++        let (node, offset) = (range.start_container(), range.start_offset());
++        if !node.is_editable_or_editing_host() ||
++            !matches!(node.beside_place(offset, true), Beside::Edge) ||
++            matches!(node.beside_place(offset, false), Beside::Content)
++        {
++            return;
++        }
++        let (parent, before) = if node.is::<CharacterData>() {
++            let Some(parent) = node.GetParentNode() else {
++                return;
++            };
++            (parent, node.GetNextSibling())
++        } else {
++            let before = node.children().nth(offset as usize);
++            (node.clone(), before)
++        };
++        let br = document.create_element(cx, "br");
++        let _ = parent.InsertBefore(cx, br.upcast(), before.as_deref());
++        let _ = self.Collapse(cx, Some(&node), offset);
++    }
++
++    fn delete_the_selection_itself(
++        &self,
++        cx: &mut JSContext,
++        context_object: &Document,
++        block_merging: SelectionDeletionBlockMerging,
++        strip_wrappers: SelectionDeletionStripWrappers,
++        direction: SelectionDeleteDirection,
++    ) {
+         // Step 1. If the active range is null, abort these steps and do nothing.
+         if self.active_range(cx).is_none() {
+             return;
+@@ -387,26 +429,15 @@
+             // Step 25.2. Remove node from parent.
+             assert!(node.has_parent());
+             node.remove_self(cx);
+-            // Step 25.3. If the block node of parent has no visible children, and parent is editable or an editing host,
+-            // call createElement("br") on the context object and append the result as the last child of parent.
+-            if parent.block_node_of().is_some_and(|block_node| {
+-                block_node
+-                    .children_unrooted(cx.no_gc())
+-                    .all(|child| child.is_invisible(cx.no_gc()))
+-            }) && parent.is_editable_or_editing_host()
+-            {
+-                let br = context_object.create_element(cx, "br");
+-                if parent.AppendChild(cx, br.upcast()).is_err() {
+-                    unreachable!("Must always be able to append");
+-                }
+-            }
++            // (kweb) Step 25.4 comes before 25.3: with its `<br>` in it an emptied `<b>` would
++            // stay, as in no other browser.
++            let mut parent = parent;
+             // Step 25.4. If strip wrappers is true or parent is not an inclusive ancestor of start node,
+             // while parent is an editable inline node with length 0, let grandparent be the parent of parent,
+             // then remove parent from grandparent, then set parent to grandparent.
+             if strip_wrappers == SelectionDeletionStripWrappers::Strip ||
+                 !parent.is_inclusive_ancestor_of(&start_node)
+             {
+-                let mut parent = parent;
+                 loop {
+                     if parent.is_editable() && parent.is_inline_node() && parent.is_empty() {
+                         let grand_parent =
+@@ -419,6 +450,19 @@
+                     break;
+                 }
+             }
++            // Step 25.3. If the block node of parent has no visible children, and parent is editable or an editing host,
++            // call createElement("br") on the context object and append the result as the last child of parent.
++            if parent.block_node_of().is_some_and(|block_node| {
++                block_node
++                    .children_unrooted(cx.no_gc())
++                    .all(|child| child.is_invisible(cx.no_gc()))
++            }) && parent.is_editable_or_editing_host()
++            {
++                let br = context_object.create_element(cx, "br");
++                if parent.AppendChild(cx, br.upcast()).is_err() {
++                    unreachable!("Must always be able to append");
++                }
++            }
+         }
+ 
+         // Step 26. If end node is an editable Text node, call deleteData(0, end offset) on it.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/contenteditable/text.rs b/servo-script/dom/execcommand/contenteditable/text.rs
 --- a/servo-script/dom/execcommand/contenteditable/text.rs
 +++ b/servo-script/dom/execcommand/contenteditable/text.rs
@@ -25804,10 +27245,86 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/execcommands.rs b/servo-script/dom/execcommand/execcommands.rs
 --- a/servo-script/dom/execcommand/execcommands.rs
 +++ b/servo-script/dom/execcommand/execcommands.rs
-@@ -275,6 +275,32 @@
-         let Some((command, mut selection)) = self.check_support_and_enabled(cx, &command_id) else {
-             return false;
-         };
+@@ -13,6 +13,7 @@
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::comment::Comment;
++use crate::dom::datatransfer::DataTransfer;
+ use crate::dom::document::Document;
+ use crate::dom::event::Event;
+ use crate::dom::event::inputevent::{InputEvent, InputEventFlags};
+@@ -22,6 +23,7 @@
+ use crate::dom::node::Node;
+ use crate::dom::processinginstruction::ProcessingInstruction;
+ use crate::dom::selection::Selection;
++use crate::dom::staticrange::StaticRange;
+ 
+ /// <https://w3c.github.io/editing/docs/execCommand/#miscellaneous-commands>
+ fn is_command_listed_in_miscellaneous_section(command_name: CommandName) -> bool {
+@@ -98,7 +100,7 @@
+ }
+ 
+ impl Node {
+-    fn is_in_plaintext_only_state(&self) -> bool {
++    pub(crate) fn is_in_plaintext_only_state(&self) -> bool {
+         self.downcast::<HTMLElement>()
+             .is_some_and(|el| el.ContentEditable().str() == "plaintext-only")
+     }
+@@ -164,6 +166,7 @@
+             "hilitecolor" => CommandName::HiliteColor,
+             "indent" => CommandName::Indent,
+             "inserthorizontalrule" => CommandName::InsertHorizontalRule,
++            "inserthtml" => CommandName::InsertHtml,
+             "insertimage" => CommandName::InsertImage,
+             "insertlinebreak" => CommandName::InsertLineBreak,
+             "insertparagraph" => CommandName::InsertParagraph,
+@@ -197,6 +200,12 @@
+         command_id: DOMString,
+         value: DOMString,
+     ) -> bool;
++    fn exec_command_of_page(
++        &self,
++        cx: &mut JSContext,
++        command_id: DOMString,
++        value: DOMString,
++    ) -> bool;
+ }
+ 
+ impl DocumentExecCommandSupport for Document {
+@@ -270,11 +279,99 @@
+         command_id: DOMString,
+         value: DOMString,
+     ) -> bool {
+-        let window = self.window();
++        self.exec_command(cx, command_id, value, false)
++    }
++
++    /// (kweb) `document.execCommand`: without a `beforeinput`, which the standard has and no
++    /// browser. An editor that refuses each of those and then runs the command itself put
++    /// nothing in, or went round in circles.
++    fn exec_command_of_page(
++        &self,
++        cx: &mut JSContext,
++        command_id: DOMString,
++        value: DOMString,
++    ) -> bool {
++        self.exec_command(cx, command_id, value, true)
++    }
++}
++
++impl Document {
++    fn exec_command(
++        &self,
++        cx: &mut JSContext,
++        command_id: DOMString,
++        value: DOMString,
++        by_page: bool,
++    ) -> bool {
+         // Step 3. If command is not supported or not enabled, return false.
+-        let Some((command, mut selection)) = self.check_support_and_enabled(cx, &command_id) else {
++        let Some((command, selection)) = self.check_support_and_enabled(cx, &command_id) else {
++            return false;
++        };
 +        // (kweb) The text that is put in is the events' `data`, as it is in other
 +        // browsers (the standard has null, which they don't follow): what is typed into
 +        // an editable element comes this way (`inserttext`), and editors built on
@@ -25816,18 +27333,57 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // browser and then took it out again as none of its own, in an empty paragraph:
 +        // nothing could be typed into a new comment.
 +        let inserted_text = matches!(command, CommandName::InsertText).then(|| value.clone()).filter(|text| !text.is_empty());
-+        // (kweb) A word put in the place of a misspelled one: told by `dataTransfer`
-+        // (`dom/document/spelling.rs`).
-+        let replacement = window.spelling().replacing().then(|| value.clone());
-+        let inserted_text = inserted_text.filter(|_| replacement.is_none());
++        self.run_edit(cx, command, selection, inserted_text, None, by_page, |cx, selection| {
++            command.execute(cx, self, selection, value)
++        })
++    }
++}
++
++/// (kweb) What the page is told of an edit that is no command of its own: `inputType`, and what
++/// comes with it, which editable content's events have in `dataTransfer`.
++pub(crate) struct ToldAs<'a> {
++    pub(crate) input_type: &'static str,
++    pub(crate) data_transfer: Option<&'a DataTransfer>,
++}
++
++impl Document {
++    /// (kweb) An edit of the user's in editable content (pasting, cutting, a word that is
++    /// replaced), done by `action` where `command` could be, between the events of a command.
++    pub(crate) fn edit_as(
++        &self,
++        cx: &mut JSContext,
++        command: CommandName,
++        told: &ToldAs,
++        action: impl FnOnce(&mut JSContext, &Selection) -> bool,
++    ) -> bool {
++        let Some(selection) = self.selection_if_command_is_enabled(cx, command) else {
+             return false;
+         };
++        self.run_edit(cx, command, selection, None, Some(told), false, action)
++    }
++
++    /// Steps 4 to 8 of <https://w3c.github.io/editing/docs/execCommand/#execcommand()>, with
++    /// what is done in step 5 as `action`.
++    #[expect(clippy::too_many_arguments)]
++    fn run_edit(
++        &self,
++        cx: &mut JSContext,
++        command: CommandName,
++        mut selection: DomRoot<Selection>,
++        inserted_text: Option<DOMString>,
++        told: Option<&ToldAs>,
++        by_page: bool,
++        action: impl FnOnce(&mut JSContext, &Selection) -> bool,
++    ) -> bool {
++        let window = self.window();
 +        // (kweb) Text an input method composes goes in by the same command, and is told as
 +        // what it is; it cannot be cancelled (`dom/document/composition.rs`).
 +        let composed = window.composition().inserting();
 +        let input_type = || {
 +            if composed {
 +                DOMString::from_static("insertCompositionText")
-+            } else if replacement.is_some() {
-+                DOMString::from_static("insertReplacementText")
++            } else if let Some(told) = told {
++                DOMString::from_static(told.input_type)
 +            } else {
 +                mapped_value_of_command(command)
 +            }
@@ -25837,7 +27393,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 4. If command is not in the Miscellaneous commands section:
          let affected_editing_host = if !is_command_listed_in_miscellaneous_section(command) {
              // Step 4.1. Let affected editing host be the editing host that is an inclusive ancestor
-@@ -296,12 +322,20 @@
+@@ -296,15 +393,40 @@
                  window,
                  None,
                  atom!("beforeinput"),
@@ -25854,14 +27410,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                inserted_text.clone(),
 +                input_type(),
              );
-+            if let Some(replacement) = &replacement {
-+                let place = selection.active_range(cx);
-+                self.describe_replacement(cx, &event, replacement, place.as_deref());
++            if let Some(told) = told {
++                event.set_data_transfer(told.data_transfer);
++            }
++            // (kweb) Where: what is selected, or the caret. (What a Backspace takes is not said.)
++            let deletes = matches!(command, CommandName::Delete | CommandName::ForwardDelete);
++            if !by_page && !composed {
++                if let Some(place) = selection
++                    .active_range(cx)
++                    .filter(|place| !deletes || !place.collapsed())
++                {
++                    let place = StaticRange::new(
++                        cx,
++                        self,
++                        &place.start_container(),
++                        place.start_offset(),
++                        &place.end_container(),
++                        place.end_offset(),
++                    );
++                    event.set_target_ranges(vec![place]);
++                }
 +            }
              let event = event.upcast::<Event>();
              // Step 4.3. If the value returned by the previous step is false, return false.
-             if !event.fire(cx, affected_editing_host.upcast()) {
-@@ -341,18 +375,24 @@
+-            if !event.fire(cx, affected_editing_host.upcast()) {
++            if !by_page && !event.fire(cx, affected_editing_host.upcast()) {
+                 return false;
+             }
+ 
+@@ -333,7 +455,7 @@
+         }
+ 
+         // Step 5. Take the action for command, passing value to the instructions as an argument.
+-        let result = command.execute(cx, self, &selection, value);
++        let result = action(cx, &selection);
+         // Step 6. If the previous step returned false, return false.
+         if !result {
+             return false;
+@@ -341,18 +463,24 @@
          // Step 7. If the action modified DOM tree, then fire an event named "input" at affected editing
          // host using InputEvent, with its isTrusted and bubbles attributes initialized to true,
          // inputType attribute initialized to the mapped value of command, and its data attribute initialized to null.
@@ -25883,12 +27469,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                inserted_text,
 +                input_type(),
              );
-+            if let Some(replacement) = &replacement {
-+                self.describe_replacement(cx, &event, replacement, None);
++            if let Some(told) = told {
++                event.set_data_transfer(told.data_transfer);
 +            }
              let event = event.upcast::<Event>();
              event.set_trusted(true);
              event.fire(cx, affected_editing_host.upcast());
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/execcommand/mod.rs b/servo-script/dom/execcommand/mod.rs
+--- a/servo-script/dom/execcommand/mod.rs
++++ b/servo-script/dom/execcommand/mod.rs
+@@ -3,6 +3,6 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ pub(crate) mod basecommand;
+-mod commands;
++pub(crate) mod commands;
+ pub(crate) mod contenteditable;
+ pub(crate) mod execcommands;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/findinpage.rs b/servo-script/dom/findinpage.rs
 --- a/servo-script/dom/findinpage.rs
 +++ b/servo-script/dom/findinpage.rs
@@ -47916,6 +49513,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +fn ancestor_origin_url(origin: &str) -> Url {
 +    Url::parse(origin).unwrap_or_else(|_| Url::parse("data:,").expect("a valid URL"))
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/security/sanitizer.rs b/servo-script/dom/security/sanitizer.rs
+--- a/servo-script/dom/security/sanitizer.rs
++++ b/servo-script/dom/security/sanitizer.rs
+@@ -73,6 +73,25 @@
+         )
+     }
+ 
++    /// (kweb) For HTML from elsewhere that the user puts into a page: how it looks and what it
++    /// is stays (`style`, `class`, data attributes), scripts and their like go (`sanitize` with
++    /// `safe`), and so do comments and what is for a whole page, a style sheet above all.
++    pub(crate) fn for_pasting(cx: &mut JSContext, window: &Window) -> Fallible<DomRoot<Sanitizer>> {
++        let elements = ["base", "head", "link", "meta", "noscript", "style", "template", "title"];
++        let configuration = SanitizerConfig {
++            removeElements: Some(
++                elements
++                    .into_iter()
++                    .map(|name| SanitizerElement::String(DOMString::from_static(name)))
++                    .collect(),
++            ),
++            ..Default::default()
++        };
++        let sanitizer = Sanitizer::new_with_proto(cx, window, None, SanitizerConfig::default());
++        sanitizer.configure(configuration, false)?;
++        Ok(sanitizer)
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#get-a-sanitizer-instance-from-options>
+     pub(crate) fn get_sanitizer_instance_from_options(
+         cx: &mut JSContext,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/selection.rs b/servo-script/dom/selection.rs
 --- a/servo-script/dom/selection.rs
 +++ b/servo-script/dom/selection.rs
@@ -47928,7 +49554,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use rustc_hash::{FxHashMap, FxHashSet};
  use script_bindings::cell::DomRefCell;
  use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
-@@ -333,6 +333,48 @@
+@@ -34,6 +34,7 @@
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::comparator::compare_dom_positions;
+ use crate::dom::document::Document;
++use crate::dom::element::Element;
+ use crate::dom::eventtarget::EventTarget;
+ use crate::dom::iterators::{PrePostIteration, UnrootedFollowingFlatTreeNodesTraversal};
+ use crate::dom::node::{Node, NodeTraits};
+@@ -333,6 +334,48 @@
          });
      }
  
@@ -47977,7 +49611,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn update_overlaps_document_selection_flags(&self, no_gc: &NoGC) {
          if !self.visible_selection_dirty.take() {
              return;
-@@ -774,6 +816,69 @@
+@@ -774,6 +817,69 @@
          }
      }
  
@@ -48047,7 +49681,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Call [`Selection::SetBaseAndExtent`] with the given `anchor` and `focus`
      /// arguments. Like `SetBaseAndExtent` the selection direction is determined by the
      /// order of `anchor` and `focus` in the DOM.
-@@ -885,6 +990,67 @@
+@@ -885,6 +991,67 @@
          }
      }
  
@@ -48115,7 +49749,195 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/selection-api/#dom-selection-getrangeat>
      fn GetRangeAt(&self, cx: &mut JSContext, index: u32) -> Fallible<DomRoot<Range>> {
          // > The method must throw an IndexSizeError exception if index is not 0, or if this
-@@ -1689,7 +1855,23 @@
+@@ -1432,11 +1599,33 @@
+         };
+ 
+         let mut user_select_cache = Default::default();
+-        let mut string = DOMString::new();
++        // (kweb) What is in blocks of its own is on lines of its own: Servo put one text after
++        // the other, and of an article that was copied all paragraphs were one word.
++        let mut selected = SelectedText::default();
+         for node in visible_selection.traversal() {
++            if let Some(element) = node.downcast::<Element>() {
++                match &**element.local_name() {
++                    "br" => selected.add_line_break(cx.no_gc(), &node),
++                    "img" => {
++                        let alt = element
++                            .get_attribute_string_value(&html5ever::local_name!("alt"))
++                            .unwrap_or_default();
++                        selected.add(cx.no_gc(), &node, &alt);
++                    },
++                    _ => {},
++                }
++                continue;
++            }
+             let Some(character_data) = node.downcast::<CharacterData>() else {
+                 continue;
+             };
++            // (Not what is typed in a field, as in Firefox.)
++            if node
++                .containing_shadow_root()
++                .is_some_and(|root| root.is_user_agent_widget())
++            {
++                continue;
++            }
+ 
+             if node.used_user_select(cx.no_gc(), &mut user_select_cache) == UsedUserSelect::None {
+                 continue;
+@@ -1446,10 +1635,150 @@
+             let Some(text) = character_data.rendered_text(range) else {
+                 continue;
+             };
+-            string.push_str(&text);
++            selected.add(cx.no_gc(), &node, &text);
++        }
++
++        DOMString::from(selected.text)
++    }
++}
++
++/// (kweb) The text of a selection as it is put together: as Firefox does it, but for the
++/// indentation of lists.
++#[derive(Default)]
++struct SelectedText {
++    text: String,
++    /// What was added last, and how many ends of lines are after it.
++    last: Option<DomRoot<Node>>,
++    line_ends: usize,
++}
++
++impl SelectedText {
++    fn separate(&mut self, no_gc: &NoGC, node: &Node) {
++        let Some(last) = &self.last else {
++            return;
++        };
++        match separation(no_gc, last, node) {
++            Separation::Cell => self.text.push('\t'),
++            Separation::Lines(lines) => {
++                for _ in self.line_ends..lines {
++                    self.text.push('\n');
++                    self.line_ends += 1;
++                }
++            },
+         }
++    }
+ 
+-        string
++    fn add(&mut self, no_gc: &NoGC, node: &Node, text: &str) {
++        if text.is_empty() {
++            return;
++        }
++        self.separate(no_gc, node);
++        self.text.push_str(text);
++        self.last = Some(DomRoot::from_ref(node));
++        self.line_ends = 0;
++    }
++
++    fn add_line_break(&mut self, no_gc: &NoGC, node: &Node) {
++        self.separate(no_gc, node);
++        self.text.push('\n');
++        self.last = Some(DomRoot::from_ref(node));
++        self.line_ends += 1;
++    }
++}
++
++enum Separation {
++    /// Another cell of the same row.
++    Cell,
++    /// So many ends of lines, none in the same block.
++    Lines(usize),
++}
++
++/// What is between two pieces of a selection's text: by the blocks that the first ends in and
++/// the second begins in.
++fn separation(no_gc: &NoGC, first: &Node, second: &Node) -> Separation {
++    let around = |node: &Node| -> Vec<UnrootedDom<'_, Node>> {
++        std::iter::successors(
++            node.parent_in_flat_tree(no_gc).into_parent(),
++            |node| node.parent_in_flat_tree(no_gc).into_parent(),
++        )
++        .collect()
++    };
++    let (first, second) = (around(first), around(second));
++    let shared = first
++        .iter()
++        .rev()
++        .zip(second.iter().rev())
++        .take_while(|(one, other)| one == other)
++        .count();
++    let left = &first[..first.len() - shared];
++    let entered = &second[..second.len() - shared];
++    let has_cell = |nodes: &[UnrootedDom<'_, Node>]| {
++        nodes.iter().any(|node| has_local_name(node, &["td", "th"]))
++    };
++    let other_row = left.iter().any(|node| has_local_name(node, &["tr"]));
++    if !other_row && has_cell(left) && has_cell(entered) {
++        return Separation::Cell;
++    }
++    let lines = left
++        .iter()
++        .chain(entered)
++        .map(|node| lines_around(no_gc, node))
++        .max();
++    Separation::Lines(lines.unwrap_or(0))
++}
++
++fn has_local_name(node: &Node, names: &[&str]) -> bool {
++    node.downcast::<Element>()
++        .is_some_and(|element| names.contains(&&**element.local_name()))
++}
++
++/// How many ends of lines there are at least between what is in an element and what is around
++/// it: two for a paragraph and its like, which have an empty line between them.
++fn lines_around(no_gc: &NoGC, node: &Node) -> usize {
++    let Some(style) = node
++        .downcast::<Element>()
++        .and_then(|element| element.style_without_reflow())
++    else {
++        return 0;
++    };
++    let display = style.get_box().display;
++    if display.is_none() ||
++        display.is_contents() ||
++        display.outside() == style::values::specified::box_::DisplayOutside::Inline
++    {
++        return 0;
++    }
++    let parent = node.parent_in_flat_tree(no_gc).into_parent();
++    if !node.is_prohibited_paragraph_child() {
++        // (An item of a flex container is a block, whatever it is by itself: "a" and "span"
++        // are not on lines of their own for that.)
++        let in_flex_or_grid = parent
++            .as_ref()
++            .and_then(|parent| parent.downcast::<Element>())
++            .and_then(|parent| parent.style_without_reflow())
++            .is_some_and(|style| {
++                use style::values::specified::box_::DisplayInside;
++                matches!(
++                    style.get_box().display.inside(),
++                    DisplayInside::Flex | DisplayInside::Grid
++                )
++            });
++        return if in_flex_or_grid { 0 } else { 1 };
++    }
++    let lists = ["dir", "menu", "ol", "ul"];
++    if has_local_name(node, &lists) {
++        // (One in another's entry is part of that.)
++        let within_list = std::iter::successors(parent, |node| {
++            node.parent_in_flat_tree(no_gc).into_parent()
++        })
++        .any(|around| has_local_name(&around, &lists));
++        return if within_list { 1 } else { 2 };
++    }
++    let with_empty_line = ["blockquote", "dl", "h1", "h2", "h3", "h4", "h5", "h6", "p", "pre"];
++    if has_local_name(node, &with_empty_line) {
++        2
++    } else {
++        1
+     }
+ }
+ 
+@@ -1689,7 +2018,23 @@
      fn traversal(&self) -> VisibleSelectionTraversal<'no_gc> {
          let start_position = position_in_flat_tree_for_selection(self.no_gc, &self.start);
          let end_position = position_in_flat_tree_for_selection(self.no_gc, &self.end);
@@ -48139,7 +49961,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              following: start_position
                  .node()
                  .following_flat_tree_nodes_unrooted(self.no_gc),
-@@ -1707,6 +1889,9 @@
+@@ -1707,6 +2052,9 @@
      end: FlatTreeNodePosition,
      finished: bool,
      skip_subtree: bool,
@@ -48149,7 +49971,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl<'no_gc> Iterator for VisibleSelectionTraversal<'no_gc> {
-@@ -1737,6 +1922,9 @@
+@@ -1737,6 +2085,9 @@
                      {
                          self.skip_subtree = true;
                      }
@@ -48159,7 +49981,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      return Some(node);
                  },
                  PrePostIteration::Leave(node) => {
-@@ -1843,7 +2031,13 @@
+@@ -1843,7 +2194,13 @@
                  flat_tree_selection.range_for_character_data(character_data)
              });
              self.set_character_data_selection(character_data, range);
@@ -48174,7 +49996,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.needs_new_display_list = true;
          }
      }
-@@ -1857,3 +2051,60 @@
+@@ -1857,3 +2214,60 @@
          }
      }
  }

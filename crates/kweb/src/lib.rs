@@ -552,6 +552,7 @@ pub enum MenuAction {
     Cut,
     Copy,
     Paste,
+    PasteAsText,
     SelectAll,
     /// Of the media element the menu is for.
     MediaPlayPause,
@@ -797,6 +798,8 @@ pub enum Edit {
     Copy,
     Cut,
     Paste,
+    /// Its text alone, without the look it has.
+    PasteAsText,
 }
 
 /// A page's drag, for the embedder to carry ([`Event::DragStart`]).

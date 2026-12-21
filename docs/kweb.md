@@ -2107,7 +2107,9 @@ Kite's menu for them: they have the suggestions now as well.)
 
 **The dictionaries** are the ones that the system has for all its programs, Hunspell's (`.aff` and
 `.dic`), in `hunspell` and `myspell` under the data folders; QtWebEngine has a format of its own
-(`.bdic`), with the same words. Settings → Browsing lists the languages of both kinds, and only those
+(`.bdic`), with the same words. What is checked is the
+system's languages (`LANGUAGE`, or the locale's) while none were chosen, and nothing if there is no
+dictionary for them. Settings → Browsing lists the languages of both kinds, and only those
 whose files are there: a Flatpak's runtime has links for all languages, and files for the ones that
 Flatpak installs. `crates/kweb-spelling` reads them with `spellbook`, which follows Hunspell's rules,
 in Rust. They are read when a field with text in it has the focus for the first time, on a thread of their
@@ -2146,6 +2148,48 @@ languages are used everywhere, as in QtWebEngine.
 Checked by `kwebt/spelling.py` (every kind of field, in the test renderer, with small dictionaries of
 its own), `kwebt/spellkite.py` (Kite itself, `kweb` and `qt`: typed, clicked, added, switched off and on),
 `cargo test -p kweb-spelling`.
+
+## Copying, cutting, pasting and typing in editable content
+
+Until 2026-12-21 a page's editable content (`contenteditable`) took nothing from the clipboard unless
+the page did it itself, as the large editors do; nothing could be cut there; and what was copied from
+any page came out as one word where it had been paragraphs. All of it was compared with Firefox 162 and
+Chromium 140, 182 cases of pasting, cutting and typing (`kwebt/pasting.py`), driven the same way in
+all three.
+
+**Pasting** puts the clipboard's HTML where the caret is, else its text, else its picture
+(servo-script `dom/document/pasting.rs`). The HTML goes through the engine's sanitizer first: no
+scripts, handlers, frames or `javascript:` addresses, and nothing that is for a whole page, a style
+sheet above all; `style`, `class` and data attributes stay. How it goes in
+(`execcommand/commands/inserthtml.rs`) is as in Firefox: inline into the text, a paragraph in a paragraph
+parts it, lines of plain text get a `<br>` between them. Where Firefox leaves something behind it is as in
+Chromium: an empty line is replaced, a list goes into a list as its entries, and in a heading that is edited
+by itself paragraphs become lines. "Paste as Plain Text" and Ctrl+Shift+V take the text alone. Pages have
+the same as `execCommand("insertHTML")`, which their own handlers of `paste` call and which was missing.
+
+**Cutting** puts what is selected on the clipboard and takes it out, and an emptied line keeps its
+height. Pages hear `beforeinput` and `input` as `insertFromPaste` and `deleteByCut`, with
+`dataTransfer` and `getTargetRanges()`. A page's own `execCommand` has no `beforeinput`, as in the
+other browsers (the standard has one): an editor that refuses each and runs the command itself put
+nothing in.
+
+**The text of a selection** (`getSelection()`, Ctrl+C) has its paragraphs, lines, list entries and cells
+apart, and a picture's `alt`, as Firefox's (`kwebt/copytext.py`; lists are not indented). A word out of bold
+is copied as bold, a link's text as the link.
+
+**Typing.** Servo took every `<br>` for one without effect ("TODO"). So Backspace at the start of a line took the
+line before away as well, Delete at the end of one the next, and Shift+Enter at the end of a text showed no new
+line. Now one is without effect at the end of a block with something on its line, and there only. Enter
+in text right in the editable element parts it, and bold goes on after it. Ctrl+A stays within the element.
+
+**In long texts** a letter took 17 s with 20,000 lines, and 16 s with 20,000 paragraphs: after each one every node
+was compared with the selection, which counts its siblings. What is asked now starts and ends at the
+selection (0.3 s and 0.02 s). Apart from editing, a text of 20,000 lines with `<br>` took 1.5 s to lay out,
+as each line went through all inline boxes before it, and takes 0.1 s.
+
+**What is left:** there is no undo in editable content (nor `execCommand("undo")`), and of the commands
+`formatBlock`, the lists' (`insertOrderedList`, `insertUnorderedList`, `outdent`) and `justify…` are missing;
+editors with a history of their own have both. Text dragged into editable content is not dropped there.
 
 ## Sound and video
 
@@ -2616,7 +2660,7 @@ rows of the `#results` table after 75 seconds.
 
 What is missing, of what pages meet:
 
-- **HTML:** drag and drop (no `DragEvent`, no `draggable`); the Navigation API; the
+- **HTML:** the Navigation API; the
   popover methods and `<button popovertarget>` (there since 2026-12-16); `designMode`, and much of editing in
   the page; lazy loading of pictures (`loading`); `download` on links; `showPicker()`;
   parts of the 2D canvas (`filter`, conic gradients, `isPointInStroke`, the text

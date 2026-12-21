@@ -153,6 +153,8 @@ public:
     Q_INVOKABLE void copy();
     Q_INVOKABLE void cut();
     Q_INVOKABLE void paste();
+    // Without the look it has.
+    Q_INVOKABLE void pasteAsText();
     Q_INVOKABLE void exitFullScreen();
     // For the developer tools, while they are open: what the network does for this
     // view is told (networkEvent), and what an answer held can be asked for by the
@@ -192,8 +194,8 @@ public:
     // column, stack}), to the function `__kwebFormat(value, error)` of another world.
     // The callback gets what that returns.
     Q_INVOKABLE void runFormatted(const QString &code, int formatWorld, const QJSValue &callback = QJSValue());
-    // What became of a context menu (contextMenuRequested): "cut", "copy", "paste" or
-    // "selectAll" for kweb to do, anything else when it was closed or Kite did the entry.
+    // What became of a context menu (contextMenuRequested): "cut", "copy", "paste",
+    // "pasteAsText" or "selectAll" for kweb to do, anything else when it was closed or Kite did the entry.
     Q_INVOKABLE void answerContextMenu(const QString &id, const QString &action);
     // Or this word was chosen for the misspelled one that the menu was for.
     Q_INVOKABLE void answerContextMenuWithWord(const QString &id, const QString &word);

@@ -413,7 +413,7 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "spellDictionaries"]
         fn spell_dictionaries(self: &Browser) -> QString;
-        /// Languages (a JSON list) as the installed dictionaries name them.
+        /// Languages (a JSON list; "system" in it: the system's) as the installed dictionaries name them.
         #[qinvokable]
         #[cxx_name = "resolveSpellLanguages"]
         fn resolve_spell_languages(self: &Browser, languages: &QString) -> QString;
@@ -2135,11 +2135,11 @@ impl qobject::Browser {
     }
     fn resolve_spell_languages(&self, languages: &QString) -> QString {
         let wanted: Vec<String> = serde_json::from_str(&languages.to_string()).unwrap_or_default();
-        js(&json!(kite_core::util::resolve_spell_languages(&wanted, &all_spell_dictionaries())))
+        js(&json!(kite_core::util::spell_languages(&wanted, &all_spell_dictionaries())))
     }
     fn spell_check_languages(&self) -> QString {
         let wanted: Vec<String> = serde_json::from_value(app().shared.settings().get("web.spellcheckLanguages")).unwrap_or_default();
-        js(&json!(kite_core::util::resolve_spell_languages(&wanted, &qtwebengine_spell_dictionaries())))
+        js(&json!(kite_core::util::spell_languages(&wanted, &qtwebengine_spell_dictionaries())))
     }
     fn accept_language(&self) -> QString {
         let languages = kite_core::util::page_languages(&app().shared.settings().get_str("web.languages"));

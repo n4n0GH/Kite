@@ -365,7 +365,8 @@ KwebView {
         case WebEngineView.Reload: case WebEngineView.ReloadAndBypassCache: reload(); break
         case WebEngineView.Cut: engineAction("cut"); break
         case WebEngineView.Copy: engineAction("copy"); break
-        case WebEngineView.Paste: case WebEngineView.PasteAndMatchStyle: engineAction("paste"); break
+        case WebEngineView.Paste: engineAction("paste"); break
+        case WebEngineView.PasteAndMatchStyle: engineAction("pasteAsText"); break
         case WebEngineView.SelectAll: engineAction("selectAll"); break
         case WebEngineView.CopyLinkToClipboard: if (_menu) Browser.copyText(_menu.link); break
         case WebEngineView.CopyImageUrlToClipboard: if (_menu) Browser.copyText(_menu.image); break
@@ -429,6 +430,7 @@ KwebView {
         else if (name === "copy") copy()
         else if (name === "cut") cut()
         else if (name === "paste") paste()
+        else if (name === "pasteAsText") pasteAsText()
         else notYet("select everything from here")
     }
     // (As QtWebEngine's view has it.)

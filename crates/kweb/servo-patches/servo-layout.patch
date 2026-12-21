@@ -9080,7 +9080,55 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              breaks_shaping_at_start,
              breaks_shaping_at_end,
          }
-@@ -237,8 +247,19 @@
+@@ -92,6 +102,11 @@
+     /// stored in the [`super::InlineFormattingContext::inline_items`], but this version is
+     /// faster to iterate.
+     inline_box_tree: Vec<InlineBoxTreePathToken>,
++
++    /// (kweb) The inline box that each of [`Self::inline_boxes`] is in, if it is in one; and
++    /// the ones that are open while they are added.
++    enclosing: Vec<Option<InlineBoxIdentifier>>,
++    open: Vec<InlineBoxIdentifier>,
+ }
+ 
+ impl InlineBoxes {
+@@ -108,6 +123,7 @@
+     }
+ 
+     pub(super) fn end_inline_box(&mut self, identifier: InlineBoxIdentifier) {
++        self.open.pop();
+         self.inline_box_tree
+             .push(InlineBoxTreePathToken::End(identifier));
+     }
+@@ -128,6 +144,8 @@
+         };
+         inline_box.borrow_mut().identifier = identifier;
+ 
++        self.enclosing.push(self.open.last().copied());
++        self.open.push(identifier);
+         self.inline_boxes.push(inline_box);
+         self.inline_box_tree
+             .push(InlineBoxTreePathToken::Start(identifier));
+@@ -144,6 +162,18 @@
+             return Vec::new().into_iter();
+         }
+ 
++        // (kweb) From outside of all: the boxes that it is in, and itself. Each line begins so,
++        // and to go through all that comes before it made a text of many lines with inline
++        // boxes (a `<br>` is one) take as long as the square of its length: 1.5 s for 20,000.
++        if from.is_none() {
++            let around = std::iter::successors(Some(to), |inside| {
++                self.enclosing[inside.index_in_inline_boxes as usize]
++            });
++            let mut path: Vec<_> = around.map(InlineBoxTreePathToken::Start).collect();
++            path.reverse();
++            return path.into_iter();
++        }
++
+         let mut from_index = match from {
+             Some(InlineBoxIdentifier {
+                 index_of_start_in_tree,
+@@ -237,8 +267,19 @@
          layout_context: &LayoutContext,
          parent_container: &InlineContainerState,
          default_font: Option<FontRef>,

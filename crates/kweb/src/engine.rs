@@ -1225,6 +1225,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                 Edit::Copy => ClipboardAction::Copy,
                 Edit::Cut => ClipboardAction::Cut,
                 Edit::Paste => ClipboardAction::Paste,
+                Edit::PasteAsText => ClipboardAction::PasteAsText,
             };
             webview.notify_input_event(InputEvent::EditingAction(action));
         }
@@ -1257,6 +1258,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                     Some(MenuAction::Cut) => menu.select(ContextMenuAction::Cut),
                     Some(MenuAction::Copy) => menu.select(ContextMenuAction::Copy),
                     Some(MenuAction::Paste) => menu.select(ContextMenuAction::Paste),
+                    Some(MenuAction::PasteAsText) => menu.select(ContextMenuAction::PasteAsText),
                     Some(MenuAction::SelectAll) => menu.select(ContextMenuAction::SelectAll),
                     Some(MenuAction::MediaPlayPause) => menu.select(ContextMenuAction::ToggleMediaPlayPause),
                     Some(MenuAction::MediaLoop) => menu.select(ContextMenuAction::ToggleMediaLoop),

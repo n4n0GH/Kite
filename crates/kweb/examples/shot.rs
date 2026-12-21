@@ -287,6 +287,7 @@ fn main() {
                 "copy" => view.edit(kweb::Edit::Copy),
                 "cut" => view.edit(kweb::Edit::Cut),
                 "paste" => view.edit(kweb::Edit::Paste),
+                "pasteastext" => view.edit(kweb::Edit::PasteAsText),
                 "escape" => {
                     for down in [true, false] {
                         view.key(kweb::KeyInput {
@@ -295,6 +296,26 @@ fn main() {
                             code: kweb::keys::Code::Escape,
                             location: kweb::keys::Location::Standard,
                             modifiers: kweb::keys::Modifiers::empty(),
+                            repeat: false,
+                        });
+                    }
+                }
+                // ("key - Enter": a key by its name, down and up; "key - Shift+Enter" with Shift.)
+                "key" => {
+                    let (shift, name) = words.strip_prefix("Shift+").map_or((false, &*words), |name| (true, name));
+                    let named = match name {
+                        "Enter" => (kweb::keys::NamedKey::Enter, kweb::keys::Code::Enter),
+                        "Backspace" => (kweb::keys::NamedKey::Backspace, kweb::keys::Code::Backspace),
+                        "Delete" => (kweb::keys::NamedKey::Delete, kweb::keys::Code::Delete),
+                        other => panic!("no such key here: {other}"),
+                    };
+                    for down in [true, false] {
+                        view.key(kweb::KeyInput {
+                            down,
+                            key: kweb::keys::Key::Named(named.0),
+                            code: named.1,
+                            location: kweb::keys::Location::Standard,
+                            modifiers: if shift { kweb::keys::Modifiers::SHIFT } else { kweb::keys::Modifiers::empty() },
                             repeat: false,
                         });
                     }

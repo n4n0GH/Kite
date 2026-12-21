@@ -150,7 +150,7 @@ pub(crate) fn spelling_changed() {
     let settings = on.then(|| {
         let mut installed = kweb::spelling::dictionaries::installed();
         let names: Vec<String> = installed.keys().cloned().collect();
-        let dictionaries = kite_core::util::resolve_spell_languages(&languages, &names).iter().filter_map(|name| installed.remove(name)).collect();
+        let dictionaries = kite_core::util::spell_languages(&languages, &names).iter().filter_map(|name| installed.remove(name)).collect();
         kweb::spelling::Settings { dictionaries, words }
     });
     kweb::spelling::configure(settings);
@@ -1254,6 +1254,7 @@ pub unsafe extern "C" fn kweb_view_do(h: *mut KwebHandle, what: c_int) {
                 5 => view.edit(kweb::Edit::Cut),
                 6 => view.edit(kweb::Edit::Paste),
                 7 => view.stop(),
+                8 => view.edit(kweb::Edit::PasteAsText),
                 _ => {}
             }
         }
@@ -1477,6 +1478,7 @@ pub unsafe extern "C" fn kweb_view_answer_menu(h: *mut KwebHandle, id: u64, acti
                 5 => Some(kweb::MenuAction::MediaPlayPause),
                 6 => Some(kweb::MenuAction::MediaLoop),
                 7 => Some(kweb::MenuAction::MediaControls),
+                8 => Some(kweb::MenuAction::PasteAsText),
                 _ => None,
             };
             (*h).view.answer_menu(id, action)

@@ -130,7 +130,7 @@ pub fn defaults() -> Map<String, Value> {
         "web.unblockSelection": true,         // selecting and copying text where a page stops it (js/text_unblock.js)
         "web.doNotTrack": true,
         "web.spellcheck": true,
-        "web.spellcheckLanguages": ["en-US"],
+        "web.spellcheckLanguages": ["system"], // "system": those the system is set to (util::spell_languages)
         "web.spellcheckWords": [],            // the user's own words (kweb's pages)
         // Privacy
         "privacy.saveHistory": true,

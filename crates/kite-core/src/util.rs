@@ -224,7 +224,7 @@ pub fn spell_dictionaries(dir: &std::path::Path) -> Vec<String> {
 
 /// Spelling languages as QtWebEngine needs them: the dictionary's own name.
 /// It looks dictionaries up by file name, and distributions write "en_US"
-/// where people (and Kite's default) write "en-US". Ones with no dictionary
+/// where people write "en-US". Ones with no dictionary
 /// are left out, as they'd do nothing.
 pub fn resolve_spell_languages(wanted: &[String], available: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -285,10 +285,7 @@ pub fn chosen_languages(chosen: &str) -> Vec<String> {
 /// most pages have. `language` is the `LANGUAGE` variable ("de:en", for people who want
 /// more than one), `locale` the system's ("de_DE.UTF-8").
 pub fn languages_from_system(language: Option<&str>, locale: &str) -> Vec<String> {
-    let mut wanted: Vec<String> = language.unwrap_or("").split(':').filter_map(language_tag).collect();
-    if wanted.is_empty() {
-        wanted.extend(language_tag(locale));
-    }
+    let wanted = languages_set_in_system(language, locale);
     let mut out: Vec<String> = Vec::new();
     let mut add = |tag: String| {
         if !out.contains(&tag) {
@@ -308,11 +305,84 @@ pub fn languages_from_system(language: Option<&str>, locale: &str) -> Vec<String
     out
 }
 
-/// The system's languages (see `languages_from_system`).
-pub fn system_languages() -> Vec<String> {
+/// Those languages as they are set, with nothing added.
+fn languages_set_in_system(language: Option<&str>, locale: &str) -> Vec<String> {
+    let mut set: Vec<String> = language.unwrap_or("").split(':').filter_map(language_tag).collect();
+    if set.is_empty() {
+        set.extend(language_tag(locale));
+    }
+    set
+}
+
+/// What the system says of its languages: `LANGUAGE`, and the locale of its texts.
+fn system_language_variables() -> (Option<String>, String) {
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let locale = var("LC_ALL").or_else(|| var("LC_MESSAGES")).or_else(|| var("LANG")).unwrap_or_default();
-    languages_from_system(var("LANGUAGE").as_deref(), &locale)
+    (var("LANGUAGE"), locale)
+}
+
+/// The system's languages (see `languages_from_system`).
+pub fn system_languages() -> Vec<String> {
+    let (language, locale) = system_language_variables();
+    languages_from_system(language.as_deref(), &locale)
+}
+
+/// The spelling dictionaries to use, as they are named, for the setting
+/// "web.spellcheckLanguages": the languages in it, where "system" (its default) is those that
+/// the system is set to.
+pub fn spell_languages(chosen: &[String], available: &[String]) -> Vec<String> {
+    let (language, locale) = system_language_variables();
+    let system = || spell_languages_from_system(language.as_deref(), &locale, available);
+    let wanted: Vec<String> = chosen.iter().flat_map(|language| if language == "system" { system() } else { vec![language.clone()] }).collect();
+    resolve_spell_languages(&wanted, available)
+}
+
+/// The dictionaries for the languages that the system is set to, one for each: that of its
+/// region, else of the region where most speak it ("en_DK": en_US), else any. None where there
+/// is none, and not another language's: all that is typed would be marked.
+fn spell_languages_from_system(language: Option<&str>, locale: &str, available: &[String]) -> Vec<String> {
+    /// Where that is not the region of the language's own name (as "de_DE").
+    const REGIONS: [(&str, &str); 26] = [
+        ("ar", "EG"),
+        ("be", "BY"),
+        ("bn", "BD"),
+        ("ca", "ES"),
+        ("cs", "CZ"),
+        ("cy", "GB"),
+        ("da", "DK"),
+        ("el", "GR"),
+        ("en", "US"),
+        ("et", "EE"),
+        ("fa", "IR"),
+        ("gd", "GB"),
+        ("gl", "ES"),
+        ("he", "IL"),
+        ("hi", "IN"),
+        ("ko", "KR"),
+        ("nb", "NO"),
+        ("nn", "NO"),
+        ("no", "NO"),
+        ("pt", "BR"),
+        ("sl", "SI"),
+        ("sq", "AL"),
+        ("sr", "RS"),
+        ("sv", "SE"),
+        ("uk", "UA"),
+        ("vi", "VN"),
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for tag in languages_set_in_system(language, locale) {
+        let alone = tag.split('-').next().unwrap_or("").to_owned();
+        let region = REGIONS.iter().find(|(of, _)| *of == alone).map_or(alone.to_ascii_uppercase(), |(_, region)| (*region).to_owned());
+        // ("no" is what Bokmål's dictionary is not called.)
+        let name = if alone == "no" { "nb".to_owned() } else { alone };
+        let known = resolve_spell_languages(&[tag, format!("{name}-{region}"), name.clone()], available).into_iter().next();
+        let any = || available.iter().find(|a| a.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with(['_', '-']))).cloned();
+        if let Some(found) = known.or_else(any).filter(|found| !out.contains(found)) {
+            out.push(found);
+        }
+    }
+    out
 }
 
 /// The languages pages are asked for: those chosen, or the system's.
@@ -524,6 +594,28 @@ mod spell_tests {
         assert_eq!(resolve_spell_languages(&wanted(&["en-US"]), &available), ["en_US"], "Kite's default finds openSUSE's en_US.bdic");
         assert_eq!(resolve_spell_languages(&wanted(&["pt_BR", "de_DE", "en-US", "en_US"]), &available), ["pt-BR", "de_DE", "en_US"]);
         assert!(resolve_spell_languages(&wanted(&["fr-FR"]), &available).is_empty(), "none without a dictionary");
+    }
+
+    #[test]
+    fn the_systems_languages_unless_others_were_chosen() {
+        let available: Vec<String> = ["de_AT", "de_DE", "en_GB", "en_US", "fr", "nb_NO", "pt_PT", "sr_RS"].map(str::to_owned).into();
+        let system = |language: Option<&str>, locale: &str| spell_languages_from_system(language, locale, &available);
+        assert_eq!(system(None, "de_DE.UTF-8"), ["de_DE"], "and no English, which was not asked for");
+        assert_eq!(system(None, "de_AT.UTF-8"), ["de_AT"]);
+        assert_eq!(system(None, "de_LU.UTF-8"), ["de_DE"]);
+        assert_eq!(system(None, "en_DK.UTF-8"), ["en_US"]);
+        assert_eq!(system(Some("de:en_GB:de_DE"), "en_US.UTF-8"), ["de_DE", "en_GB"], "all that are set, each dictionary once");
+        assert_eq!(system(None, "fr_CH.UTF-8"), ["fr"]);
+        assert_eq!(system(None, "pt_BR.UTF-8"), ["pt_PT"]);
+        assert_eq!(system(None, "no_NO.UTF-8"), ["nb_NO"]);
+        assert_eq!(system(None, "sr_RS@latin"), ["sr_RS"]);
+        assert!(system(None, "fi_FI.UTF-8").is_empty(), "none, not another language's");
+        assert!(system(None, "C.UTF-8").is_empty());
+        // Chosen ones are as they are, none included.
+        assert_eq!(spell_languages(&["en-GB".to_owned()], &available), ["en_GB"]);
+        assert!(spell_languages(&[], &available).is_empty());
+        let (language, locale) = system_language_variables();
+        assert_eq!(spell_languages(&["system".to_owned()], &available), system(language.as_deref(), &locale));
     }
 
     #[test]

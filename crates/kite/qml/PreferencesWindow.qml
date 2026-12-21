@@ -1325,7 +1325,9 @@ ManagerWindow {
                 visible: available.length > 0
                 enabled: spellOn.checked
                 readonly property var available: JSON.parse(Browser.spellDictionaries())
-                // What's chosen, as the dictionaries are named ("en-US" finds en_US).
+                // What's chosen, as the dictionaries are named ("en-US" finds en_US); the
+                // system's languages while nothing was.
+                readonly property bool own: !w.get("web.spellcheckLanguages").includes("system")
                 readonly property var chosen: JSON.parse(Browser.resolveSpellLanguages(JSON.stringify(w.get("web.spellcheckLanguages"))))
                 readonly property var addable: available.filter(l => !chosen.includes(l))
                 RowLayout {
@@ -1344,7 +1346,7 @@ ManagerWindow {
                         onClicked: w.set("web.spellcheckLanguages", spellLangs.chosen.concat([spellAdd.currentText]))
                     }
                 }
-                QQC2.Label { visible: spellLangs.chosen.length === 0; text: "No languages, so nothing is checked."; opacity: 0.7 }
+                QQC2.Label { visible: spellLangs.chosen.length === 0; text: spellLangs.own ? "No languages, so nothing is checked." : "There is no dictionary for the system's language, so nothing is checked."; opacity: 0.7; Layout.fillWidth: true; wrapMode: Text.Wrap }
                 // (Rows back to back, as a list. Hidden when empty: a layout left without
                 // items keeps the height it had.)
                 ColumnLayout {
@@ -1362,11 +1364,15 @@ ManagerWindow {
                         }
                     }
                 }
-                QQC2.Button { visible: spellLangs.chosen.length > 0; text: "Remove All"; icon.name: "edit-delete"; onClicked: w.set("web.spellcheckLanguages", []) }
+                RowLayout {
+                    visible: spellLangs.own || spellLangs.chosen.length > 0
+                    QQC2.Button { visible: spellLangs.chosen.length > 0; text: "Remove All"; icon.name: "edit-delete"; onClicked: w.set("web.spellcheckLanguages", []) }
+                    QQC2.Button { visible: spellLangs.own; text: "Use the System's Languages"; icon.name: "edit-reset"; onClicked: w.set("web.spellcheckLanguages", ["system"]) }
+                }
             }
             Hint {
                 text: spellLangs.available.length > 0
-                    ? "The menu offers the languages with a dictionary installed on this computer. More come with your distribution's Hunspell dictionary packages, or in a Flatpak with the languages that Flatpak installs. Pages shown by QtWebEngine need its own kind of dictionary, which many of those packages also have."
+                    ? "Unless you choose others, the system's languages are checked. The menu offers those with a dictionary installed on this computer. More come with your distribution's Hunspell dictionary packages, or in a Flatpak with the languages that Flatpak installs. Pages shown by QtWebEngine need its own kind of dictionary, which many of those packages also have."
                     : "No spelling dictionaries were found, so nothing is checked. Your distribution's Hunspell dictionary packages add them, or in a Flatpak the languages that Flatpak installs."
             }
             // The words added from the page menu (kweb's pages: QtWebEngine has no such list).
