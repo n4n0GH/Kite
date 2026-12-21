@@ -1586,9 +1586,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
     for cameras only it knows. In the Flatpak cameras come by the desktop's portal
     (`kite-core/src/camera.rs`), which asks once itself. **Not tried yet**: a real camera, and
     the portal.
-  - Not there: echo cancellation, noise suppression and gain (the settings say so);
-    `applyConstraints()` takes note only; choosing among several devices in the question (the
-    system's choice is used, unless the page names one); `getDisplayMedia()`; calls (WebRTC).
+  - Not there: `applyConstraints()` takes note only; choosing among several devices in the
+    question (the system's choice is used, unless the page names one). Echo cancelling, noise
+    suppression and gain, sharing the screen and calls came later (below).
 
   `kwebt/capture.py` with made-up devices (`KWEB_TEST_CAPTURE=1`, also `none`, `busy`), and a
   microphone on a sound server of its own (`ownsound.sh`): it never opens the real ones.
