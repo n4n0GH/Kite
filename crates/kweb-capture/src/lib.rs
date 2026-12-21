@@ -10,6 +10,7 @@ mod echo;
 pub use echo::Echo;
 mod modes;
 pub mod record;
+pub mod screen;
 
 pub use modes::Range;
 
@@ -85,11 +86,15 @@ pub struct Settings {
     pub channels: u32,
     /// What is done to the sound (a microphone's).
     pub processing: Processing,
+    /// What is shared, for a screen's track: "monitor" or "window"; empty for a device's.
+    pub surface: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Trouble {
     NoDevice,
+    /// The user said no (a screen not picked).
+    Refused,
     /// The device can't do this: the property's name.
     Unfit(&'static str),
     /// It is there, and can't be opened (another program has it).
@@ -418,6 +423,8 @@ struct Source {
     closed: AtomicBool,
     /// (The echo canceller's probe, for as long as it is open.)
     _echo: Option<echo::Listening>,
+    /// (A shared screen's: ends the portal's session when it closes.)
+    session: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// The devices that are open, by kind and name.
@@ -428,7 +435,19 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 impl Source {
     fn open(kind: Kind, wish: &Wish) -> Result<Arc<Self>, Trouble> {
         gst::init().map_err(|e| Trouble::Unreadable(e.to_string()))?;
-        let (device, elements, mode) = if let Some(test) = test() { Self::test_elements(kind, wish, &test)? } else { Self::elements(kind, wish)? };
+        let made = if let Some(test) = test() { Self::test_elements(kind, wish, &test)? } else { Self::elements(kind, wish)? };
+        Self::open_made(kind, wish, made, None)
+    }
+
+    /// One of the elements given (a shared screen's, `screen`): `session` ends what gives them
+    /// when it closes.
+    fn open_made(
+        kind: Kind,
+        wish: &Wish,
+        (device, elements, mode): (Device, Vec<gst::Element>, modes::Mode),
+        session: Option<(String, Box<dyn FnOnce() + Send>)>,
+    ) -> Result<Arc<Self>, Trouble> {
+        let (surface, session) = session.unzip();
         // (Made-up devices are not worked on, as in Firefox: their steady tone would be taken for
         // noise. They say what was asked for.)
         let worked_on = kind == Kind::Microphone && has_processing() && test().is_none();
@@ -528,7 +547,9 @@ impl Source {
         };
         let mut settings = modes::settings(&device, &caps);
         settings.processing = if kind == Kind::Microphone { wish.processing } else { Processing::NONE };
+        settings.surface = surface.unwrap_or_default();
         let source = Arc::new(Source {
+            session: Mutex::new(session),
             _echo: echo,
             key: key.clone(),
             pipeline: Mutex::new(Some(pipeline)),
@@ -624,8 +645,12 @@ impl Source {
             }
         }
         // (Not on a thread of the pipeline's own, nor on a page's: it waits for the device.)
+        let session = lock(&self.session).take();
         let Some(pipeline) = lock(&self.pipeline).take() else { return };
         std::thread::spawn(move || {
+            if let Some(end) = session {
+                end();
+            }
             if let Some(bus) = pipeline.bus() {
                 bus.unset_sync_handler();
             }
@@ -728,6 +753,7 @@ impl Track {
         };
         let listeners: Arc<Listeners> = Arc::default();
         let source = Arc::new(Source {
+            session: Mutex::new(None),
             _echo: None,
             key: (kind, settings.device.clone(), Processing::NONE),
             pipeline: Mutex::new(None),
@@ -739,6 +765,11 @@ impl Track {
         });
         let feed = Feed { source: Arc::downgrade(&source), listeners, stand_in: StandIn::default() };
         (Self::of(source), feed)
+    }
+
+    /// Whether it is of a shared screen or window (`screen::share`).
+    pub fn is_screen(&self) -> bool {
+        !lock(&self.0.source.settings).surface.is_empty()
     }
 
     /// Whether it is of a camera or a microphone.

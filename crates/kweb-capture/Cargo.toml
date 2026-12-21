@@ -14,3 +14,5 @@ gstreamer-app = "0.25"
 gstreamer-audio = "0.25"
 gstreamer-video = "0.25"
 sha2 = "0.10"
+# (The desktop's portal, for sharing the screen: as kite-core has it.)
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }

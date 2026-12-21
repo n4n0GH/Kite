@@ -1624,6 +1624,18 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
     (the first that comes is taken); AV1.
 
   `kwebt/rtc.py` and `rtc.py kite`.
+- **Sharing the screen** (2026-12-21, work.txt line 19; `kweb-capture/src/screen.rs`).
+  `navigator.mediaDevices.getDisplayMedia()` as Firefox has it on Wayland: after a click or a key
+  (else `InvalidStateError`), the desktop's ScreenCast portal shows its own picker (screens and
+  windows, the pointer drawn in), which is the question: nothing is remembered, and nothing is
+  shared without it. The pictures come by PipeWire (`pipewiresrc`, the last picture again each
+  second while the screen stands still), as a track like a camera's: shown, recorded, sent in a
+  call. `getSettings().displaySurface` says "monitor" or "window". `stop()` ends the portal's
+  session; the user stopping it from the desktop ends the track (`ended`). Kite's camera sign
+  stays off (the desktop shows its own). No sound (Firefox shares none on Linux); the picker is
+  not placed over Kite's window. Test `kwebt/screen.py`: made-up screens (`KWEB_TEST_SCREEN`), then
+  a stand-in portal (`screenportal.py`) on a private bus with a screen of a private PipeWire
+  (`ownsound.sh`, `screenreal.sh`).
 - **Recording** (2026-12-20; `kweb-capture/src/record.rs`, `dom/media/mediarecorder.rs`).
   `MediaRecorder` as Firefox has it: WebM (VP8, Opus) and Ogg (Opus), its defaults (Ogg for
   sound alone), `start(timeslice)`, `pause()`, `resume()`, `requestData()`, `isTypeSupported()`

@@ -231,13 +231,14 @@ copy_plugins kf6/kwindowsystem
 # decodebin, appsrc and appsink, conversion, the sinks), the demuxers and decoders of what
 # pages play (WebM, MP4, Ogg; VP8/9, Opus, Vorbis, FLAC; H.264, AAC and AV1 through
 # gst-libav, on the ffmpeg QtWebEngine has here too), cameras (crates/kweb-capture;
-# many give JPEG), and calls (crates/kweb-rtc: RTP packing, the jitter buffer, G.711; echo cancelling). Their own libraries are bundled below.
+# many give JPEG), and calls (crates/kweb-rtc: RTP packing, the jitter buffer, G.711; echo cancelling), and a
+# shared screen (PipeWire, from the desktop's portal). Their own libraries are bundled below.
 GST_PLUGINS_FROM=$(pkg-config --variable=pluginsdir gstreamer-1.0 2>/dev/null || echo /usr/lib64/gstreamer-1.0)
 GST_PLUGINS=(coreelements app audioconvert audioresample audiorate audiotestsrc audiobuffersplit
     playback typefindfunctions videoconvertscale videorate volume rawparse subparse pbtypes
     opengl ogg opus vorbis flac autodetect pulseaudio matroska isomp4 vpx audioparsers wavparse
     id3demux interleave deinterlace videoparsersbad proxy libav dav1d video4linux2 jpeg
-    rtp rtpmanager alaw mulaw webrtcdsp audiomixer)
+    rtp rtpmanager alaw mulaw webrtcdsp audiomixer pipewire)
 mkdir -p "$APPDIR/usr/lib/gstreamer-1.0"
 for p in "${GST_PLUGINS[@]}"; do
     if [[ -f $GST_PLUGINS_FROM/libgst$p.so ]]; then

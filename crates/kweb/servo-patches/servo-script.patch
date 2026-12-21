@@ -35652,7 +35652,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediadevices.rs b/servo-script/dom/media/mediadevices.rs
 --- a/servo-script/dom/media/mediadevices.rs
 +++ b/servo-script/dom/media/mediadevices.rs
-@@ -5,156 +5,557 @@
+@@ -5,156 +5,605 @@
  use dom_struct::dom_struct;
  use js::context::JSContext;
  use js::realm::CurrentRealm;
@@ -35669,7 +35669,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use crate::dom::bindings::codegen::Bindings::MediaDeviceInfoBinding::MediaDeviceKind;
  use crate::dom::bindings::codegen::Bindings::MediaDevicesBinding::{
 -    MediaDevicesMethods, MediaStreamConstraints,
-+    MediaDevicesMethods, MediaStreamConstraints, MediaTrackConstraints,
++    DisplayMediaStreamOptions, MediaDevicesMethods, MediaStreamConstraints, MediaTrackConstraints,
 +    MediaTrackSupportedConstraints,
  };
 +use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::{
@@ -35722,6 +35722,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn from(trouble: Trouble) -> Self {
 +        match trouble {
 +            Trouble::NoDevice => Refusal::NotFound,
++            Trouble::Refused => Refusal::NotAllowed("Nothing was picked to share"),
 +            Trouble::Unfit(what) => Refusal::Unfit(what.to_owned()),
 +            Trouble::Unreadable(why) => Refusal::NotReadable(why),
 +        }
@@ -36063,6 +36064,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            TrustedPromise::from(&promise),
 +            move || choose(&kweb_capture::devices(), wanted, &namer),
 +            move |this, cx, promise, wishes| this.chosen(cx, promise, asked, wishes),
++        );
++        promise
++    }
++
++    /// (kweb) <https://w3c.github.io/mediacapture-screen-share/#dom-mediadevices-getdisplaymedia>:
++    /// the desktop's picker asks the user (`kweb_capture::screen`), after a click or a key, as in
++    /// Firefox; nothing is remembered. Pictures only (Firefox shares no sound on Linux).
++    fn GetDisplayMedia(&self, cx: &mut CurrentRealm, options: &DisplayMediaStreamOptions) -> RootedPromise {
++        let promise = Promise::new_in_realm(cx);
++        let video = match &options.video {
++            BooleanOrMediaTrackConstraints::Boolean(false) => {
++                promise.reject_error(cx, Error::Type(c"Pictures must be asked for".to_owned()));
++                return promise;
++            },
++            BooleanOrMediaTrackConstraints::Boolean(true) => MediaTrackConstraints::empty(),
++            BooleanOrMediaTrackConstraints::MediaTrackConstraints(constraints) => constraints.clone(),
++        };
++        // (No `exact`, `min` or `advanced`: the user picks.)
++        let it = &video.parent;
++        let whole = |value: &Option<ConstrainULong>| {
++            matches!(value, Some(ConstrainULong::ConstrainULongRange(range)) if range.exact.is_some() || range.parent.min.is_some())
++        };
++        let number = |value: &Option<ConstrainDouble>| {
++            matches!(value, Some(ConstrainDouble::ConstrainDoubleRange(range)) if range.exact.is_some() || range.parent.min.is_some())
++        };
++        if video.advanced.is_some() || whole(&it.width) || whole(&it.height) || number(&it.frameRate) {
++            promise.reject_error(cx, Error::Type(c"A shared screen can't be insisted on".to_owned()));
++            return promise;
++        }
++        let global = self.global();
++        let window = global.as_window();
++        if !window.has_transient_activation() {
++            promise.reject_error(cx, Error::InvalidState(Some("getDisplayMedia needs a click or a key first".into())));
++            return promise;
++        }
++        if !window.Document().is_fully_active() {
++            promise.reject_error(cx, Error::InvalidState(None));
++            return promise;
++        }
++        let wish = wanted_of(Kind::Camera, &video).wish;
++        let asked = self.next.get();
++        self.next.set(asked.wrapping_add(1));
++        self.asked.borrow_mut().insert(asked, Asked { camera: video, microphone: MediaTrackConstraints::empty() });
++        self.aside(
++            TrustedPromise::from(&promise),
++            move || kweb_capture::screen::share(&wish).map(|track| vec![track]),
++            move |this, cx, promise, tracks| this.opened(cx, promise, asked, tracks),
 +        );
 +        promise
      }
@@ -37378,7 +37426,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  #[dom_struct]
  pub(crate) struct MediaStreamTrack {
-@@ -21,30 +49,108 @@
+@@ -21,30 +49,109 @@
      id: MediaStreamId,
      #[no_trace]
      ty: MediaStreamType,
@@ -37481,7 +37529,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                crate::capture::look(webview);
 +            }
 +        }));
-+        if let (Some(webview), false, true) = (webview, track.ended(), track.is_of_device()) {
++        // (Not a shared screen's: the desktop shows its own sign for those.)
++        if let (Some(webview), false, true) = (webview, track.ended(), track.is_of_device() && !track.is_screen()) {
 +            crate::capture::note(webview, global.pipeline_id(), track);
 +        }
 +        this
@@ -37490,7 +37539,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn id(&self) -> MediaStreamId {
          self.id
      }
-@@ -52,6 +158,48 @@
+@@ -52,6 +159,48 @@
      pub(crate) fn ty(&self) -> MediaStreamType {
          self.ty
      }
@@ -37539,7 +37588,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl MediaStreamTrackMethods<crate::DomTypeHolder> for MediaStreamTrack {
-@@ -65,11 +213,153 @@
+@@ -65,11 +214,156 @@
  
      /// <https://w3c.github.io/mediacapture-main/#dom-mediastreamtrack-id>
      fn Id(&self) -> DOMString {
@@ -37678,6 +37727,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            settings.noiseSuppression = Some(it.processing.noise);
 +        }
 +        settings.deviceId = Some(page_name_of(&self.global(), &it.device).into());
++        if !it.surface.is_empty() {
++            settings.displaySurface = Some(it.surface.clone().into());
++        }
 +        settings.groupId = Some(DOMString::new());
 +        settings
 +    }
