@@ -969,6 +969,17 @@ KwebView {
             boxBarColor = c.length === 4 && c.every(isFinite) && c[3] > 0 ? Qt.rgba(c[0] / 255, c[1] / 255, c[2] / 255, c[3] / 255) : null
             return
         }
+        // Web MIDI (kweb's own, servo-script dom/midi): what Kite's script says for QtWebEngine's
+        // pages through the bridge (js/webmidi.js); answers go back by WebTab.midiToPage.
+        if (level === "kite-midi") {
+            if (world !== 1 || !top) return
+            let said = null
+            try { said = JSON.parse(text) } catch (e) {}
+            if (!said || typeof said.detail !== "string") return
+            if (said.kind === "kite-midi-request") wt.requestMidi(said.detail)
+            else if (said.kind === "kite-midi-op") wt.midiOp(said.detail)
+            return
+        }
         // An extension's content script calling the extension API (content_transport.js).
         if (level === "kite-ext") {
             if (world < 10 || !wt.app.setting("engine.kwebExtensions")) return

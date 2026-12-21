@@ -183,8 +183,8 @@ in December 2026 it goes up to 6.10.
   notifications, Chromium's overlay scrollbars shown when the pointer nears the edge, Screen
   Wake Lock through the desktop's screensaver inhibition.
 * **Web MIDI:** MIDI devices for sites you allow, through ALSA's sequencer (QtWebEngine has no MIDI
-  of its own). SysEx, which can change a device's settings and firmware, is a permission of its own.
-  Top-level pages only.
+  of its own; kweb's is the engine's own, on the same devices and answers). SysEx, which can change a
+  device's settings and firmware, is a permission of its own. Top-level pages only.
 
 ## Building
 

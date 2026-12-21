@@ -382,10 +382,17 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             let what = match feature {
                 servo::PermissionFeature::Geolocation => crate::Permission::Location,
                 servo::PermissionFeature::Notifications => crate::Permission::Notifications,
+                servo::PermissionFeature::Midi => crate::Permission::Midi,
                 _ => return None,
             };
             let private = view.is_some_and(net_traits::site_rules::is_private_webview);
             permissions(&crate::PermissionQuestion { page, what, private })
+        }));
+    }
+    if let Some(permissions) = config.permissions.clone() {
+        script::site_permissions::set_midi_sysex_lookup(Box::new(move |view, page| {
+            let private = view.is_some_and(net_traits::site_rules::is_private_webview);
+            permissions(&crate::PermissionQuestion { page, what: crate::Permission::MidiSysex, private })
         }));
     }
     script::pointer_lock::set_wish_sink(Box::new(|id, wish| {

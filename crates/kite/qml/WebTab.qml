@@ -1990,10 +1990,17 @@ Item {
     }
 
     // ---- Web MIDI (crates/kite/src/js/webmidi.js, kite_core::midi) ----
+    // What Kite says to the page: through the bridge to js/webmidi.js for QtWebEngine's pages;
+    // to kweb's own Web MIDI in Kite's world of the page (servo-script dom/midi).
+    function midiToPage(name, json) {
+        if (shownByKweb) view.runJavaScript("__kwebMidi(" + JSON.stringify(name) + ", " + JSON.stringify(json) + ")", 1, () => {})
+        else bridge.midiToPage(name, json)
+    }
     property string midiSite: ""       // whose session this tab has
     property bool midiSysex: false
     property var midiPorts: []
-    function midiSiteNow() { return Browser.hostOf(shownUrl()) || shownUrl() }
+    // (A kweb tab's page is its view's: `web` is QtWebEngine's.)
+    function midiSiteNow() { const u = shownByKweb ? pageUrl() : shownUrl(); return Browser.hostOf(u) || u }
     // MIDI and wake locks are for secure pages only. The page's own script checks
     // too, but a page can skip that; and as answers are kept per host, an http page
     // would otherwise get what was allowed for the https site of the same name.
@@ -2020,7 +2027,7 @@ Item {
         midiSite = ""
         midiSysex = false
         midiPorts = []
-        bridge.midiToPage("kite-midi-event", JSON.stringify({event: "ports", ports: []}))
+        midiToPage("kite-midi-event", JSON.stringify({event: "ports", ports: []}))
     }
     // A session is for one site. Moving within it, as in a single-page app, doesn't end it.
     function leftForMidi(url) {
@@ -2029,7 +2036,7 @@ Item {
     }
     function answerMidi(requests, granted) {
         if (!granted) {
-            for (const r of requests) bridge.midiToPage("kite-midi-answer", JSON.stringify({id: r.id, granted: false}))
+            for (const r of requests) midiToPage("kite-midi-answer", JSON.stringify({id: r.id, granted: false}))
             return
         }
         const site = midiSiteNow()
@@ -2037,7 +2044,7 @@ Item {
         if (midiSite === "") {
             const ports = Browser.midiStart(tabId, site, sysex)
             if (ports === "") {
-                for (const r of requests) bridge.midiToPage("kite-midi-answer", JSON.stringify({id: r.id, granted: true, error: "MIDI devices aren't available on this system"}))
+                for (const r of requests) midiToPage("kite-midi-answer", JSON.stringify({id: r.id, granted: true, error: "MIDI devices aren't available on this system"}))
                 return
             }
             midiPorts = JSON.parse(ports)
@@ -2047,7 +2054,7 @@ Item {
             Browser.midiCommand(tabId, JSON.stringify({op: "allowSysex"}))
             midiSysex = true
         }
-        for (const r of requests) bridge.midiToPage("kite-midi-answer", JSON.stringify({id: r.id, granted: true, ports: midiPorts}))
+        for (const r of requests) midiToPage("kite-midi-answer", JSON.stringify({id: r.id, granted: true, ports: midiPorts}))
     }
     function requestMidi(json) {
         let r
@@ -2073,7 +2080,7 @@ Item {
         let r
         try { r = JSON.parse(json) } catch (e) { return }
         if (!Number.isInteger(r.id)) return
-        bridge.midiToPage("kite-midi-state", JSON.stringify({id: r.id, state: secureHere() ? ["prompt", "granted", "denied"][midiChoice(midiSiteNow(), r.sysex === true)] : "denied"}))
+        midiToPage("kite-midi-state", JSON.stringify({id: r.id, state: secureHere() ? ["prompt", "granted", "denied"][midiChoice(midiSiteNow(), r.sysex === true)] : "denied"}))
     }
     function midiOp(json) {
         if (midiSite === "") return
@@ -2099,7 +2106,7 @@ Item {
             if (tab !== wt.tabId || wt.midiSite === "") return
             const e = JSON.parse(json)
             if (e.event === "ports") wt.midiPorts = e.ports
-            bridge.midiToPage("kite-midi-event", json)
+            midiToPage("kite-midi-event", json)
         }
     }
 

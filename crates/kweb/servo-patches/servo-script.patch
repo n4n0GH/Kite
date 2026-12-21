@@ -17455,7 +17455,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn image_cache(&self) -> StdArc<dyn ImageCache> {
          self.image_cache.clone()
      }
-@@ -880,6 +1021,24 @@
+@@ -880,6 +1021,30 @@
              self.salvageable.set(false);
          }
  
@@ -17477,10 +17477,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            locks.gone();
 +        }
 +
++        // (kweb) A page with MIDI devices is not kept (as Chromium: "RequestedMIDIPermission"):
++        // Kite lets them go.
++        if !self.window_detached() && crate::dom::midi::midiclient::page_gone(&self.window) {
++            self.salvageable.set(false);
++        }
++
          self.clean_up_media_elements(cx.no_gc());
  
          // Step 3. For each WebTransport object transport whose relevant global object is window, run the context cleanup steps given transport.
-@@ -940,6 +1099,22 @@
+@@ -940,6 +1105,22 @@
          }
      }
  
@@ -17503,7 +17509,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn document_element_changed(&self) {
          if self.GetDocumentElement().is_some() {
              // This ensures that if the document element is removed in the future, it
-@@ -1100,6 +1275,16 @@
+@@ -1100,6 +1281,16 @@
  
      /// <https://html.spec.whatwg.org/multipage/#concept-document-bc>
      #[inline]
@@ -17520,7 +17526,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn browsing_context(&self) -> Option<DomRoot<WindowProxy>> {
          if self.has_browsing_context {
              self.window.undiscarded_window_proxy()
-@@ -1175,7 +1360,14 @@
+@@ -1175,7 +1366,14 @@
          if activity != DocumentActivity::FullyActive {
              if !self.window_detached() {
                  self.window().suspend(cx);
@@ -17535,7 +17541,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              media.suspend(&client_context_id);
              return;
          }
-@@ -1187,8 +1379,20 @@
+@@ -1187,8 +1385,20 @@
          self.title_changed();
          self.notify_embedder_favicon();
          self.dirty_all_nodes(cx.no_gc());
@@ -17556,7 +17562,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.ready_state.get() != DocumentReadyState::Complete {
              return;
-@@ -1211,7 +1415,8 @@
+@@ -1211,7 +1421,8 @@
                  // Step 4.6.2 Set document's page showing flag to true.
                  document.page_showing.set(true);
                  // Step 4.6.3 Update the visibility state of document to "visible".
@@ -17566,7 +17572,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 4.6.4 Fire a page transition event named pageshow at document's relevant
                  // global object with true.
                  let event = PageTransitionEvent::new(
-@@ -1268,7 +1473,27 @@
+@@ -1268,7 +1479,27 @@
      }
  
      pub(crate) fn set_url(&self, url: ServoUrl) {
@@ -17594,7 +17600,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn about_base_url(&self) -> Option<ServoUrl> {
-@@ -1286,9 +1511,12 @@
+@@ -1286,9 +1517,12 @@
          if document_url.as_str() == "about:srcdoc" {
              // Step 1.1: Assert: document's about base URL is non-null.
              // Step 1.2: Return document's about base URL.
@@ -17610,7 +17616,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2: If document's URL matches about:blank and document's about base URL is
-@@ -1383,6 +1611,8 @@
+@@ -1383,6 +1617,8 @@
              .next();
          self.target_base_element
              .set(new_target_base_element.as_deref());
@@ -17619,7 +17625,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn quirks_mode(&self) -> QuirksMode {
-@@ -1392,7 +1622,13 @@
+@@ -1392,7 +1628,13 @@
      pub(crate) fn set_quirks_mode(&self, new_mode: QuirksMode) {
          let old_mode = self.quirks_mode.replace(new_mode);
  
@@ -17634,7 +17640,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.window.layout_mut().set_quirks_mode(new_mode);
          }
      }
-@@ -1418,25 +1654,25 @@
+@@ -1418,25 +1660,25 @@
      }
  
      /// Remove any existing association between the provided id and any elements in this document.
@@ -17667,7 +17673,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn register_form_id_listener<T: ?Sized + FormControl>(
-@@ -1622,6 +1858,10 @@
+@@ -1622,6 +1864,10 @@
                  LoadStatus::Started,
              ));
              self.send_to_embedder(EmbedderMsg::Status(webview_id, None));
@@ -17678,7 +17684,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.ready_state.set(DocumentReadyState::Loading);
-@@ -1677,6 +1917,8 @@
+@@ -1677,6 +1923,8 @@
      pub(crate) fn scripting_enabled(&self) -> bool {
          // Scripting is enabled for a node node if node's node document's browsing context is non-null,
          // and scripting is enabled for node's relevant settings object.
@@ -17687,7 +17693,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.has_browsing_context() &&
          // Either settings's global object is not a Window object,
          // or settings's global object's associated Document's active sandboxing flag
-@@ -1789,31 +2031,30 @@
+@@ -1789,31 +2037,30 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -17738,7 +17744,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2: For each item (target, type) in doc’s pending scroll events, in
-@@ -1823,16 +2064,29 @@
+@@ -1823,16 +2070,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -17776,7 +17782,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1843,6 +2097,32 @@
+@@ -1843,6 +2103,32 @@
          // Note: This is done above.
      }
  
@@ -17809,15 +17815,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
      ///
      /// > Whenever a viewport gets scrolled (whether in response to user interaction or
-@@ -1886,9 +2166,112 @@
+@@ -1886,7 +2172,110 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
 +                snap_target_block: None,
 +                snap_target_inline: None,
-             });
-     }
- 
++            });
++    }
++
 +    /// (kweb) A box that snaps is about to be scrolled, from `position`. If this is
 +    /// the first scroll of it that is seen, the position is kept: what the box rests
 +    /// at there is what the snap events of the scroll are measured against.
@@ -17915,14 +17921,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                event,
 +                snap_target_block: noted(&block),
 +                snap_target_inline: noted(&inline),
-+            });
+             });
 +        }
-+    }
-+
+     }
+ 
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
-     pub(crate) fn node_from_nodes_and_strings(
-         &self,
-@@ -2376,27 +2759,35 @@
+@@ -2376,27 +2765,35 @@
              self.salvageable.set(false);
          }
          let mut can_unload = true;
@@ -17964,7 +17968,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  can_unload = document.check_if_unloading_is_cancelled(cx, true);
                  if !document.salvageable() {
                      self.salvageable.set(false);
-@@ -2577,6 +2968,15 @@
+@@ -2577,6 +2974,15 @@
                  );
                  load_event.set_trusted(true);
                  debug!("About to dispatch load for {:?}", document.url());
@@ -17980,7 +17984,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  window.dispatch_event_with_target_override(cx, &load_event);
  
                  // Step 9.6. Invoke WebDriver BiDi load complete with the Document's browsing context,
-@@ -2618,6 +3018,13 @@
+@@ -2618,6 +3024,13 @@
                  if let Some(fragment) = document.url().fragment() {
                      document.scroll_to_the_fragment(cx, fragment);
                  }
@@ -17994,7 +17998,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }));
  
          // Step 9.
-@@ -2832,7 +3239,11 @@
+@@ -2832,7 +3245,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -18006,7 +18010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,16 +3801,27 @@
+@@ -3390,16 +3807,27 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -18036,7 +18040,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.current_rendering_epoch
-@@ -3411,7 +3833,10 @@
+@@ -3411,7 +3839,10 @@
              .dirty_canvases
              .borrow_mut()
              .drain(..)
@@ -18048,7 +18052,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .collect();
  
          // The renderer should wait to display the frame until all canvas images are
-@@ -3428,8 +3853,65 @@
+@@ -3428,8 +3859,65 @@
              );
          }
  
@@ -18116,7 +18120,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -3517,6 +3999,12 @@
+@@ -3517,6 +4005,12 @@
          cx: &mut JSContext,
          depth: &ResizeObservationDepth,
      ) -> bool {
@@ -18129,7 +18133,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // As the interior of the loop can trigger garbage collection, we must clone the resize observers
          // before iterating them.
          let mut has_active_resize_observations = false;
-@@ -3605,7 +4093,7 @@
+@@ -3605,7 +4099,7 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#allowed-to-use>
@@ -18138,7 +18142,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. If document's browsing context is null, then return false.
          if !self.has_browsing_context {
              return false;
-@@ -3619,9 +4107,24 @@
+@@ -3619,9 +4113,24 @@
          // Step 3. If the result of running is feature enabled in document for origin on
          // feature, document, and document's origin is "Enabled", then return true.
          // Step 4. Return false.
@@ -18165,7 +18169,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Add an [`IntersectionObserver`] to the [`Document`], to be processed in the [`Document`]'s event loop.
-@@ -3657,12 +4160,77 @@
+@@ -3657,12 +4166,77 @@
          self.window()
              .reflow_for_non_flushing_update_the_rendering_queries(cx);
  
@@ -18243,7 +18247,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Step 2.1-2.2 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
      fn update_single_intersection_observer_steps(
          &self,
-@@ -4087,6 +4655,16 @@
+@@ -4087,6 +4661,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -18260,7 +18264,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4252,6 +4830,7 @@
+@@ -4252,6 +4836,7 @@
              document_or_shadow_root: DocumentOrShadowRoot::new(window),
              window: Dom::from_ref(window),
              has_browsing_context,
@@ -18268,7 +18272,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              implementation: Default::default(),
              content_type,
              last_modified,
-@@ -4275,6 +4854,7 @@
+@@ -4275,6 +4860,7 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -18276,7 +18280,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              anchors: Default::default(),
              applets: Default::default(),
              iframes: IFrameCollection::new(),
-@@ -4313,17 +4893,27 @@
+@@ -4313,17 +4899,27 @@
              ignore_opens_during_unload_counter: Default::default(),
              spurious_animation_frames: Cell::new(0),
              fullscreen_element: MutNullableDom::new(None),
@@ -18304,7 +18308,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              completely_loaded: Cell::new(false),
              script_and_layout_blockers: Cell::new(0),
              delayed_tasks: Default::default(),
-@@ -4350,6 +4940,7 @@
+@@ -4350,6 +4946,7 @@
              has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
              intersection_observer_task_queued: Cell::new(false),
              intersection_observers: Default::default(),
@@ -18312,7 +18316,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              highlighted_dom_node: Default::default(),
              lcp_candidates: DomRefCell::new(Default::default()),
              paint_timing_info: Cell::new(PaintTimingInfo::now()),
-@@ -4357,6 +4948,7 @@
+@@ -4357,6 +4954,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -18320,7 +18324,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4958,8 @@
+@@ -4366,6 +4964,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -18329,7 +18333,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +4980,9 @@
+@@ -4386,6 +4986,9 @@
              )),
              image_cache,
              history: Default::default(),
@@ -18339,7 +18343,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4582,6 +5179,44 @@
+@@ -4582,6 +5185,44 @@
          image_cache: StdArc<dyn ImageCache>,
      ) -> DomRoot<Document> {
          let timeline = DocumentTimeline::new(cx, window);
@@ -18384,7 +18388,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document = reflect_dom_object_with_proto(
              cx,
              Box::new(Document::new_inherited(
-@@ -4633,6 +5268,16 @@
+@@ -4633,6 +5274,16 @@
          self.resource_fetch_timing.borrow()
      }
  
@@ -18401,7 +18405,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn navigation_timing(&self) -> Rc<NavigationTiming> {
          self.navigation_timing.clone()
      }
-@@ -4665,6 +5310,43 @@
+@@ -4665,6 +5316,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -18445,7 +18449,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4807,6 +5489,25 @@
+@@ -4807,6 +5495,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -18471,7 +18475,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5526,10 @@
+@@ -4825,6 +5532,10 @@
              return;
          }
  
@@ -18482,7 +18486,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -5046,15 +5751,10 @@
+@@ -5046,15 +5757,10 @@
          debug_assert!(cssom_stylesheet.is_constructed());
  
          let sheet = cssom_stylesheet.style_stylesheet().clone();
@@ -18502,7 +18506,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.has_browsing_context() {
              self.add_stylesheet_to_stylist(
-@@ -5152,6 +5852,14 @@
+@@ -5152,6 +5858,14 @@
              .current_time_in_seconds()
      }
  
@@ -18517,7 +18521,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5923,9 @@
+@@ -5215,6 +5929,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -18527,7 +18531,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5326,6 +6037,26 @@
+@@ -5326,6 +6043,26 @@
          *self.declarative_refresh.borrow_mut() = Some(refresh);
      }
  
@@ -18554,7 +18558,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#visibility-state>
      fn update_visibility_state(
          &self,
-@@ -5380,6 +6111,13 @@
+@@ -5380,6 +6117,13 @@
                  });
          }
  
@@ -18568,7 +18572,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7 Fire an event named visibilitychange at document, with its bubbles attribute initialized to true.
          self.upcast::<EventTarget>()
              .fire_bubbling_event(cx, atom!("visibilitychange"));
-@@ -5399,9 +6137,13 @@
+@@ -5399,9 +6143,13 @@
          self.has_trustworthy_ancestor_origin.get()
      }
  
@@ -18584,7 +18588,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://fetch.spec.whatwg.org/#determine-the-network-partition-key>
-@@ -5490,6 +6232,149 @@
+@@ -5490,6 +6238,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -18734,7 +18738,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -5505,6 +6390,44 @@
+@@ -5505,6 +6396,44 @@
          self.favicon.borrow().clone()
      }
  
@@ -18779,7 +18783,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fullscreen_element(&self) -> Option<DomRoot<Element>> {
          self.fullscreen_element.get()
      }
-@@ -5579,6 +6502,14 @@
+@@ -5579,6 +6508,14 @@
          self.theme.get()
      }
  
@@ -18794,7 +18798,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_theme(&self, new_theme: Option<Theme>) {
          self.theme.set(new_theme);
          self.window.refresh_theme();
-@@ -6045,9 +6976,11 @@
+@@ -6045,9 +6982,11 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -18808,7 +18812,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )));
          }
  
-@@ -6682,6 +7615,12 @@
+@@ -6682,6 +7621,12 @@
          })
      }
  
@@ -18821,7 +18825,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -6791,6 +7730,10 @@
+@@ -6791,6 +7736,10 @@
          }
  
          let url = self.url();
@@ -18832,7 +18836,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (tx, rx) =
              profile_generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let _ = self
-@@ -6815,6 +7758,9 @@
+@@ -6815,6 +7764,9 @@
          if !cookie.is_valid_for_cookie() {
              return Ok(());
          }
@@ -18842,7 +18846,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let cookies = if let Some(cookie) = Cookie::parse(cookie.to_string()).ok().map(Serde) {
              vec![cookie]
-@@ -6840,6 +7786,33 @@
+@@ -6840,6 +7792,33 @@
          self.set_body_attribute(cx, &local_name!("bgcolor"), value)
      }
  
@@ -18876,7 +18880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-fgcolor>
      fn FgColor(&self) -> DOMString {
          self.get_body_attribute(&local_name!("text"))
-@@ -7019,6 +7992,39 @@
+@@ -7019,6 +7998,39 @@
          )
      }
  
@@ -18916,7 +18920,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7270,6 +8276,20 @@
+@@ -7270,6 +8282,20 @@
          _show_ui: bool,
          value: TrustedHTMLOrString,
      ) -> Fallible<bool> {
@@ -18937,7 +18941,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if command_id == "insertHTML" {
              TrustedHTML::get_trusted_type_compliant_string(
                  cx,
-@@ -7291,12 +8311,20 @@
+@@ -7291,12 +8317,20 @@
  
      /// <https://w3c.github.io/editing/docs/execCommand/#querycommandenabled()>
      fn QueryCommandEnabled(&self, cx: &mut JSContext, command_id: DOMString) -> bool {
@@ -18958,7 +18962,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // > When the queryCommandSupported(command) method on the Document interface is invoked,
          // the user agent must return true if command is supported and available
          // within the current script on the current site, and false otherwise.
-@@ -7328,6 +8356,64 @@
+@@ -7328,6 +8362,64 @@
          SetOnfullscreenchange
      );
  
@@ -19023,7 +19027,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreenenabled>
      fn FullscreenEnabled(&self) -> bool {
          self.get_allow_fullscreen()
-@@ -7469,6 +8555,60 @@
+@@ -7469,6 +8561,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -19084,7 +19088,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  fn update_with_current_instant(marker: &Cell<Option<CrossProcessInstant>>) {
-@@ -7677,3 +8817,15 @@
+@@ -7677,3 +8823,15 @@
          None
      }
  }
@@ -38607,6 +38611,908 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    // <https://w3c.github.io/media-source/#dom-sourcebuffer-onabort>
 +    event_handler!(abort, GetOnabort, SetOnabort);
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/midi/midiaccess.rs b/servo-script/dom/midi/midiaccess.rs
+--- a/servo-script/dom/midi/midiaccess.rs
++++ b/servo-script/dom/midi/midiaccess.rs
+@@ -0,0 +1,104 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++
++use super::midiinput::MIDIInput;
++use super::midiinputmap::MIDIInputMap;
++use super::midioutput::MIDIOutput;
++use super::midioutputmap::MIDIOutputMap;
++use crate::dom::bindings::codegen::Bindings::WebMIDIBinding::{MIDIAccessMethods, MIDIPortDeviceState};
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::window::Window;
++
++/// <https://webaudio.github.io/web-midi-api/#midiaccess-interface>
++#[dom_struct]
++pub(crate) struct MIDIAccess {
++    eventtarget: EventTarget,
++    inputs: Dom<MIDIInputMap>,
++    outputs: Dom<MIDIOutputMap>,
++    sysex: bool,
++}
++
++impl MIDIAccess {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window, sysex: bool) -> DomRoot<Self> {
++        let inputs = MIDIInputMap::new(cx, window);
++        let outputs = MIDIOutputMap::new(cx, window);
++        let access = MIDIAccess {
++            eventtarget: EventTarget::new_inherited(),
++            inputs: Dom::from_ref(&*inputs),
++            outputs: Dom::from_ref(&*outputs),
++            sysex,
++        };
++        reflect_dom_object(cx, Box::new(access), window)
++    }
++
++    pub(crate) fn sysex(&self) -> bool {
++        self.sysex
++    }
++
++    /// The ports Kite has now (`[{id, name, type}]`): new ones come, gone ones are disconnected.
++    pub(crate) fn ports(&self, cx: &mut JSContext, ports: &serde_json::Value) {
++        let window = DomRoot::downcast::<Window>(crate::dom::bindings::reflector::DomGlobal::global(self)).expect("a window's");
++        let ports = ports.as_array().cloned().unwrap_or_default();
++        let mut present = Vec::new();
++        for info in &ports {
++            let (Some(id), Some(kind)) = (info["id"].as_str(), info["type"].as_str()) else { continue };
++            let name = info["name"].as_str().unwrap_or("").to_owned();
++            present.push(id.to_owned());
++            if kind == "input" {
++                match self.inputs.find(id) {
++                    Some(port) => port.port().set_state(cx, MIDIPortDeviceState::Connected),
++                    None => {
++                        let port = MIDIInput::new(cx, &window, self, id.to_owned(), name);
++                        self.inputs.add(&port);
++                        port.port().changed(cx);
++                    },
++                }
++            } else {
++                match self.outputs.find(id) {
++                    Some(port) => port.port().set_state(cx, MIDIPortDeviceState::Connected),
++                    None => {
++                        let port = MIDIOutput::new(cx, &window, self, id.to_owned(), name);
++                        self.outputs.add(&port);
++                        port.port().changed(cx);
++                    },
++                }
++            }
++        }
++        for port in self.inputs.all() {
++            if !present.iter().any(|id| id == port.port().id()) {
++                port.port().set_state(cx, MIDIPortDeviceState::Disconnected);
++            }
++        }
++        for port in self.outputs.all() {
++            if !present.iter().any(|id| id == port.port().id()) {
++                port.port().set_state(cx, MIDIPortDeviceState::Disconnected);
++            }
++        }
++    }
++
++    pub(crate) fn message(&self, cx: &mut JSContext, port: &str, data: &[u8]) {
++        if let Some(input) = self.inputs.find(port) {
++            input.deliver(cx, data);
++        }
++    }
++}
++
++impl MIDIAccessMethods<crate::DomTypeHolder> for MIDIAccess {
++    fn Inputs(&self) -> DomRoot<MIDIInputMap> {
++        DomRoot::from_ref(&*self.inputs)
++    }
++    fn Outputs(&self) -> DomRoot<MIDIOutputMap> {
++        DomRoot::from_ref(&*self.outputs)
++    }
++    fn SysexEnabled(&self) -> bool {
++        self.sysex
++    }
++
++    event_handler!(statechange, GetOnstatechange, SetOnstatechange);
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/midi/midiclient.rs b/servo-script/dom/midi/midiclient.rs
+--- a/servo-script/dom/midi/midiclient.rs
++++ b/servo-script/dom/midi/midiclient.rs
+@@ -0,0 +1,188 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) A window's side of Web MIDI with Kite (crates/kite/qml/WebTab.qml, "Web MIDI"): asked
++//! through Kite's world as "kite-midi" messages (`{kind, detail}`: a request, an operation on a
++//! port), answered by Kite in that world with `__kwebMidi(name, json)` (`deliver`): the answer to
++//! a request with the ports, the ports as they change, a message that came. The protocol is Kite's
++//! script's for QtWebEngine's pages (crates/kite/src/js/webmidi.js).
++
++use std::cell::Cell;
++use std::collections::HashMap;
++
++use js::context::JSContext;
++use script_bindings::cell::DomRefCell;
++
++use super::midiaccess::MIDIAccess;
++use crate::dom::bindings::error::Error;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::promise::TracedPromise;
++use crate::dom::window::Window;
++
++/// What a window has asked of Kite and what it has.
++#[derive(Default, JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++pub(crate) struct MidiClient {
++    next: Cell<u32>,
++    /// Requests waiting for Kite's answer: id, promise, whether with SysEx.
++    #[ignore_malloc_size_of = "promises"]
++    pending: DomRefCell<Vec<(u32, TracedPromise, bool)>>,
++    accesses: DomRefCell<Vec<Dom<MIDIAccess>>>,
++    /// A port stays open while any access has it open.
++    open: DomRefCell<HashMap<String, u32>>,
++}
++
++/// Says something to Kite (`kind` and its JSON).
++pub(crate) fn say(window: &Window, kind: &str, detail: serde_json::Value) {
++    let text = serde_json::json!({"kind": kind, "detail": detail.to_string()}).to_string();
++    crate::dom::worlds::post_as_kite(window, "kite-midi", &text);
++}
++
++impl MidiClient {
++    pub(crate) fn request(&self, window: &Window, promise: TracedPromise, sysex: bool) {
++        let id = self.next.get().wrapping_add(1);
++        self.next.set(id);
++        self.pending.borrow_mut().push((id, promise, sysex));
++        say(window, "kite-midi-request", serde_json::json!({"id": id, "sysex": sysex}));
++    }
++
++    pub(crate) fn hold_open(&self, window: &Window, id: &str) {
++        let mut open = self.open.borrow_mut();
++        let n = open.entry(id.to_owned()).or_insert(0);
++        *n += 1;
++        if *n == 1 {
++            say(window, "kite-midi-op", serde_json::json!({"op": "open", "id": id}));
++        }
++    }
++
++    pub(crate) fn let_close(&self, window: &Window, id: &str) {
++        let mut open = self.open.borrow_mut();
++        let Some(n) = open.get_mut(id) else { return };
++        *n -= 1;
++        if *n == 0 {
++            open.remove(id);
++            say(window, "kite-midi-op", serde_json::json!({"op": "close", "id": id}));
++        }
++    }
++}
++
++/// The page is unloading: Kite lets its devices go. Whether it had any (and so is not kept).
++pub(crate) fn page_gone(window: &Window) -> bool {
++    let Some(navigator) = window.midi_navigator() else { return false };
++    let client = navigator.midi();
++    if client.accesses.borrow().is_empty() && client.pending.borrow().is_empty() {
++        return false;
++    }
++    say(window, "kite-midi-op", serde_json::json!({"op": "stop"}));
++    true
++}
++
++/// Kite's answer or news (`__kwebMidi` in Kite's world of the window).
++pub(crate) fn deliver(cx: &mut JSContext, window: &Window, name: &str, json: &str) {
++    let Ok(said) = serde_json::from_str::<serde_json::Value>(json) else { return };
++    // (Nothing for a page that never asked.)
++    let Some(navigator) = window.midi_navigator() else { return };
++    let client = navigator.midi();
++    match name {
++        "kite-midi-answer" => {
++            let Some(id) = said["id"].as_u64() else { return };
++            let found = {
++                let mut pending = client.pending.borrow_mut();
++                pending.iter().position(|(at, _, _)| *at as u64 == id).map(|at| pending.remove(at))
++            };
++            let Some((_, promise, sysex)) = found else { return };
++            let promise = promise.root(cx);
++            if let Some(error) = said["error"].as_str() {
++                promise.reject_error(cx, Error::NotSupported(Some(error.to_owned())));
++                return;
++            }
++            if said["granted"].as_bool() != Some(true) {
++                promise.reject_error(cx, Error::NotAllowed(Some("Permission to use MIDI devices was denied".into())));
++                return;
++            }
++            let access = MIDIAccess::new(cx, window, sysex);
++            client.accesses.borrow_mut().push(Dom::from_ref(&*access));
++            access.ports(cx, &said["ports"]);
++            promise.resolve_native(cx, &access);
++        },
++        "kite-midi-event" => {
++            let accesses: Vec<DomRoot<MIDIAccess>> = client.accesses.borrow().iter().map(|a| DomRoot::from_ref(&**a)).collect();
++            match said["event"].as_str() {
++                Some("ports") => {
++                    for access in accesses {
++                        access.ports(cx, &said["ports"]);
++                    }
++                },
++                Some("message") => {
++                    let (Some(port), Some(data)) = (said["port"].as_str(), said["data"].as_array()) else { return };
++                    let data: Vec<u8> = data.iter().filter_map(|b| b.as_u64()).map(|b| b as u8).collect();
++                    for access in accesses {
++                        access.message(cx, port, &data);
++                    }
++                },
++                _ => {},
++            }
++        },
++        _ => {},
++    }
++}
++
++/// <https://webaudio.github.io/web-midi-api/#midioutput-interface>: whole MIDI messages, one after
++/// another (SysEx ones only if allowed).
++pub(crate) fn valid_messages(data: &[u8], sysex_allowed: bool) -> bool {
++    let mut at = 0;
++    while at < data.len() {
++        let status = data[at];
++        at += 1;
++        if status < 0x80 {
++            return false;
++        }
++        if status == 0xF0 {
++            if !sysex_allowed {
++                return false;
++            }
++            loop {
++                let Some(&b) = data.get(at) else { return false };
++                if b == 0xF7 {
++                    break;
++                }
++                if (0x80..0xF8).contains(&b) {
++                    return false;
++                }
++                at += 1;
++            }
++            at += 1;
++            continue;
++        }
++        let needed = match status {
++            0x80..=0xBF | 0xE0..=0xEF | 0xF2 => 2,
++            0xC0..=0xDF | 0xF1 | 0xF3 => 1,
++            0xF6 | 0xF8..=0xFF => 0,
++            _ => return false,
++        };
++        for _ in 0..needed {
++            match data.get(at) {
++                Some(b) if *b < 0x80 => at += 1,
++                _ => return false,
++            }
++        }
++    }
++    true
++}
++
++#[cfg(test)]
++mod tests {
++    #[test]
++    fn messages() {
++        use super::valid_messages as v;
++        assert!(v(&[0x90, 60, 100], false));
++        assert!(v(&[0x90, 60, 100, 0x80, 60, 0], false));
++        assert!(!v(&[0x90, 60], false));
++        assert!(!v(&[60], false));
++        assert!(!v(&[0xF0, 1, 2, 0xF7], false));
++        assert!(v(&[0xF0, 1, 2, 0xF7], true));
++        assert!(!v(&[0xF0, 1, 2], true));
++        assert!(v(&[0xF8, 0xC0, 5], false));
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/midi/midiconnectionevent.rs b/servo-script/dom/midi/midiconnectionevent.rs
+--- a/servo-script/dom/midi/midiconnectionevent.rs
++++ b/servo-script/dom/midi/midiconnectionevent.rs
+@@ -0,0 +1,64 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use stylo_atoms::Atom;
++
++use super::midiport::MIDIPort;
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::bindings::codegen::Bindings::WebMIDIBinding::{MIDIConnectionEventInit, MIDIConnectionEventMethods};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::event::Event;
++use crate::dom::window::Window;
++
++/// <https://webaudio.github.io/web-midi-api/#midiconnectionevent-interface>
++#[dom_struct]
++pub(crate) struct MIDIConnectionEvent {
++    event: Event,
++    port: MutNullableDom<MIDIPort>,
++}
++
++impl MIDIConnectionEvent {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window, type_: Atom, port: Option<&MIDIPort>) -> DomRoot<Self> {
++        Self::new_with_proto(cx, window, None, type_, false, false, port)
++    }
++
++    fn new_with_proto(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: Atom,
++        bubbles: bool,
++        cancelable: bool,
++        port: Option<&MIDIPort>,
++    ) -> DomRoot<Self> {
++        let event = MIDIConnectionEvent { event: Event::new_inherited(), port: MutNullableDom::new(port) };
++        let event = reflect_dom_object_with_proto(cx, Box::new(event), window, proto);
++        event.upcast::<Event>().init_event(type_, bubbles, cancelable);
++        event
++    }
++}
++
++impl MIDIConnectionEventMethods<crate::DomTypeHolder> for MIDIConnectionEvent {
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: DOMString,
++        init: &MIDIConnectionEventInit,
++    ) -> DomRoot<Self> {
++        Self::new_with_proto(cx, window, proto, Atom::from(type_), init.parent.bubbles, init.parent.cancelable, init.port.as_deref())
++    }
++    fn GetPort(&self) -> Option<DomRoot<MIDIPort>> {
++        self.port.get()
++    }
++    fn IsTrusted(&self) -> bool {
++        self.event.IsTrusted()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/midi/midiinputmap.rs b/servo-script/dom/midi/midiinputmap.rs
+--- a/servo-script/dom/midi/midiinputmap.rs
++++ b/servo-script/dom/midi/midiinputmap.rs
+@@ -0,0 +1,71 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::cell::DomRefCell;
++use script_bindings::like::Maplike;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use super::midiinput::MIDIInput;
++use crate::dom::bindings::codegen::Bindings::WebMIDIBinding::MIDIInputMapMethods;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::window::Window;
++
++/// <https://webaudio.github.io/web-midi-api/#midiinputmap-interface>: the ports by id, in the
++/// order they came.
++#[dom_struct]
++pub(crate) struct MIDIInputMap {
++    reflector_: Reflector,
++    ports: DomRefCell<Vec<(String, Dom<MIDIInput>)>>,
++}
++
++impl MIDIInputMap {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<Self> {
++        reflect_dom_object(cx, Box::new(MIDIInputMap { reflector_: Reflector::new(), ports: Default::default() }), window)
++    }
++
++    pub(crate) fn find(&self, id: &str) -> Option<DomRoot<MIDIInput>> {
++        self.ports.borrow().iter().find(|(at, _)| at == id).map(|(_, port)| DomRoot::from_ref(&**port))
++    }
++
++    pub(crate) fn add(&self, port: &MIDIInput) {
++        self.ports.borrow_mut().push((port.port().id().to_owned(), Dom::from_ref(port)));
++    }
++
++    pub(crate) fn all(&self) -> Vec<DomRoot<MIDIInput>> {
++        self.ports.borrow().iter().map(|(_, port)| DomRoot::from_ref(&**port)).collect()
++    }
++}
++
++impl MIDIInputMapMethods<crate::DomTypeHolder> for MIDIInputMap {
++    fn Size(&self) -> u32 {
++        self.ports.borrow().len() as u32
++    }
++}
++
++impl Maplike for MIDIInputMap {
++    type Key = DOMString;
++    type Value = DomRoot<MIDIInput>;
++
++    fn get_index(&self, _cx: &mut JSContext, index: u32) -> Option<(Self::Key, Self::Value)> {
++        self.ports.borrow().get(index as usize).map(|(id, port)| (DOMString::from(id.clone()), DomRoot::from_ref(&**port)))
++    }
++    fn get(&self, _cx: &mut JSContext, key: Self::Key) -> Option<Self::Value> {
++        self.find(&key.to_string())
++    }
++    fn size(&self, _cx: &mut JSContext) -> u32 {
++        self.ports.borrow().len() as u32
++    }
++    fn has(&self, _cx: &mut JSContext, key: Self::Key) -> bool {
++        self.find(&key.to_string()).is_some()
++    }
++    // (Read only.)
++    fn set(&self, _cx: &mut JSContext, _key: Self::Key, _value: Self::Value) {}
++    fn clear(&self, _cx: &mut JSContext) {}
++    fn delete(&self, _cx: &mut JSContext, _key: Self::Key) -> bool {
++        false
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/midi/midiinput.rs b/servo-script/dom/midi/midiinput.rs
+--- a/servo-script/dom/midi/midiinput.rs
++++ b/servo-script/dom/midi/midiinput.rs
+@@ -0,0 +1,66 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::callback::RootedCallback;
++use script_bindings::reflector::reflect_dom_object;
++use stylo_atoms::Atom;
++
++use super::midiaccess::MIDIAccess;
++use super::midimessageevent::MIDIMessageEvent;
++use super::midiport::MIDIPort;
++use crate::dom::bindings::codegen::Bindings::EventHandlerBinding::EventHandlerNonNull;
++use crate::dom::bindings::codegen::Bindings::WebMIDIBinding::{MIDIInputMethods, MIDIPortConnectionState, MIDIPortType};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::event::Event;
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::window::Window;
++
++/// <https://webaudio.github.io/web-midi-api/#midiinput-interface>
++#[dom_struct]
++pub(crate) struct MIDIInput {
++    port: MIDIPort,
++}
++
++impl MIDIInput {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window, access: &MIDIAccess, id: String, name: String) -> DomRoot<Self> {
++        let port = MIDIPort::new_inherited(access, id, name, MIDIPortType::Input);
++        reflect_dom_object(cx, Box::new(MIDIInput { port }), window)
++    }
++
++    pub(crate) fn port(&self) -> &MIDIPort {
++        &self.port
++    }
++
++    /// A message that came, for the page if the port is open (SysEx only with access to it).
++    pub(crate) fn deliver(&self, cx: &mut JSContext, data: &[u8]) {
++        if self.port.connection() != MIDIPortConnectionState::Open || data.is_empty() {
++            return;
++        }
++        if data[0] == 0xF0 && !self.port.access().sysex() {
++            return;
++        }
++        let window = DomRoot::downcast::<Window>(self.global()).expect("a window's");
++        let event = MIDIMessageEvent::new(cx, &window, Atom::from("midimessage"), data.to_vec());
++        event.upcast::<Event>().fire(cx, self.upcast());
++    }
++}
++
++impl MIDIInputMethods<crate::DomTypeHolder> for MIDIInput {
++    fn GetOnmidimessage(&self, cx: &mut JSContext) -> Option<RootedCallback<EventHandlerNonNull>> {
++        self.upcast::<EventTarget>().get_event_handler_common(cx, "midimessage")
++    }
++
++    /// Setting it opens the port (<https://webaudio.github.io/web-midi-api/#dom-midiinput-onmidimessage>).
++    fn SetOnmidimessage(&self, cx: &mut JSContext, listener: Option<RootedCallback<EventHandlerNonNull>>) {
++        let opens = listener.is_some();
++        self.upcast::<EventTarget>().set_event_handler_common(cx, "midimessage", listener);
++        if opens {
++            self.port.open_now(cx);
++        }
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/midi/midimessageevent.rs b/servo-script/dom/midi/midimessageevent.rs
+--- a/servo-script/dom/midi/midimessageevent.rs
++++ b/servo-script/dom/midi/midimessageevent.rs
+@@ -0,0 +1,74 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::ptr;
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::jsapi::JSObject;
++use js::rust::HandleObject;
++use js::typedarray::HeapUint8Array;
++use script_bindings::reflector::reflect_dom_object_with_proto;
++use stylo_atoms::Atom;
++
++use crate::dom::bindings::buffer_source::create_buffer_source;
++use crate::dom::bindings::codegen::Bindings::EventBinding::EventMethods;
++use crate::dom::bindings::codegen::Bindings::WebMIDIBinding::{MIDIMessageEventInit, MIDIMessageEventMethods};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::str::DOMString;
++use crate::dom::bindings::trace::RootedTraceableBox;
++use crate::dom::event::Event;
++use crate::dom::window::Window;
++
++/// <https://webaudio.github.io/web-midi-api/#midimessageevent-interface>
++#[dom_struct]
++pub(crate) struct MIDIMessageEvent {
++    event: Event,
++    data: Option<Vec<u8>>,
++}
++
++impl MIDIMessageEvent {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window, type_: Atom, data: Vec<u8>) -> DomRoot<Self> {
++        Self::new_with_proto(cx, window, None, type_, false, false, Some(data))
++    }
++
++    fn new_with_proto(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: Atom,
++        bubbles: bool,
++        cancelable: bool,
++        data: Option<Vec<u8>>,
++    ) -> DomRoot<Self> {
++        let event = MIDIMessageEvent { event: Event::new_inherited(), data };
++        let event = reflect_dom_object_with_proto(cx, Box::new(event), window, proto);
++        event.upcast::<Event>().init_event(type_, bubbles, cancelable);
++        event
++    }
++}
++
++impl MIDIMessageEventMethods<crate::DomTypeHolder> for MIDIMessageEvent {
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        type_: DOMString,
++        init: &MIDIMessageEventInit,
++    ) -> DomRoot<Self> {
++        let data = init.data.as_ref().map(|data| data.to_vec().unwrap_or_default());
++        Self::new_with_proto(cx, window, proto, Atom::from(type_), init.parent.bubbles, init.parent.cancelable, data)
++    }
++
++    fn GetData(&self, cx: &mut JSContext) -> Option<RootedTraceableBox<HeapUint8Array>> {
++        let data = self.data.as_ref()?;
++        rooted!(&in(cx) let mut object = ptr::null_mut::<JSObject>());
++        create_buffer_source(cx, data, object.handle_mut()).ok()
++    }
++
++    fn IsTrusted(&self) -> bool {
++        self.event.IsTrusted()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/midi/midioutputmap.rs b/servo-script/dom/midi/midioutputmap.rs
+--- a/servo-script/dom/midi/midioutputmap.rs
++++ b/servo-script/dom/midi/midioutputmap.rs
+@@ -0,0 +1,71 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::cell::DomRefCell;
++use script_bindings::like::Maplike;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use super::midioutput::MIDIOutput;
++use crate::dom::bindings::codegen::Bindings::WebMIDIBinding::MIDIOutputMapMethods;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::window::Window;
++
++/// <https://webaudio.github.io/web-midi-api/#midioutputmap-interface>: the ports by id, in the
++/// order they came.
++#[dom_struct]
++pub(crate) struct MIDIOutputMap {
++    reflector_: Reflector,
++    ports: DomRefCell<Vec<(String, Dom<MIDIOutput>)>>,
++}
++
++impl MIDIOutputMap {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<Self> {
++        reflect_dom_object(cx, Box::new(MIDIOutputMap { reflector_: Reflector::new(), ports: Default::default() }), window)
++    }
++
++    pub(crate) fn find(&self, id: &str) -> Option<DomRoot<MIDIOutput>> {
++        self.ports.borrow().iter().find(|(at, _)| at == id).map(|(_, port)| DomRoot::from_ref(&**port))
++    }
++
++    pub(crate) fn add(&self, port: &MIDIOutput) {
++        self.ports.borrow_mut().push((port.port().id().to_owned(), Dom::from_ref(port)));
++    }
++
++    pub(crate) fn all(&self) -> Vec<DomRoot<MIDIOutput>> {
++        self.ports.borrow().iter().map(|(_, port)| DomRoot::from_ref(&**port)).collect()
++    }
++}
++
++impl MIDIOutputMapMethods<crate::DomTypeHolder> for MIDIOutputMap {
++    fn Size(&self) -> u32 {
++        self.ports.borrow().len() as u32
++    }
++}
++
++impl Maplike for MIDIOutputMap {
++    type Key = DOMString;
++    type Value = DomRoot<MIDIOutput>;
++
++    fn get_index(&self, _cx: &mut JSContext, index: u32) -> Option<(Self::Key, Self::Value)> {
++        self.ports.borrow().get(index as usize).map(|(id, port)| (DOMString::from(id.clone()), DomRoot::from_ref(&**port)))
++    }
++    fn get(&self, _cx: &mut JSContext, key: Self::Key) -> Option<Self::Value> {
++        self.find(&key.to_string())
++    }
++    fn size(&self, _cx: &mut JSContext) -> u32 {
++        self.ports.borrow().len() as u32
++    }
++    fn has(&self, _cx: &mut JSContext, key: Self::Key) -> bool {
++        self.find(&key.to_string()).is_some()
++    }
++    // (Read only.)
++    fn set(&self, _cx: &mut JSContext, _key: Self::Key, _value: Self::Value) {}
++    fn clear(&self, _cx: &mut JSContext) {}
++    fn delete(&self, _cx: &mut JSContext, _key: Self::Key) -> bool {
++        false
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/midi/midioutput.rs b/servo-script/dom/midi/midioutput.rs
+--- a/servo-script/dom/midi/midioutput.rs
++++ b/servo-script/dom/midi/midioutput.rs
+@@ -0,0 +1,55 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::reflector::reflect_dom_object;
++
++use super::midiaccess::MIDIAccess;
++use super::midiport::MIDIPort;
++use crate::dom::bindings::codegen::Bindings::WebMIDIBinding::{MIDIOutputMethods, MIDIPortDeviceState, MIDIPortType};
++use crate::dom::bindings::error::{Error, ErrorResult};
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::window::Window;
++
++/// <https://webaudio.github.io/web-midi-api/#midioutput-interface>
++#[dom_struct]
++pub(crate) struct MIDIOutput {
++    port: MIDIPort,
++}
++
++impl MIDIOutput {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window, access: &MIDIAccess, id: String, name: String) -> DomRoot<Self> {
++        let port = MIDIPort::new_inherited(access, id, name, MIDIPortType::Output);
++        reflect_dom_object(cx, Box::new(MIDIOutput { port }), window)
++    }
++
++    pub(crate) fn port(&self) -> &MIDIPort {
++        &self.port
++    }
++}
++
++impl MIDIOutputMethods<crate::DomTypeHolder> for MIDIOutput {
++    /// <https://webaudio.github.io/web-midi-api/#dom-midioutput-send>: sent at once (a time in
++    /// the future is not waited for: Kite has no queue of its own).
++    fn Send(&self, cx: &mut JSContext, data: Vec<u8>, _timestamp: Finite<f64>) -> ErrorResult {
++        if !super::midiclient::valid_messages(&data, true) {
++            return Err(Error::Type(c"The data is not valid MIDI messages".to_owned()));
++        }
++        if !super::midiclient::valid_messages(&data, self.port.access().sysex()) {
++            return Err(Error::InvalidAccess(Some("SysEx messages need access with sysex: true".into())));
++        }
++        if self.port.state() == MIDIPortDeviceState::Disconnected {
++            return Err(Error::InvalidState(Some("The port is disconnected".into())));
++        }
++        self.port.open_now(cx);
++        let window = self.global();
++        super::midiclient::say(window.as_window(), "kite-midi-op", serde_json::json!({"op": "send", "id": self.port.id(), "data": data}));
++        Ok(())
++    }
++
++    fn Clear(&self) {}
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/midi/midiport.rs b/servo-script/dom/midi/midiport.rs
+--- a/servo-script/dom/midi/midiport.rs
++++ b/servo-script/dom/midi/midiport.rs
+@@ -0,0 +1,152 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::Cell;
++
++use dom_struct::dom_struct;
++use js::realm::CurrentRealm;
++use stylo_atoms::Atom;
++
++use super::midiaccess::MIDIAccess;
++use super::midiconnectionevent::MIDIConnectionEvent;
++use crate::dom::bindings::codegen::Bindings::WebMIDIBinding::{
++    MIDIPortConnectionState, MIDIPortDeviceState, MIDIPortMethods, MIDIPortType,
++};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::event::Event;
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::promise::{Promise, RootedPromise};
++
++/// <https://webaudio.github.io/web-midi-api/#midiport-interface>
++#[dom_struct]
++pub(crate) struct MIDIPort {
++    eventtarget: EventTarget,
++    access: Dom<MIDIAccess>,
++    id: String,
++    name: String,
++    port_type: MIDIPortType,
++    state: Cell<MIDIPortDeviceState>,
++    connection: Cell<MIDIPortConnectionState>,
++}
++
++impl MIDIPort {
++    pub(crate) fn new_inherited(access: &MIDIAccess, id: String, name: String, port_type: MIDIPortType) -> MIDIPort {
++        MIDIPort {
++            eventtarget: EventTarget::new_inherited(),
++            access: Dom::from_ref(access),
++            id,
++            name,
++            port_type,
++            state: Cell::new(MIDIPortDeviceState::Connected),
++            connection: Cell::new(MIDIPortConnectionState::Closed),
++        }
++    }
++
++    pub(crate) fn id(&self) -> &str {
++        &self.id
++    }
++
++    pub(crate) fn access(&self) -> &MIDIAccess {
++        &self.access
++    }
++
++    pub(crate) fn connection(&self) -> MIDIPortConnectionState {
++        self.connection.get()
++    }
++
++    pub(crate) fn state(&self) -> MIDIPortDeviceState {
++        self.state.get()
++    }
++
++    /// Opened: by `open()`, an `onmidimessage`, a `send()`.
++    pub(crate) fn open_now(&self, cx: &mut js::context::JSContext) {
++        if self.connection.get() != MIDIPortConnectionState::Closed {
++            return;
++        }
++        self.connection.set(if self.state.get() == MIDIPortDeviceState::Connected {
++            MIDIPortConnectionState::Open
++        } else {
++            MIDIPortConnectionState::Pending
++        });
++        let global = self.global();
++        if let Some(navigator) = global.as_window().midi_navigator() {
++            navigator.midi().hold_open(global.as_window(), &self.id);
++        }
++        self.changed(cx);
++    }
++
++    pub(crate) fn set_state(&self, cx: &mut js::context::JSContext, state: MIDIPortDeviceState) {
++        if state == self.state.get() {
++            return;
++        }
++        self.state.set(state);
++        match (state, self.connection.get()) {
++            (MIDIPortDeviceState::Disconnected, MIDIPortConnectionState::Open) => self.connection.set(MIDIPortConnectionState::Pending),
++            (MIDIPortDeviceState::Connected, MIDIPortConnectionState::Pending) => self.connection.set(MIDIPortConnectionState::Open),
++            _ => {},
++        }
++        self.changed(cx);
++    }
++
++    /// A `statechange` at the port and at its access.
++    pub(crate) fn changed(&self, cx: &mut js::context::JSContext) {
++        let window = DomRoot::downcast::<crate::dom::window::Window>(self.global()).expect("a window's");
++        for target in [self.upcast::<EventTarget>(), self.access.upcast::<EventTarget>()] {
++            let event = MIDIConnectionEvent::new(cx, &window, Atom::from("statechange"), Some(self));
++            event.upcast::<Event>().fire(cx, target);
++        }
++    }
++}
++
++impl MIDIPortMethods<crate::DomTypeHolder> for MIDIPort {
++    fn Id(&self) -> DOMString {
++        DOMString::from(self.id.clone())
++    }
++    fn GetManufacturer(&self) -> Option<DOMString> {
++        Some(DOMString::new())
++    }
++    fn GetName(&self) -> Option<DOMString> {
++        Some(DOMString::from(self.name.clone()))
++    }
++    fn Type(&self) -> MIDIPortType {
++        self.port_type
++    }
++    fn GetVersion(&self) -> Option<DOMString> {
++        Some(DOMString::new())
++    }
++    fn State(&self) -> MIDIPortDeviceState {
++        self.state.get()
++    }
++    fn Connection(&self) -> MIDIPortConnectionState {
++        self.connection.get()
++    }
++
++    event_handler!(statechange, GetOnstatechange, SetOnstatechange);
++
++    /// <https://webaudio.github.io/web-midi-api/#dom-midiport-open>
++    fn Open(&self, realm: &mut CurrentRealm) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        self.open_now(realm);
++        promise.resolve_native(realm, &DomRoot::from_ref(self));
++        promise
++    }
++
++    /// <https://webaudio.github.io/web-midi-api/#dom-midiport-close>
++    fn Close(&self, realm: &mut CurrentRealm) -> RootedPromise {
++        let promise = Promise::new_in_realm(realm);
++        if self.connection.get() != MIDIPortConnectionState::Closed {
++            self.connection.set(MIDIPortConnectionState::Closed);
++            let global = self.global();
++            if let Some(navigator) = global.as_window().midi_navigator() {
++                navigator.midi().let_close(global.as_window(), &self.id);
++            }
++            self.changed(realm);
++        }
++        promise.resolve_native(realm, &DomRoot::from_ref(self));
++        promise
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/midi/mod.rs b/servo-script/dom/midi/mod.rs
+--- a/servo-script/dom/midi/mod.rs
++++ b/servo-script/dom/midi/mod.rs
+@@ -0,0 +1,17 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Web MIDI (<https://webaudio.github.io/web-midi-api/>), as Firefox has it, on Kite's
++//! MIDI: the page's objects here, the questions and the devices Kite's, spoken to as Kite's script
++//! for QtWebEngine's pages speaks (`client`).
++
++pub(crate) mod midiclient;
++pub(crate) mod midiaccess;
++pub(crate) mod midiconnectionevent;
++pub(crate) mod midiinput;
++pub(crate) mod midiinputmap;
++pub(crate) mod midimessageevent;
++pub(crate) mod midioutput;
++pub(crate) mod midioutputmap;
++pub(crate) mod midiport;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/mimetype/mimetypearray.rs b/servo-script/dom/mimetype/mimetypearray.rs
 --- a/servo-script/dom/mimetype/mimetypearray.rs
 +++ b/servo-script/dom/mimetype/mimetypearray.rs
@@ -38808,7 +39714,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod selection;
  pub(crate) mod selection_range;
  pub(crate) mod serviceworker;
-@@ -335,10 +343,15 @@
+@@ -335,10 +343,17 @@
  pub(crate) mod url;
  pub(crate) use self::url::*;
  pub(crate) mod userscripts;
@@ -38821,10 +39727,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub(crate) use self::weblocks::*;
 +pub(crate) mod opfs; // (kweb)
 +pub(crate) use self::opfs::*;
++pub(crate) mod midi; // (kweb)
++pub(crate) use self::midi::*;
  #[cfg(feature = "webgl")]
  pub(crate) mod webgl;
  #[cfg(feature = "webgl")]
-@@ -361,6 +374,8 @@
+@@ -361,6 +376,8 @@
  pub(crate) use self::webrtc::*;
  pub(crate) mod webvtt;
  pub(crate) use self::webvtt::*;
@@ -40843,16 +41751,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      clipboard: MutNullableDom<Clipboard>,
      storage: MutNullableDom<StorageManager>,
      #[cfg(feature = "webgpu")]
-@@ -142,6 +145,8 @@
+@@ -142,9 +145,18 @@
      servo_internals: MutNullableDom<ServoInternals>,
      user_activation: MutNullableDom<UserActivation>,
      wake_lock: MutNullableDom<WakeLock>,
 +    /// (kweb)
 +    locks: MutNullableDom<LockManager>,
++    /// (kweb) Web MIDI's side of this window (`dom::midi::client`).
++    midi: crate::dom::midi::midiclient::MidiClient,
  }
  
  impl Navigator {
-@@ -162,6 +167,7 @@
++    /// (kweb) Web MIDI's side of this window.
++    pub(crate) fn midi(&self) -> &crate::dom::midi::midiclient::MidiClient {
++        &self.midi
++    }
++
+     fn new_inherited() -> Navigator {
+         Navigator {
+             reflector_: Reflector::new(),
+@@ -162,6 +174,7 @@
              gamepads: Default::default(),
              permissions: Default::default(),
              mediasession: Default::default(),
@@ -40860,15 +41778,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              clipboard: Default::default(),
              storage: Default::default(),
              #[cfg(feature = "webgpu")]
-@@ -171,6 +177,7 @@
+@@ -171,6 +184,8 @@
              servo_internals: Default::default(),
              user_activation: Default::default(),
              wake_lock: Default::default(),
 +            locks: Default::default(),
++            midi: Default::default(),
          }
      }
  
-@@ -305,6 +312,57 @@
+@@ -305,6 +320,57 @@
      }
  }
  
@@ -40926,7 +41845,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-product>
      fn Product(&self) -> DOMString {
-@@ -313,12 +371,12 @@
+@@ -313,12 +379,12 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-productsub>
      fn ProductSub(&self) -> DOMString {
@@ -40941,7 +41860,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-vendorsub>
-@@ -348,12 +406,12 @@
+@@ -348,12 +414,12 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-useragent>
      fn UserAgent(&self) -> DOMString {
@@ -40956,7 +41875,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      // https://webbluetoothcg.github.io/web-bluetooth/#dom-navigator-bluetooth
-@@ -382,7 +440,7 @@
+@@ -382,7 +448,7 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-languages>
      fn Languages(&self, cx: &mut js::context::JSContext, retval: MutableHandleValue) {
@@ -40965,7 +41884,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-online>
-@@ -392,14 +450,14 @@
+@@ -392,14 +458,14 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-plugins>
      fn Plugins(&self, cx: &mut JSContext) -> DomRoot<PluginArray> {
@@ -40984,7 +41903,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-javaenabled>
-@@ -409,7 +467,8 @@
+@@ -409,7 +475,8 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-pdfviewerenabled>
      fn PdfViewerEnabled(&self) -> bool {
@@ -40994,7 +41913,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://w3c.github.io/ServiceWorker/#navigator-service-worker-attribute>
-@@ -493,6 +552,12 @@
+@@ -493,6 +560,12 @@
              .or_init(|| MediaDevices::new(cx, &self.global()))
      }
  
@@ -41007,7 +41926,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/mediasession/#dom-navigator-mediasession>
      fn MediaSession(&self, cx: &mut JSContext) -> DomRoot<MediaSession> {
          self.mediasession.or_init(|| {
-@@ -517,9 +582,46 @@
+@@ -517,9 +590,46 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-hardwareconcurrency>
      fn HardwareConcurrency(&self) -> u64 {
@@ -41054,7 +41973,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/clipboard-apis/#h-navigator-clipboard>
      fn Clipboard(&self, cx: &mut js::context::JSContext) -> DomRoot<Clipboard> {
          self.clipboard
-@@ -604,6 +706,7 @@
+@@ -604,6 +714,7 @@
          )
          .mode(cors_mode)
          .destination(Destination::None)
@@ -41062,7 +41981,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          .with_global_scope(&global)
          .method(http::Method::POST)
          .body(request_body)
-@@ -675,6 +778,11 @@
+@@ -627,6 +738,20 @@
+             .or_init(|| ServoInternals::new(cx, &self.global()))
+     }
+ 
++    /// (kweb) <https://webaudio.github.io/web-midi-api/#dom-navigator-requestmidiaccess>: Kite
++    /// asks the user and has the devices (`dom::midi::client`). The page's own document only.
++    fn RequestMIDIAccess(&self, realm: &mut js::realm::CurrentRealm, options: &crate::dom::bindings::codegen::Bindings::WebMIDIBinding::MIDIOptions) -> crate::dom::promise::RootedPromise {
++        let promise = crate::dom::promise::Promise::new_in_realm(realm);
++        let global = self.global();
++        let window = global.as_window();
++        if !window.is_top_level() {
++            promise.reject_error(realm, crate::dom::bindings::error::Error::NotAllowed(Some("MIDI devices are for the page itself, not its frames".into())));
++            return promise;
++        }
++        self.midi.request(window, promise.to_traced(), options.sysex);
++        promise
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-navigator-registerprotocolhandler>
+     fn RegisterProtocolHandler(&self, scheme: DOMString, url: USVString) -> Fallible<()> {
+         // Step 1. Let (normalizedScheme, normalizedURLString) be the result of
+@@ -675,6 +800,11 @@
      fn WakeLock(&self, cx: &mut js::context::JSContext) -> DomRoot<WakeLock> {
          self.wake_lock.or_init(|| WakeLock::new(cx, &self.global()))
      }
@@ -44661,7 +45601,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/permission/permissions.rs b/servo-script/dom/permission/permissions.rs
 --- a/servo-script/dom/permission/permissions.rs
 +++ b/servo-script/dom/permission/permissions.rs
-@@ -316,6 +316,11 @@
+@@ -167,6 +167,17 @@
+                     Operation::Query => {
+                         // (Query) Step 6.
+                         Permissions::permission_query(cx, &p, &root_desc, &status);
++                        // (kweb) MIDI with SysEx is a permission of its own (Kite keeps both).
++                        if root_desc.name == PermissionName::Midi {
++                            use crate::dom::bindings::codegen::Bindings::PermissionStatusBinding::MidiPermissionDescriptor;
++                            if let Ok(ConversionResult::Success(midi)) = MidiPermissionDescriptor::new(cx, permission_desc_value.handle()) {
++                                if midi.sysex {
++                                    if let Some(state) = crate::site_permissions::known_midi_sysex(&self.global()) {
++                                        status.set_state(state);
++                                    }
++                                }
++                            }
++                        }
+ 
+                         // (Query) Step 7.
+                         p.resolve_native(cx, &status);
+@@ -316,6 +327,11 @@
          return PermissionState::Denied;
      }
  
@@ -44673,7 +45631,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // Step 5. Let key be the result of generating a permission key for descriptor with settings.
      // Step 6. Let entry be the result of getting a permission store entry with descriptor and key.
      // Step 7. If entry is not null, return a PermissionState enum value from entry's state.
-@@ -430,7 +435,11 @@
+@@ -430,7 +446,11 @@
          .permission_state_invocation_results()
          .borrow_mut()
          .insert(name, state);
@@ -70967,7 +71925,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn perform_a_microtask_checkpoint(&self, cx: &mut JSContext) {
          self.script_thread().perform_a_microtask_checkpoint(cx);
      }
-@@ -1274,23 +1631,14 @@
+@@ -1041,6 +1398,11 @@
+     }
+ 
+     /// Part of <https://fetch.spec.whatwg.org/#populate-request-from-client>
++    /// (kweb) The navigator, for Web MIDI (`dom::midi`): there once a page has asked for MIDI.
++    pub(crate) fn midi_navigator(&self) -> Option<DomRoot<Navigator>> {
++        self.navigator.get()
++    }
++
+     pub(crate) fn request_client(&self, no_gc: Option<&NoGC>) -> RequestClient {
+         // Step 1.2.2. If global is a Window object and global’s navigable is not null,
+         // then set request’s traversable for user prompts to global’s navigable’s traversable navigable.
+@@ -1274,23 +1636,14 @@
          // Step 6: If userPromptHandler is "none", then:
          //  1. Show message to the user, treating U+000A LF as a line break.
          //  2. Optionally, pause while waiting for the user to acknowledge the message.
@@ -70994,7 +71964,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1330,6 +1678,7 @@
+@@ -1330,6 +1683,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Confirm {
              id: self.Document().embedder_controls().next_control_id(),
@@ -71002,7 +71972,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1381,6 +1730,7 @@
+@@ -1381,6 +1735,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Prompt {
              id: self.Document().embedder_controls().next_control_id(),
@@ -71010,7 +71980,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              default: String::from(default),
              response_sender: sender,
-@@ -1579,6 +1929,11 @@
+@@ -1579,6 +1934,11 @@
          self.Document().history(cx)
      }
  
@@ -71022,7 +71992,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1633,11 +1988,15 @@
+@@ -1633,11 +1993,15 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-localstorage>
@@ -71040,7 +72010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2. Let map be the result of running obtain a local storage bottle map
-@@ -1656,7 +2015,7 @@
+@@ -1656,7 +2020,7 @@
          self.local_storage.set(Some(&storage));
  
          // Step 6. Return storage.
@@ -71049,7 +72019,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://cookiestore.spec.whatwg.org/#Window>
-@@ -1692,7 +2051,15 @@
+@@ -1692,7 +2056,15 @@
              return None;
          }
          // Step 7.
@@ -71066,7 +72036,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1880,6 +2247,11 @@
+@@ -1880,6 +2252,11 @@
      // https://html.spec.whatwg.org/multipage/#windoweventhandlers
      window_event_handlers!();
  
@@ -71078,7 +72048,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://developer.mozilla.org/en-US/docs/Web/API/Window/screen>
      fn Screen(&self, cx: &mut JSContext) -> DomRoot<Screen> {
          self.screen.or_init(|| Screen::new(cx, self))
-@@ -1897,6 +2269,188 @@
+@@ -1897,6 +2274,188 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -71267,7 +72237,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2587,61 @@
+@@ -2033,10 +2592,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -71329,7 +72299,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2649,14 @@
+@@ -2044,6 +2654,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -71344,7 +72314,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2794,10 @@
+@@ -2181,7 +2799,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -71356,7 +72326,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2250,6 +2866,15 @@
+@@ -2250,6 +2871,15 @@
          self.client_window().min.x
      }
  
@@ -71372,7 +72342,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +2992,19 @@
+@@ -2367,6 +2997,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -71392,7 +72362,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2534,6 +3172,29 @@
+@@ -2534,6 +3177,29 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -71422,7 +72392,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +3292,493 @@
+@@ -2631,11 +3297,493 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -71918,7 +72888,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3804,8 @@
+@@ -2661,6 +3809,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -71927,7 +72897,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2800,7 +3945,7 @@
+@@ -2800,7 +3950,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -71936,7 +72906,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +3972,7 @@
+@@ -2827,6 +3977,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -71944,7 +72914,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2840,6 +3986,9 @@
+@@ -2840,6 +3991,9 @@
              highlighted_dom_node: document.highlighted_dom_node().map(|node| node.to_opaque()),
              frame_focused: self.webview_state().has_system_focus.get() &&
                  document.focus_handler().has_focus(),
@@ -71954,7 +72924,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2848,7 +3997,27 @@
+@@ -2848,7 +4002,27 @@
              accessibility,
          };
  
@@ -71983,7 +72953,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +4032,35 @@
+@@ -2863,11 +4037,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -72021,7 +72991,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2888,6 +4081,51 @@
+@@ -2888,6 +4086,51 @@
  
          document.update_animations_post_reflow();
  
@@ -72073,7 +73043,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3067,6 +4305,28 @@
+@@ -3067,6 +4310,28 @@
          );
      }
  
@@ -72102,7 +73072,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4384,26 @@
+@@ -3124,14 +4389,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -72130,7 +73100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4434,41 @@
+@@ -3162,6 +4439,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -72172,7 +73142,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4559,9 @@
+@@ -3252,6 +4564,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -72182,7 +73152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3389,6 +4699,12 @@
+@@ -3389,6 +4704,12 @@
          self.layout().hit_test(flags, point)
      }
  
@@ -72195,7 +73165,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn query_effective_overflow(&self, node: &Node) -> Option<AxesOverflow> {
          self.layout_reflow_deprecated(QueryMsg::EffectiveOverflow);
          self.query_effective_overflow_without_reflow(node)
-@@ -3663,6 +4979,84 @@
+@@ -3663,6 +4984,84 @@
          self.parent_info.is_none()
      }
  
@@ -72280,7 +73250,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +5172,28 @@
+@@ -3778,6 +5177,28 @@
          self.throttled.get()
      }
  
@@ -72309,7 +73279,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3794,6 +5210,11 @@
+@@ -3794,6 +5215,11 @@
          self.navigation_start.get()
      }
  
@@ -72321,7 +73291,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3859,14 +5280,26 @@
+@@ -3859,14 +5285,26 @@
  
          if !changed_web_fonts.added_font_faces.is_empty() {
              fonts.switch_to_loading(cx);
@@ -72353,7 +73323,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
-@@ -3924,10 +5357,8 @@
+@@ -3924,10 +5362,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -72364,7 +73334,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,14 +5420,114 @@
+@@ -3989,14 +5425,114 @@
              }
          }
  
@@ -72484,7 +73454,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(unsafe_code)]
      fn handle_accessibility_actions(
          &self,
-@@ -4150,8 +5681,14 @@
+@@ -4150,8 +5686,14 @@
              script_chan: control_chan,
          };
  
@@ -72499,7 +73469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5723,7 @@
+@@ -4186,6 +5728,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -72507,7 +73477,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4196,6 +5734,10 @@
+@@ -4196,6 +5739,10 @@
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
              layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
@@ -72518,7 +73488,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4211,8 +5753,33 @@
+@@ -4211,8 +5758,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -72552,7 +73522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5788,20 @@
+@@ -4221,11 +5793,20 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -72573,7 +73543,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5811,13 @@
+@@ -4235,6 +5816,13 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -72587,7 +73557,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +6090,43 @@
+@@ -4507,6 +6095,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -72631,7 +73601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HasOrigin for Window {
-@@ -4514,3 +6134,70 @@
+@@ -4514,3 +6139,70 @@
          Window::origin(self)
      }
  }
@@ -73215,7 +74185,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
 --- a/servo-script/dom/worlds.rs
 +++ b/servo-script/dom/worlds.rs
-@@ -0,0 +1,737 @@
+@@ -0,0 +1,786 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -73402,6 +74372,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        ConsoleLogLevel::Debug,
 +        format!("{}{}", world_message_prefix(), message),
 +    ));
++    true
++}
++
++/// (kweb) A message for the embedder as if Kite's own world (1) of `window` said it, for the
++/// engine's own parts that speak Kite's protocols (Web MIDI: `dom::midi::client`).
++pub(crate) fn post_as_kite(window: &Window, level: &str, text: &str) {
++    let message = serde_json::json!({
++        "world": 1,
++        "top": window.is_top_level(),
++        "document": format!("{:?}", window.pipeline_id()),
++        "url": window.get_url().as_str(),
++        "level": level,
++        "text": text,
++    });
++    window.as_global_scope().send_to_embedder(EmbedderMsg::ShowConsoleApiMessage(
++        window.webview_id().into(),
++        ConsoleLogLevel::Debug,
++        format!("{}{}", world_message_prefix(), message),
++    ));
++}
++
++/// `__kwebMidi(name, json)` in Kite's world (1): Kite's answers and news for Web MIDI.
++#[expect(unsafe_code)]
++unsafe extern "C" fn midi(cx: *mut RawJSContext, argc: u32, vp: *mut JSVal) -> bool {
++    let args = unsafe { CallArgs::from_vp(vp, argc) };
++    let callee = args.callee();
++    args.rval().set(UndefinedValue());
++    let Some(cx) = NonNull::new(cx) else {
++        return true;
++    };
++    let mut cx = unsafe { JSContext::from_ptr(cx) };
++    if argc < 2 || !args.get(0).is_string() || !args.get(1).is_string() {
++        return true;
++    }
++    let mut world = UndefinedValue();
++    unsafe { JS_GetReservedSlot(GetNonCCWObjectGlobal(callee), WORLD_ID_SLOT, &mut world) };
++    if world != js::jsval::Int32Value(1) {
++        return true;
++    }
++    let (Some(name), Some(json)) = (NonNull::new(args.get(0).to_string()), NonNull::new(args.get(1).to_string())) else {
++        return true;
++    };
++    let (name, json) = unsafe { (jsstr_to_string(&cx, name), jsstr_to_string(&cx, json)) };
++    let Some(window) = window_of_world_function(callee) else {
++        return true;
++    };
++    let mut realm = crate::realms::enter_auto_realm(&mut cx, &*window);
++    crate::dom::midi::midiclient::deliver(&mut realm.current_realm(), &window, &name, &json);
 +    true
 +}
 +
@@ -73782,6 +74800,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebFind".as_ptr(), Some(find), 3, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebFindActivate".as_ptr(), Some(find_activate), 2, 0);
 +        JS_DefineFunction(&mut realm, object.handle(), c"__kwebFindClear".as_ptr(), Some(find_clear), 1, 0);
++        JS_DefineFunction(&mut realm, object.handle(), c"__kwebMidi".as_ptr(), Some(midi), 2, 0);
 +        JS_DefineProperty(&mut realm, object.handle(), c"__kwebWindow".as_ptr(), window_value.handle(), 0);
 +    }
 +    let _ = window.as_global_scope().evaluate_js_on_global(
@@ -81334,7 +82353,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/site_permissions.rs b/servo-script/site_permissions.rs
 --- a/servo-script/site_permissions.rs
 +++ b/servo-script/site_permissions.rs
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,76 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -81367,12 +82386,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    let _ = LOOKUP.set(lookup);
 +}
 +
++/// (kweb) MIDI with SysEx, which the embedder keeps apart from plain MIDI.
++pub type SysexLookup = Box<dyn Fn(Option<WebViewId>, &str) -> Option<bool> + Send + Sync>;
++
++static SYSEX_LOOKUP: OnceLock<SysexLookup> = OnceLock::new();
++
++pub fn set_midi_sysex_lookup(lookup: SysexLookup) {
++    let _ = SYSEX_LOOKUP.set(lookup);
++}
++
++pub(crate) fn known_midi_sysex(global: &GlobalScope) -> Option<PermissionState> {
++    let lookup = SYSEX_LOOKUP.get()?;
++    let page = global.downcast::<Window>()?.page_origin()?;
++    Some(match lookup(global.webview_id(), &page.ascii_serialization()) {
++        Some(true) => PermissionState::Granted,
++        Some(false) => PermissionState::Denied,
++        None => PermissionState::Prompt,
++    })
++}
++
 +/// How it stands with one of the permissions the embedder keeps; None for another one, or
 +/// if nobody keeps any.
 +pub(crate) fn known(name: PermissionName, global: &GlobalScope) -> Option<PermissionState> {
 +    let feature = match name {
 +        PermissionName::Geolocation => PermissionFeature::Geolocation,
 +        PermissionName::Notifications => PermissionFeature::Notifications,
++        // (kweb) Kite keeps what the user answered for MIDI (plain access).
++        PermissionName::Midi => PermissionFeature::Midi,
 +        _ => return None,
 +    };
 +    let lookup = LOOKUP.get()?;

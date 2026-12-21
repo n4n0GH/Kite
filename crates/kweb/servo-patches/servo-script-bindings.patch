@@ -409,7 +409,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['EnumerateDevices'],
  },
  
-@@ -931,12 +1119,24 @@
+@@ -931,12 +1119,40 @@
      'weakReferenceable': True,
  },
  
@@ -425,6 +425,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    'cx': ['AddSourceBuffer', 'RemoveSourceBuffer', 'EndOfStream'],
 +},
 +
++'MIDIPort': {
++    'realm': ['Open', 'Close'],
++},
++
++'MIDIInput': {
++    'cx': ['SetOnmidimessage'],
++},
++
++'MIDIOutput': {
++    'cx': ['Send'],
++},
++
++'MIDIMessageEvent': {
++    'cx': ['GetData'],
++},
++
 +'MediaRecorder': {
 +    'cx': ['Start', 'Stop', 'Pause', 'Resume', 'RequestData'],
 +},
@@ -435,9 +451,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaStream': {
-@@ -977,19 +1177,72 @@
+@@ -976,20 +1192,74 @@
+ },
  
  'Navigator': {
++    'realm': ['RequestMIDIAccess'],
      'cx': ['Bluetooth', 'Credentials', 'Clipboard', 'Geolocation', 'Gpu', 'MimeTypes', 'Languages', 'SendBeacon', 'ServiceWorker', 'Servo',
 -        'Storage', 'Plugins', 'UserActivation', 'WakeLock', 'Xr', 'MediaDevices', 'MediaSession', 'Permissions', 'GetGamepads'],
 +        'Storage', 'Plugins', 'UserActivation', 'WakeLock', 'Locks', 'Xr', 'MediaDevices', 'MediaSession', 'Permissions', 'GetGamepads', 'MediaCapabilities'],
@@ -509,7 +527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,12 +1301,36 @@
+@@ -1048,12 +1318,36 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -547,7 +565,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Permissions': {
-@@ -1071,6 +1348,10 @@
+@@ -1071,6 +1365,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -558,7 +576,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1100,14 +1381,38 @@
+@@ -1100,14 +1398,38 @@
      'cx': ['CreateFromJson', 'Clone', 'Error', 'Redirect', 'Text', 'Blob', 'FormData', 'Json', 'ArrayBuffer', 'Bytes', 'Headers', 'TextStream'],
  },
  
@@ -600,7 +618,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Sanitizer': {
-@@ -1128,6 +1433,7 @@
+@@ -1128,6 +1450,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -608,7 +626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1187,7 +1493,32 @@
+@@ -1187,7 +1510,32 @@
  },
  
  'StorageManager': {
@@ -642,7 +660,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'StyleSheet': {
-@@ -1204,8 +1535,12 @@
+@@ -1204,8 +1552,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -656,7 +674,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1370,7 +1705,18 @@
+@@ -1370,7 +1722,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -675,7 +693,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1458,6 +1804,7 @@
+@@ -1458,6 +1821,7 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -683,7 +701,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1819,7 @@
+@@ -1472,6 +1836,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -691,7 +709,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1498,6 +1846,18 @@
+@@ -1498,6 +1863,18 @@
          'TrustedTypes',
          'WebdriverException',
          'IndexedDB',
@@ -710,7 +728,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1521,7 +1881,7 @@
+@@ -1521,7 +1898,7 @@
  },
  
  'WorkerNavigator': {
@@ -719,7 +737,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
-@@ -1607,7 +1967,11 @@
+@@ -1607,7 +1984,11 @@
  
  'ReadableStream': {
      'realm': ['PipeTo', 'PipeThrough'],
@@ -732,7 +750,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  "ReadableStreamDefaultController": {
-@@ -1681,6 +2045,38 @@
+@@ -1681,6 +2062,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -771,7 +789,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CSPViolationReportBody': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -1807,6 +2203,26 @@
+@@ -1807,6 +2220,26 @@
  }
  
  Unions = {
@@ -8748,6 +8766,93 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  WebGLRenderingContext includes WebGLRenderingContextBase;
  WebGLRenderingContext includes WebGLRenderingContextOverloads;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebMIDI.webidl b/servo-script-bindings/webidls/WebMIDI.webidl
+--- a/servo-script-bindings/webidls/WebMIDI.webidl
++++ b/servo-script-bindings/webidls/WebMIDI.webidl
+@@ -0,0 +1,83 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://webaudio.github.io/web-midi-api/
++// (kweb) Web MIDI, as Firefox has it, on Kite's MIDI (kite_core::midi): the page side here, the
++// questions and the devices Kite's (dom/midi/client.rs).
++
++dictionary MIDIOptions {
++  boolean sysex = false;
++  boolean software = false;
++};
++
++[SecureContext, Exposed=Window]
++interface MIDIInputMap {
++  readonly maplike<DOMString, MIDIInput>;
++};
++
++[SecureContext, Exposed=Window]
++interface MIDIOutputMap {
++  readonly maplike<DOMString, MIDIOutput>;
++};
++
++[SecureContext, Exposed=Window]
++interface MIDIAccess : EventTarget {
++  readonly attribute MIDIInputMap inputs;
++  readonly attribute MIDIOutputMap outputs;
++  attribute EventHandler onstatechange;
++  readonly attribute boolean sysexEnabled;
++};
++
++enum MIDIPortType { "input", "output" };
++enum MIDIPortDeviceState { "disconnected", "connected" };
++enum MIDIPortConnectionState { "open", "closed", "pending" };
++
++[SecureContext, Exposed=Window]
++interface MIDIPort : EventTarget {
++  readonly attribute DOMString id;
++  readonly attribute DOMString? manufacturer;
++  readonly attribute DOMString? name;
++  readonly attribute MIDIPortType type;
++  readonly attribute DOMString? version;
++  readonly attribute MIDIPortDeviceState state;
++  readonly attribute MIDIPortConnectionState connection;
++  attribute EventHandler onstatechange;
++  Promise<MIDIPort> open();
++  Promise<MIDIPort> close();
++};
++
++[SecureContext, Exposed=Window]
++interface MIDIInput : MIDIPort {
++  attribute EventHandler onmidimessage;
++};
++
++[SecureContext, Exposed=Window]
++interface MIDIOutput : MIDIPort {
++  [Throws] undefined send(sequence<octet> data, optional DOMHighResTimeStamp timestamp = 0);
++  undefined clear();
++};
++
++[SecureContext, Exposed=Window]
++interface MIDIMessageEvent : Event {
++  constructor(DOMString type, optional MIDIMessageEventInit eventInitDict = {});
++  readonly attribute Uint8Array? data;
++};
++
++dictionary MIDIMessageEventInit : EventInit {
++  Uint8Array data;
++};
++
++[SecureContext, Exposed=Window]
++interface MIDIConnectionEvent : Event {
++  constructor(DOMString type, optional MIDIConnectionEventInit eventInitDict = {});
++  readonly attribute MIDIPort? port;
++};
++
++dictionary MIDIConnectionEventInit : EventInit {
++  MIDIPort port;
++};
++
++partial interface Navigator {
++  [SecureContext] Promise<MIDIAccess> requestMIDIAccess(optional MIDIOptions options = {});
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WheelEvent.webidl b/servo-script-bindings/webidls/WheelEvent.webidl
 --- a/servo-script-bindings/webidls/WheelEvent.webidl
 +++ b/servo-script-bindings/webidls/WheelEvent.webidl

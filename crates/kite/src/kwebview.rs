@@ -721,6 +721,27 @@ fn device_salt(folder: &std::path::Path) -> [u8; 32] {
 
 /// For kweb's pages (`kweb::Config::permissions`).
 fn site_permission(page: &str, what: kweb::Permission, private: bool) -> Option<bool> {
+    // MIDI: what the user answered the site (WebTab.midiChoice; a private window's are its own,
+    // kept in its QML: asked again there).
+    if matches!(what, kweb::Permission::Midi | kweb::Permission::MidiSysex) {
+        let host = kite_core::util::host_of(page);
+        if private || app().private || host.is_empty() {
+            return None;
+        }
+        let kept = kite_core::sitesettings::get(&app().shared.db(), &host).unwrap_or_default();
+        // (As WebTab.midiChoice: SysEx allowed allows plain access; plain blocked blocks SysEx.)
+        let choice = match what {
+            kweb::Permission::MidiSysex if kept.midi == 2 => 2,
+            kweb::Permission::MidiSysex => kept.midi_sysex,
+            _ if kept.midi_sysex == 1 => 1,
+            _ => kept.midi,
+        };
+        return match choice {
+            1 => Some(true),
+            2 => Some(false),
+            _ => None,
+        };
+    }
     let what = match what {
         kweb::Permission::Location => "geolocation",
         kweb::Permission::Notifications => "notifications",
@@ -992,6 +1013,9 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                         kweb::Permission::Camera => "camera",
                         kweb::Permission::Microphone => "microphone",
                         kweb::Permission::CameraAndMicrophone => "cameraAndMicrophone",
+                        // (Never asked this way: Web MIDI asks through Kite's world.)
+                        kweb::Permission::Midi => "midi",
+                        kweb::Permission::MidiSysex => "midiSysex",
                     }}),
                     kweb::Event::PermissionWithdrawn(id) => json!({"t": "permissionWithdrawn", "id": id.to_string()}),
                     kweb::Event::Capturing { camera, microphone } => json!({"t": "capturing", "what": match (camera, microphone) {

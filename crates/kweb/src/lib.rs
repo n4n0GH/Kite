@@ -75,6 +75,11 @@ pub enum Permission {
     KeepScreenOn,
     /// To know where the user is (`navigator.geolocation`): see [`Event::Locating`].
     Location,
+    /// MIDI devices (`navigator.requestMIDIAccess`), for `navigator.permissions.query`: the
+    /// question itself is the browser's (Kite's world messages "kite-midi").
+    Midi,
+    /// MIDI devices with SysEx (`requestMIDIAccess({sysex: true})`), as `Midi`.
+    MidiSysex,
     /// To show notifications ([`Event::Notice`]).
     Notifications,
     /// The camera, the microphone, or both: for as long as the page is there
