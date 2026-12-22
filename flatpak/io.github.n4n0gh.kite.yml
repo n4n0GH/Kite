@@ -167,10 +167,11 @@ modules:
       # With a profile (scripts/pgo/README.md): kweb is built twice, and draws pages in
       # between, without a display, from a server in this sandbox. About twice as long as
       # `cargo --offline build --release --locked -p kite` (then: target/release/kite), which
-      # does for trying something.
+      # does for trying something. (The profile is read by the llvm-profdata of the Rust
+      # extension: the LLVM extension's is of an older LLVM as soon as Rust has moved on.)
       - >-
         CARGO_NET_OFFLINE=true PGO_PACKAGE=1 SPEEDOMETER=$PWD/kweb-sources/speedometer
-        LLVM_PROFDATA=/usr/lib/sdk/llvm22/bin/llvm-profdata scripts/pgo.sh
+        scripts/pgo.sh
       - install -Dm755 target/pgo/use/release/kite /app/bin/kite
       - install -Dm644 data/io.github.n4n0gh.kite.desktop -t /app/share/applications
       - install -Dm644 data/io.github.n4n0gh.kite.svg -t /app/share/icons/hicolor/scalable/apps

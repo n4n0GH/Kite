@@ -69,6 +69,7 @@ jobs:
             wayland-devel \
             unzip patch python3 clang-devel fontconfig-devel freetype2-devel \
             gstreamer-devel gstreamer-plugins-base-devel gstreamer-plugins-bad-devel \
+            gstreamer-plugins-base gstreamer-plugins-good \
             qt6-base-devel qt6-declarative-devel qt6-quickcontrols2-devel \
             qt6-network-devel qt6-widgets-devel qt6-printsupport-devel \
             qt6-webenginecore-devel qt6-webchannel-devel \

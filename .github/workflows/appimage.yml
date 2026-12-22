@@ -110,7 +110,7 @@ jobs:
             kf6-kio kf6-kwindowsystem kf6-kimageformats kf6-purpose \
             mozilla-nss mozilla-nss-certs \
             gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugins-bad \
-            gstreamer-plugins-libav
+            gstreamer-plugins-libav gstreamer-plugin-pipewire
           # Packman comes first where it has a package, which is how ffmpeg gets
           # here. Should that ever not hold, the AppImage would quietly play less.
           codecs=$(rpm -qa --qf '%{NAME} %{VERSION} %{VENDOR}\n' 'libavcodec*')
@@ -160,7 +160,7 @@ jobs:
             usr/qml/org/kde/qqc2desktopstyle usr/qml/org/kde/purpose \
             'usr/lib/libgstreamer-1.0.so.*' usr/lib/gstreamer-1.0/libgstplayback.so \
             usr/lib/gstreamer-1.0/libgstlibav.so usr/lib/gstreamer-1.0/libgstvpx.so \
-            usr/lib/gstreamer-1.0/libgstpulseaudio.so
+            usr/lib/gstreamer-1.0/libgstpulseaudio.so usr/lib/gstreamer-1.0/libgstpipewire.so
           do
             # (A pattern stands for whatever it matches.)
             if ! compgen -G "$path" > /dev/null; then
