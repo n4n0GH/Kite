@@ -639,17 +639,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Get the necessary [`FontInstanceFlags`] for this font.
      fn webrender_font_instance_flags(&self) -> FontInstanceFlags;
  
-@@ -231,6 +248,9 @@
+@@ -231,6 +248,14 @@
      pub descent: Au,
      pub max_advance: Au,
      pub average_advance: Au,
 +    /// (kweb) How wide the font's bounding box is: the `head` table's `xMax - xMin`,
 +    /// zero where it is not known. Chromium sizes text fields with it.
 +    pub bounding_width: Au,
++    /// (kweb) How far the font's bounding box goes above and below the baseline (its
++    /// `yMax` and `-yMin`), zero where it is not known. `ascent` and `descent` say how
++    /// lines are placed; in many fonts letters with accents are higher than that.
++    pub bounding_ascent: Au,
++    pub bounding_descent: Au,
      pub line_gap: Au,
      pub zero_horizontal_advance: Option<Au>,
      pub ic_horizontal_advance: Option<Au>,
-@@ -313,6 +333,52 @@
+@@ -313,6 +338,52 @@
      /// This is the name as it is declared in the `name` table, *not* the name provided by the system
      /// font service.
      family_name: OnceLock<Result<Atom, NoUsableFamilyName>>,
@@ -702,7 +707,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  /// An error indicating that the `name` table contained no usable family names.
-@@ -369,6 +435,23 @@
+@@ -369,6 +440,23 @@
          )?;
          let variation_axes = VariationAxes::from_platform_font(&handle);
  
@@ -726,7 +731,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          // Compute and apply the OpenType variations
          let handle = if servo_config::pref!(layout_css_font_variations_enabled) &&
              variation_axes.contains(VariationAxes::IS_VARIABLE)
-@@ -394,6 +477,11 @@
+@@ -394,6 +482,11 @@
              has_color_bitmap_or_colr_table: OnceLock::new(),
              can_do_fast_shaping: OnceLock::new(),
              family_name: Default::default(),
@@ -738,7 +743,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          })
      }
  
-@@ -407,7 +495,107 @@
+@@ -407,7 +500,107 @@
      }
  
      pub(crate) fn webrender_font_instance_flags(&self) -> FontInstanceFlags {
@@ -847,7 +852,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  
      pub(crate) fn webrender_font_instance_platform_options(&self) -> FontInstancePlatformOptions {
-@@ -451,6 +639,77 @@
+@@ -451,6 +644,77 @@
      pub(crate) fn variations(&self) -> &[FontVariation] {
          self.handle.variations()
      }
@@ -925,7 +930,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  bitflags! {
-@@ -462,6 +721,16 @@
+@@ -462,6 +726,16 @@
          const RTL_FLAG = 1 << 4;
          /// Set if word-break is set to keep-all.
          const KEEP_ALL_FLAG = 1 << 5;
@@ -942,7 +947,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  }
  
-@@ -522,9 +791,16 @@
+@@ -522,9 +796,16 @@
  impl Font {
      #[servo_tracing::instrument(name = "Font::shape_text", skip_all)]
      pub fn shape_text(&self, text: &str, options: &ShapingOptions) -> Arc<ShapedText> {
@@ -962,7 +967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          let lookup_key = ShapeCacheEntry {
              text: text.to_owned(),
              letter_spacing: options.letter_spacing,
-@@ -629,18 +905,15 @@
+@@ -629,18 +910,15 @@
                  return *glyph;
              }
          }
@@ -989,7 +994,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
          let mut cache = self.cached_shape_data.write();
          cache.glyph_indices.insert(codepoint, glyph_index);
-@@ -680,6 +953,15 @@
+@@ -680,6 +958,15 @@
          self.handle.typographic_bounds(glyph_id)
      }
  
@@ -1005,7 +1010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Get the [`FontBaseline`] for this font.
      pub fn baseline(&self) -> Option<FontBaseline> {
          self.shaper.get_or_init(|| Shaper::new(self)).baseline()
-@@ -733,6 +1015,94 @@
+@@ -733,6 +1020,94 @@
              .ok_or(NoUsableFamilyName)
      }
  
@@ -1100,7 +1105,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Return the font's declared family name:
      ///  - Platform: fonts: A value from OpenType `name` table, or `None` if either the platform
      ///    does not support that query or the font does not have a usable name.
-@@ -753,6 +1123,39 @@
+@@ -753,6 +1128,39 @@
      }
  }
  
@@ -1140,7 +1145,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  #[derive(Clone, Debug, MallocSizeOf)]
  pub struct FontRef(#[conditional_malloc_size_of] pub(crate) Arc<Font>);
  
-@@ -802,6 +1205,22 @@
+@@ -802,6 +1210,22 @@
      /// It's unclear if this is the right thing to do. Perhaps fallbacks should
      /// always be stored here as it's quite likely that they will be used again.
      fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
@@ -1163,7 +1168,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  impl FontGroup {
-@@ -817,6 +1236,9 @@
+@@ -817,6 +1241,9 @@
              descriptor,
              families,
              fallbacks: Default::default(),
@@ -1173,7 +1178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
      }
  
-@@ -824,6 +1246,19 @@
+@@ -824,6 +1251,19 @@
      /// `codepoint`. If no such font is found, returns the first available font or fallback font
      /// (which will cause a "glyph not found" character to be rendered). If no font at all can be
      /// found, returns None.
@@ -1193,7 +1198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      pub fn find_by_codepoint(
          &self,
          font_context: &FontContext,
-@@ -839,12 +1274,27 @@
+@@ -839,12 +1279,27 @@
              _ => codepoint,
          };
  
@@ -1225,7 +1230,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  return font.synthesized_small_caps.clone();
              }
              Some(font)
-@@ -867,11 +1317,36 @@
+@@ -867,11 +1322,36 @@
          let char_in_template =
              |template: FontTemplateRef| template.char_in_unicode_range(options.character);
  
@@ -1267,7 +1272,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
              return font_or_synthesized_small_caps(font);
          }
  
-@@ -889,11 +1364,11 @@
+@@ -889,11 +1369,11 @@
              &char_in_template,
              &font_has_glyph_and_presentation,
          ) {
@@ -2485,41 +2490,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          let advance = unsafe { (*slot).metrics.horiAdvance };
          Some(fixed_26_dot_6_to_float(advance) * self.unscalable_font_metrics_scale())
      }
-@@ -225,6 +237,8 @@
+@@ -225,6 +237,10 @@
          let freetype_metrics: &FT_Size_Metrics = &(freetype_size).metrics;
  
          let mut max_advance;
 +        // (kweb) See `FontMetrics::bounding_width`.
 +        let mut bounding_width = 0.0;
++        let mut bounding_ascent = 0.0;
++        let mut bounding_descent = 0.0;
          let mut max_ascent;
          let mut max_descent;
          let mut line_height;
-@@ -241,6 +255,8 @@
+@@ -241,6 +257,10 @@
              y_scale = freetype_metrics.y_scale as f64 / 65536.0 / 64.0;
  
              max_advance = (face.as_ref().max_advance_width as f64) * y_scale;
 +            let bbox = face.as_ref().bbox;
 +            bounding_width = ((bbox.xMax - bbox.xMin) as f64 * y_scale).max(0.0);
++            bounding_ascent = (bbox.yMax as f64 * y_scale).max(0.0);
++            bounding_descent = (-bbox.yMin as f64 * y_scale).max(0.0);
              max_ascent = (face.as_ref().ascender as f64) * y_scale;
              max_descent = -(face.as_ref().descender as f64) * y_scale;
              line_height = (face.as_ref().height as f64) * y_scale;
-@@ -269,6 +285,7 @@
+@@ -269,9 +289,25 @@
                      line_height *= adjust_scale;
                  }
                  y_scale = em_height / head.units_per_em() as f64;
 +                bounding_width = ((head.x_max() as f64 - head.x_min() as f64) * y_scale).max(0.0);
++                bounding_ascent = (head.y_max() as f64 * y_scale).max(0.0);
++                bounding_descent = (-(head.y_min() as f64) * y_scale).max(0.0);
              }
          }
  
-@@ -345,6 +362,7 @@
++        // (kweb) The Nimbus fonts, which stand in for Helvetica, Times and Courier on many
++        // systems, say that they go no higher than a capital letter: text sits too high in
++        // its line. Gecko knows them by their name and takes the other metrics that they
++        // have, those for Windows; so do we.
++        if self.is_nimbus_font(&face) &&
++            let Ok(os2) = font_ref.clone().and_then(|font_ref| font_ref.os2()) &&
++            os2.us_win_ascent() > 0
++        {
++            max_ascent = os2.us_win_ascent() as f64 * y_scale;
++            max_descent = os2.us_win_descent() as f64 * y_scale;
++            line_height = line_height.max(max_ascent + max_descent);
++        }
++
+         // 'leading' is supposed to be the vertical distance between two baselines,
+         // reflected by the height attribute in freetype. On OS X (w/ CTFont),
+         // leading represents the distance between the bottom of a line descent to
+@@ -345,6 +381,9 @@
              descent: Au::from_f64_px(max_descent),
              max_advance: Au::from_f64_px(max_advance),
              average_advance: Au::from_f64_px(average_advance),
 +            bounding_width: Au::from_f64_px(bounding_width),
++            bounding_ascent: Au::from_f64_px(bounding_ascent),
++            bounding_descent: Au::from_f64_px(bounding_descent),
              line_gap: Au::from_f64_px(line_height),
              zero_horizontal_advance,
              ic_horizontal_advance,
-@@ -373,6 +391,40 @@
+@@ -373,6 +412,40 @@
  
          let metrics = unsafe { &(*face.as_ref().glyph).metrics };
  
@@ -2560,7 +2589,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          Rect::new(
              Point2D::new(
                  metrics.horiBearingX as f32,
-@@ -386,7 +438,9 @@
+@@ -386,7 +459,9 @@
          // On other platforms, we only pass this when we know that we are loading a font with
          // color characters, but not passing this flag simply *prevents* WebRender from
          // loading bitmaps. There's no harm to always passing it.
@@ -2571,6 +2600,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
          // TODO: Add support for synthetic italics.
          // <https://github.com/servo/servo/issues/39637>
+@@ -412,6 +487,18 @@
+ }
+ 
+ impl PlatformFont {
++    /// (kweb) Whether this is one of the Nimbus fonts, by the name of its family: see
++    /// `metrics`.
++    fn is_nimbus_font(&self, face: &FreeTypeFace) -> bool {
++        let name = face.as_ref().family_name;
++        // SAFETY: FreeType's name of the family is null or a string that ends with a zero,
++        // and lives as long as the face.
++        !name.is_null() &&
++            unsafe { std::ffi::CStr::from_ptr(name as *const std::ffi::c_char) }
++                .to_bytes()
++                .starts_with(b"Nimbus")
++    }
++
+     /// Find the scale to use for metrics of unscalable fonts. Unscalable fonts, those using bitmap
+     /// glyphs, are scaled after glyph rasterization. In order for metrics to match the final scaled
+     /// font, we need to scale them based on the final size and the actual font size.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/macos/font_list.rs b/servo-fonts/platform/macos/font_list.rs
 --- a/servo-fonts/platform/macos/font_list.rs
 +++ b/servo-fonts/platform/macos/font_list.rs
@@ -2585,12 +2633,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/macos/font.rs b/servo-fonts/platform/macos/font.rs
 --- a/servo-fonts/platform/macos/font.rs
 +++ b/servo-fonts/platform/macos/font.rs
-@@ -406,6 +406,8 @@
+@@ -406,6 +406,10 @@
              descent: Au::from_f64_px(descent),
              max_advance,
              average_advance,
 +            // (kweb) Not known here: see `FontMetrics::bounding_width`.
 +            bounding_width: Au::zero(),
++            bounding_ascent: Au::zero(),
++            bounding_descent: Au::zero(),
              line_gap: Au::from_f64_px(line_gap),
              zero_horizontal_advance,
              ic_horizontal_advance,
@@ -2608,12 +2658,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/platform/windows/font.rs b/servo-fonts/platform/windows/font.rs
 --- a/servo-fonts/platform/windows/font.rs
 +++ b/servo-fonts/platform/windows/font.rs
-@@ -313,6 +313,8 @@
+@@ -313,6 +313,10 @@
              descent: au_from_du_s(dm.descent as i32),
              max_advance,
              average_advance,
 +            // (kweb) Not known here: see `FontMetrics::bounding_width`.
 +            bounding_width: Au::zero(),
++            bounding_ascent: Au::zero(),
++            bounding_descent: Au::zero(),
              line_gap: au_from_du_s(line_height),
              zero_horizontal_advance,
              ic_horizontal_advance,
