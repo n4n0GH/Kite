@@ -1807,7 +1807,7 @@ walk through `WebTab.qml`):
 | Certificate warnings | Done (2026-12-20, work.txt): Kite's warning, as for QtWebEngine's pages, with what is wrong in plain words. Going on holds for that certificate (by its SHA-256) of that host, until Kite ends or for good; the exceptions in Settings → Privacy → Certificate Exceptions hold in both engines (`kweb::set_certificate_exceptions`, asked on the network's threads about certificates that are not in order alone). No going on where the server has said it is only to be reached with a certificate in order (HSTS), or the issuer has taken it back. What a page loads from such a server fails without a word, as in other browsers, unless it was accepted. The lock in the address bar does not say "secure" of a page reached this way. Servo's error page had a button of its own that accepted a certificate for every host: gone. Test `kwebt/certwarn.py`. |
 | HTTP sign-in (a server that asks for a name and a password itself) | Done (2026-12-20, work.txt): Kite's dialog, with the logins it keeps, for pages and frames; Basic and Digest (MD5 and SHA-256, which routers and cameras ask for; servo-net `signin.rs`), and what an address names (`https://user:password@…`). It is sent along to that origin until Kite ends, and is written nowhere but in Kite's password store, if asked to remember. Not: Negotiate and NTLM, and a proxy that asks (its login belongs in its address). What scripts load is not asked for, only signed in to once the page was. Test `kwebt/signin.py`. |
 | Permission prompts, notifications, protocol handlers | Asked in Kite's bar over the page, kept as for QtWebEngine's pages: the camera and microphone, where the user is, notifications (2026-12-20, above). Protocol handlers (2026-12-21): `navigator.registerProtocolHandler` (Servo's, behind a preference, now on) is told to Kite (`Event::ProtocolHandler`), which asks in the bar and keeps the answer with the site, as for QtWebEngine's pages (`WebTab.askLinkHandler`, shared now); a link of that kind (`mailto:`, `web+…`) then goes to the site instead of the desktop. The link is handed as it is, as in Firefox. Test `kwebt/protohandler.py [kweb|qt]`. |
-| Sound and video, the rest | Protected media (EME) with the Clear Key key system (2026-12-22, below); nothing that needs Widevine plays yet. No picture-in-picture. "Mute Tab" works (2026-12-20, work.txt): apart from what a page mutes itself, for files, media sources and Web Audio, and for the pages that come after in the tab (`kwebt/tabmute.py`); the tab's "playing" mark knows of media elements, not of Web Audio. A page's sound goes to the system's default output. Not tried: live streams, 1080p and above, other video sites. |
+| Sound and video, the rest | Protected media (EME, 2026-12-22, below): Clear Key, and Widevine with a CDM that Chromium, Chrome or Firefox downloaded. No picture-in-picture. "Mute Tab" works (2026-12-20, work.txt): apart from what a page mutes itself, for files, media sources and Web Audio, and for the pages that come after in the tab (`kwebt/tabmute.py`); the tab's "playing" mark knows of media elements, not of Web Audio. A page's sound goes to the system's default output. Not tried: live streams, 1080p and above, other video sites. |
 | Private windows, containers | Done (2026-12-07, below): private windows' pages have Servo's private set of cookies, storage and cache, gone with the last private window; each container its own, in `kweb/containers/<id>`. |
 | Chromium's developer tools, a debugger | A kweb tab has tools of Kite's own instead (below), without a script debugger or profiler. Servo also speaks Firefox's remote protocol; that is not switched on. |
 | Stop, load progress | Servo cannot stop a load and reports stages, not a fraction. |
@@ -2286,10 +2286,12 @@ streams through the library alone.
 Encrypted Media Extensions as Firefox has them (2026-12-22, work.txt line 14): the same
 names, in pages that are no secure context too, with Firefox's own `MediaKeys.keySystem`,
 `MediaKeySession.error` and `MediaKeyError`, and its answers and words for what it refuses
-(`kwebt/emeref/firefox-ck1.json`, recorded from Firefox 162). The key system is **Clear
-Key** (`org.w3.clearkey`), the one every browser has without a licence: the keys come in
-the page's own JSON. Widevine (`com.widevine.alpha`) is refused as Firefox refuses it when
-it is switched off ("Widevine EME disabled"); nothing that needs it plays yet.
+(`kwebt/emeref/firefox-ck1.json`, recorded from Firefox 162). Two key systems: **Clear
+Key** (`org.w3.clearkey`), which every browser has, the keys in the page's own JSON; and
+**Widevine** (`com.widevine.alpha`), what streaming sites use, with a decryption module
+(CDM) that is on the machine (below). Without one, or with Settings → kweb → "Play video
+protected by Widevine (DRM)" off, Widevine is refused as Firefox refuses it when switched
+off ("Widevine EME disabled").
 
 - **The API:** `navigator.requestMediaKeySystemAccess` gives the first configuration offered
   that can be played (types and codecs as `canPlayType` answers them; no robustness, no
@@ -2300,7 +2302,8 @@ it is switched off ("Widevine EME disabled"); nothing that needs it plays yet.
   settled a task before its event, in Firefox's order. Kite's `kweb-eme` has the logic, the
   page's objects are servo-script's `dom/eme/`.
 - **`encrypted`:** a media element reads the boxes of what it fetches, and of what is
-  appended to each of its source buffers, and tells each init segment's `pssh` boxes once.
+  appended to each of its source buffers, and tells each init segment's `pssh` boxes once
+  ("cenc"), and of WebM each key id of its tracks (`ContentEncKeyID`, "webm"), as Firefox.
 - **Playing:** the element tells its player its `MediaKeys`; GStreamer's demuxer marks the
   encrypted streams of an MP4 in pieces (Common Encryption, "cenc" and "cbcs"), and
   `parsebin` puts kweb's decryptor after it (`kwebdecrypt`, kweb-mse's
@@ -2313,11 +2316,36 @@ it is switched off ("Widevine EME disabled"); nothing that needs it plays yet.
   (GStreamer has to decode one), not before the key; a `MediaKeys` bound to another element
   is refused with Servo's sentence for a `QuotaExceededError`; Firefox keeps a decrypted
   video from being drawn into a canvas, kweb does not (Chromium does neither, for Clear Key).
+- **Widevine:** Google's CDM (`libwidevinecdm.so`) may not come with Kite. kweb uses the
+  newest one that Chromium, Chrome or Firefox downloaded for itself (`~/.config/chromium/
+  WidevineCdm`, `~/.config/google-chrome/WidevineCdm`, `/opt/google/chrome/WidevineCdm`,
+  Firefox profiles' `gmp-widevinecdm`; `KWEB_WIDEVINE` names one), where QtWebEngine borrows
+  one too. kweb hosts it as Chromium does (its interface version 10, Chromium's header in
+  `crates/kweb-eme/cdm/`, `host.cpp`), on a thread of its own that has every instance (one a
+  `MediaKeys`) and their timers (`kweb_eme::widevine`). Sessions are the CDM's: its licence
+  requests go to the page, which sends them to its licence server, and the answers back. The
+  CDM decrypts each sample and kweb decodes it ("decrypt only", as Chromium on desktops);
+  without persistent state or an identifier, temporary sessions only, robustness of software
+  (`SW_SECURE_CRYPTO`, `SW_SECURE_DECODE`). Played with Shaka Player and Google's demo
+  streams and test licence proxy, in a Kite tab too: WebM (VP9) and MP4 (H.264, CENC).
+  The CDM is loaded into Kite's process (Chromium and Firefox give it a process of its own),
+  and kweb does not prove to it what kweb is (no "verified media path", which Firefox on
+  Linux has neither): services that ask for that, or for hardware security, may refuse it or
+  give lower resolutions. Not tried with any streaming service yet. The Flatpak sees no other
+  browser's folders.
+- **Found on the way** (Shaka Player, as many sites use it): a media source named in a
+  `<source>` element was not taken, only in `src`; a `<source type="">` was taken for a type
+  that cannot play (Firefox ignores an empty one); the Media Source library refused every
+  `appendWindowStart` (its test was turned round, `crates/kweb-mse/README.md`). And WebM's
+  own encryption (`application/x-webm-enc`) is decrypted too.
 - **Test media:** `kwebt/emeref/cencpack.py` encrypts an MP4 in pieces as a packager does
   (ffmpeg's own encryption counts every piece's samples so far in each, which GStreamer
   refuses); `site/eme/` has a clip as cenc and cbcs with its key in `clearkey1.html`.
   `kwebt/clearkey.py` (the API against Firefox's answers, four ways of playing),
-  `kwebt/eme.py` (in Kite: the key systems a tab offers, a Clear Key video played).
+  `kwebt/widevine.py` (with the machine's CDM, offline: a session and its licence request;
+  `--online`: Google's demo streams through `site/eme/shaka1.html`), `kwebt/eme.py` (in Kite:
+  the key systems a tab offers, a Clear Key video, the setting; `--online`: a Widevine one).
+  `crates/kweb-eme/examples/wvprobe.rs` asks the CDM for a session without a page.
 
 ## Developer tools
 

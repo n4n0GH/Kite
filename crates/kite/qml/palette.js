@@ -56,6 +56,7 @@ const TOGGLES = [
     {page: "engine", prefix: "kweb", text: "Give pages that ask for it precise clocks and shared memory", key: "engine.kwebCrossOriginIsolation"},
     {page: "engine", prefix: "kweb", text: "Move pages at most 60 frames a second", key: "engine.kwebFrameRate60"},
     {page: "engine", prefix: "kweb", text: "Decode video with the graphics card", key: "engine.kwebHardwareVideo"},
+    {page: "engine", prefix: "kweb", text: "Play video protected by Widevine (DRM)", key: "engine.kwebWidevine"},
     {page: "browsing", text: "Fill in forms with saved addresses", key: "browsing.formFill"},
     {page: "browsing", text: "Offer to save addresses typed into forms", key: "browsing.formFillSave"},
     {page: "privacy", text: "Remember browsing history", key: "privacy.saveHistory"},

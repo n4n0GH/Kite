@@ -1193,6 +1193,9 @@ ManagerWindow {
             // ("engine.kwebHardwareVideo", kweb::set_hardware_video_decoding)
             Check { text: "Decode video with the graphics card"; key: "engine.kwebHardwareVideo" }
             Hint { text: "Videos are decoded by the graphics card where it can (VA-API), which takes far less of the processor. Turn this off if videos show wrong colours, stutter or stay black with your graphics driver. Applies to videos started from now on." }
+            // ("engine.kwebWidevine", kweb::set_widevine)
+            Check { Kirigami.FormData.label: "Protected video:"; text: "Play video protected by Widevine (DRM)"; key: "engine.kwebWidevine" }
+            Hint { text: "Streaming sites protect their films with Widevine, Google's decryption module, which Kite may not bring along. kweb uses one that Chromium, Chrome or Firefox downloaded, if there is one, as QtWebEngine does. It runs inside Kite, and what it does cannot be looked into. Off: such sites say that they cannot play here. Applies to pages loaded from now on." }
             // ("engine.kwebFrameRate60", kweb::set_frame_rate_cap)
             Check { Kirigami.FormData.label: "Motion:"; text: "Move pages at most 60 frames a second"; key: "engine.kwebFrameRate60" }
             Hint { text: "Animations, smooth scrolling and moving pictures go at your screen's refresh rate. On a screen faster than 60 Hz, this saves the processor work on pages that move, and they move less smoothly." }

@@ -502,7 +502,11 @@ impl SourceBuffer {
         // SAFETY: the library's functions, with the C signatures declared above, on this
         // object's own GObject; each `error` is a null `GError` pointer it may fill, which
         // `outcome` then takes.
+        // (The end out of the way first, then the start, then the end: whatever the window was,
+        // the start is set below an end, and the end above the start.)
         unsafe {
+            outcome(ffi::kweb_source_buffer_set_append_window_end(self.raw(), u64::MAX, &mut error), error)?;
+            let mut error = std::ptr::null_mut();
             outcome(ffi::kweb_source_buffer_set_append_window_start(self.raw(), start, &mut error), error)?;
             let mut error = std::ptr::null_mut();
             outcome(ffi::kweb_source_buffer_set_append_window_end(self.raw(), end, &mut error), error)

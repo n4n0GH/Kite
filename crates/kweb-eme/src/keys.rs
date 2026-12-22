@@ -7,8 +7,17 @@ use std::time::Duration;
 
 use crate::{Key, KeyId};
 
+/// What decrypts a key's samples: the key itself (Clear Key), or the CDM instance that has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    Key(Key),
+    Cdm(u64),
+}
+
 #[derive(Default)]
 struct Store {
+    /// By `MediaKeys`: the usable keys of CDM sessions (instance, session, key id).
+    cdm_keys: HashMap<u64, Vec<(u64, String, KeyId)>>,
     next: u64,
     /// By `MediaKeys`: each key with the session that gave it.
     keys: HashMap<u64, Vec<(String, KeyId, Key)>>,
@@ -52,10 +61,25 @@ pub fn remove_session(media_keys: u64, session: &str) {
     }
 }
 
+/// A CDM session's keys now (`widevine`): the usable ones are known to the decryptors.
+pub fn set_cdm_keys(media_keys: u64, instance: u64, session: &str, keys: &[(KeyId, u32)]) {
+    let mut store = store();
+    let known = store.cdm_keys.entry(media_keys).or_default();
+    known.retain(|(_, from, _)| from != session);
+    known.extend(keys.iter().filter(|(_, status)| *status == 0).map(|(id, _)| (instance, session.to_owned(), *id)));
+    let players: Vec<u64> = store.players.iter().filter(|(_, keys)| **keys == media_keys).map(|(player, _)| *player).collect();
+    for player in players {
+        store.told.remove(&player);
+    }
+    drop(store);
+    STORE.1.notify_all();
+}
+
 /// The `MediaKeys` are gone.
 pub fn forget(media_keys: u64) {
     let mut store = store();
     store.keys.remove(&media_keys);
+    store.cdm_keys.remove(&media_keys);
     store.players.retain(|_, keys| *keys != media_keys);
 }
 
@@ -107,13 +131,17 @@ pub fn forget_player(player: u64) {
 
 /// The key of a player's sample, when there is one: waits while `go_on` says so (a pipeline
 /// that is flushed or stopped says no), looking again whenever keys come.
-pub fn wait_for(player: u64, id: &KeyId, go_on: impl Fn() -> bool) -> Option<Key> {
+pub fn wait_for(player: u64, id: &KeyId, go_on: impl Fn() -> bool) -> Option<Found> {
     let mut store = store();
     loop {
-        if let Some(key) =
-            store.players.get(&player).and_then(|media_keys| store.keys.get(media_keys)).and_then(|keys| keys.iter().rev().find(|(_, known, _)| known == id))
+        let media_keys = store.players.get(&player).copied();
+        if let Some(key) = media_keys.and_then(|media_keys| store.keys.get(&media_keys)).and_then(|keys| keys.iter().rev().find(|(_, known, _)| known == id)) {
+            return Some(Found::Key(key.2));
+        }
+        if let Some(instance) =
+            media_keys.and_then(|media_keys| store.cdm_keys.get(&media_keys)).and_then(|keys| keys.iter().rev().find(|(_, _, known)| known == id))
         {
-            return Some(key.2);
+            return Some(Found::Cdm(instance.0));
         }
         if !go_on() {
             return None;
@@ -138,7 +166,10 @@ mod tests {
         let waiter = std::thread::spawn(|| wait_for(900, &[5; 16], || true));
         std::thread::sleep(Duration::from_millis(50));
         add(media_keys, "1", [5; 16], [6; 16]);
-        assert_eq!(waiter.join().unwrap(), Some([6; 16]));
+        assert_eq!(waiter.join().unwrap(), Some(Found::Key([6; 16])));
+        set_cdm_keys(media_keys, 3, "s", &[([8; 16], 0), ([9; 16], 2)]);
+        assert_eq!(wait_for(900, &[8; 16], || false), Some(Found::Cdm(3)));
+        assert_eq!(wait_for(900, &[9; 16], || false), None);
         assert_eq!(wait_for(900, &[7; 16], || false), None);
         forget(media_keys);
         assert_eq!(player_keys(900), None);

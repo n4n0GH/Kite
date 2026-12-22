@@ -2401,7 +2401,18 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    self->processed_init_segment = FALSE;
    self->event_queue =
        kweb_mse_event_queue_new ((KwebMseEventQueueCallback) dispatch_event, self);
-@@ -1486,6 +1581,45 @@
+@@ -1178,7 +1273,9 @@
+     goto error;
+   }
+ 
+-  if (!GST_CLOCK_TIME_IS_VALID (start) || start <= self->append_window_end) {
++  /* kweb: the test was turned round (start <= end refused): every start was refused,
++   * 0 too, which Shaka Player sets before any append. */
++  if (!GST_CLOCK_TIME_IS_VALID (start) || start >= self->append_window_end) {
+     g_set_error (error,
+         KWEB_MEDIA_SOURCE_ERROR, KWEB_MEDIA_SOURCE_ERROR_TYPE,
+         "append window start must be between zero and append window end");
+@@ -1486,6 +1583,45 @@
      GstClockTime end, GError ** error)
  {
    g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
@@ -2447,7 +2458,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    return TRUE;
  }
  
-@@ -1498,13 +1632,13 @@
+@@ -1498,13 +1634,13 @@
   * Returns: The current timestamp offset as a #GstClockTime
   * Since: 1.24
   */
@@ -2463,7 +2474,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GST_OBJECT_UNLOCK (self);
  
    return timestamp_offset;
-@@ -1525,8 +1659,8 @@
+@@ -1525,8 +1661,8 @@
   * Since: 1.24
   */
  gboolean
@@ -2474,7 +2485,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  {
    g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
  
-@@ -1554,7 +1688,7 @@
+@@ -1554,7 +1690,7 @@
    g_hash_table_iter_init (&iter, self->track_buffers);
    for (gpointer value; g_hash_table_iter_next (&iter, NULL, &value);) {
      KwebMediaSourceTrackBuffer *buffer = value;
@@ -2483,7 +2494,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    }
    TRACKS_UNLOCK (self);
  
-@@ -1734,6 +1868,10 @@
+@@ -1734,6 +1870,10 @@
    gst_task_stop (task->task);
    g_atomic_int_set (&task->cancelled, TRUE);
    g_cond_signal (&task->parent->pending_data_cond);
@@ -2494,7 +2505,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  }
  
  static void
-@@ -1761,11 +1899,16 @@
+@@ -1761,11 +1901,16 @@
    }
  
    if (!GST_IS_BUFFER (pending_data)) {
@@ -2512,7 +2523,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GstFlowReturn result = kweb_append_pipeline_append (self->append_pipeline,
        pending_data);
  
-@@ -1775,6 +1918,30 @@
+@@ -1775,6 +1920,30 @@
      goto done;
    }
  
@@ -2543,7 +2554,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    append_successful_unlocked (self, is_ended_unlocked (self));
  
  done:
-@@ -1847,14 +2014,23 @@
+@@ -1847,14 +2016,23 @@
    GValue start_dts_value = G_VALUE_INIT;
    g_value_init (&start_dts_value, G_TYPE_UINT64);
    g_value_set_uint64 (&start_dts_value, time);
@@ -2573,7 +2584,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  
      if (acc.push_failed) {
        gst_task_stop (feed->task);
-@@ -1878,8 +2054,17 @@
+@@ -1878,8 +2056,17 @@
  
      GST_TRACE_OBJECT (self, "%s: resume after %u samples",
          track_id, g_hash_table_size (acc.processed_samples));
@@ -2593,7 +2604,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    }
    g_clear_pointer (&acc.processed_samples, g_hash_table_unref);
    g_value_unset (&start_dts_value);
-@@ -1935,6 +2120,19 @@
+@@ -1935,6 +2122,19 @@
    g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
    g_return_val_if_fail (GST_IS_BUFFER (buf), FALSE);
  
@@ -2613,7 +2624,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GST_OBJECT_LOCK (self);
    TRACKS_LOCK (self);
  
-@@ -1956,12 +2154,7 @@
+@@ -1956,12 +2156,7 @@
      open_parent_unlocked (self);
    }
  
@@ -2626,7 +2637,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  
    evict_coded_frames_unlocked (self, buffer_size, self->size_limit, position,
        duration);
-@@ -2077,11 +2270,32 @@
+@@ -2077,11 +2272,32 @@
    return buffered;
  }
  
@@ -2660,7 +2671,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    TRACKS_UNLOCK (self);
    return buffered;
  }
-@@ -2130,6 +2344,14 @@
+@@ -2130,6 +2346,14 @@
  kweb_source_buffer_is_range_buffered (KwebSourceBuffer * self, GstClockTime start,
      GstClockTime end)
  {
@@ -2675,7 +2686,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GHashTableIter iter;
    gboolean buffered = TRUE;
    TRACKS_LOCK (self);
-@@ -2164,6 +2386,32 @@
+@@ -2164,6 +2388,32 @@
    return kweb_append_pipeline_get_duration (self->append_pipeline);
  }
  
@@ -2708,7 +2719,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  void
  kweb_source_buffer_teardown (KwebSourceBuffer * self)
  {
-@@ -2208,6 +2456,11 @@
+@@ -2208,6 +2458,11 @@
  
    const gchar *track_id = kweb_media_source_track_get_id (track);
    GST_DEBUG_OBJECT (self, "%s: seeking", track_id);

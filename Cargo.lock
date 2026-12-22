@@ -4765,6 +4765,7 @@ dependencies = [
  "http",
  "image",
  "kweb-capture",
+ "kweb-eme",
  "kweb-print",
  "kweb-spelling",
  "libc",
@@ -4807,7 +4808,9 @@ dependencies = [
  "aes",
  "base64 0.22.1",
  "cbc",
+ "cc",
  "ctr",
+ "libloading",
  "serde_json",
 ]
 

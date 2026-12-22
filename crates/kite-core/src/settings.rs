@@ -201,6 +201,7 @@ pub fn defaults() -> Map<String, Value> {
         // kweb decodes video on the graphics card where it can (VA-API); off: on the
         // processor (kweb::set_hardware_video_decoding).
         "engine.kwebHardwareVideo": true,
+        "engine.kwebWidevine": true,
         // kweb paints on the graphics card (and, where Kite's window draws with OpenGL on
         // EGL, hands it the pictures without a copy); off: on the CPU, as at first. Read
         // when the engine starts.

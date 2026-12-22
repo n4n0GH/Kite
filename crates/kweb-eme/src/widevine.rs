@@ -1,0 +1,559 @@
+//! Widevine: the Content Decryption Module that Chrome, Chromium and Firefox download from
+//! Google (`libwidevinecdm.so`), which kweb does not have and cannot bring along. One that is
+//! there is used, from where QtWebEngine looks for one (`library`). It decrypts samples for
+//! kweb's decoders ("decrypt only", as Chromium has it on desktops); its licence requests and
+//! answers go between the page and the page's licence server.
+//!
+//! The CDM is not to be called from two threads: a thread of its own has it (`Command`), with
+//! its instances (one a `MediaKeys`) and their timers. `cdm/host.cpp` is the host the CDM
+//! calls; each of its calls comes back here (`kweb_cdm_*`), on that thread.
+
+use std::collections::HashMap;
+use std::ffi::{c_char, c_void, CString};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use crate::KeyId;
+
+unsafe extern "C" {
+    fn kweb_cdm_create(create: *mut c_void, key_system: *const c_char, owner: *mut c_void) -> *mut c_void;
+    fn kweb_cdm_destroy(host: *mut c_void);
+    fn kweb_cdm_initialize(host: *mut c_void);
+    fn kweb_cdm_create_session(host: *mut c_void, promise: u32, init_type: u32, data: *const u8, size: u32);
+    fn kweb_cdm_update_session(host: *mut c_void, promise: u32, id: *const c_char, id_size: u32, response: *const u8, size: u32);
+    fn kweb_cdm_close_session(host: *mut c_void, promise: u32, id: *const c_char, id_size: u32);
+    fn kweb_cdm_set_server_certificate(host: *mut c_void, promise: u32, data: *const u8, size: u32);
+    fn kweb_cdm_timer_expired(host: *mut c_void, context: *mut c_void);
+    fn kweb_cdm_decrypt(
+        host: *mut c_void,
+        data: *const u8,
+        size: u32,
+        scheme: u32,
+        key_id: *const u8,
+        iv: *const u8,
+        iv_size: u32,
+        subsamples: *const u32,
+        subsample_count: u32,
+        crypt: u32,
+        skip: u32,
+        timestamp: i64,
+        out: *mut u8,
+        out_size: u32,
+        written: *mut u32,
+    ) -> u32;
+}
+
+/// The CDM's library: `KWEB_WIDEVINE`, else the newest of those Chromium, Chrome and Firefox
+/// downloaded for themselves (where QtWebEngine borrows one too).
+pub fn library() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("KWEB_WIDEVINE") {
+        let path = PathBuf::from(path);
+        return path.is_file().then_some(path);
+    }
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
+    let mut found: Vec<(Vec<u32>, PathBuf)> = Vec::new();
+    let mut versions_in = |folder: &Path, inside: &str| {
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let version: Vec<u32> = entry.file_name().to_string_lossy().split('.').map_while(|part| part.parse().ok()).collect();
+            let path = entry.path().join(inside).join("libwidevinecdm.so");
+            if !version.is_empty() && path.is_file() {
+                found.push((version, path));
+            }
+        }
+    };
+    let platform = "_platform_specific/linux_x64";
+    versions_in(&config.join("chromium/WidevineCdm"), platform);
+    versions_in(&config.join("google-chrome/WidevineCdm"), platform);
+    if let Ok(profiles) = std::fs::read_dir(home.join(".mozilla/firefox")) {
+        for profile in profiles.flatten() {
+            versions_in(&profile.path().join("gmp-widevinecdm"), "");
+        }
+    }
+    let chrome = PathBuf::from("/opt/google/chrome/WidevineCdm").join(platform).join("libwidevinecdm.so");
+    if chrome.is_file() {
+        found.push((vec![0], chrome));
+    }
+    // (Of the same version, the first: Chromium's, which QtWebEngine borrows.)
+    found.into_iter().rev().max_by(|a, b| a.0.cmp(&b.0)).map(|(_, path)| path)
+}
+
+/// A refusal of the CDM's: its exception (0 TypeError, 1 NotSupportedError, 2
+/// InvalidStateError, 3 QuotaExceededError), its code, its words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub exception: u32,
+    pub code: u32,
+    pub message: String,
+}
+
+/// What a session of the CDM's says, as it comes.
+#[derive(Clone, Debug)]
+pub enum Event {
+    /// To be sent to the licence server (0 request, 1 renewal, 2 release, 3 individualization).
+    Message {
+        session: String,
+        kind: u32,
+        message: Vec<u8>,
+    },
+    /// Its keys and their statuses (0 usable, 1 internal error, 2 expired, 3 output restricted,
+    /// 4 output downscaled, 5 pending, 6 released).
+    Keys {
+        session: String,
+        keys: Vec<(KeyId, u32)>,
+    },
+    Expiration {
+        session: String,
+        time: f64,
+    },
+    Closed {
+        session: String,
+    },
+}
+
+/// A sample to decrypt: as `decrypt::decrypt` takes it, with its key's id.
+pub struct Sample {
+    pub data: Vec<u8>,
+    pub cbcs: Option<(u32, u32)>,
+    pub key_id: KeyId,
+    pub iv: Vec<u8>,
+    pub subsamples: Vec<(u32, u32)>,
+    pub timestamp: i64,
+}
+
+type Reply<T> = Box<dyn FnOnce(Result<T, Refusal>) + Send>;
+
+enum Command {
+    New { media_keys: u64, events: Box<dyn Fn(Event) + Send>, reply: Box<dyn FnOnce(Option<u64>) + Send> },
+    CreateSession { instance: u64, init_type: u32, data: Vec<u8>, reply: Reply<String> },
+    Update { instance: u64, session: String, response: Vec<u8>, reply: Reply<()> },
+    Close { instance: u64, session: String, reply: Reply<()> },
+    SetServerCertificate { instance: u64, certificate: Vec<u8>, reply: Reply<()> },
+    Decrypt { instance: u64, sample: Sample, reply: mpsc::SyncSender<Result<Vec<u8>, u32>> },
+    Destroy { instance: u64 },
+}
+
+enum Pending {
+    NewSession(Reply<String>),
+    Done(Reply<()>),
+}
+
+/// An instance of the CDM, as its host sees it (the `owner` of `host.cpp`'s calls).
+struct Instance {
+    host: *mut c_void,
+    media_keys: u64,
+    events: Box<dyn Fn(Event) + Send>,
+    initialized: Option<Box<dyn FnOnce(Option<u64>) + Send>>,
+    id: u64,
+    pending: HashMap<u32, Pending>,
+    next_promise: u32,
+}
+
+/// What the CDM's thread does after the call it is in: timers by when they are due, and tasks.
+struct Later {
+    timers: Vec<(Instant, *mut c_void, *mut c_void)>,
+    tasks: Vec<(unsafe extern "C" fn(*mut c_void), *mut c_void)>,
+}
+
+thread_local! {
+    static LATER: std::cell::RefCell<Later> = const { std::cell::RefCell::new(Later { timers: Vec::new(), tasks: Vec::new() }) };
+}
+
+/// The CDM's thread, started with the first `MediaKeys` of Widevine's (`None`: no library, or it
+/// would not load).
+static THREAD: LazyLock<Option<Mutex<Sender<Command>>>> = LazyLock::new(|| {
+    let path = library()?;
+    let (sender, receiver) = mpsc::channel();
+    let (ready, is_ready) = mpsc::channel();
+    std::thread::Builder::new().name("kweb-cdm".into()).spawn(move || run(&path, receiver, ready)).ok()?;
+    is_ready.recv().ok()?.then(|| Mutex::new(sender))
+});
+
+/// Whether Widevine may be used (the user's setting; on at the start).
+static ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_allowed(allowed: bool) {
+    ALLOWED.store(allowed, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether Widevine can be had: allowed, and its CDM there and loaded.
+pub fn available() -> bool {
+    ALLOWED.load(std::sync::atomic::Ordering::Relaxed) && THREAD.is_some()
+}
+
+/// The version of the CDM that is used, as it says it.
+pub fn version() -> Option<String> {
+    let path = library()?;
+    // SAFETY: the CDM's own function, which returns a string of its own.
+    unsafe {
+        let library = libloading::Library::new(&path).ok()?;
+        let version: libloading::Symbol<unsafe extern "C" fn() -> *const c_char> = library.get(b"GetCdmVersion").ok()?;
+        let text = std::ffi::CStr::from_ptr(version()).to_string_lossy().into_owned();
+        std::mem::forget(library);
+        Some(text)
+    }
+}
+
+fn send(command: Command) -> bool {
+    THREAD.as_ref().is_some_and(|thread| thread.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).send(command).is_ok())
+}
+
+/// A new instance of the CDM for a `MediaKeys` (its number in `keys`); `ready` gets its number
+/// once it is initialized, or none. `events` gets what its sessions say, on the CDM's thread.
+pub fn new_instance(media_keys: u64, events: Box<dyn Fn(Event) + Send>, ready: Box<dyn FnOnce(Option<u64>) + Send>) {
+    let command = Command::New { media_keys, events, reply: ready };
+    if !send(command) {
+        // (The command, and with it `ready`, was dropped: nothing can be told.)
+    }
+}
+
+pub fn create_session(instance: u64, init_type: &str, data: Vec<u8>, reply: Reply<String>) {
+    let init_type = match init_type {
+        "cenc" => 0,
+        "keyids" => 1,
+        _ => 2,
+    };
+    send(Command::CreateSession { instance, init_type, data, reply });
+}
+
+pub fn update(instance: u64, session: String, response: Vec<u8>, reply: Reply<()>) {
+    send(Command::Update { instance, session, response, reply });
+}
+
+pub fn close(instance: u64, session: String, reply: Reply<()>) {
+    send(Command::Close { instance, session, reply });
+}
+
+pub fn set_server_certificate(instance: u64, certificate: Vec<u8>, reply: Reply<()>) {
+    send(Command::SetServerCertificate { instance, certificate, reply });
+}
+
+pub fn destroy(instance: u64) {
+    send(Command::Destroy { instance });
+}
+
+/// A sample decrypted by the instance: its bytes, or the CDM's status (2: no key for it yet).
+pub fn decrypt(instance: u64, sample: Sample) -> Result<Vec<u8>, u32> {
+    let (reply, answer) = mpsc::sync_channel(1);
+    if !send(Command::Decrypt { instance, sample, reply }) {
+        return Err(4);
+    }
+    answer.recv().unwrap_or(Err(4))
+}
+
+fn run(path: &Path, commands: Receiver<Command>, ready: Sender<bool>) {
+    // SAFETY: the CDM's library, loaded once and kept to the end of the process, as browsers do;
+    // its module is initialized once before anything else of it is called.
+    let create = unsafe {
+        let Ok(library) = libloading::Library::new(path) else {
+            let _ = ready.send(false);
+            return;
+        };
+        let initialize: Result<libloading::Symbol<unsafe extern "C" fn()>, _> = library.get(b"InitializeCdmModule_4");
+        let create: Result<libloading::Symbol<*mut c_void>, _> = library.get(b"CreateCdmInstance");
+        let (Ok(initialize), Ok(create)) = (initialize, create) else {
+            let _ = ready.send(false);
+            return;
+        };
+        initialize();
+        let create = *create.into_raw() as *mut c_void;
+        std::mem::forget(library);
+        create
+    };
+    let _ = ready.send(true);
+    let key_system = CString::new(crate::WIDEVINE).unwrap();
+    let mut instances: HashMap<u64, Box<Instance>> = HashMap::new();
+    let mut next = 0;
+    loop {
+        let wait = LATER.with(|later| {
+            let later = later.borrow();
+            later.timers.iter().map(|(due, _, _)| due.saturating_duration_since(Instant::now())).min().unwrap_or(Duration::from_secs(3600))
+        });
+        match commands.recv_timeout(wait) {
+            Ok(command) => match command {
+                Command::New { media_keys, events, reply } => {
+                    next += 1;
+                    let mut instance = Box::new(Instance {
+                        host: std::ptr::null_mut(),
+                        media_keys,
+                        events,
+                        initialized: Some(reply),
+                        id: next,
+                        pending: HashMap::new(),
+                        next_promise: 1,
+                    });
+                    let owner = &mut *instance as *mut Instance as *mut c_void;
+                    // SAFETY: the library's CreateCdmInstance; the instance stays where it is (boxed)
+                    // while the host may call it.
+                    instance.host = unsafe { kweb_cdm_create(create, key_system.as_ptr(), owner) };
+                    if instance.host.is_null() {
+                        if let Some(reply) = instance.initialized.take() {
+                            reply(None);
+                        }
+                        continue;
+                    }
+                    let host = instance.host;
+                    instances.insert(next, instance);
+                    // SAFETY: a host made just now.
+                    unsafe { kweb_cdm_initialize(host) };
+                }
+                Command::CreateSession { instance, init_type, data, reply } => {
+                    let Some(instance) = instances.get_mut(&instance) else {
+                        reply(Err(gone()));
+                        continue;
+                    };
+                    let promise = instance.promise(Pending::NewSession(reply));
+                    // SAFETY: the host of a live instance; the data is valid for the call.
+                    unsafe { kweb_cdm_create_session(instance.host, promise, init_type, data.as_ptr(), data.len() as u32) };
+                }
+                Command::Update { instance, session, response, reply } => {
+                    let Some(instance) = instances.get_mut(&instance) else {
+                        reply(Err(gone()));
+                        continue;
+                    };
+                    let promise = instance.promise(Pending::Done(reply));
+                    // SAFETY: as above.
+                    unsafe {
+                        kweb_cdm_update_session(
+                            instance.host,
+                            promise,
+                            session.as_ptr() as *const c_char,
+                            session.len() as u32,
+                            response.as_ptr(),
+                            response.len() as u32,
+                        )
+                    };
+                }
+                Command::Close { instance, session, reply } => {
+                    let Some(instance) = instances.get_mut(&instance) else {
+                        reply(Err(gone()));
+                        continue;
+                    };
+                    let promise = instance.promise(Pending::Done(reply));
+                    // SAFETY: as above.
+                    unsafe { kweb_cdm_close_session(instance.host, promise, session.as_ptr() as *const c_char, session.len() as u32) };
+                }
+                Command::SetServerCertificate { instance, certificate, reply } => {
+                    let Some(instance) = instances.get_mut(&instance) else {
+                        reply(Err(gone()));
+                        continue;
+                    };
+                    let promise = instance.promise(Pending::Done(reply));
+                    // SAFETY: as above.
+                    unsafe { kweb_cdm_set_server_certificate(instance.host, promise, certificate.as_ptr(), certificate.len() as u32) };
+                }
+                Command::Decrypt { instance, sample, reply } => {
+                    let Some(instance) = instances.get(&instance) else {
+                        let _ = reply.send(Err(4));
+                        continue;
+                    };
+                    let _ = reply.send(decrypt_now(instance.host, sample));
+                }
+                Command::Destroy { instance } => {
+                    if let Some(instance) = instances.remove(&instance) {
+                        crate::keys::forget(instance.media_keys);
+                        LATER.with(|later| later.borrow_mut().timers.retain(|(_, host, _)| *host != instance.host));
+                        // SAFETY: a live host, not called again.
+                        unsafe { kweb_cdm_destroy(instance.host) };
+                    }
+                }
+            },
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        // What the call left to do: its tasks, then the timers that are due.
+        loop {
+            let (tasks, due) = LATER.with(|later| {
+                let mut later = later.borrow_mut();
+                let now = Instant::now();
+                let tasks = std::mem::take(&mut later.tasks);
+                let (due, waiting): (Vec<_>, Vec<_>) = later.timers.drain(..).partition(|(when, _, _)| *when <= now);
+                later.timers = waiting;
+                (tasks, due)
+            });
+            if tasks.is_empty() && due.is_empty() {
+                break;
+            }
+            for (task, data) in tasks {
+                // SAFETY: a task of the host's, with its data.
+                unsafe { task(data) };
+            }
+            for (_, host, context) in due {
+                if instances.values().any(|instance| instance.host == host) {
+                    // SAFETY: a live host, its own timer's context.
+                    unsafe { kweb_cdm_timer_expired(host, context) };
+                }
+            }
+        }
+    }
+}
+
+fn gone() -> Refusal {
+    Refusal { exception: 2, code: 0, message: "The CDM is gone".into() }
+}
+
+fn decrypt_now(host: *mut c_void, sample: Sample) -> Result<Vec<u8>, u32> {
+    // (An IV of 8 bytes is the first half of the counter block: the CDM takes 16.)
+    let mut iv = sample.iv.clone();
+    iv.resize(16, 0);
+    let subsamples: Vec<u32> = sample.subsamples.iter().flat_map(|(clear, encrypted)| [*clear, *encrypted]).collect();
+    let (scheme, (crypt, skip)) = match sample.cbcs {
+        Some(pattern) => (2, pattern),
+        None => (1, (0, 0)),
+    };
+    let mut out = vec![0u8; sample.data.len()];
+    let mut written = 0u32;
+    // SAFETY: the host of a live instance; every pointer is valid for the call, `out` as long as
+    // it says.
+    let status = unsafe {
+        kweb_cdm_decrypt(
+            host,
+            sample.data.as_ptr(),
+            sample.data.len() as u32,
+            scheme,
+            sample.key_id.as_ptr(),
+            iv.as_ptr(),
+            16,
+            subsamples.as_ptr(),
+            sample.subsamples.len() as u32,
+            crypt,
+            skip,
+            sample.timestamp,
+            out.as_mut_ptr(),
+            out.len() as u32,
+            &mut written,
+        )
+    };
+    if status != 0 {
+        return Err(status);
+    }
+    out.truncate(written as usize);
+    Ok(out)
+}
+
+impl Instance {
+    fn promise(&mut self, pending: Pending) -> u32 {
+        let promise = self.next_promise;
+        self.next_promise += 1;
+        self.pending.insert(promise, pending);
+        promise
+    }
+}
+
+/// The instance a host's call is of.
+///
+/// SAFETY: `owner` is the `Instance` the host was made for, boxed and alive while its host is;
+/// the host calls on the CDM's thread alone.
+unsafe fn instance<'a>(owner: *mut c_void) -> &'a mut Instance {
+    unsafe { &mut *(owner as *mut Instance) }
+}
+
+fn text(data: *const c_char, size: u32) -> String {
+    if data.is_null() || size == 0 {
+        return String::new();
+    }
+    // SAFETY: the CDM hands bytes of that size.
+    String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(data as *const u8, size as usize) }).into_owned()
+}
+
+fn bytes(data: *const c_char, size: u32) -> Vec<u8> {
+    if data.is_null() || size == 0 {
+        return Vec::new();
+    }
+    // SAFETY: as above.
+    unsafe { std::slice::from_raw_parts(data as *const u8, size as usize) }.to_vec()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_on_initialized(owner: *mut c_void, success: bool) {
+    let instance = unsafe { instance(owner) };
+    if let Some(reply) = instance.initialized.take() {
+        reply(success.then_some(instance.id));
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_on_key_status(owner: *mut c_void, promise: u32, _status: u32) {
+    if let Some(Pending::Done(reply)) = unsafe { instance(owner) }.pending.remove(&promise) {
+        reply(Ok(()));
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_on_new_session(owner: *mut c_void, promise: u32, id: *const c_char, size: u32) {
+    if let Some(Pending::NewSession(reply)) = unsafe { instance(owner) }.pending.remove(&promise) {
+        reply(Ok(text(id, size)));
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_on_resolve(owner: *mut c_void, promise: u32) {
+    match unsafe { instance(owner) }.pending.remove(&promise) {
+        Some(Pending::Done(reply)) => reply(Ok(())),
+        Some(Pending::NewSession(reply)) => reply(Ok(String::new())),
+        None => {}
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_on_reject(owner: *mut c_void, promise: u32, exception: u32, code: u32, message: *const c_char, size: u32) {
+    let refusal = Refusal { exception, code, message: text(message, size) };
+    match unsafe { instance(owner) }.pending.remove(&promise) {
+        Some(Pending::Done(reply)) => reply(Err(refusal)),
+        Some(Pending::NewSession(reply)) => reply(Err(refusal)),
+        None => {}
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_on_message(owner: *mut c_void, id: *const c_char, id_size: u32, kind: u32, message: *const c_char, size: u32) {
+    let instance = unsafe { instance(owner) };
+    (instance.events)(Event::Message { session: text(id, id_size), kind, message: bytes(message, size) });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_on_keys(owner: *mut c_void, id: *const c_char, id_size: u32, ids: *const u8, statuses: *const u32, count: u32) {
+    let instance = unsafe { instance(owner) };
+    let session = text(id, id_size);
+    let mut keys = Vec::with_capacity(count as usize);
+    for index in 0..count as usize {
+        // SAFETY: `count` ids of 16 bytes and as many statuses, from the host.
+        let (key, status) = unsafe { (std::slice::from_raw_parts(ids.add(16 * index), 16), *statuses.add(index)) };
+        let key: KeyId = key.try_into().unwrap_or_default();
+        keys.push((key, status));
+    }
+    // Usable keys are known to the decryptors at once (the page hears of them later).
+    crate::keys::set_cdm_keys(instance.media_keys, instance.id, &session, &keys);
+    (instance.events)(Event::Keys { session, keys });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_on_expiration(owner: *mut c_void, id: *const c_char, id_size: u32, time: f64) {
+    let instance = unsafe { instance(owner) };
+    (instance.events)(Event::Expiration { session: text(id, id_size), time });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_on_closed(owner: *mut c_void, id: *const c_char, id_size: u32) {
+    let instance = unsafe { instance(owner) };
+    let session = text(id, id_size);
+    crate::keys::set_cdm_keys(instance.media_keys, instance.id, &session, &[]);
+    (instance.events)(Event::Closed { session });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_set_timer(owner: *mut c_void, delay_ms: i64, context: *mut c_void) {
+    let host = unsafe { instance(owner) }.host;
+    let due = Instant::now() + Duration::from_millis(delay_ms.max(0) as u64);
+    LATER.with(|later| later.borrow_mut().timers.push((due, host, context)));
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_later(_owner: *mut c_void, task: unsafe extern "C" fn(*mut c_void), data: *mut c_void) {
+    LATER.with(|later| later.borrow_mut().tasks.push((task, data)));
+}

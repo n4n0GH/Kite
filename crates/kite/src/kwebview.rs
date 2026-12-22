@@ -458,6 +458,7 @@ fn engine() -> &'static kweb::Engine {
         frame_rate_cap_changed();
         spelling_changed();
         kweb::set_hardware_video_decoding(a.shared.settings().get_bool("engine.kwebHardwareVideo"));
+        kweb::set_widevine(a.shared.settings().get_bool("engine.kwebWidevine"));
         cross_origin_isolation_changed();
         // Sites whose cookies were deleted before it ran, and those kept "until Kite
         // closes" (left over from a session that didn't end normally, as for QtWebEngine).

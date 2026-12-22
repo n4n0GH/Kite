@@ -1273,7 +1273,9 @@ kweb_source_buffer_set_append_window_start (KwebSourceBuffer * self,
     goto error;
   }
 
-  if (!GST_CLOCK_TIME_IS_VALID (start) || start <= self->append_window_end) {
+  /* kweb: the test was turned round (start <= end refused): every start was refused,
+   * 0 too, which Shaka Player sets before any append. */
+  if (!GST_CLOCK_TIME_IS_VALID (start) || start >= self->append_window_end) {
     g_set_error (error,
         KWEB_MEDIA_SOURCE_ERROR, KWEB_MEDIA_SOURCE_ERROR_TYPE,
         "append window start must be between zero and append window end");

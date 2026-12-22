@@ -83,19 +83,20 @@ pub fn supported(key_system: &str, offered: &[Configuration], playable: impl Fn(
     if offered.is_empty() {
         return Err(Refusal::TypeError("Candidate MediaKeySystemConfigs is empty"));
     }
-    if key_system == crate::WIDEVINE {
-        return Err(Refusal::NotSupported("Widevine EME disabled"));
-    }
-    if key_system != crate::CLEAR_KEY {
-        return Err(Refusal::NotSupported("Key system is unsupported"));
-    }
+    let robustness: &[&str] = match key_system {
+        crate::CLEAR_KEY => &[""],
+        // (In software, as the CDM is on Linux: no hardware's robustness.)
+        crate::WIDEVINE if crate::widevine::available() => &["", "SW_SECURE_CRYPTO", "SW_SECURE_DECODE"],
+        crate::WIDEVINE => return Err(Refusal::NotSupported("Widevine EME disabled")),
+        _ => return Err(Refusal::NotSupported("Key system is unsupported")),
+    };
     offered
         .iter()
-        .find_map(|configuration| clear_key_configuration(configuration, &playable))
+        .find_map(|configuration| configuration_of(configuration, robustness, &playable))
         .ok_or(Refusal::NotSupported("Key system configuration is not supported"))
 }
 
-fn clear_key_configuration(offered: &Configuration, playable: &impl Fn(&str) -> bool) -> Option<Configuration> {
+fn configuration_of(offered: &Configuration, robustness: &[&str], playable: &impl Fn(&str) -> bool) -> Option<Configuration> {
     let init_data_types: Vec<String> = offered.init_data_types.iter().filter(|kind| INIT_DATA_TYPES.contains(&kind.as_str())).cloned().collect();
     if !offered.init_data_types.is_empty() && init_data_types.is_empty() {
         return None;
@@ -113,7 +114,7 @@ fn clear_key_configuration(offered: &Configuration, playable: &impl Fn(&str) -> 
             .iter()
             .filter(|capability| {
                 !capability.content_type.is_empty()
-                    && capability.robustness.is_empty()
+                    && robustness.contains(&capability.robustness.as_str())
                     && capability.encryption_scheme.as_deref().is_none_or(|scheme| matches!(scheme, "cenc" | "cbcs" | "cbcs-1-9"))
                     && playable(&capability.content_type)
             })
@@ -161,7 +162,13 @@ mod tests {
         assert_eq!(supported("", &[offered.clone()], playable), Err(Refusal::TypeError("Key system string is empty")));
         assert_eq!(supported(crate::CLEAR_KEY, &[], playable), Err(Refusal::TypeError("Candidate MediaKeySystemConfigs is empty")));
         assert_eq!(supported("org.example", &[offered.clone()], playable), Err(Refusal::NotSupported("Key system is unsupported")));
-        assert_eq!(supported(crate::WIDEVINE, &[offered], playable), Err(Refusal::NotSupported("Widevine EME disabled")));
+        // (Widevine as there is a CDM on the machine or not.)
+        let widevine = supported(crate::WIDEVINE, &[offered], playable);
+        if crate::widevine::available() {
+            assert!(widevine.is_ok());
+        } else {
+            assert_eq!(widevine, Err(Refusal::NotSupported("Widevine EME disabled")));
+        }
         // An empty one is given back empty.
         let nothing = supported(crate::CLEAR_KEY, &[Configuration::default()], playable).unwrap();
         assert!(nothing.video.is_empty() && nothing.init_data_types.is_empty());

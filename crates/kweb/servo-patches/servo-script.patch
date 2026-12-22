@@ -24785,16 +24785,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeysession.rs b/servo-script/dom/eme/mediakeysession.rs
 --- a/servo-script/dom/eme/mediakeysession.rs
 +++ b/servo-script/dom/eme/mediakeysession.rs
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,335 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
 +//! (kweb) <https://w3c.github.io/encrypted-media/#mediakeysession-interface>: a Clear Key session
-+//! (`kweb_eme::clearkey`). Its steps answer at once; what the page hears (`message`,
-+//! `keystatuseschange`) and the promises come in a task afterwards, as in Firefox.
++//! (`kweb_eme::clearkey`), or a session of Widevine's CDM (`kweb_eme::widevine`). Clear Key's
++//! steps answer at once; what the page hears (`message`, `keystatuseschange`) and the promises
++//! come in a task afterwards, as in Firefox. The CDM's answers and events come as tasks too.
 +
-+use std::cell::RefCell;
++use std::cell::{Cell, RefCell};
 +
 +use dom_struct::dom_struct;
 +use js::context::JSContext;
@@ -24826,9 +24827,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    #[no_trace]
 +    #[ignore_malloc_size_of = "a session of kweb-eme's"]
 +    session: DomRefCell<kweb_eme::clearkey::Session>,
++    /// Widevine's: the CDM's id of it, once it has one; where it is (`CDM_NEW` …); when it ends
++    /// (ms since the epoch, NaN: never).
++    cdm_id: DomRefCell<String>,
++    cdm_state: Cell<u8>,
++    expiration: Cell<f64>,
 +    key_statuses: Dom<MediaKeyStatusMap>,
 +    closed: RefCell<TracedPromise>,
 +}
++
++const CDM_NEW: u8 = 0;
++const CDM_ASKED: u8 = 1;
++const CDM_ACTIVE: u8 = 2;
++const CDM_CLOSED: u8 = 3;
 +
 +impl MediaKeySession {
 +    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope, media_keys: &MediaKeys) -> DomRoot<Self> {
@@ -24840,6 +24851,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                eventtarget: EventTarget::new_inherited(),
 +                media_keys: Dom::from_ref(media_keys),
 +                session: DomRefCell::new(kweb_eme::clearkey::Session::new(media_keys.id())),
++                cdm_id: Default::default(),
++                cdm_state: Cell::new(CDM_NEW),
++                expiration: Cell::new(f64::NAN),
 +                key_statuses: Dom::from_ref(&*key_statuses),
 +                closed: RefCell::new(closed.to_traced()),
 +            }),
@@ -24875,6 +24889,67 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +
++    /// The CDM's id of it (Widevine).
++    pub(crate) fn cdm_session_id(&self) -> String {
++        self.cdm_id.borrow().clone()
++    }
++
++    /// What the CDM said of it.
++    pub(crate) fn cdm_event(&self, cx: &mut JSContext, event: kweb_eme::widevine::Event) {
++        use kweb_eme::widevine::Event as CdmEvent;
++        match event {
++            CdmEvent::Message { kind, message, .. } => {
++                let kind = match kind {
++                    1 => MediaKeyMessageType::License_renewal,
++                    2 => MediaKeyMessageType::License_release,
++                    3 => MediaKeyMessageType::Individualization_request,
++                    _ => MediaKeyMessageType::License_request,
++                };
++                let event = MediaKeyMessageEvent::new(cx, &self.global(), kind, &message);
++                event.upcast::<Event>().set_trusted(true);
++                event.upcast::<Event>().fire(cx, self.upcast());
++            },
++            CdmEvent::Keys { keys, .. } => {
++                if self.key_statuses.set_cdm(&keys) {
++                    self.upcast::<EventTarget>().fire_event(cx, Atom::from("keystatuseschange"));
++                }
++            },
++            CdmEvent::Expiration { time, .. } => {
++                self.expiration.set(if time > 0.0 { time * 1000.0 } else { f64::NAN });
++            },
++            CdmEvent::Closed { .. } => self.cdm_closed(cx),
++        }
++    }
++
++    fn cdm_closed(&self, cx: &mut JSContext) {
++        if self.cdm_state.replace(CDM_CLOSED) == CDM_CLOSED {
++            return;
++        }
++        self.media_keys.remove_session(self);
++        if self.key_statuses.set_cdm(&[]) {
++            self.upcast::<EventTarget>().fire_event(cx, Atom::from("keystatuseschange"));
++        }
++        let closed = self.closed.borrow().root(cx);
++        closed.resolve_native(cx, &MediaKeySessionClosedReason::Closed_by_application);
++    }
++
++    /// A CDM's answer, settling the promise in a task.
++    fn cdm_answer<T: Send + 'static>(
++        &self,
++        promise: &RootedPromise,
++        then: impl FnOnce(&mut JSContext, &Self, &RootedPromise, Result<T, kweb_eme::widevine::Refusal>) + Send + 'static,
++    ) -> Box<dyn FnOnce(Result<T, kweb_eme::widevine::Refusal>) + Send> {
++        let this = Trusted::new(self);
++        let promise = TrustedPromise::new(promise);
++        let source = self.global().task_manager().media_element_task_source().to_sendable();
++        Box::new(move |outcome| {
++            source.queue(task!(media_key_session_cdm_answer: move |cx| {
++                let promise = promise.root(cx);
++                then(cx, &this.root(), &promise, outcome);
++            }));
++        })
++    }
++
 +    /// Closed, as by `close()` or by its `MediaKeys` going.
 +    fn close_now(&self, cx: &mut JSContext) {
 +        if self.session.borrow().state == kweb_eme::clearkey::State::Closed {
@@ -24893,11 +24968,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +
 +    fn SessionId(&self) -> DOMString {
++        if self.media_keys.cdm().is_some() {
++            return DOMString::from(self.cdm_id.borrow().as_str());
++        }
 +        DOMString::from(self.session.borrow().id.as_str())
 +    }
 +
 +    fn Expiration(&self) -> f64 {
-+        f64::NAN
++        self.expiration.get()
 +    }
 +
 +    fn Closed(&self, cx: &JSContext) -> RootedPromise {
@@ -24914,6 +24992,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn GenerateRequest(&self, cx: &mut CurrentRealm, init_data_type: DOMString, init_data: ArrayBufferViewOrArrayBuffer) -> RootedPromise {
 +        let promise = Promise::new_in_realm(cx);
 +        let data = get_buffer_source_slice(&init_data, cx.no_gc()).to_vec();
++        if let Some(instance) = self.media_keys.cdm() {
++            // Widevine's: the init data as Clear Key would take it, then the CDM's session.
++            use kweb_eme::clearkey::Refusal;
++            let kind = init_data_type.to_string();
++            let refusal = if self.cdm_state.get() != CDM_NEW {
++                Some(Refusal::InvalidState("Session is already initialized in MediaKeySession.generateRequest()"))
++            } else if data.is_empty() {
++                Some(Refusal::TypeError("Empty initData passed to MediaKeySession.generateRequest()"))
++            } else if !kweb_eme::config::INIT_DATA_TYPES.contains(&kind.as_str()) {
++                Some(Refusal::NotSupported("Unsupported initDataType passed to MediaKeySession.generateRequest()"))
++            } else if kind == "cenc" && kweb_eme::initdata::pssh_boxes(&data).is_none_or(|boxes| boxes.is_empty()) {
++                Some(Refusal::TypeError("initData sanitization failed in MediaKeySession.generateRequest()"))
++            } else {
++                None
++            };
++            if let Some(refusal) = refusal {
++                promise.reject_error(cx, error_of(refusal));
++                return promise;
++            }
++            self.cdm_state.set(CDM_ASKED);
++            let reply = self.cdm_answer(&promise, |cx, this, promise, outcome: Result<String, _>| match outcome {
++                Ok(id) => {
++                    *this.cdm_id.borrow_mut() = id;
++                    this.cdm_state.set(CDM_ACTIVE);
++                    this.media_keys.add_session(this);
++                    promise.resolve_native(cx, &());
++                },
++                Err(refusal) => {
++                    this.cdm_state.set(CDM_NEW);
++                    promise.reject_error(cx, super::cdm_error(refusal));
++                },
++            });
++            kweb_eme::widevine::create_session(instance, &kind, data, reply);
++            return promise;
++        }
 +        let answer = self.session.borrow_mut().generate_request(&init_data_type.str(), &data);
 +        match answer {
 +            Ok(message) => self.later(&promise, Ok(()), move |cx, this| {
@@ -24935,6 +25048,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn Update(&self, cx: &mut CurrentRealm, response: ArrayBufferViewOrArrayBuffer) -> RootedPromise {
 +        let promise = Promise::new_in_realm(cx);
 +        let data = get_buffer_source_slice(&response, cx.no_gc()).to_vec();
++        if let Some(instance) = self.media_keys.cdm() {
++            use kweb_eme::clearkey::Refusal;
++            let refusal = match self.cdm_state.get() {
++                CDM_ACTIVE if data.is_empty() => Some(Refusal::TypeError("Empty response buffer passed to MediaKeySession.update()")),
++                CDM_ACTIVE => None,
++                CDM_CLOSED => Some(Refusal::InvalidState("Session is closed or was not properly initialized")),
++                _ => Some(Refusal::InvalidState("MediaKeySession.Update() called before sessionId set by CDM")),
++            };
++            if let Some(refusal) = refusal {
++                promise.reject_error(cx, error_of(refusal));
++                return promise;
++            }
++            let reply = self.cdm_answer(&promise, |cx, _this, promise, outcome: Result<(), _>| match outcome {
++                Ok(()) => promise.resolve_native(cx, &()),
++                Err(refusal) => promise.reject_error(cx, super::cdm_error(refusal)),
++            });
++            kweb_eme::widevine::update(instance, self.cdm_session_id(), data, reply);
++            return promise;
++        }
 +        let answer = self.session.borrow_mut().update(&data).map(|_| ());
 +        match answer {
 +            Ok(()) => self.later(&promise, Ok(()), |cx, this| this.statuses_changed(cx)),
@@ -24945,6 +25077,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    fn Close(&self, cx: &mut CurrentRealm) -> RootedPromise {
 +        let promise = Promise::new_in_realm(cx);
++        if let Some(instance) = self.media_keys.cdm() {
++            if self.cdm_state.get() == CDM_ACTIVE {
++                let reply = self.cdm_answer(&promise, |cx, this, promise, outcome: Result<(), _>| {
++                    // (Closed for the page whatever the CDM said.)
++                    this.cdm_closed(cx);
++                    match outcome {
++                        Ok(()) => promise.resolve_native(cx, &()),
++                        Err(refusal) => promise.reject_error(cx, super::cdm_error(refusal)),
++                    }
++                });
++                kweb_eme::widevine::close(instance, self.cdm_session_id(), reply);
++            } else {
++                self.cdm_state.set(CDM_CLOSED);
++                promise.resolve_native(cx, &());
++            }
++            return promise;
++        }
 +        if self.session.borrow().state == kweb_eme::clearkey::State::New {
 +            // (Not begun: there is nothing to close, and it is closed.)
 +            self.session.borrow_mut().close();
@@ -24955,6 +25104,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    fn Remove(&self, cx: &mut CurrentRealm) -> RootedPromise {
 +        let promise = Promise::new_in_realm(cx);
++        if self.media_keys.cdm().is_some() {
++            use kweb_eme::clearkey::Refusal;
++            let refusal = match self.cdm_state.get() {
++                CDM_ACTIVE => Refusal::InvalidAccess("Calling MediaKeySession.remove() on non-persistent session"),
++                CDM_CLOSED => Refusal::InvalidState("Session is closed or was not properly initialized"),
++                _ => Refusal::InvalidState("MediaKeySession.remove() called before sessionId set by CDM"),
++            };
++            promise.reject_error(cx, error_of(refusal));
++            return promise;
++        }
 +        match self.session.borrow().remove() {
 +            Ok(()) => promise.resolve_native(cx, &()),
 +            Err(refusal) => promise.reject_error(cx, error_of(refusal)),
@@ -24965,28 +25124,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeys.rs b/servo-script/dom/eme/mediakeys.rs
 --- a/servo-script/dom/eme/mediakeys.rs
 +++ b/servo-script/dom/eme/mediakeys.rs
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,183 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
 +//! (kweb) <https://w3c.github.io/encrypted-media/#mediakeys-interface>: the keys of a key system
-+//! for media elements; its sessions' keys are in `kweb_eme::keys` under its number.
++//! for media elements; its sessions' keys are in `kweb_eme::keys` under its number. Widevine's
++//! are in an instance of the CDM (`kweb_eme::widevine`), whose events come here.
 +
 +use std::cell::Cell;
 +
 +use dom_struct::dom_struct;
 +use js::context::JSContext;
 +use js::realm::CurrentRealm;
++use script_bindings::cell::DomRefCell;
 +use script_bindings::reflector::{Reflector, reflect_dom_object};
 +
 +use crate::dom::bindings::codegen::Bindings::EncryptedMediaExtensionsBinding::{
 +    MediaKeySessionType, MediaKeyStatus, MediaKeysMethods, MediaKeysPolicy,
 +};
 +use crate::dom::bindings::codegen::UnionTypes::ArrayBufferViewOrArrayBuffer;
++use crate::dom::bindings::buffer_source::get_buffer_source_slice;
 +use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
 +use crate::dom::bindings::reflector::DomGlobal;
-+use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::root::{Dom, DomRoot};
 +use crate::dom::bindings::str::DOMString;
 +use crate::dom::eme::MediaKeySession;
 +use crate::dom::globalscope::GlobalScope;
@@ -24996,38 +25159,108 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub(crate) struct MediaKeys {
 +    reflector_: Reflector,
 +    key_system: String,
-+    /// Its number in the key store, which forgets its keys when it goes.
++    /// Its number in the key store, and its CDM instance (Widevine), which go with it.
 +    #[no_trace]
-+    #[ignore_malloc_size_of = "a number"]
++    #[ignore_malloc_size_of = "numbers"]
 +    id: KeysOf,
 +    /// A media element has it (`setMediaKeys`): another cannot.
 +    bound: Cell<bool>,
++    /// (Widevine) Its sessions that the CDM knows of: its events are theirs.
++    sessions: DomRefCell<Vec<Dom<MediaKeySession>>>,
 +}
 +
 +impl MediaKeys {
 +    pub(crate) fn new(cx: &mut JSContext, global: &GlobalScope, key_system: String) -> DomRoot<Self> {
 +        reflect_dom_object(
 +            cx,
-+            Box::new(Self { reflector_: Reflector::new(), key_system, id: KeysOf(kweb_eme::keys::new_media_keys()), bound: Cell::new(false) }),
++            Box::new(Self {
++                reflector_: Reflector::new(),
++                key_system,
++                id: KeysOf { media_keys: kweb_eme::keys::new_media_keys(), cdm: Cell::new(None) },
++                bound: Cell::new(false),
++                sessions: Default::default(),
++            }),
 +            global,
 +        )
 +    }
 +
++    /// Widevine's: the promise of `createMediaKeys` is settled once the CDM's instance is ready.
++    pub(crate) fn start_cdm(&self, promise: &RootedPromise) {
++        let global = self.global();
++        let keys = Trusted::new(self);
++        let events = global.task_manager().media_element_task_source().to_sendable();
++        let ready = global.task_manager().media_element_task_source().to_sendable();
++        let answer = (Trusted::new(self), TrustedPromise::new(promise));
++        kweb_eme::widevine::new_instance(
++            self.id(),
++            Box::new(move |event| {
++                let keys = keys.clone();
++                events.queue(task!(media_keys_cdm_event: move |cx| {
++                    keys.root().cdm_event(cx, event);
++                }));
++            }),
++            Box::new(move |instance| {
++                ready.queue(task!(media_keys_cdm_ready: move |cx| {
++                    let (keys, promise) = (answer.0.root(), answer.1.root(cx));
++                    match instance {
++                        Some(instance) => {
++                            keys.id.cdm.set(Some(instance));
++                            promise.resolve_native(cx, &keys);
++                        },
++                        None => promise.reject_error(cx, Error::NotSupported(Some("The CDM did not start".into()))),
++                    }
++                }));
++            }),
++        );
++    }
++
 +    pub(crate) fn id(&self) -> u64 {
-+        self.id.0
++        self.id.media_keys
++    }
++
++    /// Widevine's CDM instance.
++    pub(crate) fn cdm(&self) -> Option<u64> {
++        self.id.cdm.get()
 +    }
 +
 +    pub(crate) fn bound(&self) -> &Cell<bool> {
 +        &self.bound
 +    }
++
++    /// A session the CDM made: its events go to it from now on.
++    pub(crate) fn add_session(&self, session: &MediaKeySession) {
++        self.sessions.borrow_mut().push(Dom::from_ref(session));
++    }
++
++    pub(crate) fn remove_session(&self, session: &MediaKeySession) {
++        self.sessions.borrow_mut().retain(|known| **known != *session);
++    }
++
++    fn cdm_event(&self, cx: &mut JSContext, event: kweb_eme::widevine::Event) {
++        use kweb_eme::widevine::Event;
++        let id = match &event {
++            Event::Message { session, .. } | Event::Keys { session, .. } | Event::Expiration { session, .. } | Event::Closed { session } => session.clone(),
++        };
++        let session = self.sessions.borrow().iter().find(|known| known.cdm_session_id() == id).map(|known| known.as_rooted());
++        if let Some(session) = session {
++            session.cdm_event(cx, event);
++        }
++    }
 +}
 +
-+/// The number of `MediaKeys` in the key store: their keys are forgotten with them.
-+struct KeysOf(u64);
++/// The number of `MediaKeys` in the key store, and its CDM instance: their keys are forgotten
++/// with them.
++struct KeysOf {
++    media_keys: u64,
++    cdm: Cell<Option<u64>>,
++}
 +
 +impl Drop for KeysOf {
 +    fn drop(&mut self) {
-+        kweb_eme::keys::forget(self.0);
++        match self.cdm.get() {
++            Some(instance) => kweb_eme::widevine::destroy(instance),
++            None => kweb_eme::keys::forget(self.media_keys),
++        }
 +    }
 +}
 +
@@ -25037,7 +25270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +
 +    fn CreateSession(&self, cx: &mut JSContext, session_type: MediaKeySessionType) -> Fallible<DomRoot<MediaKeySession>> {
-+        // (Clear Key keeps nothing: only temporary sessions, as in Firefox.)
++        // (Only temporary sessions, as in Firefox: nothing is kept.)
 +        if session_type != MediaKeySessionType::Temporary {
 +            return Err(Error::NotSupported(Some("Operation is not supported".into())));
 +        }
@@ -25050,16 +25283,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        promise
 +    }
 +
-+    fn SetServerCertificate(&self, cx: &mut CurrentRealm, _certificate: ArrayBufferViewOrArrayBuffer) -> RootedPromise {
++    fn SetServerCertificate(&self, cx: &mut CurrentRealm, certificate: ArrayBufferViewOrArrayBuffer) -> RootedPromise {
 +        let promise = Promise::new_in_realm(cx);
-+        promise.reject_error(cx, Error::NotSupported(Some("Operation is not supported".into())));
++        let Some(instance) = self.cdm() else {
++            promise.reject_error(cx, Error::NotSupported(Some("Operation is not supported".into())));
++            return promise;
++        };
++        let certificate = get_buffer_source_slice(&certificate, cx.no_gc()).to_vec();
++        let answer = TrustedPromise::new(&promise);
++        let source = self.global().task_manager().media_element_task_source().to_sendable();
++        kweb_eme::widevine::set_server_certificate(
++            instance,
++            certificate,
++            Box::new(move |outcome| {
++                source.queue(task!(media_keys_certificate: move |cx| {
++                    let promise = answer.root(cx);
++                    match outcome {
++                        Ok(()) => promise.resolve_native(cx, &true),
++                        Err(refusal) => promise.reject_error(cx, super::cdm_error(refusal)),
++                    }
++                }));
++            }),
++        );
 +        promise
 +    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeystatusmap.rs b/servo-script/dom/eme/mediakeystatusmap.rs
 --- a/servo-script/dom/eme/mediakeystatusmap.rs
 +++ b/servo-script/dom/eme/mediakeystatusmap.rs
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,124 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -25102,6 +25354,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                (*id, match status {
 +                    kweb_eme::clearkey::KeyStatus::Usable => MediaKeyStatus::Usable,
 +                    kweb_eme::clearkey::KeyStatus::Released => MediaKeyStatus::Released,
++                })
++            })
++            .collect();
++        let changed = *self.entries.borrow() != entries;
++        *self.entries.borrow_mut() = entries;
++        changed
++    }
++
++    /// A CDM's statuses (`kweb_eme::widevine::Event::Keys`); whether they are other now.
++    pub(crate) fn set_cdm(&self, keys: &[(kweb_eme::KeyId, u32)]) -> bool {
++        let entries: Vec<_> = keys
++            .iter()
++            .map(|(id, status)| {
++                (*id, match status {
++                    0 => MediaKeyStatus::Usable,
++                    2 => MediaKeyStatus::Expired,
++                    3 => MediaKeyStatus::Output_restricted,
++                    4 => MediaKeyStatus::Output_downscaled,
++                    5 => MediaKeyStatus::Status_pending,
++                    6 => MediaKeyStatus::Released,
++                    _ => MediaKeyStatus::Internal_error,
 +                })
 +            })
 +            .collect();
@@ -25166,7 +25439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeysystemaccess.rs b/servo-script/dom/eme/mediakeysystemaccess.rs
 --- a/servo-script/dom/eme/mediakeysystemaccess.rs
 +++ b/servo-script/dom/eme/mediakeysystemaccess.rs
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,134 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -25292,14 +25565,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let global = self.global();
 +        let promise = Promise::new_in_realm(cx);
 +        let keys = MediaKeys::new(cx, &global, self.key_system.clone());
-+        promise.resolve_native(cx, &keys);
++        // (Widevine's once its CDM is ready.)
++        if self.key_system == kweb_eme::WIDEVINE {
++            keys.start_cdm(&promise);
++        } else {
++            promise.resolve_native(cx, &keys);
++        }
 +        promise
 +    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mod.rs b/servo-script/dom/eme/mod.rs
 --- a/servo-script/dom/eme/mod.rs
 +++ b/servo-script/dom/eme/mod.rs
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,47 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -25325,6 +25603,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub(crate) use mediakeysystemaccess::MediaKeySystemAccess;
 +
 +use crate::dom::bindings::error::Error;
++
++/// A refusal of a CDM's (Widevine's), as the error a promise is rejected with.
++pub(crate) fn cdm_error(refusal: kweb_eme::widevine::Refusal) -> Error {
++    let message = refusal.message;
++    match refusal.exception {
++        0 => Error::Type(script_bindings::cformat!("{}", message)),
++        1 => Error::NotSupported(Some(message.into())),
++        3 => Error::QuotaExceeded { quota: None, requested: None },
++        _ => Error::InvalidState(Some(message.into())),
++    }
++}
 +
 +/// A refusal of `kweb-eme`'s, as the error a promise is rejected with (Firefox's words).
 +pub(crate) fn error_of(refusal: kweb_eme::clearkey::Refusal) -> Error {
@@ -32415,7 +32704,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -227,6 +234,25 @@
+@@ -227,6 +234,26 @@
      event_handler: RefCell<Option<Arc<Mutex<HTMLMediaElementEventHandler>>>>,
      /// <https://html.spec.whatwg.org/multipage/#show-poster-flag>
      show_poster: Cell<bool>,
@@ -32427,11 +32716,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    media_keys: MutNullableDom<crate::dom::eme::MediaKeys>,
 +    #[no_trace]
 +    #[ignore_malloc_size_of = "a scanner"]
-+    init_data_scanner: DomRefCell<kweb_eme::initdata::Mp4Scanner>,
++    init_data_scanner: DomRefCell<kweb_eme::initdata::InitDataScanner>,
 +    #[no_trace]
 +    #[ignore_malloc_size_of = "scanners"]
-+    source_init_data_scanners: DomRefCell<rustc_hash::FxHashMap<u32, kweb_eme::initdata::Mp4Scanner>>,
-+    init_data_told: DomRefCell<Vec<Vec<u8>>>,
++    source_init_data_scanners: DomRefCell<rustc_hash::FxHashMap<u32, kweb_eme::initdata::InitDataScanner>>,
++    #[ignore_malloc_size_of = "init data"]
++    init_data_told: DomRefCell<Vec<(&'static str, Vec<u8>)>>,
 +    /// (kweb) What the player last said the media source has around the playback
 +    /// position, as a ready state: kept for when the element can take it up.
 +    media_source_ready_state: Cell<Option<ReadyState>>,
@@ -32441,7 +32731,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-media-duration>
      duration: Cell<f64>,
      /// <https://html.spec.whatwg.org/multipage/#current-playback-position>
-@@ -359,15 +385,23 @@
+@@ -359,15 +386,23 @@
          let id = Uuid::new_v4().to_string();
          let document = self.owner_document();
          document.register_media_controls(&id, &shadow_root);
@@ -32469,7 +32759,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              warn!("Could not render media controls {:?}", e);
              return;
          }
-@@ -407,7 +441,13 @@
+@@ -407,7 +442,13 @@
          document: &Document,
      ) -> Self {
          Self {
@@ -32484,7 +32774,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              network_state: Cell::new(NetworkState::Empty),
              ready_state: Cell::new(ReadyState::HaveNothing),
              src_object: Default::default(),
-@@ -436,6 +476,13 @@
+@@ -436,6 +477,13 @@
              audio_renderer: Default::default(),
              event_handler: Default::default(),
              show_poster: Cell::new(true),
@@ -32498,7 +32788,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              duration: Cell::new(f64::NAN),
              current_playback_position: Cell::new(0.),
              official_playback_position: Cell::new(0.),
-@@ -483,7 +530,18 @@
+@@ -483,7 +531,18 @@
              .as_ref()
              .is_some_and(|player| !player.lock().unwrap().paused());
  
@@ -32518,7 +32808,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if let Some(ref player) = *self.player.borrow() {
                  let player = player.lock().unwrap();
  
-@@ -498,6 +556,8 @@
+@@ -498,6 +557,8 @@
                  }
              }
          } else if is_playing &&
@@ -32527,7 +32817,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let Some(ref player) = *self.player.borrow() &&
              let Err(error) = player.lock().unwrap().pause()
          {
-@@ -550,6 +610,7 @@
+@@ -550,6 +611,7 @@
              return;
          }
          self.paused.set(true);
@@ -32535,7 +32825,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(ref mut current_fetch_context) = *self.current_fetch_context.borrow_mut() {
              current_fetch_context.cancel(CancelReason::Abort);
          }
-@@ -622,6 +683,24 @@
+@@ -622,6 +684,24 @@
          // Step 2. Let other cues be a list of cues, initialized to contain
          // all the cues of hidden and showing text tracks of the media element
          // that are not present in current cues.
@@ -32560,7 +32850,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let Some(text_tracks_list) = self.text_tracks_list.get() else {
              return;
          };
-@@ -673,18 +752,7 @@
+@@ -673,18 +753,7 @@
                  vec![]
              };
  
@@ -32580,7 +32870,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 7. If all of the cues in current cues have their text track cue active flag set,
          // none of the cues in other cues have their text track cue active flag set,
-@@ -874,12 +942,15 @@
+@@ -874,12 +943,15 @@
              );
          }
  
@@ -32596,7 +32886,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // Step 3.2. If the show poster flag is true, set the element's show poster flag to
              // false and run the time marches on steps.
-@@ -946,6 +1017,7 @@
+@@ -946,6 +1018,7 @@
          if !self.Paused() {
              // Step 2.1. Change the value of paused to true.
              self.paused.set(true);
@@ -32604,7 +32894,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // Step 2.2. Take pending play promises and let promises be the result.
              self.take_pending_play_promises(Err(Error::Abort(Some(
-@@ -1024,6 +1096,7 @@
+@@ -1024,6 +1097,7 @@
          let old_ready_state = self.ready_state.get();
          let was_potentially_playing = self.is_potentially_playing();
          self.ready_state.set(ready_state);
@@ -32612,7 +32902,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > When the ready state of a media element whose networkState is not NETWORK_EMPTY changes,
          // > the user agent must follow the steps given below:
-@@ -1098,7 +1171,11 @@
+@@ -1098,7 +1172,11 @@
                  // > to fire an event named waiting at the element.
                  if was_potentially_playing &&
                      !self.ended_playback(LoopCondition::Included) &&
@@ -32625,7 +32915,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      !self.is_paused_for_user_interaction() &&
                      !self.is_paused_for_in_band_content()
                  {
-@@ -1149,6 +1226,7 @@
+@@ -1149,6 +1227,7 @@
                  if self.eligible_for_autoplay() {
                      // Step 1. Set the paused attribute to false.
                      self.paused.set(false);
@@ -32633,7 +32923,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                      // Step 2. If the element's show poster flag is true, set it to false and run the
                      // time marches on steps.
-@@ -1185,6 +1263,7 @@
+@@ -1185,6 +1264,7 @@
      fn invoke_resource_selection_algorithm(&self, cx: &mut JSContext) {
          // Step 1. Set the element's networkState attribute to the NETWORK_NO_SOURCE value.
          self.network_state.set(NetworkState::NoSource);
@@ -32641,7 +32931,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Set the element's show poster flag to true.
          self.show_poster.set(true);
-@@ -1253,6 +1332,7 @@
+@@ -1253,6 +1333,7 @@
  
              // Step 6.none.1. Set the networkState to NETWORK_EMPTY.
              self.network_state.set(NetworkState::Empty);
@@ -32649,7 +32939,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // Step 6.none.2. Set the element's delaying-the-load-event flag to false. This stops
              // delaying the load event.
-@@ -1264,6 +1344,7 @@
+@@ -1264,6 +1345,7 @@
  
          // Step 7. Set the media element's networkState to NETWORK_LOADING.
          self.network_state.set(NetworkState::Loading);
@@ -32657,7 +32947,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 8. Queue a media element task given the media element to fire an event named
          // loadstart at the media element.
-@@ -1327,6 +1408,16 @@
+@@ -1327,6 +1409,16 @@
          // attribute to the result of applying the URL serializer to urlRecord.
          *self.current_src.safe_borrow_mut(cx.no_gc()) = url_record.as_str().into();
  
@@ -32674,7 +32964,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 9.attribute.5. If urlRecord is not failure, then run the resource fetch
          // algorithm with urlRecord. If that algorithm returns without aborting this one,
          // then the load failed.
-@@ -1499,6 +1590,7 @@
+@@ -1385,7 +1477,9 @@
+         // type (including any codecs described by the codecs parameter, for types that define that
+         // parameter), represents a type that the user agent knows it cannot render, then end the
+         // synchronous section, and jump down to the failed with elements step below.
++        // (kweb) An empty one says nothing, as in Firefox: Shaka Player writes `type=""`.
+         if let Some(type_) = element.get_attribute_string_value(&local_name!("type")) &&
++            !type_.trim().is_empty() &&
+             ServoMedia::get().can_play_type(&type_) == SupportsMediaType::No
+         {
+             self.load_from_source_child_failure_steps(cx, source);
+@@ -1401,6 +1495,16 @@
+         // serializer to urlRecord.
+         *self.current_src.safe_borrow_mut(cx.no_gc()) = url_record.as_str().into();
+ 
++        // (kweb) A media source's address in a `<source>`, as in the `src` attribute: Shaka
++        // Player (4.x) puts its media source there, and nothing played.
++        if let Some(media_source) = self
++            .owner_window()
++            .media_source_for_url(url_record.as_str())
++        {
++            self.resource_fetch_algorithm(cx, Resource::MediaSource(media_source));
++            return;
++        }
++
+         // Step 9.children.9. Run the resource fetch algorithm with urlRecord. If that
+         // algorithm returns without aborting this one, then the load failed.
+         // Note that the resource fetch algorithm itself takes care
+@@ -1499,6 +1603,7 @@
          // Step 9.children.18. Waiting: Set the element's networkState attribute to the
          // NETWORK_NO_SOURCE value.
          self.network_state.set(NetworkState::NoSource);
@@ -32682,26 +32999,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 9.children.19. Set the element's show poster flag to true.
          self.show_poster.set(true);
-@@ -1552,7 +1644,40 @@
+@@ -1552,7 +1657,41 @@
          }
      }
  
-+    /// (kweb) Init data in the media as it comes (the `pssh` boxes of an MP4's init segment):
-+    /// an `encrypted` event for each that was not told yet. `buffer`: a source buffer's media.
++    /// (kweb) Init data in the media as it comes (the `pssh` boxes of an MP4's init segment, the
++    /// key ids of a WebM's tracks): an `encrypted` event for each that was not told yet.
++    /// `buffer`: a source buffer's media.
 +    pub(crate) fn find_init_data(&self, buffer: Option<u32>, data: &[u8]) {
 +        let found = match buffer {
 +            None => self.init_data_scanner.borrow_mut().feed(data),
 +            Some(buffer) => self.source_init_data_scanners.borrow_mut().entry(buffer).or_default().feed(data),
 +        };
-+        for init_data in found {
-+            if self.init_data_told.borrow().contains(&init_data) {
++        for (kind, init_data) in found {
++            if self.init_data_told.borrow().iter().any(|(told, data)| *told == kind && *data == init_data) {
 +                continue;
 +            }
-+            self.init_data_told.borrow_mut().push(init_data.clone());
++            self.init_data_told.borrow_mut().push((kind, init_data.clone()));
 +            let this = Trusted::new(self);
 +            self.owner_global().task_manager().media_element_task_source().queue(task!(media_encrypted: move |cx| {
 +                let this = this.root();
-+                let event = crate::dom::eme::MediaEncryptedEvent::new(cx, &this.owner_global(), "cenc", &init_data);
++                let event = crate::dom::eme::MediaEncryptedEvent::new(cx, &this.owner_global(), kind, &init_data);
 +                event.upcast::<Event>().set_trusted(true);
 +                event.upcast::<Event>().fire(cx, this.upcast());
 +            }));
@@ -32718,12 +33036,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        *self.init_data_scanner.borrow_mut() = if offset.unwrap_or(0) == 0 {
 +            Default::default()
 +        } else {
-+            kweb_eme::initdata::Mp4Scanner::finished()
++            kweb_eme::initdata::InitDataScanner::finished()
 +        };
          if self.resource_url.borrow().is_none() && self.blob_url.borrow().is_none() {
              error!("Missing request url");
              if let Some(seek_lock) = seek_lock {
-@@ -1599,6 +1724,7 @@
+@@ -1599,6 +1738,7 @@
          *current_fetch_context = Some(HTMLMediaElementFetchContext::new(
              request.id,
              global.core_resource_thread(),
@@ -32731,7 +33049,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ));
          let listener =
              HTMLMediaElementFetchListener::new(self, request.id, url, offset.unwrap_or(0));
-@@ -1664,6 +1790,7 @@
+@@ -1664,6 +1804,7 @@
                  if self.Preload() == "none" && !self.autoplaying.get() {
                      // Step 5.remote.1.1. Set the networkState to NETWORK_IDLE.
                      self.network_state.set(NetworkState::Idle);
@@ -32739,7 +33057,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                      // Step 5.remote.1.2. Queue a media element task given the media element to fire
                      // an event named suspend at the element.
-@@ -1703,11 +1830,16 @@
+@@ -1703,11 +1844,16 @@
                  // Steps 5.remote.2-5.remote.8
                  self.fetch_request(cx, None, None);
              },
@@ -32757,7 +33075,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              *self.blob_url.borrow_mut() =
                                  Some(ServoUrl::parse(&blob_url.str()).expect("infallible"));
                              self.fetch_request(cx, None, None);
-@@ -1735,6 +1867,93 @@
+@@ -1735,6 +1881,93 @@
          }
      }
  
@@ -32851,7 +33169,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Queues a task to run the [dedicated media source failure steps][steps].
      ///
      /// [steps]: https://html.spec.whatwg.org/multipage/#dedicated-media-source-failure-steps
-@@ -1768,6 +1987,7 @@
+@@ -1768,6 +2001,7 @@
                      // Step 3. Set the element's networkState attribute to the NETWORK_NO_SOURCE
                      // value.
                      this.network_state.set(NetworkState::NoSource);
@@ -32859,7 +33177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                      // Step 4. Set the element's show poster flag to true.
                      this.show_poster.set(true);
-@@ -1835,6 +2055,7 @@
+@@ -1835,6 +2069,7 @@
          // Reset the flag that signals whether loadeddata was ever fired for
          // this invokation of the load algorithm.
          self.fired_loadeddata_event.set(false);
@@ -32867,7 +33185,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // TODO Step 1. Set this element's is currently stalled to false.
  
-@@ -1900,6 +2121,7 @@
+@@ -1900,6 +2135,7 @@
              if !self.Paused() {
                  // Step 7.6.1. Set the paused attribute to true.
                  self.paused.set(true);
@@ -32875,7 +33193,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  // Step 7.6.2. Take pending play promises and reject pending play promises with the
                  // result and an "AbortError" DOMException.
-@@ -1911,6 +2133,7 @@
+@@ -1911,6 +2147,7 @@
  
              // Step 7.7. If seeking is true, set it to false.
              self.seeking.set(false);
@@ -32883,7 +33201,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              self.current_seek_position.set(f64::NAN);
  
-@@ -2063,6 +2286,7 @@
+@@ -2063,6 +2300,7 @@
  
          // Step 9.children.25. Set the networkState back to NETWORK_LOADING.
          self.network_state.set(NetworkState::Loading);
@@ -32891,7 +33209,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 9.children.26. Jump back to the find next candidate step above.
          self.select_next_source_child(cx);
-@@ -2101,6 +2325,7 @@
+@@ -2101,6 +2339,7 @@
  
          // Step 3. Set the element's networkState attribute to the NETWORK_IDLE value.
          self.network_state.set(NetworkState::Idle);
@@ -32899,7 +33217,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 4. Set the element's delaying-the-load-event flag to false. This stops delaying
          // the load event.
-@@ -2130,6 +2355,8 @@
+@@ -2130,6 +2369,8 @@
  
          // Step 4. Set the seeking IDL attribute to true.
          self.seeking.set(true);
@@ -32908,7 +33226,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5. If the seek was in response to a DOM method call or setting of an IDL attribute,
          // then continue the script. The remainder of these steps must be run in parallel.
-@@ -2151,6 +2378,7 @@
+@@ -2151,6 +2392,7 @@
  
          if seekable.is_empty() {
              self.seeking.set(false);
@@ -32916,7 +33234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return;
          }
  
-@@ -2207,6 +2435,11 @@
+@@ -2207,6 +2449,11 @@
  
          self.current_seek_position.set(time);
  
@@ -32928,7 +33246,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 12. Wait until the user agent has established whether or not the media data for the
          // new playback position is available, and, if it is, until it has decoded enough data to
          // play back that position.
-@@ -2223,6 +2456,7 @@
+@@ -2223,6 +2470,7 @@
  
          // Step 14. Set the seeking IDL attribute to false.
          self.seeking.set(false);
@@ -32936,7 +33254,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.current_seek_position.set(f64::NAN);
  
-@@ -2236,6 +2470,23 @@
+@@ -2236,6 +2484,23 @@
          // Step 17. Queue a media element task given the media element to fire an event named seeked
          // at the element.
          self.queue_media_element_task_to_fire_event(atom!("seeked"));
@@ -32960,7 +33278,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#poster-frame>
-@@ -2262,12 +2513,14 @@
+@@ -2262,12 +2527,14 @@
                  if let Some(ref src_object) = *self.src_object.borrow() {
                      match src_object {
                          SrcObject::MediaStream(_) => StreamType::Stream,
@@ -32975,7 +33293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => StreamType::Seekable,
          };
  
-@@ -2346,6 +2599,11 @@
+@@ -2346,6 +2613,11 @@
                  warn!("Could not set download buffering: {error:?}");
              }
  
@@ -32987,7 +33305,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if let Err(error) = player_guard.set_mute(self.is_muted()) {
                  warn!("Could not set mute state: {error:?}");
              }
-@@ -2356,6 +2614,8 @@
+@@ -2356,6 +2628,8 @@
              }
              id
          };
@@ -32996,7 +33314,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          *self.player.borrow_mut() = Some(player);
  
-@@ -2389,6 +2649,14 @@
+@@ -2389,6 +2663,14 @@
          self.video_renderer.lock().unwrap().reset();
          *self.event_handler.borrow_mut() = None;
  
@@ -33011,7 +33329,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(video_element) = self.downcast::<HTMLVideoElement>() {
              video_element.set_natural_dimensions(no_gc, None, None);
          }
-@@ -2436,8 +2704,13 @@
+@@ -2436,8 +2718,13 @@
              // Either: The current playback position is the end of the media resource, and the
              // direction of playback is forwards, and the media element does not have a loop
              // attribute specified.
@@ -33025,7 +33343,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      (loop_condition == LoopCondition::Ignored || !self.Loop())
              },
              // Or: The current playback position is the earliest possible position, and the
-@@ -2446,6 +2719,25 @@
+@@ -2446,6 +2733,25 @@
          }
      }
  
@@ -33051,7 +33369,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#reaches-the-end>
      fn end_of_playback_in_forwards_direction(&self, cx: &mut JSContext) {
          // When the current playback position reaches the end of the media resource when the
-@@ -2461,6 +2753,13 @@
+@@ -2461,6 +2767,13 @@
              return;
          }
  
@@ -33065,7 +33383,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 2. As defined above, the ended IDL attribute starts returning true once the event
          // loop returns to step 1.
  
-@@ -2487,6 +2786,7 @@
+@@ -2487,6 +2800,7 @@
                      !this.Paused() {
                      // Step 3.2.1. Set the paused attribute to true.
                      this.paused.set(true);
@@ -33073,7 +33391,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                      // Step 3.2.2. Fire an event named pause at the media element.
                      this.upcast::<EventTarget>().fire_event(cx, atom!("pause"));
-@@ -2722,11 +3022,16 @@
+@@ -2722,11 +3036,16 @@
          // in principle infinite), update the duration attribute to the value positive Infinity.
          // Note: The user agent will queue a media element task given the media element to fire an
          // event named durationchange at the element at this point.
@@ -33095,7 +33413,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.queue_media_element_task_to_fire_event(atom!("durationchange"));
  
          // Step 5. For video elements, set the videoWidth and videoHeight attributes, and queue a
-@@ -2744,6 +3049,14 @@
+@@ -2744,6 +3063,14 @@
          // Step 6. Set the readyState attribute to HAVE_METADATA.
          self.change_ready_state(cx, ReadyState::HaveMetadata);
  
@@ -33110,7 +33428,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7. Let jumped be false.
          let mut jumped = false;
  
-@@ -2797,6 +3110,12 @@
+@@ -2797,6 +3124,12 @@
      }
  
      fn playback_duration_changed(&self, duration: Option<Duration>) {
@@ -33123,7 +33441,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
  
          if self.duration.get() == duration {
-@@ -2837,38 +3156,50 @@
+@@ -2837,38 +3170,50 @@
              return;
          }
  
@@ -33191,7 +33509,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
              return;
          }
-@@ -2904,7 +3235,8 @@
+@@ -2904,7 +3249,8 @@
  
      fn playback_position_changed(&self, cx: &mut JSContext, position: f64) {
          // Abort the following steps of the current time update if seeking is in progress.
@@ -33201,7 +33519,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return;
          }
  
-@@ -2961,13 +3293,25 @@
+@@ -2961,13 +3307,25 @@
          match *state {
              PlaybackState::Paused => {
                  media_session_playback_state = MediaSessionPlaybackState::Paused;
@@ -33229,7 +33547,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      self.change_ready_state(cx, ReadyState::HaveEnoughData);
                  }
              },
-@@ -3267,6 +3611,27 @@
+@@ -3267,6 +3625,27 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#concept-media-muted>
@@ -33257,7 +33575,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn is_muted(&self) -> bool {
          // > A media element is muted if any of the following are true:
          // > * The direction of playback is backwards.
-@@ -3283,6 +3648,14 @@
+@@ -3283,6 +3662,14 @@
      }
  }
  
@@ -33272,7 +33590,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
      /// <https://html.spec.whatwg.org/multipage/#dom-media-networkstate>
      fn NetworkState(&self) -> u16 {
-@@ -3348,6 +3721,7 @@
+@@ -3348,6 +3735,7 @@
  
          // Step 2. Set element's muted state to value.
          self.muted_state.set(Some(value));
@@ -33280,7 +33598,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(ref player) = *self.player.borrow() &&
              let Err(error) = player.lock().unwrap().set_mute(value)
-@@ -3374,19 +3748,24 @@
+@@ -3374,19 +3762,24 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
@@ -33309,7 +33627,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          *self.src_object.borrow_mut() = value.map(|value| value.into());
          self.media_element_load_algorithm(cx);
      }
-@@ -3424,6 +3803,42 @@
+@@ -3424,6 +3817,42 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-media-error>
@@ -33352,7 +33670,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn GetError(&self) -> Option<DomRoot<MediaError>> {
          self.error.get()
      }
-@@ -3534,6 +3949,8 @@
+@@ -3534,6 +3963,8 @@
          // Step 2. Set playbackRate to the new value, and if the element is potentially playing,
          // change the playback speed.
          self.playback_rate.set(*value);
@@ -33361,7 +33679,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.is_potentially_playing() &&
              let Some(ref player) = *self.player.borrow() &&
-@@ -3748,6 +4165,9 @@
+@@ -3748,6 +4179,9 @@
              local_name!("autoplay") | local_name!("loop") => {
                  self.update_keep_alive();
              },
@@ -33371,7 +33689,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("controls") => {
                  if mutation.new_value(attr).is_some() {
                      self.render_controls(cx);
-@@ -3885,6 +4305,8 @@
+@@ -3885,6 +4319,8 @@
  enum Resource {
      Object,
      Url(ServoUrl),
@@ -33380,7 +33698,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  #[derive(Debug, MallocSizeOf, PartialEq)]
-@@ -3902,6 +4324,8 @@
+@@ -3902,6 +4338,8 @@
      locked: Cell<bool>,
      /// Temporary storage for incoming data.
      buffers: VecDeque<DataBuffer>,
@@ -33389,7 +33707,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl BufferedDataSource {
-@@ -3909,6 +4333,7 @@
+@@ -3909,6 +4347,7 @@
          BufferedDataSource {
              locked: Cell::new(true),
              buffers: VecDeque::default(),
@@ -33397,7 +33715,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -3938,10 +4363,16 @@
+@@ -3938,10 +4377,16 @@
          while let Some(buffer) = self.buffers.pop_front() {
              match buffer {
                  DataBuffer::Payload(payload) => {
@@ -33415,7 +33733,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  },
                  DataBuffer::EndOfStream => {
                      if let Err(error) = player.lock().unwrap().end_of_stream() {
-@@ -3984,6 +4415,8 @@
+@@ -3984,6 +4429,8 @@
      origin_clean: bool,
      /// The buffered data source which to be processed by media backend.
      data_source: RefCell<BufferedDataSource>,
@@ -33424,7 +33742,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Fetch controller. Allows cancelling the current fetch request by
      /// manually calling its .cancel() method or automatically on Drop.
      fetch_controller: FetchController,
-@@ -3993,9 +4426,11 @@
+@@ -3993,9 +4440,11 @@
      fn new(
          request_id: RequestId,
          core_resource_thread: CoreResourceThread,
@@ -33436,7 +33754,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              cancel_reason: None,
              is_seekable: false,
              origin_clean: true,
-@@ -4008,6 +4443,11 @@
+@@ -4008,6 +4457,11 @@
          self.request_id
      }
  
@@ -33448,7 +33766,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn is_seekable(&self) -> bool {
          self.is_seekable
      }
-@@ -4191,6 +4631,8 @@
+@@ -4191,6 +4645,8 @@
  
              if let Err(e) = {
                  let mut data_source = current_fetch_context.data_source().borrow_mut();
@@ -33457,7 +33775,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  data_source.add_buffer_to_queue(DataBuffer::Payload(payload.to_vec()));
                  data_source
                      .process_into_player_from_queue(element.player.borrow().as_ref().unwrap())
-@@ -4226,6 +4668,14 @@
+@@ -4226,6 +4682,14 @@
      ) {
          let element = self.element.root();
  
@@ -33472,7 +33790,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // <https://html.spec.whatwg.org/multipage/#media-data-processing-steps-list>
          if status.is_ok() && self.fetched_content_length != 0 {
              // => "Once the entire media resource has been fetched..."
-@@ -4268,6 +4718,7 @@
+@@ -4268,6 +4732,7 @@
              // Step 2. Set the networkState to NETWORK_IDLE and fire an event named suspend at the
              // media element.
              element.network_state.set(NetworkState::Idle);
@@ -33480,7 +33798,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              element
                  .upcast::<EventTarget>()
-@@ -4416,7 +4867,7 @@
+@@ -4416,7 +4881,7 @@
              PlayerEvent::MetadataUpdated(ref metadata) => {
                  element.playback_metadata_updated(cx, metadata)
              },
@@ -33489,7 +33807,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              PlayerEvent::PositionChanged(position) => {
                  element.playback_position_changed(cx, position)
              },
-@@ -4426,6 +4877,23 @@
+@@ -4426,6 +4891,23 @@
              PlayerEvent::SeekDone(position) => element.playback_seek_done(cx, position),
              PlayerEvent::StateChanged(ref state) => element.playback_state_changed(cx, state),
              PlayerEvent::VideoFrameUpdated => element.playback_video_frame_updated(cx.no_gc()),
@@ -33513,7 +33831,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -4438,3 +4906,72 @@
+@@ -4438,3 +4920,72 @@
          assert_in_script();
      }
  }

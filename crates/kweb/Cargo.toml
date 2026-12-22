@@ -49,6 +49,7 @@ kweb-capture = { path = "../kweb-capture" }
 # (Pages as PDF files, for printing.)
 kweb-print = { path = "../kweb-print" }
 kweb-spelling = { path = "../kweb-spelling" }
+kweb-eme = { path = "../kweb-eme" }
 # (Servo's cookie type, for cookies handed in: set_cookies.)
 cookie = "0.18"
 http = "1"

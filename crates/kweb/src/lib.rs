@@ -1248,6 +1248,13 @@ pub fn set_hardware_video_decoding(on: bool) {
     let _ = on;
 }
 
+/// Whether video protected by Widevine plays, with a CDM that Chromium, Chrome or Firefox
+/// downloaded (`kweb_eme::widevine`). On at the start. Holds for `requestMediaKeySystemAccess`
+/// from then on.
+pub fn set_widevine(allowed: bool) {
+    kweb_eme::widevine::set_allowed(allowed);
+}
+
 /// The most frames a second a view has, whatever its screen's rate (None, as at the
 /// start: its screen's); see `View::set_frame_rate`. Fewer save the processor's work on
 /// pages that move, at the cost of smoothness. Can be called at any time, from any

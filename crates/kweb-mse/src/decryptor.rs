@@ -1,6 +1,6 @@
 //! kweb's decryptor: a GStreamer element of the "Decryptor" kind, which `parsebin` puts after a
 //! demuxer whose streams are encrypted (Common Encryption: `application/x-cenc`,
-//! `application/x-cbcs`). Each sample's key is that of the page's `MediaKeys` for the player
+//! `application/x-cbcs`; WebM's: `application/x-webm-enc`). Each sample's key is that of the page's `MediaKeys` for the player
 //! whose pipeline it is in (`kweb_eme::keys`); it waits for one that has not come yet.
 //!
 //! The player marks its pipeline with its number ([`mark_pipeline`]); the key store knows which
@@ -77,6 +77,9 @@ mod imp {
                         sink.get_mut().unwrap().append_structure(gst::Structure::builder(name).field("protection-system", system).build());
                     }
                 }
+                // (WebM's encryption, AES-CTR frame by frame: matroskademux's samples have the same
+                // protection metadata, and no system.)
+                sink.get_mut().unwrap().append_structure(gst::Structure::new_empty("application/x-webm-enc"));
                 vec![
                     gst::PadTemplate::new("sink", gst::PadDirection::Sink, gst::PadPresence::Always, &sink).unwrap(),
                     gst::PadTemplate::new("src", gst::PadDirection::Src, gst::PadPresence::Always, &gst::Caps::new_any()).unwrap(),
@@ -111,8 +114,12 @@ mod imp {
                 } else if caps.is_any() {
                     return Some(Self::pad_templates()[0].caps().clone());
                 } else {
-                    // What is in it → encrypted, by each system and scheme.
+                    // What is in it → encrypted, by each system and scheme, and as WebM's.
                     for structure in caps.iter() {
+                        let mut webm = structure.to_owned();
+                        webm.set("original-media-type", structure.name().as_str());
+                        webm.set_name("application/x-webm-enc");
+                        out.append_structure(webm);
                         for name in ["application/x-cenc", "application/x-cbcs"] {
                             for system in SYSTEMS {
                                 let mut encrypted = structure.to_owned();
@@ -171,24 +178,55 @@ mod imp {
             let player = self.player();
             let sink = self.obj().static_pad("sink");
             let flushing = || sink.as_ref().is_some_and(|pad| pad.pad_flags().contains(gst::PadFlags::FLUSHING));
-            let key = match kweb_eme::keys::wait_for(player, &id, || false) {
-                Some(key) => key,
-                None => {
-                    // Told once, then waited for (the page's license comes).
-                    if !self.waiting.swap(true, Ordering::Relaxed) {
-                        kweb_eme::keys::tell_waiting(player);
-                        let message = gst::message::Element::builder(gst::Structure::new_empty("kweb-waiting-for-key")).src(&*self.obj()).build();
-                        let _ = self.obj().post_message(message);
+            // The key, or the CDM that has it: at once, or once it comes (told once).
+            loop {
+                let found = match kweb_eme::keys::wait_for(player, &id, || false) {
+                    Some(found) => found,
+                    None => {
+                        if !self.waiting.swap(true, Ordering::Relaxed) {
+                            kweb_eme::keys::tell_waiting(player);
+                            let message = gst::message::Element::builder(gst::Structure::new_empty("kweb-waiting-for-key")).src(&*self.obj()).build();
+                            let _ = self.obj().post_message(message);
+                        }
+                        kweb_eme::keys::wait_for(player, &id, || !flushing()).ok_or(gst::FlowError::Flushing)?
                     }
-                    kweb_eme::keys::wait_for(player, &id, || !flushing()).ok_or(gst::FlowError::Flushing)?
+                };
+                self.waiting.store(false, Ordering::Relaxed);
+                let mut map = buffer.map_writable().map_err(|_| gst::FlowError::Error)?;
+                let outcome = match found {
+                    kweb_eme::keys::Found::Key(key) => {
+                        kweb_eme::decrypt::decrypt(scheme, &key, &iv, &subsamples, map.as_mut_slice()).map_err(|fault| format!("{fault:?}"))
+                    }
+                    kweb_eme::keys::Found::Cdm(instance) => {
+                        let sample = kweb_eme::widevine::Sample {
+                            data: map.as_slice().to_vec(),
+                            cbcs: match scheme {
+                                kweb_eme::decrypt::Scheme::Cbcs { crypt, skip } => Some((crypt as u32, skip as u32)),
+                                kweb_eme::decrypt::Scheme::Cenc => None,
+                            },
+                            key_id: id,
+                            iv: iv.clone(),
+                            subsamples: subsamples.clone(),
+                            timestamp: 0,
+                        };
+                        match kweb_eme::widevine::decrypt(instance, sample) {
+                            Ok(clear) if clear.len() == map.len() => {
+                                map.as_mut_slice().copy_from_slice(&clear);
+                                Ok(())
+                            }
+                            // (The key went between: waited for again.)
+                            Err(2) => continue,
+                            Ok(_) => Err("the CDM gave back another length".to_owned()),
+                            Err(status) => Err(format!("the CDM's status {status}")),
+                        }
+                    }
+                };
+                if let Err(fault) = outcome {
+                    drop(map);
+                    gst::element_imp_error!(self, gst::StreamError::Decrypt, ["A sample could not be decrypted: {}", fault]);
+                    return Err(gst::FlowError::Error);
                 }
-            };
-            self.waiting.store(false, Ordering::Relaxed);
-            let mut map = buffer.map_writable().map_err(|_| gst::FlowError::Error)?;
-            if let Err(fault) = kweb_eme::decrypt::decrypt(scheme, &key, &iv, &subsamples, map.as_mut_slice()) {
-                drop(map);
-                gst::element_imp_error!(self, gst::StreamError::Decrypt, ["A sample could not be decrypted: {:?}", fault]);
-                return Err(gst::FlowError::Error);
+                break;
             }
             Ok(gst::FlowSuccess::Ok)
         }

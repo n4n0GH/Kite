@@ -198,6 +198,168 @@ impl Mp4Scanner {
     }
 }
 
+/// Finds init data in media as it comes, of MP4 or of WebM (told by its first bytes): for each,
+/// its type ("cenc": `pssh` boxes; "webm": a key id) and the data, for an `encrypted` event.
+#[derive(Default)]
+pub struct InitDataScanner {
+    first: Vec<u8>,
+    kind: Option<Kind>,
+}
+
+enum Kind {
+    Mp4(Mp4Scanner),
+    Webm(WebmScanner),
+}
+
+impl InitDataScanner {
+    /// One that looks for nothing (media fetched from its middle).
+    pub fn finished() -> Self {
+        Self { first: Vec::new(), kind: Some(Kind::Mp4(Mp4Scanner::finished())) }
+    }
+
+    pub fn feed(&mut self, mut data: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+        // The first four bytes say which it is: WebM's (EBML's) id, or else MP4.
+        let mut held = Vec::new();
+        if self.kind.is_none() {
+            let take = (4 - self.first.len()).min(data.len());
+            self.first.extend_from_slice(&data[..take]);
+            data = &data[take..];
+            if self.first.len() < 4 {
+                return Vec::new();
+            }
+            held = std::mem::take(&mut self.first);
+            self.kind = Some(if held == [0x1A, 0x45, 0xDF, 0xA3] { Kind::Webm(WebmScanner::default()) } else { Kind::Mp4(Mp4Scanner::default()) });
+        }
+        let mut found = Vec::new();
+        for piece in [&held[..], data] {
+            match self.kind.as_mut() {
+                Some(Kind::Mp4(scanner)) => found.extend(scanner.feed(piece).into_iter().map(|data| ("cenc", data))),
+                Some(Kind::Webm(scanner)) => found.extend(scanner.feed(piece).into_iter().map(|data| ("webm", data))),
+                None => {}
+            }
+        }
+        found
+    }
+}
+
+/// Finds WebM's key ids as the media comes, piece by piece: each `ContentEncKeyID` of the
+/// `Tracks` (one `encrypted` event each, "webm"). Clusters are passed over without being kept.
+#[derive(Default)]
+pub struct WebmScanner {
+    /// Bytes of an element's header, or of `Tracks` being gathered.
+    held: Vec<u8>,
+    /// Of an element passed over: how much is left of it.
+    skipping: u64,
+    /// Not WebM, or something that cannot be passed over: nothing more is looked for.
+    done: bool,
+}
+
+const EBML: u32 = 0x1A45DFA3;
+const SEGMENT: u32 = 0x18538067;
+const TRACKS: u32 = 0x1654AE6B;
+const TRACK_ENTRY: u32 = 0xAE;
+const CONTENT_ENCODINGS: u32 = 0x6D80;
+const CONTENT_ENCODING: u32 = 0x6240;
+const CONTENT_ENCRYPTION: u32 = 0x5035;
+const CONTENT_ENC_KEY_ID: u32 = 0x47E2;
+
+/// An element's id (with its marker bits) and how long it is.
+fn id(data: &[u8]) -> Option<(u32, usize)> {
+    let first = *data.first()?;
+    let length = first.leading_zeros() as usize + 1;
+    if length > 4 || data.len() < length {
+        return None;
+    }
+    Some((data[..length].iter().fold(0, |id, byte| id << 8 | *byte as u32), length))
+}
+
+/// An element's size (`None` inside: unknown, all ones) and how long it is.
+fn size(data: &[u8]) -> Option<(Option<u64>, usize)> {
+    let first = *data.first()?;
+    let length = first.leading_zeros() as usize + 1;
+    if length > 8 || data.len() < length {
+        return None;
+    }
+    let mask = if length == 8 { 0 } else { 0xffu8 >> length };
+    let value = data[1..length].iter().fold((first & mask) as u64, |value, byte| value << 8 | *byte as u64);
+    let unknown = value == (1u64 << (7 * length)) - 1;
+    Some(((!unknown).then_some(value), length))
+}
+
+/// An element's header: id, size, header length.
+fn header(data: &[u8]) -> Option<(u32, Option<u64>, usize)> {
+    let (id, a) = id(data)?;
+    let (size, b) = size(&data[a..])?;
+    Some((id, size, a + b))
+}
+
+impl WebmScanner {
+    pub fn feed(&mut self, mut data: &[u8]) -> Vec<Vec<u8>> {
+        let mut found = Vec::new();
+        while !data.is_empty() && !self.done {
+            if self.skipping > 0 {
+                let skip = usize::try_from(self.skipping).unwrap_or(usize::MAX).min(data.len());
+                self.skipping -= skip as u64;
+                data = &data[skip..];
+                continue;
+            }
+            // A header (at most 12 bytes).
+            let Some((element, size, length)) = header(&self.held) else {
+                if self.held.len() >= 12 {
+                    self.done = true;
+                    break;
+                }
+                self.held.push(data[0]);
+                data = &data[1..];
+                continue;
+            };
+            match (element, size) {
+                // The header and the segment are gone into; a new header starts the stream anew.
+                (SEGMENT, _) => self.held.clear(),
+                (EBML, Some(size)) => {
+                    self.skipping = size;
+                    self.held.clear();
+                }
+                (TRACKS, Some(size)) => {
+                    let whole = length + size as usize;
+                    if whole > 16 * 1024 * 1024 {
+                        self.done = true;
+                        break;
+                    }
+                    let take = (whole - self.held.len()).min(data.len());
+                    self.held.extend_from_slice(&data[..take]);
+                    data = &data[take..];
+                    if self.held.len() == whole {
+                        webm_key_ids(&self.held[length..], &mut found);
+                        self.held.clear();
+                    }
+                }
+                (_, Some(size)) => {
+                    self.skipping = size;
+                    self.held.clear();
+                }
+                // (A cluster of unknown size: what follows is media; the tracks have been.)
+                (_, None) => self.done = true,
+            }
+        }
+        found
+    }
+}
+
+/// The `ContentEncKeyID`s within elements' contents, through the tracks' encodings.
+fn webm_key_ids(mut data: &[u8], found: &mut Vec<Vec<u8>>) {
+    while let Some((element, Some(size), length)) = header(data) {
+        let end = (length + size as usize).min(data.len());
+        let contents = &data[length..end];
+        match element {
+            TRACK_ENTRY | CONTENT_ENCODINGS | CONTENT_ENCODING | CONTENT_ENCRYPTION => webm_key_ids(contents, found),
+            CONTENT_ENC_KEY_ID if !contents.is_empty() && !found.iter().any(|known| known == contents) => found.push(contents.to_vec()),
+            _ => {}
+        }
+        data = &data[end..];
+    }
+}
+
 /// The `pssh` boxes right in a box's contents, one after the other.
 fn child_pssh_boxes(contents: &[u8]) -> Vec<u8> {
     let mut found = Vec::new();
@@ -257,6 +419,37 @@ mod tests {
         assert_eq!(keys, vec![(KID, [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf])]);
         assert_eq!(license_keys(b"not json"), None);
         assert_eq!(license_keys(br#"{"keys":[{"kty":"RSA","k":"AA","kid":"AA"}]}"#), None);
+    }
+
+    /// An EBML element: its id's bytes, a size of 8 bytes, its contents.
+    fn element(id: &[u8], contents: &[u8]) -> Vec<u8> {
+        let mut out = id.to_vec();
+        out.push(0x01);
+        out.extend_from_slice(&(contents.len() as u64).to_be_bytes()[1..]);
+        out.extend_from_slice(contents);
+        out
+    }
+
+    #[test]
+    fn webm_key_ids_in_pieces() {
+        let encryption = element(&[0x50, 0x35], &element(&[0x47, 0xE2], &KID));
+        let entry = element(&[0xAE], &[element(&[0xD7], &[1]), element(&[0x6D, 0x80], &element(&[0x62, 0x40], &encryption))].concat());
+        let mut media = element(&[0x1A, 0x45, 0xDF, 0xA3], &element(&[0x42, 0x82], b"webm"));
+        // A segment of unknown size, as live streams and media sources have it.
+        media.extend_from_slice(&[0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+        media.extend(element(&[0x15, 0x49, 0xA9, 0x66], &[0; 40]));
+        media.extend(element(&[0x16, 0x54, 0xAE, 0x6B], &[entry.clone(), entry].concat()));
+        media.extend(element(&[0x1F, 0x43, 0xB6, 0x75], &[7; 3000]));
+        for piece in [1, 5, 13, media.len()] {
+            let mut scanner = InitDataScanner::default();
+            let found: Vec<_> = media.chunks(piece).flat_map(|chunk| scanner.feed(chunk)).collect();
+            assert_eq!(found, vec![("webm", KID.to_vec())], "in pieces of {piece}");
+        }
+        // MP4 through the same scanner.
+        let mut scanner = InitDataScanner::default();
+        let mut mp4 = boxed(b"ftyp", b"isom0000");
+        mp4.extend(boxed(b"moov", &pssh(crate::COMMON_SYSTEM_ID, &[KID])));
+        assert_eq!(scanner.feed(&mp4), vec![("cenc", pssh(crate::COMMON_SYSTEM_ID, &[KID]))]);
     }
 
     #[test]

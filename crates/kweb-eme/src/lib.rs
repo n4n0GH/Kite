@@ -10,6 +10,7 @@ pub mod config;
 pub mod decrypt;
 pub mod initdata;
 pub mod keys;
+pub mod widevine;
 
 /// The Clear Key key system's name, as pages ask for it.
 pub const CLEAR_KEY: &str = "org.w3.clearkey";
