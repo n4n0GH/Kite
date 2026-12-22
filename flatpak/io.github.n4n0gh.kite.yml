@@ -106,6 +106,7 @@ modules:
         cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/app -DCMAKE_INSTALL_LIBDIR=lib
         -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DWITH_APPLICATION_STYLE=ON
         -DWITH_COLOR_SCHEME=OFF -DWITH_PLASMA_THEME=OFF -DWITH_WINDOW_DECORATION=OFF -DWITH_ICONS=OFF
+        -DWITH_SPLASH_SCREEN=OFF
       - cmake --build build
       - cmake --install build
     # The style's own settings program, which Kite has no use for.
@@ -118,8 +119,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/n4n0GH/hello.git
-        tag: v2.3.0
-        commit: b4a7966539e7cd47a8bbab0ac49f5fe51bdcc410
+        tag: v2.4.0
+        commit: 1d27c266c3c1178b866c6d2c6bb46373d4fdc3b8
         x-checker-data:
           type: git
           tag-pattern: ^v([\d.]+)$

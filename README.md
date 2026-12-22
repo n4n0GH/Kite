@@ -48,12 +48,14 @@ in December 2026 it goes up to 6.10.
   A tab opened from a link goes beside the tab it came from, and closing it goes back there;
   the tabs are Kite's own or drawn by the application style (Settings → Tabs).
 * **kweb, Kite's own web engine (experimental, off by default):** built in Rust on
-  [Servo](https://servo.org), beside QtWebEngine. Turned on in Settings → Browsing, or for one tab
+  [Servo](https://servo.org), beside QtWebEngine. Turned on in Settings → Web Engine, or for one tab
   from the command palette ("Switch this tab's engine"); the address bar shows which engine has the
-  page. It takes Kite's settings, content blocking, extensions' content scripts, plugins, private
-  windows and containers, and has its own PDF viewer, WebGL, media controls and developer tools
-  (console with source maps, elements with a font viewer, network, storage, sources, performance,
-  rulers and grids, measuring over the page as PixelSnap does, device sizes).
+  page. It takes Kite's settings, content blocking, extensions (those that block requests, such as
+  uBlock Origin, too), plugins, private windows and containers, saved logins, printing, spell checking
+  and permission questions, shows protected video (Widevine) and does calls (WebRTC), and has its own
+  PDF viewer, WebGL, media controls and developer tools (console with source maps, elements with a
+  font viewer, network, storage, sources, performance, rulers and grids, measuring over the page as
+  PixelSnap does, device sizes).
   Sites it can't show yet can be left to QtWebEngine. The two keep cookies apart; "Copy
   QtWebEngine's cookies to kweb" (command palette, or Settings → Privacy → Cookies) logs kweb in
   to what QtWebEngine is logged in to. What works and what doesn't:

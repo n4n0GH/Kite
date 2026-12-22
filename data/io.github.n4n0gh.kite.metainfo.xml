@@ -35,6 +35,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.9" date="2026-12-22">
+      <description>
+        <p>kweb, Kite's own engine, does nearly all that a browser is used for: calls with camera, microphone and screen sharing, printing, spell checking, saved logins and addresses, undo, input methods, notifications, location, and video protected by Widevine, which Kite downloads if you say so. uBlock Origin and other extensions that judge requests work in its pages.</p>
+        <p>Pages' own dialogs are shown, hour-long videos and animations take far less of the processor, and a page that crashes no longer takes the others with it. Letters with accents are drawn whole in every font.</p>
+        <p>Names in the home network such as fritz.box open without https. Ctrl+F works in Settings, and in the browser window while a sidebar is open.</p>
+      </description>
+    </release>
     <release version="1.1.8" date="2026-12-19">
       <description>
         <p>YouTube in kweb, Kite's own engine: subtitles show, videos play to the end also when you are not signed in and in players on other sites, and those players are free of ads.</p>

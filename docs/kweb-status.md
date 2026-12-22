@@ -12,7 +12,7 @@ of `<input>` it has. It is written by `docs/kweb-status/make.py`; change that, n
 Where a page does not style them, kweb draws form controls as the desktop does (Breeze), in the
 desktop's accent colour: `crates/kite/src/css/kweb-controls.css`, a style sheet of the user agent's,
 so whatever a page's own style sheet says of a control wins, a reset's included, and `appearance: none`
-takes all of it away. (Settings → Browsing: "In kweb, draw buttons, fields and check boxes as the desktop does".)
+takes all of it away. (Settings → Web Engine: "Draw buttons, fields and check boxes as the desktop does".)
 
 ### Kinds of `<input>`
 
