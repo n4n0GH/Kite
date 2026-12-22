@@ -23498,7 +23498,119 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  pub(crate) fn process_padding_request(node: ServoLayoutNode<'_>) -> Option<PhysicalSides<Au>> {
-@@ -122,7 +158,7 @@
+@@ -93,6 +129,85 @@
+     }
+ }
+ 
++/// (kweb) Whether this is the piece of an inline element that stands for a block in it
++/// (`<a><h1>`): the line around the block has no size of its own and is not painted.
++fn is_inline_box_around_block(fragment: &BoxFragment) -> bool {
++    fragment.base.flags.contains(FragmentFlags::DO_NOT_PAINT) &&
++        fragment.style().is_inline_box(fragment.base.flags)
++}
++
++/// (kweb) Calls `each` with the areas of the boxes of an element's `fragment`: one, except
++/// for the piece of an inline element around a block, which has the border box of the
++/// block, also if there are further inline elements between the two. (CSSOM View has the
++/// anonymous block that holds the block replaced with what is in it, and so does Firefox;
++/// Chromium takes the anonymous block, as wide as the line.) Such a piece was a point
++/// here, so `<a><h1>` had no size, and its place was below the heading.
++fn for_each_area_of_fragment(
++    layout_thread: &LayoutThread,
++    fragment: &Fragment,
++    area: BoxAreaType,
++    each: &mut impl FnMut(PhysicalRect<Au>),
++) {
++    /// Whether there was a block.
++    fn blocks_in(
++        layout_thread: &LayoutThread,
++        fragment: &BoxFragment,
++        each: &mut impl FnMut(PhysicalRect<Au>),
++    ) -> bool {
++        let mut any = false;
++        for child in &fragment.children {
++            // (A float in there is out of the flow: no part of the line.)
++            if matches!(child, Fragment::Float(_)) {
++                continue;
++            }
++            let Some(child_box) = child.retrieve_box_fragment() else {
++                continue;
++            };
++            if is_inline_box_around_block(&child_box) {
++                any |= blocks_in(layout_thread, &child_box, each);
++            } else if let Some(rect) =
++                child.cumulative_box_area_rect(BoxAreaType::Border, layout_thread.into())
++            {
++                each(rect);
++                any = true;
++            }
++        }
++        any
++    }
++
++    if let Some(box_fragment) = fragment.retrieve_box_fragment() &&
++        is_inline_box_around_block(&box_fragment) &&
++        blocks_in(layout_thread, &box_fragment, each)
++    {
++        return;
++    }
++    if let Some(rect) = fragment.cumulative_box_area_rect(area, layout_thread.into()) {
++        each(rect);
++    }
++}
++
++/// (kweb) The one rectangle around the areas of `fragments`, as
++/// <https://drafts.csswg.org/cssom-view/#element-get-the-bounding-box> has it: of those
++/// with a size, or the first if none has any. (An empty one counted with its place before,
++/// so a box was stretched to where a line without anything on it was.)
++fn bounding_area_of_fragments<'a>(
++    layout_thread: &LayoutThread,
++    fragments: impl Iterator<Item = &'a Fragment>,
++    area: BoxAreaType,
++) -> Option<PhysicalRect<Au>> {
++    let mut first = None;
++    let mut around: Option<PhysicalRect<Au>> = None;
++    for fragment in fragments {
++        for_each_area_of_fragment(layout_thread, fragment, area, &mut |rect| {
++            first.get_or_insert(rect);
++            if !rect.is_empty() {
++                around = Some(around.map_or(rect, |around| around.union(&rect)));
++            }
++        });
++    }
++    around.or(first)
++}
++
+ pub(crate) fn process_box_area_request(
+     layout_thread: &LayoutThread,
+     stacking_context_tree: &StackingContextTree,
+@@ -103,26 +218,20 @@
+     // Borrow fragments to avoid cloning on this hot path for accessibility and
+     // `getBoundingClientRect()`.
+     node.with_fragments(|fragments| {
+-        let mut rects = fragments
+-            .iter()
+-            .filter(|fragment| {
+-                inclusion.contains(BoxAreaInclusion::Inlines) ||
+-                    fragment
+-                        .retrieve_box_fragment()
+-                        .is_none_or(|fragment| !fragment.with_style().is_inline_box())
+-            })
+-            .filter_map(|node| node.cumulative_box_area_rect(area, layout_thread.into()))
+-            .peekable();
+-
+-        rects.peek()?;
+-        let rect_union = rects.fold(Rect::zero(), |unioned_rect, rect| rect.union(&unioned_rect));
++        let fragments_asked_for = fragments.iter().filter(|fragment| {
++            inclusion.contains(BoxAreaInclusion::Inlines) ||
++                fragment
++                    .retrieve_box_fragment()
++                    .is_none_or(|fragment| !fragment.with_style().is_inline_box())
++        });
++        let rect_union = bounding_area_of_fragments(layout_thread, fragments_asked_for, area)?;
+ 
+         if !inclusion.contains(BoxAreaInclusion::Transforms) {
+             return Some(rect_union);
          }
  
          let Some(transform) =
@@ -23507,7 +23619,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          else {
              return Some(Rect::new(rect_union.origin, Size2D::zero()));
          };
-@@ -131,6 +167,63 @@
+@@ -131,6 +240,57 @@
      })?
  }
  
@@ -23521,19 +23633,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    offset: crate::geom::PhysicalVec<Au>,
 +) -> Option<Rect<Au, CSSPixel>> {
 +    node.with_fragments(|fragments| {
-+        let mut rects = fragments
-+            .iter()
-+            .filter(|fragment| {
-+                inclusion.contains(BoxAreaInclusion::Inlines) ||
-+                    fragment
-+                        .retrieve_box_fragment()
-+                        .is_none_or(|fragment| !fragment.with_style().is_inline_box())
-+            })
-+            .filter_map(|node| node.cumulative_box_area_rect(area, layout_thread.into()))
-+            .peekable();
-+
-+        rects.peek()?;
-+        let rect_union = rects.fold(Rect::zero(), |unioned_rect, rect| rect.union(&unioned_rect));
++        let fragments_asked_for = fragments.iter().filter(|fragment| {
++            inclusion.contains(BoxAreaInclusion::Inlines) ||
++                fragment
++                    .retrieve_box_fragment()
++                    .is_none_or(|fragment| !fragment.with_style().is_inline_box())
++        });
++        let rect_union = bounding_area_of_fragments(layout_thread, fragments_asked_for, area)?;
 +        if !inclusion.contains(BoxAreaInclusion::Transforms) {
 +            return Some(rect_union);
 +        }
@@ -23555,23 +23661,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        .first()
 +        .and_then(Fragment::retrieve_box_fragment)
 +        .is_some();
-+    fragments
-+        .into_iter()
-+        .filter_map(|fragment| fragment.cumulative_box_area_rect(area, layout_thread.into()))
-+        .map(|rect| {
-+            if has_box {
++    let mut rects = vec![];
++    for fragment in &fragments {
++        for_each_area_of_fragment(layout_thread, fragment, area, &mut |rect| {
++            rects.push(if has_box {
 +                rect.translate(offset).cast_unit()
 +            } else {
 +                Rect::new(rect.origin, Size2D::zero()).cast_unit()
-+            }
-+        })
-+        .collect()
++            });
++        });
++    }
++    rects
 +}
 +
  pub(crate) fn process_box_areas_request(
      layout_thread: &LayoutThread,
      stacking_context_tree: &StackingContextTree,
-@@ -138,8 +231,7 @@
+@@ -138,24 +298,183 @@
      area: BoxAreaType,
  ) -> CSSPixelRectVec {
      let fragments = node.fragments_for_pseudo(None);
@@ -23579,9 +23685,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 -        root_transform_for_fragments(&stacking_context_tree.paint_info.scroll_tree, &fragments);
 +    let transform = root_transform_for_fragments(stacking_context_tree, node, &fragments);
  
-     let rects = fragments
-         .into_iter()
-@@ -156,6 +248,163 @@
+-    let rects = fragments
+-        .into_iter()
+-        .filter_map(move |fragment| fragment.cumulative_box_area_rect(area, layout_thread.into()));
++    let mut rects = vec![];
++    for fragment in &fragments {
++        for_each_area_of_fragment(layout_thread, fragment, area, &mut |rect| rects.push(rect));
++    }
+ 
+     let Some(transform) = transform else {
+         return rects
++            .into_iter()
+             .map(|rect| Rect::new(rect.origin, Size2D::zero()))
+             .collect();
+     };
+ 
+     rects
++        .into_iter()
+         .filter_map(move |rect| transform_au_rectangle(rect, transform))
          .collect()
  }
  
@@ -23745,7 +23866,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub fn process_client_rect_request(node: ServoLayoutNode<'_>) -> Rect<i32, CSSPixel> {
      node.fragments_for_pseudo(None)
          .first()
-@@ -219,12 +468,19 @@
+@@ -219,12 +538,19 @@
      node: ServoLayoutNode<'_>,
      pseudo: &Option<PseudoElement>,
      property: &PropertyId,
@@ -23766,7 +23887,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      // We call process_resolved_style_request after performing a whole-document
-@@ -411,12 +667,34 @@
+@@ -411,12 +737,34 @@
                  .map(|fragment| fragment.padding)
                  .unwrap_or_default()
          });
@@ -23803,7 +23924,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              LonghandId::MarginBottom => margins.bottom,
              LonghandId::MarginTop => margins.top,
-@@ -502,38 +780,102 @@
+@@ -502,38 +850,102 @@
          // > serialized as the subgrid keyword followed by a list representing each of its lines as a
          // > line name set of all the line’s names explicitly defined on the subgrid (not including those
          // > adopted from the parent grid), without using the repeat() notation.
@@ -23922,7 +24043,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      let longhand_id = match *property {
          PropertyId::NonCustom(id) => match id.longhand_or_shorthand() {
              Ok(longhand_id) => longhand_id,
-@@ -610,10 +952,15 @@
+@@ -610,10 +1022,15 @@
          return None;
      }
  
@@ -23942,7 +24063,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          return None;
      }
  
-@@ -661,7 +1008,7 @@
+@@ -661,7 +1078,7 @@
  #[inline]
  pub fn process_offset_parent_query(
      layout_thread: &LayoutThread,
@@ -23951,15 +24072,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      node: ServoLayoutNode<'_>,
  ) -> Option<OffsetParentResponse> {
      // Only consider the first fragment of the node found as per a
-@@ -683,15 +1030,21 @@
-     let fragment = node.fragments_for_pseudo(None).first().cloned()?;
+@@ -680,18 +1097,35 @@
+     // [1]: https://github.com/w3c/csswg-drafts/issues/4541
+     // > 1. If the element is the HTML body element or does not have any associated CSS
+     //      layout box return zero and terminate this algorithm.
+-    let fragment = node.fragments_for_pseudo(None).first().cloned()?;
++    let fragments = node.fragments_for_pseudo(None);
++    let fragment = fragments.first().cloned()?;
      let mut border_box =
          fragment.cumulative_box_area_rect(BoxAreaType::Border, layout_thread.into())?;
 -    let cumulative_sticky_offsets = fragment
--        .retrieve_box_fragment()
++    // (kweb) An inline element is in pieces, one a line, and those of a block in it: the
++    // place of the first, and the size of all, as Firefox (and Chromium, but for empty
++    // pieces). It was the size of the first line.
++    if fragment
+         .retrieve_box_fragment()
 -        .and_then(|box_fragment| box_fragment.spatial_tree_node())
 -        .map(|node_id| {
 -            scroll_tree
++        .is_some_and(|fragment| fragment.with_style().is_inline_box())
++    {
++        border_box.size =
++            bounding_area_of_fragments(layout_thread, fragments.iter(), BoxAreaType::Border)?.size;
++    }
 +    // (kweb) Without the tree (no sticky box around), there are none.
 +    let sticky_offsets_of = |fragment: &BoxFragment| {
 +        let tree = stacking_context_tree?;
@@ -23980,7 +24115,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      border_box = border_box.translate(cumulative_sticky_offsets.unwrap_or_default());
  
      // 2.  If the offsetParent of the element is null return the x-coordinate of the left
-@@ -747,14 +1100,12 @@
+@@ -747,14 +1181,12 @@
          )
      }
      .translate(
@@ -24000,7 +24135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .unwrap_or_default(),
      );
  
-@@ -1536,12 +1887,71 @@
+@@ -1536,12 +1968,71 @@
  ) -> Option<Rect<f32, LayoutPixel>> {
      match transform {
          FastLayoutTransform::Offset(offset) => Some(rect_to_transform.translate(offset)),
@@ -24075,7 +24210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(crate) fn process_effective_overflow_query(node: ServoLayoutNode<'_>) -> Option<AxesOverflow> {
      let fragments = node.fragments_for_pseudo(None);
      let box_fragment = fragments.first()?.retrieve_box_fragment()?;
-@@ -1671,3 +2081,324 @@
+@@ -1671,3 +2162,324 @@
          AuOrAuto::LengthPercentage(sides.left),
      )
  }

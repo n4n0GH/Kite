@@ -24417,7 +24417,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -3377,6 +3947,12 @@
+@@ -3377,8 +3947,24 @@
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
@@ -24429,8 +24429,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// fingerprinting scripts take either for a browser that lies about its boxes.
      fn GetClientRects(&self, cx: &mut JSContext) -> DomRoot<DOMRectList> {
          let win = self.owner_window();
++        // (kweb) As in `getBoundingClientRect()`: there were none for what is in an `<svg>`.
++        if crate::dom::svg::geometry::is_drawn_in_svg(self) {
++            let rects = crate::dom::svg::geometry::client_rect(cx, self)
++                .map(|rect| {
++                    DOMRect::new(cx, win.upcast(), rect.x0, rect.y0, rect.width(), rect.height())
++                })
++                .into_iter()
++                .collect();
++            return DOMRectList::new(cx, &win, rects);
++        }
          let raw_rects = self.upcast::<Node>().border_boxes(cx);
-@@ -3386,28 +3962,87 @@
+         let rects: Vec<DomRoot<DOMRect>> = raw_rects
+             .into_iter()
+@@ -3386,28 +3972,86 @@
                  DOMRect::new(
                      cx,
                      win.upcast(),
@@ -24505,9 +24517,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let win = self.owner_window();
 +        // (kweb) What is drawn in an `<svg>` has no box of the page's layout: its own
 +        // box, through the matrix to the screen.
-+        if self.is::<crate::dom::svg::svggraphicselement::SVGGraphicsElement>() &&
-+            let Some(rect) = crate::dom::svg::geometry::client_rect(cx, self)
-+        {
++        if crate::dom::svg::geometry::is_drawn_in_svg(self) {
++            let rect = crate::dom::svg::geometry::client_rect(cx, self).unwrap_or_default();
 +            return DOMRect::new(cx, win.upcast(), rect.x0, rect.y0, rect.width(), rect.height());
 +        }
          let rect = self.upcast::<Node>().border_box(cx).unwrap_or_default();
@@ -24526,7 +24537,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          )
      }
  
-@@ -3441,19 +4076,26 @@
+@@ -3441,19 +4085,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft();
          let top = self.ScrollTop();
@@ -24553,7 +24564,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -3767,6 +4409,16 @@
+@@ -3767,6 +4418,16 @@
          self.client_rect(no_gc).size.height
      }
  
@@ -24570,7 +24581,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://drafts.csswg.org/cssom-view/#dom-element-currentcsszoom
      fn CurrentCSSZoom(&self, cx: &mut JSContext) -> Finite<f64> {
          let window = self.owner_window();
-@@ -4081,7 +4733,7 @@
+@@ -4081,7 +4742,7 @@
          ) {
              Err(_) => {
                  return Err(Error::Syntax(
@@ -24579,7 +24590,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ));
              },
              Ok(selectors) => selectors,
-@@ -4115,7 +4767,11 @@
+@@ -4115,7 +4776,11 @@
              &selectors.str(),
              &UrlExtraData(url.get_arc()),
          ) {
@@ -24592,7 +24603,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Ok(selectors) => selectors,
          };
  
-@@ -4256,6 +4912,44 @@
+@@ -4256,6 +4921,44 @@
          doc.enter_fullscreen(cx, self)
      }
  
@@ -24637,7 +24648,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/pointerevents/#dom-element-setpointercapture>
      fn SetPointerCapture(&self, pointer_id: i32) -> ErrorResult {
          let document = self.owner_document();
-@@ -4535,6 +5229,78 @@
+@@ -4535,6 +5238,78 @@
          self.set_nullable_string_attribute(cx, &local_name!("aria-label"), value);
      }
  
@@ -24716,7 +24727,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn GetAriaLevel(&self) -> Option<DOMString> {
          self.get_nullable_string_attribute(&local_name!("aria-level"))
      }
-@@ -4745,6 +5511,21 @@
+@@ -4745,6 +5520,21 @@
          part
      }
  
@@ -24738,7 +24749,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4752,6 +5533,10 @@
+@@ -4752,6 +5542,10 @@
          keyframes: *mut JSObject,
          options: UnrestrictedDoubleOrKeyframeAnimationOptions,
      ) -> DomRoot<Animation> {
@@ -24749,7 +24760,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let window = self.owner_window();
  
          // Step 1. Let target be the object on which this method was called.
-@@ -4780,16 +5565,30 @@
+@@ -4780,16 +5574,30 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -24782,7 +24793,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 4. Construct a new Animation object, animation, in the relevant Realm of target by using
          // the same procedure as the Animation() constructor, passing effect and timeline as arguments of
-@@ -4802,14 +5601,53 @@
+@@ -4802,14 +5610,53 @@
              Some(Some(&timeline)),
          );
  
@@ -24838,7 +24849,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5676,26 @@
+@@ -4838,6 +5685,26 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -24865,7 +24876,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -4889,14 +5747,14 @@
+@@ -4889,14 +5756,14 @@
                              if let Some(old_value) = old_value {
                                  let old_value = old_value.as_atom();
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -24883,7 +24894,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  } else {
                                      document.register_element_id(cx, self, &value);
                                  }
-@@ -4905,9 +5763,9 @@
+@@ -4905,9 +5772,9 @@
                          AttributeMutation::Removed => {
                              if value != atom!("") {
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -24895,7 +24906,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  }
                              }
                          },
-@@ -4933,15 +5791,15 @@
+@@ -4933,15 +5800,15 @@
                      match mutation {
                          AttributeMutation::Set(old_value) => {
                              if let Some(old_value) = old_value {
@@ -24914,7 +24925,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              }
                          },
                      }
-@@ -4970,6 +5828,25 @@
+@@ -4970,6 +5837,25 @@
              },
          };
  
@@ -24940,7 +24951,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: This should really only take into account the actual attributes that are used
          // for the content attribute property.
          if self
-@@ -5045,6 +5922,14 @@
+@@ -5045,6 +5931,14 @@
          }
  
          self.register_current_id_and_name_attribute(cx);
@@ -24955,7 +24966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn unbind_from_tree(&self, cx: &mut JSContext, context: &UnbindContext) {
-@@ -5075,17 +5960,124 @@
+@@ -5075,17 +5969,124 @@
              s.children_changed(cx, mutation);
          }
  
@@ -25081,7 +25092,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +6085,9 @@
+@@ -5093,6 +6094,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -25091,7 +25102,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +6203,11 @@
+@@ -5208,6 +6212,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -25103,7 +25114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +6320,14 @@
+@@ -5320,6 +6329,14 @@
              return;
          }
  
@@ -25118,7 +25129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
-@@ -5648,3 +6656,25 @@
+@@ -5648,3 +6665,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }
@@ -56528,7 +56539,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/geometry.rs b/servo-script/dom/svg/geometry.rs
 --- a/servo-script/dom/svg/geometry.rs
 +++ b/servo-script/dom/svg/geometry.rs
-@@ -0,0 +1,826 @@
+@@ -0,0 +1,857 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -57345,14 +57356,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +}
 +
-+/// The box on the page of something drawn in an `<svg>`, for `getBoundingClientRect`:
-+/// its own box through the matrix to the screen. None for what is not in an `<svg>` (the
-+/// outermost `<svg>` itself is a box of the page's layout).
++/// Whether `element`, which is in an `<svg>`, is drawn where it stands: neither it nor
++/// anything it is in is without display, or a definition, and the outermost `<svg>` has a
++/// box on the page. The styles are up to date.
++fn is_rendered(cx: &mut JSContext, element: &Element) -> bool {
++    let mut current = DomRoot::from_ref(element);
++    loop {
++        if never_rendered(&current) {
++            return false;
++        }
++        let parent = parent_element(&current).filter(|parent| parent.is::<SVGElement>());
++        let Some(parent) = parent else {
++            // (A box, as it is asked for here, brings the layout up to date: last, as the
++            // other answers are to be had without.)
++            return is_svg(&current, "svg") && current.upcast::<Node>().border_box(cx).is_some();
++        };
++        if current.is_display_none() {
++            return false;
++        }
++        current = parent;
++    }
++}
++
++/// Whether `element` is something drawn in an `<svg>`, which has its box from there and
++/// not from the page's layout (as the outermost `<svg>` has).
++pub(crate) fn is_drawn_in_svg(element: &Element) -> bool {
++    element.is::<SVGGraphicsElement>() &&
++        parent_element(element).is_some_and(|parent| parent.is::<SVGElement>())
++}
++
++/// The box on the page of something drawn in an `<svg>` ([`is_drawn_in_svg`]), for
++/// `getBoundingClientRect` and `getClientRects`: its own box through the matrix to the
++/// screen. None if it is not displayed. What is displayed and has nothing to show (a `<g>`
++/// around hidden things) is a point at the origin of its user space, as in Firefox.
 +pub(crate) fn client_rect(cx: &mut JSContext, element: &Element) -> Option<Rect> {
-+    if !element.is::<SVGGraphicsElement>() || !parent_element(element)?.is::<SVGElement>() {
++    let measures = Measures::of(cx, element);
++    if !is_rendered(cx, element) {
 +        return None;
 +    }
-+    let inner = Measures::of(cx, element).bbox(element)?;
++    let inner = measures.bbox(element).unwrap_or(Rect::ZERO);
 +    Some(screen_ctm(cx, element)?.transform_rect_bbox(inner))
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/svg/mod.rs b/servo-script/dom/svg/mod.rs
