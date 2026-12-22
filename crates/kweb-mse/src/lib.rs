@@ -46,6 +46,7 @@ mod ffi {
         pub fn kweb_av1_parse_get_type() -> GType;
         pub fn kweb_mse_src_get_ready_state(element: *mut gst::ffi::GstElement) -> c_int;
         pub fn kweb_mse_src_get_decoder_delay(element: *mut gst::ffi::GstElement) -> u64;
+        pub fn kweb_mse_src_start_at(element: *mut gst::ffi::GstElement, position: u64);
         pub fn kweb_media_source_get_ready_state(source: *mut GObject) -> c_int;
 
         pub fn kweb_media_source_new() -> *mut GObject;
@@ -152,6 +153,16 @@ pub fn decoder_delay(element: &gst::Element) -> f64 {
     // SAFETY: the library's function, with the C signature declared above, on an element of
     // its type (checked in debug builds), borrowed for the call.
     seconds(unsafe { ffi::kweb_mse_src_get_decoder_delay(element.to_glib_none().0) })
+}
+
+/// Has a source element whose pipeline has no first picture yet begin at `position`: that
+/// picture is then the position's, and media before it is not waited for. The pipeline is not
+/// flushed, and no thread of its waited for.
+pub fn start_at(element: &gst::Element, position: gst::ClockTime) {
+    debug_assert!(is_source(element));
+    // SAFETY: the library's function, with the C signature declared above, on an element of
+    // its type (checked in debug builds), borrowed for the call.
+    unsafe { ffi::kweb_mse_src_start_at(element.to_glib_none().0, position.nseconds()) }
 }
 
 /// Calls `callback` whenever [`source_ready_state`] of the element changes. From a

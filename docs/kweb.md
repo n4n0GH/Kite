@@ -2250,6 +2250,20 @@ Extensions). Servo 0.8 has none of that. kweb adds it:
   because the library as released stops for ever as soon as a page has two source
   buffers, and has a dozen more faults a real player runs into. `crates/kweb-mse/README.md`
   lists them.
+- What the media is, the element knows from its header alone, the initialization segment
+  (2026-12-22, work.txt): GStreamer knows it once it has a first frame, and a page that waits
+  for `loadedmetadata` before it appends any got none, nor `encrypted`, and never started. So
+  kweb reads the header itself (`kweb_eme::header`: tracks, picture size with the pixels'
+  aspect, length; MP4 and WebM), and once every source buffer has one, the element is at
+  `HAVE_METADATA`: `durationchange`, `resize`, `loadedmetadata`, `encrypted`, then the source
+  buffer's `update` and `updateend`, in Firefox's order; the header's length is the media
+  source's. It goes on to `HAVE_CURRENT_DATA` only when GStreamer has caught up. A page that
+  jumps before it appends (resuming a film) has the pipeline begin at that place
+  (`kweb_mse::start_at`); before, it waited for ever at the start for what never came. That
+  does not flush the pipeline: while playbin builds it a flush can wait for ever, and a slider
+  dragged at the start stopped the page (never released; `kwebt/earlyjump.py`). The length is
+  that of the header appended first, whichever the player is done with first. Of a
+  video marked as turned (a phone's), kweb says the size before the turn, as it shows it.
 
 What a page is told it can play (`MediaSource.isTypeSupported`) is what that library
 can take apart and GStreamer has a decoder for: on a usual desktop WebM and MP4 with
@@ -2271,14 +2285,15 @@ remembered by the stream's name, for all programs that play through GStreamer as
 In tests a page's sound is not to be heard: with `KWEB_AUDIO_SINK="fakesink sync=true"`
 in the environment it is played to nowhere, at the speed it would be heard.
 
-Known to be wrong still: the element does not fire `ended` at the end of a media
-source's stream (YouTube notices the end by itself); once in a dozen loads YouTube's
+Known to be wrong still: once in a dozen loads YouTube's
 player did not get past its first appends until the page was loaded again (not seen
 since the lock faults in the library were mended, and not explained).
 
 Tests: `target/kite-test/site/media/` has streams made with GStreamer and two pages,
 `video.html` (files) and `mse.html` (a media source; `?fmt=mp4`, `?object`, `?seek=14`,
-`?piece=20000`, `?remove=2`, `?eos=0`). `cargo run -p kweb-mse --example msetest` plays
+`?piece=20000`, `?remove=2`, `?eos=0`). `kwebt/msehead.py` compares what the header alone
+tells a page, and early jumps, with Firefox's, in 33 cases (`site/msehead1.html`);
+`kwebt/earlyjump.py` jumps while the pipeline is being built, once and many times in a row. `cargo run -p kweb-mse --example msetest` plays
 streams through the library alone.
 
 ## Protected media (EME)
@@ -2316,8 +2331,9 @@ off ("Widevine EME disabled").
   samples stay encrypted until they are played: its own demuxer is kept from putting a
   decryptor in. Files and media sources both play, where Firefox takes protected media
   through a media source only.
-- **Differences from Firefox:** `loadedmetadata` comes once the first frame is decrypted
-  (GStreamer has to decode one), not before the key; a `MediaKeys` bound to another element
+- **Differences from Firefox:** of a file (which Firefox does not take) `loadedmetadata`
+  comes once the first frame is decrypted, not before the key (through a media source it comes
+  with the header, as in Firefox); a `MediaKeys` bound to another element
   is refused with Servo's sentence for a `QuotaExceededError`; Firefox keeps a decrypted
   video from being drawn into a canvas, kweb does not (Chromium does neither, for Clear Key).
 - **Widevine:** Google's CDM (`libwidevinecdm.so`) may not come with Kite. kweb uses the
@@ -2355,7 +2371,7 @@ off ("Widevine EME disabled").
   refuses); `kwebt/emeref/webmenc.py` encrypts a WebM its own way (a signal byte and an IV
   before each frame, `ContentEncodings`); `site/eme/` has a clip as cenc, cbcs and WebM with
   its key in `clearkey1.html`. Firefox plays them all through a media source, with the same
-  events as kweb but `loadedmetadata` (and kweb plays them from files too).
+  events as kweb (which plays them from files too).
   `kwebt/clearkey.py` (the API against Firefox's answers, four ways of playing),
   `kwebt/widevine.py` (with the machine's CDM, offline: a session and its licence request;
   `--online`: Google's demo streams through `site/eme/shaka1.html`), `kwebt/eme.py` (in Kite:

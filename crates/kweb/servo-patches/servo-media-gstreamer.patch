@@ -510,7 +510,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  };
  use servo_media_streams::registry::{MediaStreamId, get_stream};
  use servo_media_traits::{BackendMsg, ClientContextId, MediaInstance};
-@@ -120,6 +121,462 @@
+@@ -87,6 +88,12 @@
+     let height: u32 = if media_info.number_of_video_streams() > 0 {
+         let first_video_stream = &media_info.video_streams()[0];
+         width = first_video_stream.width() as u32;
++        // (kweb: with pixels that are not square it is as wide as its frames come, scaled:
++        // a page was first told the width it has in the file.)
++        let pixel = first_video_stream.pixel_aspect_ratio();
++        if pixel.numer() > 0 && pixel.denom() > 0 {
++            width = (width as f64 * pixel.numer() as f64 / pixel.denom() as f64).round() as u32;
++        }
+         first_video_stream.height() as u32
+     } else {
+         0
+@@ -120,6 +127,462 @@
  enum PlayerSource {
      Seekable(ServoSrc),
      Stream(ServoMediaStreamSrc),
@@ -973,7 +986,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  struct PlayerInner {
-@@ -127,21 +584,254 @@
+@@ -127,21 +590,257 @@
      signal_adapter: gstreamer_play::PlaySignalAdapter,
      source: Option<PlayerSource>,
      video_sink: gstreamer_app::AppSink,
@@ -987,6 +1000,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      can_resume: Cell<bool>,
 +    /// (kweb) The stream has ended and GstPlay has not been told to do anything since.
 +    at_end: Cell<bool>,
++    /// (kweb) The pipeline has had its first picture (or sound): GstPlay was paused or
++    /// playing.
++    has_begun: Cell<bool>,
      playback_rate: Cell<f64>,
      muted: Cell<bool>,
 +    /// (kweb) The browser's user has muted the whole tab (`MediaInstance::mute`), whatever the
@@ -1228,22 +1244,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      pub fn set_input_size(&mut self, size: u64) -> Result<(), PlayerError> {
          // Set input_size to proxy its value, since it
          // could be set by the user before calling .setup().
-@@ -170,16 +860,31 @@
+@@ -170,16 +869,31 @@
          }
  
          self.muted.set(muted);
 -        self.player.set_mute(muted);
 +        self.apply_mute();
-+        Ok(())
-+    }
-+
+         Ok(())
+     }
+ 
 +    /// (kweb) See the field.
 +    pub fn set_silenced(&mut self, silenced: bool) -> Result<(), PlayerError> {
 +        self.silenced.set(silenced);
 +        self.apply_mute();
-         Ok(())
-     }
- 
++        Ok(())
++    }
++
 +    fn apply_mute(&self) {
 +        let muted = self.muted.get() || self.silenced.get();
 +        match self.soft_volume.as_ref() {
@@ -1262,7 +1278,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              return Err(PlayerError::NonSeekableStream);
          }
  
-@@ -210,14 +915,30 @@
+@@ -210,14 +924,31 @@
  
          self.paused.set(false);
          self.can_resume.set(false);
@@ -1291,10 +1307,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          self.paused.set(true);
          self.can_resume.set(false);
 +        self.at_end.set(false);
++        self.has_begun.set(false);
          self.last_metadata = None;
          self.source = None;
          Ok(())
-@@ -230,7 +951,11 @@
+@@ -230,7 +961,11 @@
  
          self.paused.set(true);
          self.can_resume.set(true);
@@ -1307,7 +1324,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          Ok(())
      }
  
-@@ -258,11 +983,41 @@
+@@ -258,11 +993,57 @@
          }
      }
  
@@ -1338,6 +1355,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        }
 +    }
 +
++    /// (kweb) The media source's element and where it is to begin, after a seek that came before
++    /// the pipeline has begun. GstPlay keeps a seek for when the pipeline has its first picture.
++    /// A page that jumps as soon as it knows what the media is may append only what is around
++    /// there, and then that picture has to be the one there.
++    fn begins_at(&self) -> Option<(gstreamer::Element, gstreamer::ClockTime)> {
++        match self.source {
++            Some(PlayerSource::MediaSource(ref element))
++                if self.idle == Idle::Active && !self.has_begun.get() =>
++            {
++                let sought = self.sought.load(Ordering::Relaxed);
++                Some((element.clone(), gstreamer::ClockTime::from_nseconds(sought)))
++            },
++            _ => None,
++        }
++    }
++
      pub fn seek(&mut self, time: f64) -> Result<(), PlayerError> {
 -        if self.stream_type != StreamType::Seekable {
 +        if self.stream_type == StreamType::Stream {
@@ -1351,11 +1384,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let Some(ref duration) = metadata.duration &&
              duration < &time::Duration::new(time as u64, 0)
          {
-@@ -270,7 +1025,38 @@
+@@ -270,9 +1051,40 @@
              return Err(PlayerError::SeekOutOfRange);
          }
  
 -        let time = time * 1_000_000_000.;
+-        self.player
+-            .seek(gstreamer::ClockTime::from_nseconds(time as u64));
 +        self.idle_since = time::Instant::now();
 +        // (kweb) A pipeline that was let go is made anew for the place asked for; one
 +        // being made anew goes there instead of where it was.
@@ -1388,10 +1423,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        }
 +        let time = self.short_of_the_edge(time) * 1_000_000_000.;
 +        self.sought.store(time as u64, Ordering::Relaxed);
-         self.player
-             .seek(gstreamer::ClockTime::from_nseconds(time as u64));
++        let time = gstreamer::ClockTime::from_nseconds(time as u64);
++        self.player.seek(time);
          Ok(())
-@@ -282,7 +1068,10 @@
+     }
+ 
+@@ -282,7 +1094,10 @@
          }
  
          self.volume.set(volume);
@@ -1403,7 +1440,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          Ok(())
      }
  
-@@ -300,6 +1089,11 @@
+@@ -300,6 +1115,11 @@
                  .map(|_| ())
                  .map_err(|_| PlayerError::BufferPushFailed);
          }
@@ -1415,7 +1452,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          Err(PlayerError::BufferPushFailed)
      }
  
-@@ -308,6 +1102,10 @@
+@@ -308,6 +1128,10 @@
      }
  
      pub fn buffered(&self) -> Vec<Range<f64>> {
@@ -1426,7 +1463,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let mut buffered_ranges = vec![];
  
          let Some(duration) = self
-@@ -364,7 +1162,11 @@
+@@ -364,7 +1188,11 @@
              return Err(PlayerError::SetStreamFailed);
          };
  
@@ -1439,7 +1476,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let mut stream = stream.lock().unwrap();
          let Some(stream) = stream.as_mut_any().downcast_mut::<GStreamerMediaStream>() else {
              return Err(PlayerError::SetStreamFailed);
-@@ -454,6 +1256,8 @@
+@@ -454,6 +1282,8 @@
      /// Whether to enable download buffering. This is only enabled heuristically for some media,
      /// because it causes issues in certain situations. See <https://github.com/servo/servo/issues/23241>.
      download_buffering_enabled: AtomicBool,
@@ -1448,7 +1485,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  impl GStreamerPlayer {
-@@ -486,6 +1290,12 @@
+@@ -486,6 +1316,12 @@
              stream_type,
              render: Arc::new(Mutex::new(GStreamerRender::new(gl_context))),
              download_buffering_enabled: AtomicBool::new(false),
@@ -1461,7 +1498,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
      }
  
-@@ -511,6 +1321,7 @@
+@@ -511,6 +1347,7 @@
  
          // FIXME(#282): The progressive downloading breaks playback on Windows and Android.
          if !cfg!(any(target_os = "windows", target_os = "android")) &&
@@ -1469,7 +1506,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              self.download_buffering_enabled.load(Ordering::Relaxed)
          {
              // Set player to perform progressive downloading. This will make the
-@@ -541,12 +1352,55 @@
+@@ -541,12 +1378,55 @@
              pipeline.set_property_from_value("flags", &flags);
          }
  
@@ -1527,7 +1564,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          player
              .set_config(config)
              .map_err(|e| PlayerError::Backend(e.to_string()))?;
-@@ -603,6 +1457,35 @@
+@@ -603,6 +1483,35 @@
              );
          }
  
@@ -1563,7 +1600,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let video_sink = self.render.lock().unwrap().setup_video_sink(&pipeline)?;
  
          // There's a known bug in gstreamer that may cause a wrong transition
-@@ -627,6 +1510,12 @@
+@@ -627,6 +1536,12 @@
                  })?;
                  "servosrc://".to_value()
              },
@@ -1576,7 +1613,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          };
          player.set_property("uri", &uri);
  
-@@ -640,25 +1529,81 @@
+@@ -640,25 +1555,82 @@
              signal_adapter: signal_adapter.clone(),
              source: None,
              video_sink,
@@ -1587,6 +1624,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              paused: Cell::new(DEFAULT_PAUSED),
              can_resume: Cell::new(DEFAULT_CAN_RESUME),
 +            at_end: Cell::new(false),
++            has_begun: Cell::new(false),
              playback_rate: Cell::new(DEFAULT_PLAYBACK_RATE),
              muted: Cell::new(DEFAULT_MUTED),
 +            silenced: Cell::new(false),
@@ -1658,7 +1696,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let _ = notify!(observer, PlayerEvent::EndOfStream);
          });
  
-@@ -668,11 +1613,43 @@
+@@ -668,11 +1640,49 @@
              let _ = notify!(observer, PlayerEvent::Error(error.to_string()));
          });
  
@@ -1675,6 +1713,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                let mut inner = inner_clone.lock().unwrap();
 +                inner.note_play_context();
 +                inner.play_state = play_state;
++                if matches!(
++                    play_state,
++                    gstreamer_play::PlayState::Paused | gstreamer_play::PlayState::Playing
++                ) {
++                    inner.has_begun.set(true);
++                }
 +                // (kweb) Of a pipeline let go or being made anew script hears nothing
 +                // (see `Idle`); one made anew and paused has its first picture, and goes
 +                // to its place.
@@ -1704,7 +1748,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
              let state = match play_state {
                  gstreamer_play::PlayState::Buffering => Some(PlaybackState::Buffering),
-@@ -688,31 +1665,102 @@
+@@ -688,31 +1698,102 @@
  
          let observer = self.observer.clone();
          // Handle `position-update` signal.
@@ -1810,7 +1854,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
              // TODO: Workaround to generate expected `paused` state change event.
              // <https://github.com/servo/servo/issues/40740>
-@@ -745,9 +1793,12 @@
+@@ -745,9 +1826,12 @@
          });
  
          // Handle `duration-changed` signal.
@@ -1824,7 +1868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let duration = duration.map(|duration| {
                  time::Duration::new(
                      duration.seconds(),
-@@ -756,6 +1807,9 @@
+@@ -756,6 +1840,9 @@
              });
  
              let mut inner = inner_clone.lock().unwrap();
@@ -1834,7 +1878,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              if let Some(ref mut metadata) = inner.last_metadata &&
                  metadata.duration != duration
              {
-@@ -779,6 +1833,10 @@
+@@ -779,6 +1866,10 @@
                  let weak_video_renderer = Arc::downgrade(&video_renderer);
  
                  move |sample: gstreamer::Sample| {
@@ -1845,7 +1889,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                      let Some(frame) = render.lock().unwrap().get_frame_from_sample(sample) else {
                          return Err(gstreamer::FlowError::Error);
                      };
-@@ -822,7 +1880,7 @@
+@@ -822,7 +1913,7 @@
          };
  
          let (receiver, error_handler_id) = {
@@ -1854,7 +1898,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let inner = inner.lock().unwrap();
              let pipeline = inner.player.pipeline();
  
-@@ -832,11 +1890,57 @@
+@@ -832,11 +1923,57 @@
              let sender_clone = sender.clone();
              let is_ready_clone = self.is_ready.clone();
              let observer = self.observer.clone();
@@ -1912,7 +1956,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                      StreamType::Seekable => {
                          let servosrc = source
                              .dynamic_cast::<ServoSrc>()
-@@ -855,6 +1959,8 @@
+@@ -855,6 +1992,8 @@
                          let servosrc_ = servosrc.clone();
                          let enough_data_ = inner.enough_data.clone();
                          let enough_data__ = inner.enough_data.clone();
@@ -1921,7 +1965,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                          let seek_channel = Arc::new(Mutex::new(SeekChannel::new()));
                          servosrc.set_callbacks(
                              gstreamer_app::AppSrcCallbacks::builder()
-@@ -869,6 +1975,24 @@
+@@ -869,6 +2008,24 @@
                                      });
  
                                      enough_data_.store(false, Ordering::Relaxed);
@@ -1946,8 +1990,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                                      let _ = notify!(observer_, PlayerEvent::NeedData);
                                  })
                                  .enough_data(move |_| {
-@@ -999,12 +2123,46 @@
-     inner_player_proxy!(seek, time, f64);
+@@ -996,15 +2153,67 @@
+     inner_player_proxy!(set_playback_rate, playback_rate, f64);
+     inner_player_proxy_getter!(playback_rate, f64, DEFAULT_PLAYBACK_RATE);
+     inner_player_proxy!(push_data, data, Vec<u8>);
+-    inner_player_proxy!(seek, time, f64);
++    fn seek(&self, time: f64) -> Result<(), PlayerError> {
++        self.setup()?;
++        let inner = self.inner.borrow();
++        let inner = inner.as_ref().unwrap();
++        let begins_at = {
++            let mut inner = inner.lock().unwrap();
++            inner.seek(time)?;
++            inner.begins_at()
++        };
++        // (kweb) After GstPlay knows of the seek: it may be about to make the one before. And
++        // without the lock: GstPlay's seeks hold the source element's own while they wait for
++        // the pipeline's threads, and one of those may be telling of the media
++        // (`media-info-updated`) and wait for this one.
++        if let Some((element, time)) = begins_at {
++            kweb_mse::start_at(&element, time);
++        }
++        Ok(())
++    }
++
      inner_player_proxy!(set_volume, volume, f64);
      inner_player_proxy_getter!(volume, f64, DEFAULT_VOLUME);
 -    inner_player_proxy_getter!(buffered, Vec<Range<f64>>, DEFAULT_TIME_RANGES);
@@ -1995,7 +2061,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      fn set_download_buffering_enabled(&self, enable: bool) -> Result<(), PlayerError> {
          // We can't use the default implementation because we need to set the
          // download_buffering_enabled flag before calling setup, which is where
-@@ -1019,6 +2177,147 @@
+@@ -1019,6 +2228,147 @@
      fn render_use_gl(&self) -> bool {
          self.render.lock().unwrap().is_gl()
      }
@@ -2143,7 +2209,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  impl MediaInstance for GStreamerPlayer {
-@@ -1027,7 +2326,14 @@
+@@ -1027,7 +2377,14 @@
      }
  
      fn mute(&self, val: bool) -> Result<(), MediaInstanceError> {
@@ -2159,7 +2225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      fn suspend(&self) -> Result<(), MediaInstanceError> {
-@@ -1046,6 +2352,20 @@
+@@ -1046,6 +2403,20 @@
  impl Drop for GStreamerPlayer {
      fn drop(&mut self) {
          let _ = self.stop();

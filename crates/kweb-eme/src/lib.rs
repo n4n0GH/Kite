@@ -8,6 +8,7 @@
 pub mod clearkey;
 pub mod config;
 pub mod decrypt;
+pub mod header;
 pub mod initdata;
 pub mod keys;
 pub mod widevine;

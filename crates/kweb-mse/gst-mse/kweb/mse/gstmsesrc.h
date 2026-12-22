@@ -87,6 +87,9 @@ KWEB_MSE_API
 GstClockTime kweb_mse_src_get_decoder_delay (KwebMseSrc * self);
 
 KWEB_MSE_API
+void kweb_mse_src_start_at (KwebMseSrc * self, GstClockTime position);
+
+KWEB_MSE_API
 guint kweb_mse_src_get_n_audio (KwebMseSrc * self);
 
 KWEB_MSE_API

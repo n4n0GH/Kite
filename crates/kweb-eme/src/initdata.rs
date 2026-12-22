@@ -1,6 +1,7 @@
 //! Init data: what a page hands to `generateRequest`, and what kweb finds in media for the
 //! `encrypted` event. "cenc" is `pssh` boxes, "keyids" a JSON list of key ids, "webm" one key id.
 
+use crate::header::MediaHeader;
 use crate::KeyId;
 
 /// Why init data cannot be used: an empty one, one that is not what its type says, or a type
@@ -88,7 +89,7 @@ pub fn pssh_boxes(data: &[u8]) -> Option<Vec<Pssh>> {
 }
 
 /// A box's size, kind and header length (`None` if it is cut short).
-fn box_header(data: &[u8]) -> Option<(usize, [u8; 4], usize)> {
+pub(crate) fn box_header(data: &[u8]) -> Option<(usize, [u8; 4], usize)> {
     let size = u32::from_be_bytes(data.get(0..4)?.try_into().ok()?) as u64;
     let kind: [u8; 4] = data.get(4..8)?.try_into().ok()?;
     let (size, header) = match size {
@@ -135,6 +136,8 @@ pub struct Mp4Scanner {
     skipping: u64,
     /// Not MP4, or a box that runs to the end: nothing more is looked for.
     done: bool,
+    /// What the last `moov` says of the media, until it is asked for.
+    header: Option<MediaHeader>,
 }
 
 /// The most of a `moov` that is gathered (they are rarely over a few hundred KiB).
@@ -187,6 +190,9 @@ impl Mp4Scanner {
             self.held.extend_from_slice(&data[..take]);
             data = &data[take..];
             if self.held.len() == size {
+                if &kind == b"moov" {
+                    self.header = Some(MediaHeader::of_mp4(&self.held[length..]));
+                }
                 let pssh = child_pssh_boxes(&self.held[length..]);
                 if !pssh.is_empty() {
                     found.push(pssh);
@@ -215,6 +221,14 @@ impl InitDataScanner {
     /// One that looks for nothing (media fetched from its middle).
     pub fn finished() -> Self {
         Self { first: Vec::new(), kind: Some(Kind::Mp4(Mp4Scanner::finished())) }
+    }
+
+    /// The header of the media that the last bytes completed, if they did.
+    pub fn take_header(&mut self) -> Option<MediaHeader> {
+        match self.kind.as_mut()? {
+            Kind::Mp4(scanner) => scanner.header.take(),
+            Kind::Webm(scanner) => scanner.header.take(),
+        }
     }
 
     pub fn feed(&mut self, mut data: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
@@ -246,17 +260,24 @@ impl InitDataScanner {
 /// `Tracks` (one `encrypted` event each, "webm"). Clusters are passed over without being kept.
 #[derive(Default)]
 pub struct WebmScanner {
-    /// Bytes of an element's header, or of `Tracks` being gathered.
+    /// Bytes of an element's header, or of `Tracks` or `Info` being gathered.
     held: Vec<u8>,
     /// Of an element passed over: how much is left of it.
     skipping: u64,
     /// Not WebM, or something that cannot be passed over: nothing more is looked for.
     done: bool,
+    /// The contents of `Info` and `Tracks`, as they come (in either order).
+    info: Option<Vec<u8>>,
+    tracks: Option<Vec<u8>>,
+    /// What the two say of the media, until it is asked for.
+    header: Option<MediaHeader>,
 }
 
 const EBML: u32 = 0x1A45DFA3;
 const SEGMENT: u32 = 0x18538067;
+const INFO: u32 = 0x1549A966;
 const TRACKS: u32 = 0x1654AE6B;
+const CLUSTER: u32 = 0x1F43B675;
 const TRACK_ENTRY: u32 = 0xAE;
 const CONTENT_ENCODINGS: u32 = 0x6D80;
 const CONTENT_ENCODING: u32 = 0x6240;
@@ -287,7 +308,7 @@ fn size(data: &[u8]) -> Option<(Option<u64>, usize)> {
 }
 
 /// An element's header: id, size, header length.
-fn header(data: &[u8]) -> Option<(u32, Option<u64>, usize)> {
+pub(crate) fn header(data: &[u8]) -> Option<(u32, Option<u64>, usize)> {
     let (id, a) = id(data)?;
     let (size, b) = size(&data[a..])?;
     Some((id, size, a + b))
@@ -313,14 +334,19 @@ impl WebmScanner {
                 data = &data[1..];
                 continue;
             };
+            // (Media: the header is over, with or without an `Info`.)
+            if element == CLUSTER {
+                self.end_header();
+            }
             match (element, size) {
                 // The header and the segment are gone into; a new header starts the stream anew.
                 (SEGMENT, _) => self.held.clear(),
                 (EBML, Some(size)) => {
+                    (self.info, self.tracks) = (None, None);
                     self.skipping = size;
                     self.held.clear();
                 }
-                (TRACKS, Some(size)) => {
+                (TRACKS | INFO, Some(size)) => {
                     let whole = length + size as usize;
                     if whole > 16 * 1024 * 1024 {
                         self.done = true;
@@ -330,8 +356,17 @@ impl WebmScanner {
                     self.held.extend_from_slice(&data[..take]);
                     data = &data[take..];
                     if self.held.len() == whole {
-                        webm_key_ids(&self.held[length..], &mut found);
+                        let contents = self.held.split_off(length);
+                        if element == TRACKS {
+                            webm_key_ids(&contents, &mut found);
+                            self.tracks = Some(contents);
+                        } else {
+                            self.info = Some(contents);
+                        }
                         self.held.clear();
+                        if self.info.is_some() {
+                            self.end_header();
+                        }
                     }
                 }
                 (_, Some(size)) => {
@@ -343,6 +378,13 @@ impl WebmScanner {
             }
         }
         found
+    }
+
+    /// The tracks have been, and the `Info` too or none will come.
+    fn end_header(&mut self) {
+        if let Some(tracks) = self.tracks.take() {
+            self.header = Some(MediaHeader::of_webm(self.info.as_deref().unwrap_or_default(), &tracks));
+        }
     }
 }
 
@@ -445,11 +487,75 @@ mod tests {
             let found: Vec<_> = media.chunks(piece).flat_map(|chunk| scanner.feed(chunk)).collect();
             assert_eq!(found, vec![("webm", KID.to_vec())], "in pieces of {piece}");
         }
+        // What the header says of the media, in whatever pieces it comes.
+        let number = |id: &[u8], value: u16| element(id, &value.to_be_bytes());
+        let video = |rest: Vec<u8>| {
+            element(&[0xAE], &[element(&[0x83], &[1]), element(&[0xE0], &[number(&[0xB0], 320), number(&[0xBA], 240), rest].concat())].concat())
+        };
+        let sound = element(&[0xAE], &element(&[0x83], &[2]));
+        let info = element(
+            &[0x15, 0x49, 0xA9, 0x66],
+            &[element(&[0x2A, 0xD7, 0xB1], &1_000_000u32.to_be_bytes()), element(&[0x44, 0x89], &10_008f32.to_be_bytes())].concat(),
+        );
+        let wide = [number(&[0x54, 0xB0], 427), number(&[0x54, 0xBA], 240)].concat();
+        let ratio = [number(&[0x54, 0xB0], 16), number(&[0x54, 0xBA], 9), number(&[0x54, 0xB2], 3)].concat();
+        let cut = [number(&[0x54, 0xBB], 8), number(&[0x54, 0xAA], 8)].concat();
+        let tracks = element(&[0x16, 0x54, 0xAE, 0x6B], &[video(vec![]), video(wide), video(ratio), video(cut), sound].concat());
+        let start = element(&[0x1A, 0x45, 0xDF, 0xA3], &[]);
+        let expected = |duration| MediaHeader { duration, video: vec![(320, 240), (427, 240), (427, 240), (320, 224)], audio_tracks: 1 };
+        let cluster = element(&[0x1F, 0x43, 0xB6, 0x75], &[7; 300]);
+        for (parts, duration) in [(vec![&info, &tracks], Some(10.008)), (vec![&tracks, &info], Some(10.008)), (vec![&tracks, &cluster], None)] {
+            let mut media = start.clone();
+            media.extend_from_slice(&[0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+            parts.iter().for_each(|part| media.extend_from_slice(part));
+            for piece in [1, 5, media.len()] {
+                let mut scanner = InitDataScanner::default();
+                let headers: Vec<_> = media.chunks(piece).filter_map(|chunk| (scanner.feed(chunk), scanner.take_header()).1).collect();
+                assert_eq!(headers, vec![expected(duration)], "in pieces of {piece}");
+            }
+        }
         // MP4 through the same scanner.
         let mut scanner = InitDataScanner::default();
         let mut mp4 = boxed(b"ftyp", b"isom0000");
         mp4.extend(boxed(b"moov", &pssh(crate::COMMON_SYSTEM_ID, &[KID])));
         assert_eq!(scanner.feed(&mp4), vec![("cenc", pssh(crate::COMMON_SYSTEM_ID, &[KID]))]);
+    }
+
+    #[test]
+    fn mp4_headers() {
+        let full = |kind: &[u8; 4], body: &[u8]| boxed(kind, &[&[0, 0, 0, 0], body].concat());
+        let track = |handler: &[u8; 4], entry: &[u8]| {
+            let hdlr = full(b"hdlr", &[&[0; 4][..], handler, &[0; 12]].concat());
+            let stsd = full(b"stsd", &[&1u32.to_be_bytes()[..], entry].concat());
+            boxed(b"trak", &boxed(b"mdia", &[hdlr, boxed(b"minf", &boxed(b"stbl", &stsd))].concat()))
+        };
+        let picture = |rest: &[u8]| {
+            let mut entry = vec![0; 78];
+            entry[24..28].copy_from_slice(&[1, 64, 0, 240]);
+            entry.extend_from_slice(rest);
+            boxed(b"encv", &entry)
+        };
+        let pasp = boxed(b"pasp", &[4u32.to_be_bytes(), 3u32.to_be_bytes()].concat());
+        let mvhd = |length: u32| full(b"mvhd", &[&[0; 8][..], &1000u32.to_be_bytes(), &length.to_be_bytes(), &[0; 80]].concat());
+        let mehd = boxed(b"mvex", &full(b"mehd", &12_500u32.to_be_bytes()));
+        let tracks = [track(b"vide", &picture(&[])), track(b"vide", &picture(&pasp)), track(b"soun", &boxed(b"mp4a", &[0; 28])), track(b"meta", &[])].concat();
+        for (parts, duration) in
+            [(vec![mvhd(0)], None), (vec![mvhd(u32::MAX)], None), (vec![mvhd(3000)], Some(3.)), (vec![mvhd(3000), mehd.clone()], Some(12.5))]
+        {
+            let media = [boxed(b"ftyp", b"isom0000"), boxed(b"moov", &[parts.concat(), tracks.clone()].concat()), boxed(b"moof", &[])].concat();
+            for piece in [1, 7, media.len()] {
+                let mut scanner = InitDataScanner::default();
+                let headers: Vec<_> = media.chunks(piece).filter_map(|chunk| (scanner.feed(chunk), scanner.take_header()).1).collect();
+                assert_eq!(headers, vec![MediaHeader { duration, video: vec![(320, 240), (427, 240)], audio_tracks: 1 }], "in pieces of {piece}");
+            }
+        }
+        // Cut short, or of nonsense: nothing of it, and no fault.
+        let whole = [mvhd(3000), tracks].concat();
+        for end in 0..whole.len() {
+            let _ = MediaHeader::of_mp4(&whole[..end]);
+            let _ = MediaHeader::of_webm(&whole[..end], &whole[end..]);
+        }
+        assert!(!MediaHeader::of_mp4(&[0xff; 100]).has_tracks());
     }
 
     #[test]
