@@ -201,8 +201,9 @@ void kweb_cdm_set_server_certificate(void* h, uint32_t promise, const uint8_t* d
   static_cast<Host*>(h)->cdm->SetServerCertificate(promise, data, size);
 }
 
-void kweb_cdm_get_status_for_policy(void* h, uint32_t promise) {
-  cdm::Policy policy{cdm::kHdcpVersionNone};
+// `hdcp`: the HDCP version asked for, as the CDM numbers them (0 none, 1 "1.0" … 9 "2.3").
+void kweb_cdm_get_status_for_policy(void* h, uint32_t promise, uint32_t hdcp) {
+  cdm::Policy policy{static_cast<cdm::HdcpVersion>(hdcp)};
   static_cast<Host*>(h)->cdm->GetStatusForPolicy(promise, policy);
 }
 

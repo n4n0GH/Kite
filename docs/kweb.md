@@ -2329,7 +2329,9 @@ off ("Widevine EME disabled").
   (`persistentState: "required"`, as some services ask), the CDM's files kept in the site's
   folder of the profile (`widevine/`, beside the origin private file system's, and cleared
   with the site's data; in a private window in memory); temporary sessions only; robustness
-  of software (`SW_SECURE_CRYPTO`, `SW_SECURE_DECODE`). Played with Shaka Player and Google's demo
+  of software (`SW_SECURE_CRYPTO`, `SW_SECURE_DECODE`). `getStatusForPolicy` is the CDM's
+  answer: kweb tells it of no protected output, as Chromium on Linux does, so a key that needs
+  HDCP is "output-restricted" and a service is to choose a lower resolution. Played with Shaka Player and Google's demo
   streams and test licence proxy, in a Kite tab too: WebM (VP9) and MP4 (H.264, CENC).
   The CDM is loaded into Kite's process (Chromium and Firefox give it a process of its own),
   and kweb does not prove to it what kweb is (no "verified media path", which Firefox on

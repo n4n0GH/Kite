@@ -25,6 +25,7 @@ unsafe extern "C" {
     fn kweb_cdm_update_session(host: *mut c_void, promise: u32, id: *const c_char, id_size: u32, response: *const u8, size: u32);
     fn kweb_cdm_close_session(host: *mut c_void, promise: u32, id: *const c_char, id_size: u32);
     fn kweb_cdm_set_server_certificate(host: *mut c_void, promise: u32, data: *const u8, size: u32);
+    fn kweb_cdm_get_status_for_policy(host: *mut c_void, promise: u32, hdcp: u32);
     fn kweb_cdm_timer_expired(host: *mut c_void, context: *mut c_void);
     fn kweb_cdm_decrypt(
         host: *mut c_void,
@@ -143,6 +144,7 @@ enum Command {
     Update { instance: u64, session: String, response: Vec<u8>, reply: Reply<()> },
     Close { instance: u64, session: String, reply: Reply<()> },
     SetServerCertificate { instance: u64, certificate: Vec<u8>, reply: Reply<()> },
+    StatusForPolicy { instance: u64, hdcp: u32, reply: Reply<u32> },
     Decrypt { instance: u64, sample: Sample, reply: mpsc::SyncSender<Result<Vec<u8>, u32>> },
     Destroy { instance: u64 },
 }
@@ -150,6 +152,7 @@ enum Command {
 enum Pending {
     NewSession(Reply<String>),
     Done(Reply<()>),
+    Status(Reply<u32>),
 }
 
 /// An instance of the CDM, as its host sees it (the `owner` of `host.cpp`'s calls).
@@ -243,6 +246,17 @@ pub fn close(instance: u64, session: String, reply: Reply<()>) {
 
 pub fn set_server_certificate(instance: u64, certificate: Vec<u8>, reply: Reply<()>) {
     send(Command::SetServerCertificate { instance, certificate, reply });
+}
+
+/// The status a key would have under a policy: an HDCP version the page asks for ("" none, "1.0"
+/// … "2.3"), as the CDM answers it (as `Event::Keys`' statuses are numbered).
+pub fn status_for_policy(instance: u64, hdcp: &str, reply: Reply<u32>) {
+    let versions = ["", "1.0", "1.1", "1.2", "1.3", "1.4", "2.0", "2.1", "2.2", "2.3"];
+    let Some(hdcp) = versions.iter().position(|version| *version == hdcp) else {
+        reply(Err(Refusal { exception: 0, code: 0, message: "Not an HDCP version".into() }));
+        return;
+    };
+    send(Command::StatusForPolicy { instance, hdcp: hdcp as u32, reply });
 }
 
 pub fn destroy(instance: u64) {
@@ -361,6 +375,15 @@ fn run(path: &Path, commands: Receiver<Command>, ready: Sender<bool>) {
                     let promise = instance.promise(Pending::Done(reply));
                     // SAFETY: as above.
                     unsafe { kweb_cdm_set_server_certificate(instance.host, promise, certificate.as_ptr(), certificate.len() as u32) };
+                }
+                Command::StatusForPolicy { instance, hdcp, reply } => {
+                    let Some(instance) = instances.get_mut(&instance) else {
+                        reply(Err(gone()));
+                        continue;
+                    };
+                    let promise = instance.promise(Pending::Status(reply));
+                    // SAFETY: as above.
+                    unsafe { kweb_cdm_get_status_for_policy(instance.host, promise, hdcp) };
                 }
                 Command::Decrypt { instance, sample, reply } => {
                     let Some(instance) = instances.get(&instance) else {
@@ -493,9 +516,11 @@ unsafe extern "C" fn kweb_cdm_on_initialized(owner: *mut c_void, success: bool) 
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn kweb_cdm_on_key_status(owner: *mut c_void, promise: u32, _status: u32) {
-    if let Some(Pending::Done(reply)) = unsafe { instance(owner) }.pending.remove(&promise) {
-        reply(Ok(()));
+unsafe extern "C" fn kweb_cdm_on_key_status(owner: *mut c_void, promise: u32, status: u32) {
+    match unsafe { instance(owner) }.pending.remove(&promise) {
+        Some(Pending::Status(reply)) => reply(Ok(status)),
+        Some(Pending::Done(reply)) => reply(Ok(())),
+        _ => {}
     }
 }
 
@@ -511,6 +536,7 @@ unsafe extern "C" fn kweb_cdm_on_resolve(owner: *mut c_void, promise: u32) {
     match unsafe { instance(owner) }.pending.remove(&promise) {
         Some(Pending::Done(reply)) => reply(Ok(())),
         Some(Pending::NewSession(reply)) => reply(Ok(String::new())),
+        Some(Pending::Status(reply)) => reply(Ok(0)),
         None => {}
     }
 }
@@ -521,6 +547,7 @@ unsafe extern "C" fn kweb_cdm_on_reject(owner: *mut c_void, promise: u32, except
     match unsafe { instance(owner) }.pending.remove(&promise) {
         Some(Pending::Done(reply)) => reply(Err(refusal)),
         Some(Pending::NewSession(reply)) => reply(Err(refusal)),
+        Some(Pending::Status(reply)) => reply(Err(refusal)),
         None => {}
     }
 }

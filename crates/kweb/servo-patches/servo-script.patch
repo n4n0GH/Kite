@@ -25124,7 +25124,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeys.rs b/servo-script/dom/eme/mediakeys.rs
 --- a/servo-script/dom/eme/mediakeys.rs
 +++ b/servo-script/dom/eme/mediakeys.rs
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,213 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -25288,9 +25288,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        Ok(MediaKeySession::new(cx, &self.global(), self))
 +    }
 +
-+    fn GetStatusForPolicy(&self, cx: &mut CurrentRealm, _policy: &MediaKeysPolicy) -> RootedPromise {
++    fn GetStatusForPolicy(&self, cx: &mut CurrentRealm, policy: &MediaKeysPolicy) -> RootedPromise {
 +        let promise = Promise::new_in_realm(cx);
-+        promise.resolve_native(cx, &MediaKeyStatus::Usable);
++        // Widevine's: as its CDM answers. Clear Key's keys are always usable.
++        let Some(instance) = self.cdm() else {
++            promise.resolve_native(cx, &MediaKeyStatus::Usable);
++            return promise;
++        };
++        let answer = TrustedPromise::new(&promise);
++        let source = self.global().task_manager().media_element_task_source().to_sendable();
++        kweb_eme::widevine::status_for_policy(
++            instance,
++            &policy.minHdcpVersion.to_string(),
++            Box::new(move |outcome| {
++                source.queue(task!(media_keys_policy: move |cx| {
++                    let promise = answer.root(cx);
++                    match outcome {
++                        Ok(status) => promise.resolve_native(cx, &super::mediakeystatusmap::status_of(status)),
++                        Err(refusal) => promise.reject_error(cx, super::cdm_error(refusal)),
++                    }
++                }));
++            }),
++        );
 +        promise
 +    }
 +
@@ -25375,20 +25394,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// A CDM's statuses (`kweb_eme::widevine::Event::Keys`); whether they are other now.
 +    pub(crate) fn set_cdm(&self, keys: &[(kweb_eme::KeyId, u32)]) -> bool {
-+        let entries: Vec<_> = keys
-+            .iter()
-+            .map(|(id, status)| {
-+                (*id, match status {
-+                    0 => MediaKeyStatus::Usable,
-+                    2 => MediaKeyStatus::Expired,
-+                    3 => MediaKeyStatus::Output_restricted,
-+                    4 => MediaKeyStatus::Output_downscaled,
-+                    5 => MediaKeyStatus::Status_pending,
-+                    6 => MediaKeyStatus::Released,
-+                    _ => MediaKeyStatus::Internal_error,
-+                })
-+            })
-+            .collect();
++        let entries: Vec<_> = keys.iter().map(|(id, status)| (*id, status_of(*status))).collect();
 +        let changed = *self.entries.borrow() != entries;
 +        *self.entries.borrow_mut() = entries;
 +        changed
@@ -25414,6 +25420,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            Some(status) => status.to_jsval(cx, retval),
 +            None => retval.set(js::jsval::UndefinedValue()),
 +        }
++    }
++}
++
++/// A CDM's status of a key, as the page has it.
++pub(crate) fn status_of(status: u32) -> MediaKeyStatus {
++    match status {
++        0 => MediaKeyStatus::Usable,
++        2 => MediaKeyStatus::Expired,
++        3 => MediaKeyStatus::Output_restricted,
++        4 => MediaKeyStatus::Output_downscaled,
++        5 => MediaKeyStatus::Status_pending,
++        6 => MediaKeyStatus::Released,
++        _ => MediaKeyStatus::Internal_error,
 +    }
 +}
 +
