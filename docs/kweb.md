@@ -2348,7 +2348,10 @@ off ("Widevine EME disabled").
   own encryption (`application/x-webm-enc`) is decrypted too.
 - **Test media:** `kwebt/emeref/cencpack.py` encrypts an MP4 in pieces as a packager does
   (ffmpeg's own encryption counts every piece's samples so far in each, which GStreamer
-  refuses); `site/eme/` has a clip as cenc and cbcs with its key in `clearkey1.html`.
+  refuses); `kwebt/emeref/webmenc.py` encrypts a WebM its own way (a signal byte and an IV
+  before each frame, `ContentEncodings`); `site/eme/` has a clip as cenc, cbcs and WebM with
+  its key in `clearkey1.html`. Firefox plays them all through a media source, with the same
+  events as kweb but `loadedmetadata` (and kweb plays them from files too).
   `kwebt/clearkey.py` (the API against Firefox's answers, four ways of playing),
   `kwebt/widevine.py` (with the machine's CDM, offline: a session and its licence request;
   `--online`: Google's demo streams through `site/eme/shaka1.html`), `kwebt/eme.py` (in Kite:
