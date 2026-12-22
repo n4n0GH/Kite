@@ -163,7 +163,7 @@ ColumnLayout {
     RowLayout {
         Layout.fillWidth: true
         Layout.topMargin: Kirigami.Units.largeSpacing
-        Kirigami.SearchField { Layout.fillWidth: true; placeholderText: "Search actions or keys…"; onTextChanged: root.filter = text }
+        SettingsSearchField { Layout.fillWidth: true; placeholderText: "Search actions or keys…"; onTextChanged: root.filter = text }
         QQC2.Button {
             text: "Reset All"
             icon.name: "edit-undo"

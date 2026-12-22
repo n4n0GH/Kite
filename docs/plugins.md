@@ -150,6 +150,7 @@ the same pieces, all in `org.kde.kite`:
 | `SettingsSectionHeader` | A section's title, with a line after it |
 | `SettingsForm` | A section's form (`Kirigami.FormLayout`); the forms of a page line up their labels |
 | `SettingsHint` | What a setting does, in small text under it |
+| `SettingsSearchField` | A search field for what the page lists (`Kirigami.SearchField`). Ctrl+F goes to it, and from it to the search for all settings |
 | `SettingsListRow` | A row of a list, highlighted under the pointer; it holds one `RowLayout` |
 | `SettingsRowButton` | A row's icon button, its `text` as a tooltip (`edit-delete` to remove the row) |
 

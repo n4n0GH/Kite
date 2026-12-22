@@ -36,6 +36,8 @@ QQC2.Pane {
         }
         Kirigami.SearchField {
             id: search
+            // (Ctrl+F stays the window's: Find in Page. With both, neither did anything.)
+            focusSequences: []
             visible: !root.mode.startsWith("ext:")
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.smallSpacing

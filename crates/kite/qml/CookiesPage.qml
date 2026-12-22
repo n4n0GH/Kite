@@ -60,7 +60,7 @@ Kirigami.ScrollablePage {
         width: Math.min(page.width - page.leftPadding * 2 - Kirigami.Units.gridUnit * 1.5, Kirigami.Units.gridUnit * 36)
         x: (page.width - page.leftPadding * 2 - Kirigami.Units.gridUnit * 1.5 - width) / 2
         spacing: Kirigami.Units.largeSpacing
-        Kirigami.SearchField {
+        SettingsSearchField {
             id: search
             Layout.fillWidth: true
             placeholderText: "Search sites and cookies…"

@@ -298,7 +298,39 @@ ManagerWindow {
             NumberAnimation { to: 0; duration: 600 }
         }
     }
-    Shortcut { sequences: [StandardKey.Find]; onActivated: { searchField.forceActiveFocus(); searchField.selectAll() } }
+    // Ctrl+F: the search field of the page, where it has one (a SettingsSearchField); from
+    // there, and on the other pages, the one for all settings, above the sidebar. This is
+    // the one shortcut for it: with the fields' own beside it, none of them did anything.
+    Shortcut { sequences: [StandardKey.Find]; onActivated: w.find() }
+    function pageSearchField() {
+        const walk = item => {
+            if (!item || !item.visible || !item.enabled) return null
+            if (w.isSearchField(item)) return item
+            for (const child of item.children) { const found = walk(child); if (found) return found }
+            return null
+        }
+        return walk(w.pageStack.currentItem)
+    }
+    // (By a property only they have: a plugin's page may have Kirigami's own.)
+    function isSearchField(item) { return item.delaySearch !== undefined && item.focusSequences !== undefined }
+    // Those of a plugin's page give up their own Ctrl+F.
+    function takeFindKey(item) {
+        if (isSearchField(item)) item.focusSequences = []
+        for (const child of item.children) takeFindKey(child)
+    }
+    function find() {
+        const own = pageSearchField()
+        const field = own && !own.activeFocus ? own : searchField
+        // (It may be further down the page, or scrolled away.)
+        const flick = field === own ? w.pageStack.currentItem.flickable : null
+        if (flick) {
+            const y = own.mapToItem(flick.contentItem, 0, 0).y
+            if (y < flick.contentY || y + own.height > flick.contentY + flick.height)
+                flick.contentY = Math.max(0, Math.min(y - Kirigami.Units.gridUnit, flick.contentHeight - flick.height))
+        }
+        field.forceActiveFocus(Qt.ShortcutFocusReason)
+        field.selectAll()
+    }
 
     globalDrawer: Kirigami.GlobalDrawer {
         modal: false
@@ -315,6 +347,13 @@ ManagerWindow {
             id: searchField
             width: parent.width
             placeholderText: "Search settings…"
+            // (Ctrl+F is the window's: find().)
+            focusSequences: []
+            // (Asked as it is hovered: what the page shows may have changed.)
+            property bool pageHasOwn: false
+            onHoveredChanged: if (hovered) pageHasOwn = !!w.pageSearchField()
+            QQC2.ToolTip.visible: hovered && text.length === 0
+            QQC2.ToolTip.text: pageHasOwn ? "Search all settings (Ctrl+F twice)" : "Search all settings (Ctrl+F)"
             // (Only Enter opens a page: not a pause in typing, which changed the page
             // under the user's hands.)
             autoAccept: false
@@ -500,7 +539,7 @@ ManagerWindow {
                 SectionHeader { text: "Entries" }
                 RowLayout {
                     Layout.fillWidth: true
-                    Kirigami.SearchField {
+                    SettingsSearchField {
                         id: search
                         Layout.fillWidth: true
                         Layout.minimumWidth: Kirigami.Units.gridUnit * 6
@@ -641,6 +680,7 @@ ManagerWindow {
                     id: pluginLoader
                     width: w.columnWidthIn(pluginPage)
                     x: w.columnXIn(pluginPage)
+                    onLoaded: w.takeFindKey(item)
                     Component.onCompleted: setSource(w.app.pluginUrl(pluginPage.plugin, pluginPage.plugin.settingsPage), {app: w.app, plugin: pluginPage.plugin})
                 }
             }
@@ -675,7 +715,7 @@ ManagerWindow {
 
             RowLayout {
                 Layout.fillWidth: true
-                Kirigami.SearchField { Layout.fillWidth: true; placeholderText: "Search actions or keys…"; onTextChanged: sc.filter = text }
+                SettingsSearchField { Layout.fillWidth: true; placeholderText: "Search actions or keys…"; onTextChanged: sc.filter = text }
                 QQC2.Button {
                     text: "Reset All"
                     icon.name: "edit-undo"
@@ -1611,7 +1651,7 @@ ManagerWindow {
             // (Laid out as the saved logins are, on the Passwords page.)
             RowLayout {
                 // (It may shrink: its own minimum would widen the page's column.)
-                Kirigami.SearchField { id: seSearch; Layout.fillWidth: true; Layout.minimumWidth: Kirigami.Units.gridUnit * 6 }
+                SettingsSearchField { id: seSearch; Layout.fillWidth: true; Layout.minimumWidth: Kirigami.Units.gridUnit * 6 }
                 QQC2.Button { text: "Add"; icon.name: "list-add"; onClicked: { seEdit.index = -1; seEdit.open() } }
             }
             QQC2.Label {
@@ -1980,7 +2020,7 @@ ManagerWindow {
             RowLayout {
                 visible: !Passwords.locked
                 // (It may shrink: its own minimum would widen the page's column.)
-                Kirigami.SearchField { id: search; Layout.fillWidth: true; Layout.minimumWidth: Kirigami.Units.gridUnit * 6 }
+                SettingsSearchField { id: search; Layout.fillWidth: true; Layout.minimumWidth: Kirigami.Units.gridUnit * 6 }
                 QQC2.Button { text: "Add"; icon.name: "list-add"; onClicked: { editDlg.entry = null; editDlg.open() } }
                 QQC2.Button { text: "Import…"; icon.name: "document-import"; onClicked: importDlg.open() }
                 QQC2.Button { text: "Export…"; icon.name: "document-export"; enabled: pw.entries.length > 0; onClicked: exportWarn.open() }

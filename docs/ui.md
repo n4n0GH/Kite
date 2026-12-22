@@ -174,7 +174,7 @@ other forms) under it, `Hint` for the text under a setting, `Check` for a settin
 `ListRow` and `RowButton` for the rows of a list, and `UserAgentField`. Changes wait in `pending`
 until the `ApplyBar` at the bottom applies them; a page's own buttons can go on the bar's left.
 
-A search field above the sidebar (Ctrl+F) finds what the pages say: their settings, choices,
+A search field above the sidebar finds what the pages say: their settings, choices,
 section titles and the hints under settings, also those of plugins' settings pages (on Plugins &
 Extensions) and of Parental Controls. While it has text the sidebar lists only the pages with
 matches, each with how many; Enter or a click opens one, scrolled to its first match, which is
@@ -182,6 +182,13 @@ marked for a moment. What it searches is read from the pages' QML as Kite has it
 (`kite_core::settings_index`, `Browser.settingsIndex`; a test checks it finds every page), and
 the command palette offers the same settings, opening the page at them
 (`Main.showPreferences(page, text)`).
+
+Ctrl+F goes to that field, or first to the page's own where it has one (a `SettingsSearchField`:
+Shortcuts, Passwords, Search Engines, Manage Cookies, Vim Keys …) and from there to the one above
+the sidebar; their tooltips say so. It is one shortcut of the window's (`PreferencesWindow.find`).
+A `Kirigami.SearchField` takes Ctrl+F for itself, and of two shortcuts with the same key Qt runs
+neither, so where a window has its own use for it, or two such fields, they get
+`focusSequences: []`: in the browser window, where it is Find in Page, too.
 
 Submenus are pages pushed on top of them. Most are in the same file, such as a site's settings, a
 start page file, a plugin's settings and, with `kite --debug`, Dangerous Sites' lists. Two have
