@@ -2698,6 +2698,10 @@ Kite itself, not bound to any processors, on a headless KWin (`membench/classic.
 kweb`, two runs each): 15.2 and 15.1 before, 17.8 and 17.6 now; 15.6 with the changes to the
 code but without the profile.
 
+On real sites the profile alone saves 6 % of the processor time of loading (eight sites, eight
+rounds, both builds at the same moment) and 7 % of that of scrolling (four sites in Kite's
+window); the frames were as many either way. See `scripts/pgo/README.md`.
+
 What the measuring said first, as most of it rules something out:
 
 - Nothing waits. In the timed steps the page's thread is on the processor all the time, and
@@ -2715,7 +2719,7 @@ What was done:
 
 | Change | Effect |
 |---|---|
-| Building with a profile (`scripts/pgo.sh`, `scripts/pgo/README.md`): the compiler is told what kweb does most. Chromium and Firefox are built so; Kite was not. For now a build to be asked for: the releases are still built without | 14 % |
+| Building with a profile (`scripts/pgo.sh`, `scripts/pgo/README.md`): the compiler is told what kweb does most. Chromium and Firefox are built so; Kite was not. The Flatpak and the AppImage of the releases are built so (after 1.1.8), a plain `cargo build --release` is not | 14 % |
 | A frame's page is collected in the first idle moment after it goes, not in the middle of what the page does next | 3 %; ES5 18 % |
 | `querySelector` passes over parts of the page that have none of the names it looks for | ES6-Complex-DOM 21 % |
 | The styles of an `<svg>`'s elements are compared with the parent's as values, not as text | observable-plot 18 % |
@@ -3090,7 +3094,8 @@ any build of this workspace, also one without kweb.
   `crates.txt` (Cargo.lock has them as path crates), the pdf.js release of `pdfjs.txt`,
   and SpiderMonkey's prebuilt archive for the `mozjs_sys` of `Cargo.lock` (its checksum
   is written in the script, as Servo publishes none: a new `mozjs_sys` stops it until
-  one is put there). They land in `kweb-sources/`, which the prepare scripts read
+  one is put there), and Speedometer (`scripts/pgo/speedometer.txt`), as the build trains
+  with it: it is made with a profile (`scripts/pgo.sh`), and so builds kweb twice. They land in `kweb-sources/`, which the prepare scripts read
   (`KITE_SOURCES`) and `MOZJS_ARCHIVE` names; libclang is the LLVM 22 extension's.
   It builds from the patches, not from `third_party`: run `update-patches.sh` first. The
   build scripts of mozjs's glue crates run cbindgen, which asks cargo about the crate

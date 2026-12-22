@@ -7,6 +7,12 @@ the one change that made every part of kweb faster at once (`docs/kweb.md`, "Spe
 
     scripts/pgo.sh                   # target/pgo/use/release/kite (and examples/shot, for measuring)
     PGO_STEP=train scripts/pgo.sh    # one step only: gen, train or use
+    PGO_PACKAGE=1 scripts/pgo.sh     # Kite alone, and the counting build deleted in between (disk space)
+
+The releases are built with it: the Flatpak's manifest runs it in its build sandbox, without the network
+(Speedometer is one of its sources), and the AppImage's workflow has `build-appimage.sh --pgo`. A training page
+that does not end well is drawn again, twice at most; then the build fails, as it does when Kite turns out not to
+have been built with the profile. So a release is never one without, unnoticed.
 
 It needs `llvm-profdata` of an LLVM no older than rustc's (LLVM's tools, or `rustup component add
 llvm-tools`), `python3`, and once the network, for Speedometer.
@@ -36,5 +42,12 @@ the crates of the profile.
 `target/kite-test/site/untrained1.html` times eighteen things that no training page did when it was written
 (formulas, vertical text, XML, RSA, sound filters …; AES and WebP are trained since): none may be slower than
 in the plain build. On 2026-12-22 they took 0.925 of the time (the least 0.75, the most 1.02). In Speedometer
-3.1 Kite went from 15.1 to 17.7 that day, 2.1 of it by the profile. The program is 5 % larger. From nothing,
-the whole takes nine minutes on 24 processor threads, where the plain build takes four.
+3.1 Kite went from 15.1 to 17.7 that day, 2.1 of it by the profile. The program is 1.7 % larger. From nothing,
+the whole takes nine minutes on 24 processor threads, where the plain build takes four. The Flatpak's
+build on four (as GitHub's machines have) took 20 minutes: 8.6 for the build that counts, less than one for the
+training, 11 for the second; 6.3 GB of memory and 6.2 GB of disk at most.
+
+On real sites (2026-12-22, the same code with and without the profile, `perf/sites`): loading eight of them took 6 %
+less processor time (95 % range 4 to 8 %), the page's own thread 7 % less; in Kite's window, with the content blocker,
+5 % less for loading (2 to 8 %) and 7 % less for scrolling (3 to 11 %). The number of frames and the time until a page
+had loaded did not differ measurably: most of that is the network.

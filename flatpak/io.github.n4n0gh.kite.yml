@@ -3,7 +3,7 @@
 #   flatpak-builder --user --install --install-deps-from=flathub --force-clean build-flatpak flatpak/io.github.n4n0gh.kite.yml
 #   flatpak run io.github.n4n0gh.kite
 #
-# After Cargo.lock changes (or kweb's crates.txt or pdfjs.txt), run
+# After Cargo.lock changes (or kweb's crates.txt or pdfjs.txt, or pgo's speedometer.txt), run
 # flatpak/update-cargo-sources.py: the build is offline, with every crate listed in
 # cargo-sources.json and what kweb takes from elsewhere in kweb-sources.json.
 
@@ -163,8 +163,14 @@ modules:
           if grep -q 'cbindgen::generate' "$script"; then rm -f "$(dirname "$script")/Cargo.lock"; fi
         done
       - cargo --offline fetch --manifest-path Cargo.toml
-      - cargo --offline build --release --locked -p kite
-      - install -Dm755 target/release/kite /app/bin/kite
+      # With a profile (scripts/pgo/README.md): kweb is built twice, and draws pages in
+      # between, without a display, from a server in this sandbox. About twice as long as
+      # `cargo --offline build --release --locked -p kite` (then: target/release/kite), which
+      # does for trying something.
+      - >-
+        CARGO_NET_OFFLINE=true PGO_PACKAGE=1 SPEEDOMETER=$PWD/kweb-sources/speedometer
+        LLVM_PROFDATA=/usr/lib/sdk/llvm22/bin/llvm-profdata scripts/pgo.sh
+      - install -Dm755 target/pgo/use/release/kite /app/bin/kite
       - install -Dm644 data/io.github.n4n0gh.kite.desktop -t /app/share/applications
       - install -Dm644 data/io.github.n4n0gh.kite.svg -t /app/share/icons/hicolor/scalable/apps
       - install -Dm644 data/io.github.n4n0gh.kite.metainfo.xml -t /app/share/metainfo

@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Build a Kite AppImage:
-#   packaging/appimage/build-appimage.sh [--no-build] [--standalone | --install]
+#   packaging/appimage/build-appimage.sh [--no-build] [--pgo] [--standalone | --install]
 #
 # Builds Kite in release mode and bundles it with Qt, QtWebEngine and the KDE
 # QML modules it uses into dist/Kite-<version>-<arch>.AppImage, using
 # linuxdeploy and linuxdeploy-plugin-qt (downloaded on first use into
 # target/appimage-tools, or taken from $LINUXDEPLOY / $LINUXDEPLOY_PLUGIN_QT).
+#
+# With --pgo Kite is built with a profile, as the releases are (scripts/pgo.sh): twice as
+# long to build, and some 5 % less work for the processor afterwards.
 #
 # On a terminal, it first asks what to do with the AppImage. --standalone and
 # --install answer in advance, and without a terminal it's standalone:
@@ -38,13 +41,15 @@ APPDIR=$WORK/AppDir
 DIST=${KITE_DIST_DIR:-$ROOT/dist}
 VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)
 BUILD=1
+PGO=0
 ACTION=ask
 for arg in "$@"; do
     case $arg in
         --no-build) BUILD=0 ;;
+        --pgo) PGO=1 ;;
         --standalone) ACTION=standalone ;;
         --install) ACTION=install ;;
-        *) echo "usage: $0 [--no-build] [--standalone | --install]" >&2; exit 2 ;;
+        *) echo "usage: $0 [--no-build] [--pgo] [--standalone | --install]" >&2; exit 2 ;;
     esac
 done
 
@@ -152,11 +157,15 @@ if (( BUILD )) && [[ ! -d $ROOT/third_party/servo || ! -d $ROOT/third_party/pdfj
     say "Preparing kweb's Servo crates and pdf.js (third_party)"
     "$ROOT/crates/kweb/servo-patches/prepare.sh"
 fi
-if (( BUILD )); then
+BIN=$ROOT/target/release/kite
+(( PGO )) && BIN=$ROOT/target/pgo/use/release/kite
+if (( BUILD && PGO )); then
+    say "Building Kite $VERSION (release, with a profile)"
+    CARGO=$CARGO PGO_PACKAGE=1 "$ROOT/scripts/pgo.sh"
+elif (( BUILD )); then
     say "Building Kite $VERSION (release)"
     (cd "$ROOT" && "$CARGO" build --release --locked -p kite)
 fi
-BIN=$ROOT/target/release/kite
 [[ -x $BIN ]] || { echo "missing $BIN (build without --no-build first)" >&2; exit 1; }
 
 # ---- AppDir ------------------------------------------------------------------------

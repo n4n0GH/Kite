@@ -13,32 +13,40 @@
 # result, use/release/kite.
 #   SPEEDOMETER=<dir>  a copy of https://github.com/WebKit/Speedometer to train with ("none": without it)
 #   PGO_STEP=gen|train|use  only this step
+#   PGO_PACKAGE=1      for a package (the Flatpak, the AppImage): only Kite is built with the profile, not `shot`,
+#                      and the counting build, some gigabytes, is deleted once the profile is made
+#   LLVM_PROFDATA=<program>  LLVM's llvm-profdata, where it is not found by itself
+#   CARGO=<program>    another cargo
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out=$PWD/target/pgo; port=${PGO_PORT:-8843}; step=${PGO_STEP:-all}; mkdir -p "$out"
+out=$PWD/target/pgo; port=${PGO_PORT:-8843}; step=${PGO_STEP:-all}; package=${PGO_PACKAGE:-}; cargo=${CARGO:-cargo}; mkdir -p "$out"
 flags=${RUSTFLAGS:-}
 speedometer=${SPEEDOMETER:-$out/speedometer}
-commit=1386415be8fef2f6b6bbdbe1828872471c5d802a # Release/3.1
+read -r speedometer_url commit < <(grep -v '^#' scripts/pgo/speedometer.txt)
 
-# Kite and `shot`, which draws the training pages, always in one command: cargo then builds the engine's crates
-# with the features of both. Built each by itself they were not the same crates, every function had another
-# name than in the profile, and Kite was built as if there were none (15.6 in Speedometer for 15.2).
-what=(-p kite -p kweb --bin kite --example shot)
+# Both packages are named in every one of these commands, whatever is built of them: cargo then builds the engine's
+# crates with the features of both. With `shot` built of kweb alone and Kite of kite they were not the same crates,
+# every function had another name than in the profile, and Kite was built as if there were none (15.6 in Speedometer
+# for 15.2).
+packages=(-p kite -p kweb)
+counted=("${packages[@]}" --example shot) result=("${packages[@]}" --bin kite)
+[ -n "$package" ] || result+=(--example shot)
 
-profdata=$(command -v llvm-profdata || true)
-[ -n "$profdata" ] || profdata=$(find "$(rustc --print sysroot)" -name llvm-profdata -type f | head -1)
+# (The one that comes with rustc first, as it is of the same LLVM.)
+profdata=${LLVM_PROFDATA:-$(find "$(rustc --print sysroot)/lib/rustlib" -name llvm-profdata -type f 2>/dev/null | head -1)}
+[ -n "$profdata" ] || profdata=$(command -v llvm-profdata || true)
 [ -n "$profdata" ] || { echo "pgo.sh: no llvm-profdata (LLVM's tools, or: rustup component add llvm-tools)" >&2; exit 1; }
 
 if [ "$step" = all ] || [ "$step" = gen ]; then
   echo "== The build that counts"
-  RUSTFLAGS="$flags -Cprofile-generate=$out/raw" cargo build --release --locked "${what[@]}" --target-dir "$out/gen"
+  RUSTFLAGS="$flags -Cprofile-generate=$out/raw" "$cargo" build --release --locked "${counted[@]}" --target-dir "$out/gen"
 fi
 
 if [ "$step" = all ] || [ "$step" = train ]; then
   echo "== Training"
   if [ "$speedometer" != none ] && [ ! -e "$speedometer/index.html" ]; then
     git init -q "$speedometer"
-    git -C "$speedometer" fetch -q --depth 1 https://github.com/WebKit/Speedometer "$commit"
+    git -C "$speedometer" fetch -q --depth 1 "$speedometer_url" "$commit"
     git -C "$speedometer" checkout -q FETCH_HEAD
   fi
   rm -rf "$out/raw" "$out/site"; mkdir -p "$out/raw" "$out/site"
@@ -46,20 +54,32 @@ if [ "$step" = all ] || [ "$step" = train ]; then
   [ "$speedometer" = none ] || ln -s "$(realpath "$speedometer")" "$out/site/speedometer"
   (cd "$out/site" && exec python3 -m http.server -b 127.0.0.1 "$port") > "$out/server.log" 2>&1 & server=$!
   trap 'kill $server 2>/dev/null || true' EXIT
-  sleep 1
+  for _ in {1..50}; do (exec 3<> "/dev/tcp/127.0.0.1/$port") 2>/dev/null && break; sleep .2; done
   # (Without a display or sound: `shot` draws into memory. The window is larger than a page's first
-  # screen, as Speedometer's frames are.)
-  draw() { # name, address, ms
-    if ! env -u DISPLAY -u WAYLAND_DISPLAY KWEB_AUDIO_SINK="fakesink sync=true" PIPEWIRE_REMOTE=none RUST_LOG=error \
-      "$out/gen/release/examples/shot" "http://127.0.0.1:$port/$2" "$out/$1.png" 1280 900 \
-      'document.title + " " + (window.trained ?? "")' "$3" > "$out/$1.log" 2>&1; then echo "pgo.sh: $1 failed, see $out/$1.log" >&2; return 1; fi
-    echo "   $1: $(grep -a ' script ' "$out/$1.log" | tail -1 | cut -c1-100)"
+  # screen, as Speedometer's frames are. It ends when the page says that it has done, however slow the
+  # machine; the counts are written as it ends, each page's to a file of its own. A page that did not end
+  # well is drawn again: a build of an hour is not to fail for one crash as the program ends.)
+  draw() { # name, address, when it has done, what it did, at most ms
+    local try log=$out/$1.log
+    for try in 1 2 3; do
+      rm -f "$out/raw/$1.profraw"
+      if env -u DISPLAY -u WAYLAND_DISPLAY KWEB_AUDIO_SINK="fakesink sync=true" PIPEWIRE_REMOTE=none RUST_LOG=error \
+        LLVM_PROFILE_FILE="$out/raw/$1.profraw" KWEB_UNTIL="$3" "$out/gen/release/examples/shot" \
+        "http://127.0.0.1:$port/$2" "$out/$1.png" 1280 900 "(($3) ? 'done' : 'not done') + ', ' + ($4)" "$5" > "$log" 2>&1 \
+        && grep -aq ' script *"done' "$log" && [ -s "$out/raw/$1.profraw" ]; then
+        echo "   $1: $(grep -a ' script ' "$log" | tail -1 | cut -c1-100)"; return 0
+      fi
+      echo "pgo.sh: $1 did not end well (try $try): $(tail -c 300 "$log" | tr '\n' ' ')" >&2
+    done
+    echo "pgo.sh: no training with $1, see $log" >&2; return 1
   }
-  jobs=(); for page in document dom drawing data; do draw $page "pages/$page.html" 14000 & jobs+=($!); done
+  jobs=(); for page in document dom drawing data; do draw $page "pages/$page.html" 'document.title == "done"' 'window.trained + " rounds"' 240000 & jobs+=($!); done
   for job in "${jobs[@]}"; do wait "$job"; done
-  [ "$speedometer" = none ] || draw speedometer "speedometer/?startAutomatically=true&iterationCount=2" 75000
+  [ "$speedometer" = none ] || draw speedometer "speedometer/?startAutomatically=true&iterationCount=2" \
+    'document.getElementById("result-number")?.textContent > 0' '"a score of " + document.getElementById("result-number").textContent + " with counters"' 900000
   "$profdata" merge -sparse -o "$out/kite.profdata" "$out/raw"
   ls -la "$out/kite.profdata"
+  [ -z "$package" ] || rm -rf "${out:?}/gen" "${out:?}/raw"
 fi
 
 if [ "$step" = all ] || [ "$step" = use ]; then
@@ -68,7 +88,7 @@ if [ "$step" = all ] || [ "$step" = use ]; then
   # made small for that: with a profile as large as this LLVM optimizes for size whatever is not known to be
   # hot, and AES and WebP, which no training page used then, took twice as long.)
   RUSTFLAGS="$flags -Cprofile-use=$out/kite.profdata -Cllvm-args=-pgo-warn-missing-function=false -Cllvm-args=-pgso-cold-code-only=true" \
-    cargo build --release --locked "${what[@]}" --target-dir "$out/use"
+    "$cargo" build --release --locked "${result[@]}" --target-dir "$out/use"
   # The engine's crate as the profile and as Kite's symbols name it.
   crate=$("$profdata" show --all-functions "$out/kite.profdata" | grep -aoE 'Cs[A-Za-z0-9]+_6script3dom4node4node' | sort | uniq -c | sort -rn | awk 'NR == 1 { print $2 }')
   if [ -z "$crate" ] || ! grep -aqF "$crate" "$out/use/release/kite"; then

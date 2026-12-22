@@ -6,6 +6,7 @@
 //! KWEB_THEN: one more script, asked KWEB_THEN_MS (3000) after the script's answer and
 //! printed too: the script clicks, this one looks at what came of it (a page that
 //! reloads itself first, as behind a bot check, loses what a first script set up).
+//! KWEB_UNTIL: a script asked once a second; when it gives true, `wait-ms` is over.
 
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
@@ -59,6 +60,10 @@ fn main() {
     let then_script = std::env::var("KWEB_THEN").ok().filter(|s| !s.is_empty());
     let then_wait = Duration::from_millis(std::env::var("KWEB_THEN_MS").ok().and_then(|s| s.parse().ok()).unwrap_or(3000));
     let mut answered_at: Option<Instant> = None;
+    // (KWEB_UNTIL: for a page that says when it has done, on machines of any speed. One
+    // question at a time: a busy page answers late.)
+    let until_script = std::env::var("KWEB_UNTIL").ok().filter(|s| !s.is_empty());
+    let (mut until_id, mut until_at, mut until_true) = (None, Instant::now(), false);
     let mut then_asked = false;
     let mut then_answered = then_script.is_none();
     // (KWEB_PDF: the page is printed to this file at the end, on A4 with margins of half an
@@ -543,6 +548,10 @@ fn main() {
                     }
                 }
                 kweb::Event::Evaluated { id, .. } if Some(id) == first_id => {}
+                kweb::Event::Evaluated { id, result } if Some(id) == until_id => {
+                    until_id = None;
+                    until_true |= result.is_ok_and(|value| value == "true");
+                }
                 kweb::Event::Evaluated { id, result } if Some(id) == leaving => println!("{at:>6} ms  may leave {result:?}"),
                 // (KWEB_PERMIT=no: what the page asks for is refused, as is the pointer.)
                 kweb::Event::Permission { id, what } => {
@@ -579,7 +588,13 @@ fn main() {
             }
         }
         // A little time after the load for late pictures and fonts.
-        let settled = finished.is_some_and(|t| t.elapsed() > wait);
+        if let (Some(script), true, None, false) = (&until_script, finished.is_some(), until_id, until_true) {
+            if until_at.elapsed() > Duration::from_secs(1) {
+                until_at = Instant::now();
+                until_id = Some(view.evaluate(script));
+            }
+        }
+        let settled = until_true || finished.is_some_and(|t| t.elapsed() > wait);
         if settled && !asked {
             asked = true;
             if let Some(script) = &script {

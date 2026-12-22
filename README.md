@@ -212,6 +212,7 @@ cargo run -p kite-core --example dnr-check -- <ext-dir> <url>       # evaluate D
 ```sh
 packaging/appimage/build-appimage.sh            # release build + bundle → dist/Kite-<version>-<arch>.AppImage
 packaging/appimage/build-appimage.sh --no-build # bundle the existing target/release/kite
+packaging/appimage/build-appimage.sh --pgo      # built with a profile, as the releases are: twice as long to build, a little faster
 ```
 
 The script first asks what to do with the result: keep it as a standalone file in `dist/`, or install

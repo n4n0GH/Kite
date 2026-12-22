@@ -6,7 +6,8 @@
 # scripts): the published Servo crates kweb patches (crates/kweb/servo-patches/
 # crates.txt; Cargo.lock has them as path crates), pdf.js (crates/kweb/pdfjs/
 # pdfjs.txt) and SpiderMonkey as Servo builds it (MOZJS_ARCHIVE), which mozjs_sys
-# would download. Run it after Cargo.lock, crates.txt or pdfjs.txt change:
+# would download; and Speedometer, which the build trains with (scripts/pgo.sh,
+# scripts/pgo/speedometer.txt). Run it after Cargo.lock or one of those files change:
 #
 #   flatpak/update-cargo-sources.py
 #
@@ -111,6 +112,10 @@ for arch, target in (("x86_64", "x86_64-unknown-linux-gnu"), ("aarch64", "aarch6
         "dest": "kweb-sources",
         "only-arches": [arch],
     })
+# (By its commit, which is a checksum of all it holds.)
+url, commit = next(l for l in (root / "scripts/pgo/speedometer.txt").read_text().splitlines()
+                   if l.strip() and not l.startswith("#")).split()
+kweb.append({"type": "git", "url": url, "commit": commit, "dest": "kweb-sources/speedometer"})
 out = root / "flatpak" / "kweb-sources.json"
 write(out, json.dumps(kweb, indent=2) + "\n")
 print(f"{out}: {len(kweb)} files")

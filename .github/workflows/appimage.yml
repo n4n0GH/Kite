@@ -77,7 +77,8 @@ jobs:
 
       # The build script bundles what the system has, and leaves out what it
       # hasn't without a word: every package here is either built with or ends
-      # up in the AppImage. The second half is what the AppImage of 0.10.12,
+      # up in the AppImage. (Mesa and the font are for the build's training
+      # pages, drawn without a screen: scripts/pgo.sh.) The second half is what the AppImage of 0.10.12,
       # made on a desktop, drew from; "Check that nothing is missing" below
       # holds the build to it.
       - name: Install what Kite is built and bundled with
@@ -91,6 +92,7 @@ jobs:
             qt6-base-devel qt6-declarative-devel qt6-quickcontrols2-devel \
             qt6-network-devel qt6-widgets-devel qt6-printsupport-devel \
             qt6-webenginecore-devel qt6-webchannel-devel \
+            Mesa-dri Mesa-libEGL1 dejavu-fonts \
             \
             qt6-webengine qt6-webengine-imports qt6-webchannel-imports \
             qt6-declarative-imports qt6-translations \
@@ -120,8 +122,9 @@ jobs:
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      # With a profile: Kite is built twice, with training between (scripts/pgo/README.md).
       - name: Build the AppImage
-        run: packaging/appimage/build-appimage.sh --standalone
+        run: packaging/appimage/build-appimage.sh --pgo --standalone
 
       # One of each kind of thing the script takes from the system if it is
       # there. A package that is no longer installed, or has changed its name,
