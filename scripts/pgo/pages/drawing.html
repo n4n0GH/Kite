@@ -1,0 +1,38 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Training: drawing</title>
+<!-- Pictures: 2D canvases, SVG charts, CSS animations, filters, clips and gradients, PNG, JPEG and WebP
+     written and read, WebGL if there is any. See ../README.md. -->
+<style>body{margin:8px;font:13px sans-serif}canvas,svg{width:300px;height:180px;border:1px solid #ccc}.a{display:inline-block;width:60px;height:40px;margin:3px;background:conic-gradient(red,gold,teal,red);border-radius:8px;animation:m 1.1s infinite alternate ease-in-out}.a:nth-child(2n){filter:blur(1px) saturate(1.4);animation-name:c}.a:nth-child(3n){clip-path:circle(45%);box-shadow:0 2px 6px #0006}.a:nth-child(5n){mix-blend-mode:multiply;opacity:.8}
+@keyframes m{to{transform:translate(20px,6px) rotate(20deg)}}@keyframes c{50%{background-color:#08f;width:70px}to{border-radius:30px}}.bar{fill:steelblue}.bar:hover{fill:orange}.axis{stroke:#777;fill:none}.axis text{stroke:none;fill:#333;font-size:9px}</style>
+<body><canvas id="c" width="600" height="360"></canvas><canvas id="g" width="300" height="180"></canvas><span id="s"></span><div id="d"></div><script>
+"use strict";
+let seed = 3; const R = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff, (seed >> 8) % n), frame = () => new Promise(requestAnimationFrame);
+document.getElementById("d").innerHTML = '<i class="a"></i>'.repeat(40);
+const c = document.getElementById("c").getContext("2d");
+function chart(t) {
+  c.clearRect(0, 0, 600, 360); c.save(); c.lineWidth = 1; c.strokeStyle = "rgba(0,0,0,.15)"; c.font = "11px sans-serif"; c.textAlign = "right"; c.textBaseline = "middle";
+  for (let i = 0; i < 12; i++) { c.beginPath(); c.moveTo(40, i * 28 + 10.5); c.lineTo(590, i * 28 + 10.5); c.stroke(); c.fillStyle = "#444"; c.fillText(String(i * 100), 36, i * 28 + 10); }
+  for (let s = 0; s < 4; s++) { c.beginPath(); for (let x = 0; x <= 110; x++) { const y = 180 + 90 * Math.sin(x / 9 + s + t / 9) + R(9); x ? c.lineTo(40 + x * 5, y) : c.moveTo(40, y); } c.strokeStyle = `hsl(${s * 90} 70% 45%)`; c.lineWidth = 2; c.stroke(); c.lineTo(590, 350); c.lineTo(40, 350); c.closePath(); c.globalAlpha = .12; c.fillStyle = c.strokeStyle; c.fill(); c.globalAlpha = 1; }
+  for (let i = 0; i < 70; i++) { c.beginPath(); c.arc(40 + R(550), R(350), 3 + R(4), 0, Math.PI * 2); c.fillStyle = ["#e33", "#3a3", "#33e"][i % 3]; c.fill(); }
+  const g = c.createLinearGradient(0, 0, 100, 0); g.addColorStop(0, "red"); g.addColorStop(1, "blue"); c.fillStyle = g; c.fillRect(480, 10, 100, 14); c.translate(300, 180); c.rotate(t / 20); c.strokeRect(-20, -20, 40, 40); c.bezierCurveTo(1, 2, 30, 40, 50, 6); c.clip(); c.restore();
+  if (t % 4 == 0) { const p = c.getImageData(0, 0, 80, 80); for (let i = 0; i < p.data.length; i += 4) p.data[i] = 255 - p.data[i]; c.putImageData(p, 500, 270); c.drawImage(c.canvas, 0, 0, 200, 120, 380, 40, 60, 36); }
+}
+function drawing(t) {
+  const bars = Array.from({ length: 160 }, (_, i) => { const h = 10 + R(130); return `<rect class="bar" x="${20 + i * 1.7}" y="${160 - h}" width="1.4" height="${h}"${i % 3 ? ` fill="#${(i * 1234567 % 0xffffff).toString(16).padStart(6, 0)}"` : ""}><title>${i}</title></rect>`; }).join("");
+  return `<svg viewBox="0 0 300 180"><defs><linearGradient id="g${t}"><stop offset="0" stop-color="gold"/><stop offset="1" stop-color="tomato"/></linearGradient></defs><g class="axis">${Array.from({ length: 9 }, (_, i) => `<g transform="translate(${i * 32 + 20},160)"><line y2="5"/><text y="14">${i * 10}</text></g>`).join("")}</g><g>${bars}</g><path d="M20 90${Array.from({ length: 60 }, (_, i) => `L${20 + i * 4.5} ${60 + R(60)}`).join("")}" fill="none" stroke="url(#g${t})" stroke-width="2"/></svg>`;
+}
+// (Pictures of each kind, made here and read back.)
+async function pictures() { for (const type of ["image/png", "image/jpeg", "image/webp"]) { const b = await new Promise(done => c.canvas.toBlob(done, type, .8)); const m = await createImageBitmap(b); c.drawImage(m, 500, 300, 40, 24); m.close(); const i = new Image(); i.src = URL.createObjectURL(b); await i.decode().catch(() => {}); c.drawImage(i, 0, 0, 30, 20); URL.revokeObjectURL(i.src); } }
+let gl = null; try { gl = document.getElementById("g").getContext("webgl"); } catch {}
+if (gl) { const make = (k, s) => { const x = gl.createShader(k); gl.shaderSource(x, s); gl.compileShader(x); return x; }, p = gl.createProgram(); gl.attachShader(p, make(gl.VERTEX_SHADER, "attribute vec2 a;uniform float t;void main(){gl_Position=vec4(a.x*cos(t)-a.y*sin(t),a.x*sin(t)+a.y*cos(t),0,1);}")); gl.attachShader(p, make(gl.FRAGMENT_SHADER, "precision mediump float;uniform float t;void main(){gl_FragColor=vec4(.5+.5*sin(t),.4,.7,1);}")); gl.linkProgram(p); gl.useProgram(p); gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-.6, -.6, .6, -.6, 0, .7]), gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0); gl.t = gl.getUniformLocation(p, "t"); }
+(async () => {
+  const end = performance.now() + 7000; let t = 0; const s = document.getElementById("s");
+  while (performance.now() < end) {
+    chart(t++); if (t % 3 == 0) s.innerHTML = drawing(t);
+    else for (const bar of s.querySelectorAll("rect")) if (R(9) == 0) { bar.setAttribute("height", 5 + R(90)); bar.style.opacity = R(2) ? ".6" : ""; }
+    if (gl) { gl.clearColor(1, 1, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.uniform1f(gl.t, t / 20); for (let i = 0; i < 20; i++) gl.drawArrays(gl.TRIANGLES, 0, 3); }
+    if (t % 40 == 0) await pictures();
+    await frame();
+  }
+  document.title = "done"; window.trained = t;
+})();
+</script>

@@ -1,0 +1,67 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Training: documents</title>
+<!-- What reading does: text in columns, tables, floats, grid and flex boxes, lists, forms, a sheet of
+     many rules, scrolling, resizing, themes. See ../README.md. -->
+<style>
+:root{--ink:#222;--paper:#fff;--line:#d5d8dc;--accent:#2a6fb0;--gap:12px;font:15px/1.5 sans-serif}
+.dark{--ink:#eee;--paper:#1b1e22;--line:#3a4048;--accent:#7fb7ee}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);background:var(--paper)}
+header{position:sticky;top:0;display:flex;gap:var(--gap);align-items:center;padding:8px 16px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--paper) 92%,transparent);z-index:3}
+header nav{display:flex;flex-wrap:wrap;gap:4px 14px;margin-inline-start:auto}nav a{color:var(--accent);text-decoration:none}nav a:is(:hover,:focus-visible){text-decoration:underline}
+main{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:calc(var(--gap)*2);max-width:1100px;margin:0 auto;padding:16px}
+article{border:1px solid var(--line);border-radius:8px;padding:12px 16px;margin-block:0 16px;box-shadow:0 1px 3px rgb(0 0 0/.12)}
+article:nth-child(odd) h2{color:var(--accent)}article>h2::before{content:counter(a) ". ";counter-increment:a}main{counter-reset:a}
+article p+p{text-indent:1em}article p:first-of-type::first-letter{font-size:1.6em;font-weight:700}
+figure{float:right;width:180px;margin:0 0 8px 14px}figure:nth-of-type(even){float:left;margin:0 14px 8px 0}figure>div{height:90px;border-radius:6px;background:linear-gradient(135deg,var(--accent),transparent),repeating-linear-gradient(45deg,#ccc 0 6px,#eee 6px 12px)}
+table{border-collapse:collapse;width:100%;font-size:.9em}th,td{border:1px solid var(--line);padding:3px 8px;text-align:start}tbody tr:nth-child(even){background:rgb(127 127 127/.12)}td:last-child{text-align:end;font-variant-numeric:tabular-nums}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:var(--gap)}.card{display:flex;flex-direction:column;border:1px solid var(--line);padding:8px;border-radius:6px;overflow:hidden;transition:transform .2s,opacity .2s}.card b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.card .tag{align-self:flex-start;margin-top:auto;font-size:.75em;padding:1px 6px;border-radius:9px;background:var(--accent);color:var(--paper)}
+.card:has(input:checked){outline:2px solid var(--accent)}.card.off{opacity:.5;transform:scale(.97)}
+aside{position:relative}aside ul{list-style:square;padding-inline-start:18px}aside li li{font-size:.92em}aside .pin{position:absolute;inset:auto 0 0 auto;font-size:.8em}
+form{display:grid;grid-template-columns:auto 1fr;gap:6px 10px;align-items:center}input,select,textarea,button{font:inherit;padding:3px 6px;border:1px solid var(--line);border-radius:4px;background:var(--paper);color:inherit}
+.cols{columns:3 160px;column-gap:18px}pre{overflow:auto;background:rgb(127 127 127/.14);padding:8px;font:13px/1.4 monospace;tab-size:4}blockquote{border-inline-start:3px solid var(--accent);margin-inline:0;padding-inline-start:10px;font-style:italic}
+@media (max-width:760px){main{grid-template-columns:1fr}.cols{columns:1}header nav{display:none}}@container (min-width:1px){.q{color:red}}
+</style><body><header><strong>Paper</strong><nav></nav></header><main><section></section><aside></aside></main><script>
+"use strict";
+// (Rules nobody needs, as in any site's sheet.)
+const extra = document.createElement("style");
+extra.textContent = Array.from({ length: 900 }, (_, i) => `.u${i} .v${i % 37}>a:not(.w${i}),#x${i} li.y${i % 11}{color:rgb(${i % 255} 0 0);margin:${i % 9}px;padding:calc(${i % 5}px + .2em)}`).join("\n");
+document.head.append(extra);
+const words = "the of and a to in is you that it he was for on are as with his they at be this have from or one had by word but not what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go see number no way could people my than first water been call who oil its now find long down day did get come made may part naïve café Straße Ελλάδα Москва 東京 عربي 😀".split(" ");
+let seed = 5; const R = n => (seed = (seed * 1103515245 + 12345) & 0x7fffffff, (seed >> 8) % n);
+const text = n => Array.from({ length: n }, () => words[R(words.length)]).join(" ");
+const inline = n => Array.from({ length: n }, () => [`<a href="#${R(99)}">${text(2)}</a>`, `<em>${text(3)}</em>`, `<strong>${text(2)}</strong>`, `<code>${text(1)}</code>`, text(9), text(12), text(7)][R(7)]).join(" ");
+const section = document.querySelector("section");
+function article(i) {
+  const a = document.createElement("article");
+  a.innerHTML = `<h2>${text(5)}</h2>` + (i % 2 ? `<figure><div></div><figcaption>${text(6)}</figcaption></figure>` : "") + `<p>${inline(12)}</p><p>${inline(9)}</p>` +
+    [`<table><thead><tr><th>Name<th>Kind<th>Sum</thead><tbody>${Array.from({ length: 14 }, (_, r) => `<tr><td>${text(2)}<td>${text(1)}<td>${R(9999)}`).join("")}</tbody></table>`,
+     `<div class="cards">${Array.from({ length: 9 }, () => `<label class="card"><b>${text(5)}</b><span>${text(8)}</span><input type="checkbox"><span class="tag">${text(1)}</span></label>`).join("")}</div>`,
+     `<div class="cols"><p>${text(120)}</p></div><blockquote>${text(24)}</blockquote>`,
+     `<ul>${Array.from({ length: 8 }, () => `<li>${inline(2)}<ol><li>${text(4)}<li>${text(5)}</ol>`).join("")}</ul><pre>${Array.from({ length: 9 }, () => "\t".repeat(R(3)) + text(6)).join("\n")}</pre>`,
+     `<form><label>Name</label><input value="${text(2)}"><label>Kind</label><select><option>${text(1)}<option selected>${text(1)}</select><label>Text</label><textarea rows="3">${text(20)}</textarea><span></span><button type="button">${text(1)}</button></form>`][i % 5];
+  return a;
+}
+document.querySelector("nav").innerHTML = Array.from({ length: 9 }, () => `<a href="#">${text(1)}</a>`).join("");
+document.querySelector("aside").innerHTML = `<ul>${Array.from({ length: 12 }, () => `<li>${text(3)}<ul><li>${text(4)}<li>${text(2)}</ul>`).join("")}</ul><span class="pin">${text(2)}</span>`;
+const frame = () => new Promise(requestAnimationFrame);
+(async () => {
+  const end = performance.now() + 7000; let round = 0;
+  for (let i = 0; i < 30; i++) { section.append(article(i)); if (i % 3 == 0) await frame(); }
+  while (performance.now() < end) {
+    round++;
+    document.documentElement.classList.toggle("dark");
+    await frame();
+    for (let y = 0; y < 5; y++) { scrollTo(0, R(document.documentElement.scrollHeight)); await frame(); }
+    for (const card of document.querySelectorAll(".card")) if (R(4) == 0) card.classList.toggle("off");
+    for (const box of document.querySelectorAll(".card input")) if (R(5) == 0) box.click();
+    await frame();
+    document.querySelector("main").style.maxWidth = 700 + R(400) + "px";
+    let sum = 0; for (const p of section.querySelectorAll("p, td, li")) sum += p.getBoundingClientRect().height + p.offsetTop;
+    section.firstElementChild.remove(); section.append(article(round));
+    for (const field of document.querySelectorAll("input:not([type]), textarea")) { field.focus({ preventScroll: true }); field.value += " " + text(1); field.setSelectionRange(1, 4); field.dispatchEvent(new InputEvent("input", { bubbles: true })); }
+    for (const p of [...section.querySelectorAll("p")].slice(0, 12)) p.firstChild.textContent = text(6);
+    getComputedStyle(section.lastElementChild).getPropertyValue("--accent"); getSelection().selectAllChildren(section.lastElementChild); String(getSelection()); getSelection().removeAllRanges();
+    await frame();
+  }
+  document.title = "done"; window.trained = round;
+})();
+</script>

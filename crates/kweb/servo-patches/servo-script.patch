@@ -23646,7 +23646,100 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub struct Element {
      node: Node,
-@@ -364,7 +375,7 @@
+@@ -222,6 +233,9 @@
+     /// These flags are set by the style system to indicate the that certain
+     /// operations may require restyling this element or its descendants.
+     selector_flags: AtomicUsize,
++    /// (kweb) Which names occur in this element and the elements below it (shadow trees
++    /// aside): see [`Element::note_names`].
++    subtree_names: Cell<u64>,
+     rare_data: DomRefCell<Option<Box<ElementRareData>>>,
+ 
+     /// Style data for this node. This is accessed and mutated by style
+@@ -240,6 +254,12 @@
+     }
+ }
+ 
++/// (kweb) The bits of a name in [`Element::note_names`]' filter, as Stylo asks for them
++/// (`style::bloom::AtomExt::get_hash32`, `selectors::subtree_filter`).
++pub(crate) fn name_bits(atom_hash: u64) -> u64 {
++    selectors::subtree_filter::hash_for_subtree_filter((atom_hash >> 32) as u32 ^ atom_hash as u32)
++}
++
+ #[derive(MallocSizeOf, PartialEq)]
+ pub(crate) enum ElementCreator {
+     ParserCreated(u64),
+@@ -327,6 +347,7 @@
+     ) -> Element {
+         Element {
+             node: Node::new_inherited(document),
++            subtree_names: Cell::new(name_bits(local_name.get_hash())),
+             local_name,
+             namespace,
+             prefix: DomRefCell::new(prefix),
+@@ -342,6 +363,61 @@
+         }
+     }
+ 
++    /// (kweb) Adds names (bits of [`name_bits`]) to those of this element's subtree and of
++    /// all it is in. Every element keeps a small Bloom filter of the local names, classes
++    /// and attribute names in its subtree, as in Firefox; `querySelector` and its like
++    /// pass over a subtree in which what they look for does not occur (Stylo's
++    /// `dom_apis.rs`, which asks `subtree_filter`). Names that went stay: too many bits
++    /// cost a look, a missing one would hide an element. So each place where a name
++    /// comes about must call this: a new element, its attributes and classes
++    /// (`handle_attribute_changes`), an insertion (`Node::add_child`).
++    pub(crate) fn note_names(&self, no_gc: &NoGC, bits: u64) {
++        if self.subtree_names.get() & bits == bits {
++            return;
++        }
++        self.subtree_names.set(self.subtree_names.get() | bits);
++        for ancestor in self.upcast::<Node>().ancestors_unrooted(no_gc) {
++            let Some(element) = ancestor.downcast::<Element>() else {
++                break;
++            };
++            // (What an ancestor has, all of its own ancestors have.)
++            if element.subtree_names.get() & bits == bits {
++                break;
++            }
++            element.subtree_names.set(element.subtree_names.get() | bits);
++        }
++    }
++
++    pub(crate) fn subtree_names(&self) -> u64 {
++        self.subtree_names.get()
++    }
++
++    /// (kweb) An attribute's name, and the classes if it is `class`, for [`Self::note_names`].
++    fn note_names_of_attribute(&self, no_gc: &NoGC, attr: AttrRef<'_>) {
++        let name = attr.local_name();
++        let mut bits = name_bits(name.get_hash());
++        // Stylo asks an HTML element for the name in lower case, also where the element
++        // that has the attribute is an SVG one further down with the name as written.
++        if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
++            bits |= name_bits(LocalName::from(name.to_ascii_lowercase()).get_hash());
++        }
++        if *name == local_name!("class") {
++            match &*attr.value() {
++                AttrValue::TokenList(_, tokens) => {
++                    for token in tokens.iter() {
++                        bits |= name_bits(token.get_hash());
++                    }
++                },
++                value => {
++                    for class in value.split_ascii_whitespace() {
++                        bits |= name_bits(Atom::from(class).get_hash());
++                    }
++                },
++            }
++        }
++        self.note_names(no_gc, bits);
++    }
++
+     pub(crate) fn set_had_duplicate_attributes(&self, no_gc: &NoGC) {
+         self.ensure_rare_data(no_gc).had_duplicate_attributes = true;
+     }
+@@ -364,7 +440,7 @@
          )
      }
  
@@ -23655,7 +23748,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.rare_data.borrow()
      }
  
-@@ -383,10 +394,74 @@
+@@ -383,10 +459,74 @@
          RefMut::map(rare_data, |rare_data| rare_data.as_mut().unwrap())
      }
  
@@ -23730,7 +23823,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn restyle(&self, no_gc: &NoGC, damage: NodeDamage) {
          let doc = self.node.owner_document_unrooted(no_gc);
          let mut restyle = doc.ensure_pending_restyle(self);
-@@ -410,6 +485,359 @@
+@@ -410,6 +550,359 @@
          }
      }
  
@@ -24090,7 +24183,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn has_dirty_descendants(&self) -> bool {
          self.upcast::<Node>()
              .get_flag(NodeFlags::HAS_DIRTY_DESCENDANTS)
-@@ -916,7 +1344,18 @@
+@@ -916,7 +1409,18 @@
          inner_target_rect: Option<Rect<Au, CSSPixel>>,
      ) {
          let get_target_rect = |cx: &mut JSContext| match inner_target_rect {
@@ -24110,7 +24203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(inner_target_rect) => inner_target_rect.translate(
                  self.upcast::<Node>()
                      .content_box(cx)
-@@ -1364,25 +1803,63 @@
+@@ -1364,25 +1868,63 @@
          //
          // <https://html.spec.whatwg.org/multipage/#the-input-element-as-a-text-entry-widget>
          // <https://html.spec.whatwg.org/multipage/#the-input-element-as-domain-specific-widgets>
@@ -24181,7 +24274,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  specified::Size::LengthPercentage(NonNegative(
                      specified::LengthPercentage::Length(value),
                  )),
-@@ -1523,13 +2000,10 @@
+@@ -1523,13 +2065,10 @@
          if let Some(cols) = cols {
              let cols = cols as i32;
              if cols > 0 {
@@ -24198,7 +24291,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -1543,11 +2017,15 @@
+@@ -1543,11 +2082,15 @@
          if let Some(rows) = rows {
              let rows = rows as i32;
              if rows > 0 {
@@ -24218,7 +24311,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -2618,6 +3096,11 @@
+@@ -1753,6 +2296,12 @@
+         self.unsafe_get().get_selector_flags()
+     }
+ 
++    /// (kweb) See [`Element::note_names`].
++    #[inline]
++    pub(crate) fn subtree_names_for_layout(self) -> u64 {
++        self.unsafe_get().subtree_names.get()
++    }
++
+     #[inline]
+     #[expect(unsafe_code)]
+     pub(crate) fn get_shadow_root_for_layout(self) -> Option<LayoutDom<'dom, ShadowRoot>> {
+@@ -2124,6 +2673,10 @@
+         old_value: Option<&AttrValue>,
+         new_value: Option<&AttrValue>,
+     ) {
++        if new_value.is_some() {
++            self.note_names_of_attribute(cx.no_gc(), attr);
++        }
++
+         // Step 1. Queue a mutation record of "attributes" for element with attribute’s local name,
+         // attribute’s namespace, oldValue, « », « », null, and null.
+         let name = attr.local_name().clone();
+@@ -2552,6 +3105,8 @@
+ 
+             // Step 4. If oldAttr is attr, return attr.
+             if &*old_attr == attr {
++                // (Its value may have been changed above.)
++                self.note_names_of_attribute(cx.no_gc(), AttrRef::Dom(attr));
+                 return Ok(Some(DomRoot::from_ref(attr)));
+             }
+ 
+@@ -2618,6 +3173,11 @@
          {
              return;
          }
@@ -24230,7 +24356,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let global = self.owner_global();
          // Step 1: Let CSP list be element's shadow-including root's policy container's CSP list.
          let csp_list = match global.get_csp_list() {
-@@ -2795,6 +3278,12 @@
+@@ -2795,6 +3355,12 @@
          markup: DOMString,
          cx: &mut JSContext,
      ) -> Fallible<DomRoot<DocumentFragment>> {
@@ -24243,7 +24369,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Steps 1-2.
          // TODO(#11995): XML case.
          let new_children = ServoParser::parse_html_fragment(cx, self, markup, false);
-@@ -2942,6 +3431,10 @@
+@@ -2942,6 +3508,10 @@
      fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
          self.selector_flags
              .fetch_or(flags.bits(), Ordering::Relaxed);
@@ -24254,7 +24380,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -2970,7 +3463,7 @@
+@@ -2970,7 +3540,7 @@
      pub(crate) fn register_current_id_and_name_attribute(&self, cx: &mut JSContext) {
          if let Some(shadow_root) = self.containing_shadow_root() {
              if let Some(ref id) = *self.id_attribute.borrow() {
@@ -24263,7 +24389,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          } else {
              if let Some(ref id) = *self.id_attribute.borrow() {
-@@ -2978,7 +3471,7 @@
+@@ -2978,7 +3548,7 @@
              }
              if let Some(ref name) = self.name_attribute() {
                  self.owner_document_unrooted(cx.no_gc())
@@ -24272,7 +24398,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -2992,15 +3485,15 @@
+@@ -2992,15 +3562,15 @@
                  return;
              }
              if let Some(ref id) = *self.id_attribute.borrow() {
@@ -24291,7 +24417,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -3377,6 +3870,12 @@
+@@ -3377,6 +3947,12 @@
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
@@ -24304,7 +24430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn GetClientRects(&self, cx: &mut JSContext) -> DomRoot<DOMRectList> {
          let win = self.owner_window();
          let raw_rects = self.upcast::<Node>().border_boxes(cx);
-@@ -3386,28 +3885,87 @@
+@@ -3386,28 +3962,87 @@
                  DOMRect::new(
                      cx,
                      win.upcast(),
@@ -24400,7 +24526,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          )
      }
  
-@@ -3441,19 +3999,26 @@
+@@ -3441,19 +4076,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft();
          let top = self.ScrollTop();
@@ -24427,7 +24553,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -3767,6 +4332,16 @@
+@@ -3767,6 +4409,16 @@
          self.client_rect(no_gc).size.height
      }
  
@@ -24444,7 +24570,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://drafts.csswg.org/cssom-view/#dom-element-currentcsszoom
      fn CurrentCSSZoom(&self, cx: &mut JSContext) -> Finite<f64> {
          let window = self.owner_window();
-@@ -4081,7 +4656,7 @@
+@@ -4081,7 +4733,7 @@
          ) {
              Err(_) => {
                  return Err(Error::Syntax(
@@ -24453,7 +24579,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ));
              },
              Ok(selectors) => selectors,
-@@ -4115,7 +4690,11 @@
+@@ -4115,7 +4767,11 @@
              &selectors.str(),
              &UrlExtraData(url.get_arc()),
          ) {
@@ -24466,7 +24592,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Ok(selectors) => selectors,
          };
  
-@@ -4256,6 +4835,44 @@
+@@ -4256,6 +4912,44 @@
          doc.enter_fullscreen(cx, self)
      }
  
@@ -24511,7 +24637,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/pointerevents/#dom-element-setpointercapture>
      fn SetPointerCapture(&self, pointer_id: i32) -> ErrorResult {
          let document = self.owner_document();
-@@ -4535,6 +5152,78 @@
+@@ -4535,6 +5229,78 @@
          self.set_nullable_string_attribute(cx, &local_name!("aria-label"), value);
      }
  
@@ -24590,7 +24716,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn GetAriaLevel(&self) -> Option<DOMString> {
          self.get_nullable_string_attribute(&local_name!("aria-level"))
      }
-@@ -4745,6 +5434,21 @@
+@@ -4745,6 +5511,21 @@
          part
      }
  
@@ -24612,7 +24738,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4752,6 +5456,10 @@
+@@ -4752,6 +5533,10 @@
          keyframes: *mut JSObject,
          options: UnrestrictedDoubleOrKeyframeAnimationOptions,
      ) -> DomRoot<Animation> {
@@ -24623,7 +24749,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let window = self.owner_window();
  
          // Step 1. Let target be the object on which this method was called.
-@@ -4780,16 +5488,30 @@
+@@ -4780,16 +5565,30 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -24656,7 +24782,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 4. Construct a new Animation object, animation, in the relevant Realm of target by using
          // the same procedure as the Animation() constructor, passing effect and timeline as arguments of
-@@ -4802,14 +5524,53 @@
+@@ -4802,14 +5601,53 @@
              Some(Some(&timeline)),
          );
  
@@ -24712,7 +24838,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5599,26 @@
+@@ -4838,6 +5676,26 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -24739,7 +24865,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -4889,14 +5670,14 @@
+@@ -4889,14 +5747,14 @@
                              if let Some(old_value) = old_value {
                                  let old_value = old_value.as_atom();
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -24757,7 +24883,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  } else {
                                      document.register_element_id(cx, self, &value);
                                  }
-@@ -4905,9 +5686,9 @@
+@@ -4905,9 +5763,9 @@
                          AttributeMutation::Removed => {
                              if value != atom!("") {
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -24769,7 +24895,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  }
                              }
                          },
-@@ -4933,15 +5714,15 @@
+@@ -4933,15 +5791,15 @@
                      match mutation {
                          AttributeMutation::Set(old_value) => {
                              if let Some(old_value) = old_value {
@@ -24788,7 +24914,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              }
                          },
                      }
-@@ -4970,6 +5751,25 @@
+@@ -4970,6 +5828,25 @@
              },
          };
  
@@ -24814,7 +24940,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: This should really only take into account the actual attributes that are used
          // for the content attribute property.
          if self
-@@ -5045,6 +5845,14 @@
+@@ -5045,6 +5922,14 @@
          }
  
          self.register_current_id_and_name_attribute(cx);
@@ -24829,7 +24955,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn unbind_from_tree(&self, cx: &mut JSContext, context: &UnbindContext) {
-@@ -5075,17 +5883,124 @@
+@@ -5075,17 +5960,124 @@
              s.children_changed(cx, mutation);
          }
  
@@ -24955,7 +25081,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +6008,9 @@
+@@ -5093,6 +6085,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -24965,7 +25091,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +6126,11 @@
+@@ -5208,6 +6203,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -24977,7 +25103,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +6243,14 @@
+@@ -5320,6 +6320,14 @@
              return;
          }
  
@@ -24992,7 +25118,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
-@@ -5648,3 +6579,25 @@
+@@ -5648,3 +6656,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }
@@ -49332,7 +49458,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          /// Specifies whether the parser has set an associated form owner for
          /// this element. Only applicable for form-associatable elements.
-@@ -1690,11 +1702,26 @@
+@@ -353,6 +365,13 @@
+         new_child.parent_node.set(Some(self));
+         self.children_count.set(self.children_count.get() + 1);
+ 
++        // (kweb) The names in the child's subtree are in this one's now.
++        if let (Some(parent), Some(child)) =
++            (self.downcast::<Element>(), new_child.downcast::<Element>())
++        {
++            parent.note_names(cx.no_gc(), child.subtree_names());
++        }
++
+         let parent_is_in_a_document_tree = self.is_in_a_document_tree();
+         let parent_in_shadow_tree = self.is_in_a_shadow_tree();
+         let parent_is_connected = self.is_connected();
+@@ -1690,11 +1709,26 @@
              let layout_node: LayoutDom<'_, _> = unsafe { traced_node.to_layout() };
              ServoDangerousStyleNode::from(layout_node)
                  .scope_match_a_selectors_string::<QueryFirst>(document_url, &selectors.str())
@@ -49360,7 +49500,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://dom.spec.whatwg.org/#dom-parentnode-queryselectorall>
      #[allow(unsafe_code)]
      #[cfg_attr(crown, allow(crown::unrooted_must_root))]
-@@ -1718,7 +1745,8 @@
+@@ -1718,7 +1752,8 @@
              let layout_node: LayoutDom<'_, _> = unsafe { unrooted_node.to_layout() };
              ServoDangerousStyleNode::from(layout_node)
                  .scope_match_a_selectors_string::<QueryAll>(document_url, &selectors.str())
@@ -49370,7 +49510,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let iter = matching_elements
              .into_iter()
              .map(ServoDangerousStyleElement::rooted)
-@@ -2077,6 +2105,9 @@
+@@ -2077,6 +2112,9 @@
              node.get_cssom_stylesheet(cx)
          } else if let Some(node) = self.downcast::<HTMLLinkElement>() {
              node.get_cssom_stylesheet(cx)
@@ -49380,7 +49520,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else {
              None
          }
-@@ -2252,6 +2283,25 @@
+@@ -2252,6 +2290,25 @@
          self.ensure_rare_data().implemented_pseudo_element = Some(pseudo_element);
      }
  
@@ -49406,7 +49546,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn implemented_pseudo_element(&self) -> Option<PseudoElement> {
          self.rare_data
              .borrow()
-@@ -2259,6 +2309,38 @@
+@@ -2259,6 +2316,38 @@
              .and_then(|rare_data| rare_data.implemented_pseudo_element)
      }
  
@@ -49445,7 +49585,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/editing/docs/execCommand/#editing-host-of>
      pub(crate) fn editing_host_of(&self) -> Option<DomRoot<Node>> {
          // > The editing host of node is null if node is neither editable nor an editing host;
-@@ -2774,7 +2856,8 @@
+@@ -2774,7 +2863,8 @@
              for kid in new_nodes {
                  Node::remove(cx, kid, node, SuppressObserver::Suppressed);
              }
@@ -49455,7 +49595,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // Step 4.2. Queue a tree mutation record for node with « », nodes, null, and null.
              let mutation = LazyCell::new(|| Mutation::ChildList {
-@@ -3028,7 +3111,12 @@
+@@ -3028,7 +3118,12 @@
              Node::insert(cx, node, parent, None, SuppressObserver::Suppressed);
          }
  
@@ -49469,7 +49609,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 7. If either addedNodes or removedNodes is not empty, then queue a tree mutation record
          // for parent with addedNodes, removedNodes, null, and null.
-@@ -3064,12 +3152,12 @@
+@@ -3064,12 +3159,12 @@
          match child.GetParentNode() {
              Some(ref node) if &**node != parent => {
                  return Err(Error::NotFound(Some(
@@ -49484,7 +49624,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  )));
              },
              _ => (),
-@@ -3111,7 +3199,10 @@
+@@ -3111,7 +3206,10 @@
              document.live_range_pre_remove_steps(cx.no_gc(), node, parent, &mut lazy_index);
          }
  
@@ -49496,7 +49636,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5.
          let old_previous_sibling = node.GetPreviousSibling();
-@@ -3650,6 +3741,73 @@
+@@ -3650,6 +3748,73 @@
          self.parent_node.get_unrooted(no_gc)
      }
  
@@ -49570,7 +49710,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Compares `other` with `self` in [tree order](https://dom.spec.whatwg.org/#concept-tree-order).
      pub(crate) fn compare_dom_tree_position(
          &self,
-@@ -3800,9 +3958,15 @@
+@@ -3800,9 +3965,15 @@
          if self.is_connected() {
              DomRoot::upcast(self.owner_document())
          } else {
@@ -51590,7 +51730,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://w3c.github.io/user-timing/#dom-performance-mark>
-@@ -599,6 +823,25 @@
+@@ -599,6 +823,36 @@
          mark_name: DOMString,
          mark_options: &PerformanceMarkOptions,
      ) -> Fallible<DomRoot<PerformanceMark>> {
@@ -51602,21 +51742,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                tv_sec: 0,
 +                tv_nsec: 0,
 +            };
++            // (And after "|" what this thread did until then: its processor time in ms, the
++            // pages it was given, how often it waited and how often it was put off.)
++            let mut own = now;
 +            #[expect(unsafe_code)]
-+            unsafe {
-+                libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now)
++            let used = unsafe {
++                let mut used = std::mem::zeroed::<libc::rusage>();
++                libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now);
++                libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut own);
++                libc::getrusage(libc::RUSAGE_THREAD, &mut used);
++                used
 +            };
 +            eprintln!(
-+                "KWEB_MARK {}.{:09} {}",
++                "KWEB_MARK {}.{:09} {} | {:.3} {} {} {}",
 +                now.tv_sec,
 +                now.tv_nsec,
-+                &*mark_name.str()
++                &*mark_name.str(),
++                own.tv_sec as f64 * 1000. + own.tv_nsec as f64 / 1e6,
++                used.ru_minflt,
++                used.ru_nvcsw,
++                used.ru_nivcsw,
 +            );
 +        }
          // Step 1. Run the PerformanceMark constructor and let entry be the newly created object.
          let entry =
              PerformanceMark::Constructor(cx, &self.global(), None, mark_name, mark_options)?;
-@@ -821,6 +1064,22 @@
+@@ -821,6 +1075,22 @@
          // rounding.  web-platform-tests/wpt#21526 wants us to use an integer number of
          // microseconds; the next divisor of milliseconds up from 5 microseconds is 10.
          let microseconds_rounded = (self.whole_microseconds() as f64 / 10.).floor() * 10.;
@@ -58755,7 +58906,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document_fragment = self.owner_document().CreateDocumentFragment(cx);
          let cloned_node = Node::clone(
              cx,
-@@ -91,35 +151,1103 @@
+@@ -91,35 +151,1141 @@
          {
              error!("Unable to clone SVG tree");
              *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -58939,75 +59090,65 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            )
 +        }
 +
-+        // (kweb) The declarations each element came to, by its place in `originals`:
-+        // a child is given only those of the inherited ones that differ from its
-+        // parent's, as the renderer passes the rest down itself. Writing all of them
-+        // on every element made the copy several times as large, and everything done
-+        // with it (parsing it back here, serializing, encoding, the renderer's
-+        // reading) took that much longer.
-+        let place: rustc_hash::FxHashMap<*const Node, usize> = originals
-+            .iter()
-+            .enumerate()
-+            .map(|(index, node)| (&**node as *const Node, index))
-+            .collect();
-+        // Each element's whole declaration text, `name:value;` after another.
-+        let mut declared: Vec<Option<String>> = vec![None; originals.len()];
-+        // And each one's declarations, as (name, value) ranges of that text, made once
-+        // for all of an element's children.
-+        let mut parsed: Vec<Option<Vec<(usize, usize, usize, usize)>>> =
-+            vec![None; originals.len()];
-+        fn ranges(text: &str) -> Vec<(usize, usize, usize, usize)> {
-+            let mut ranges = Vec::new();
-+            let mut start = 0;
-+            for declaration in text.split(';') {
-+                if let Some(colon) = declaration.find(':') {
-+                    ranges.push((
-+                        start,
-+                        start + colon,
-+                        start + colon + 1,
-+                        start + declaration.len(),
-+                    ));
-+                }
-+                start += declaration.len() + 1;
-+            }
-+            ranges
-+        }
-+        fn declarations(text: &str) -> impl Iterator<Item = (&str, &str)> {
-+            text.split(';').filter_map(|declaration| declaration.split_once(':'))
-+        }
-+        const NOT_INHERITED: [&str; 8] = [
-+            "stop-color",
-+            "stop-opacity",
-+            "flood-color",
-+            "flood-opacity",
-+            "lighting-color",
-+            "vector-effect",
-+            "opacity",
-+            "display",
-+        ];
-+
-+        let mut to_measure: Vec<usize> = vec![];
-+        for (index, ((original, copy), style)) in
-+            originals.iter().zip(copies.iter()).zip(styles.iter()).enumerate()
-+        {
-+            let (Some(original), Some(copy), Some(style)) = (
-+                original.downcast::<Element>(),
-+                copy.downcast::<Element>(),
-+                style.as_ref(),
-+            ) else {
-+                continue;
-+            };
-+            if original.namespace() != &ns!(svg) || original.local_name() != copy.local_name() {
-+                continue;
-+            }
-+            let is_root = index == 0;
++        // (kweb) What a style says of an element, `name:value;` after another. Of what is
++        // passed down only what differs from `parent`, the style of the element around it
++        // where that one's was written, as the renderer passes the rest down itself; and
++        // what the element has an attribute or a declaration of its own of (`named`), so
++        // that this, the outcome of the cascade, is what counts. The values are compared,
++        // not their text: a chart is a thousand bars that say nothing of their own but a
++        // colour, and writing out all thirty for each took longer than all the rest.
++        fn declarations_of(
++            style: &ComputedValues,
++            parent: Option<&ComputedValues>,
++            parent_is_root: bool,
++            element_name: &str,
++            is_root: bool,
++            named: &dyn Fn(&str) -> bool,
++        ) -> String {
 +            let svg = style.get_inherited_svg();
 +            let mut text = String::new();
++            let parent_svg = parent.map(|parent| parent.get_inherited_svg());
++            let same_color = parent.is_some_and(|parent| {
++                parent.get_inherited_text().color == style.get_inherited_text().color
++            });
++            // Whether a property of the inherited SVG ones is to be written.
++            macro_rules! differs {
++                ($name:expr, $field:ident) => {
++                    parent_svg.is_none_or(|parent| parent.$field != svg.$field) || named($name)
++                };
++            }
++            macro_rules! keyword {
++                ($name:expr, $field:ident) => {
++                    if differs!($name, $field) {
++                        let _ = write!(text, "{}:{};", $name, svg.$field.to_css_string());
++                    }
++                };
++            }
 +
-+            for (name, paint, opacity) in [
-+                ("fill", &svg.fill, &svg.fill_opacity),
-+                ("stroke", &svg.stroke, &svg.stroke_opacity),
++            for (name, name_of_opacity, paint, opacity, before) in [
++                (
++                    "fill",
++                    "fill-opacity",
++                    &svg.fill,
++                    &svg.fill_opacity,
++                    parent_svg.map(|parent| (&parent.fill, &parent.fill_opacity)),
++                ),
++                (
++                    "stroke",
++                    "stroke-opacity",
++                    &svg.stroke,
++                    &svg.stroke_opacity,
++                    parent_svg.map(|parent| (&parent.stroke, &parent.stroke_opacity)),
++                ),
 +            ] {
++                // (A colour may be `currentColor`, which is another where `color` is.)
++                if before == Some((paint, opacity)) &&
++                    (same_color || matches!(paint.kind, SVGPaintKind::None)) &&
++                    !named(name) &&
++                    !named(name_of_opacity)
++                {
++                    continue;
++                }
 +                let opacity = match opacity {
 +                    SVGOpacity::Opacity(opacity) => Some(*opacity),
 +                    _ => None,
@@ -59039,21 +59180,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    },
 +                }
 +            }
-+            let _ = write!(
-+                text,
-+                "clip-rule:{};paint-order:{};shape-rendering:{};text-anchor:{};color-interpolation:{};color-interpolation-filters:{};",
-+                svg.clip_rule.to_css_string(),
-+                svg.paint_order.to_css_string(),
-+                svg.shape_rendering.to_css_string(),
-+                svg.text_anchor.to_css_string(),
-+                svg.color_interpolation.to_css_string(),
-+                svg.color_interpolation_filters.to_css_string(),
-+            );
-+            for (name, marker) in [
-+                ("marker-start", &svg.marker_start),
-+                ("marker-mid", &svg.marker_mid),
-+                ("marker-end", &svg.marker_end),
++            keyword!("clip-rule", clip_rule);
++            keyword!("paint-order", paint_order);
++            keyword!("shape-rendering", shape_rendering);
++            keyword!("text-anchor", text_anchor);
++            keyword!("color-interpolation", color_interpolation);
++            keyword!("color-interpolation-filters", color_interpolation_filters);
++            for (name, marker, differs) in [
++                ("marker-start", &svg.marker_start, differs!("marker-start", marker_start)),
++                ("marker-mid", &svg.marker_mid, differs!("marker-mid", marker_mid)),
++                ("marker-end", &svg.marker_end, differs!("marker-end", marker_end)),
 +            ] {
++                if !differs {
++                    continue;
++                }
 +                match marker {
 +                    UrlOrNone::None => {
 +                        let _ = write!(text, "{name}:none;");
@@ -59068,7 +59208,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            // What is not passed down: only where the element has its own.
 +            let own = style.get_svg();
 +            // (Only on the elements they are for: they are not passed down.)
-+            let element_name = &**original.local_name();
 +            for (name, color, opacity, elements) in [
 +                ("stop", &own.stop_color, Some(own.stop_opacity), &["stop"][..]),
 +                (
@@ -59093,14 +59232,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    let _ = write!(text, "{name}-opacity:{};", opacity * alpha);
 +                }
 +            }
-+            let vector_effect = own.vector_effect.to_css_string();
-+            if vector_effect != "none" {
-+                let _ = write!(text, "vector-effect:{vector_effect};");
++            if own.vector_effect != style::values::specified::svg::VectorEffect::none() {
++                let _ = write!(text, "vector-effect:{};", own.vector_effect.to_css_string());
 +            }
-+            if let SVGLength::LengthPercentage(width) = &svg.stroke_width {
++            if let SVGLength::LengthPercentage(width) = &svg.stroke_width &&
++                differs!("stroke-width", stroke_width)
++            {
 +                let _ = write!(text, "stroke-width:{};", width.to_css_string());
 +            }
-+            if let SVGStrokeDashArray::Values(values) = &svg.stroke_dasharray {
++            if let SVGStrokeDashArray::Values(values) = &svg.stroke_dasharray &&
++                differs!("stroke-dasharray", stroke_dasharray)
++            {
 +                let values: Vec<String> = values.iter().map(|value| value.to_css_string()).collect();
 +                let _ = write!(
 +                    text,
@@ -59108,41 +59250,132 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    if values.is_empty() { "none".to_owned() } else { values.join(",") }
 +                );
 +            }
-+            if let SVGLength::LengthPercentage(offset) = &svg.stroke_dashoffset {
++            if let SVGLength::LengthPercentage(offset) = &svg.stroke_dashoffset &&
++                differs!("stroke-dashoffset", stroke_dashoffset)
++            {
 +                let _ = write!(text, "stroke-dashoffset:{};", offset.to_css_string());
 +            }
-+            let _ = write!(
-+                text,
-+                "stroke-linecap:{};stroke-linejoin:{};stroke-miterlimit:{};fill-rule:{};",
-+                svg.stroke_linecap.to_css_string(),
-+                svg.stroke_linejoin.to_css_string(),
-+                svg.stroke_miterlimit.to_css_string(),
-+                svg.fill_rule.to_css_string(),
-+            );
-+            let (color, _) = rgb(style, &Color::CurrentColor);
-+            let _ = write!(text, "color:{color};");
++            keyword!("stroke-linecap", stroke_linecap);
++            keyword!("stroke-linejoin", stroke_linejoin);
++            keyword!("stroke-miterlimit", stroke_miterlimit);
++            keyword!("fill-rule", fill_rule);
++            if !same_color || named("color") {
++                let (color, _) = rgb(style, &Color::CurrentColor);
++                let _ = write!(text, "color:{color};");
++            }
 +            let font = style.get_font();
++            let parent_font = parent.map(|parent| parent.get_font());
++            if parent_font.is_none_or(|parent| parent.font_family != font.font_family) ||
++                named("font-family")
++            {
++                let _ = write!(text, "font-family:{};", font.font_family.to_css_string());
++            }
++            if parent_font.is_none_or(|parent| {
++                parent.font_size.computed_size() != font.font_size.computed_size()
++            }) || named("font-size")
++            {
++                let _ = write!(text, "font-size:{}px;", font.font_size.computed_size().px());
++            }
 +            // (The renderer reads a weight only as one of the nine hundreds: 650 was
 +            // no weight to it, and the text came out as thin as its parent's.)
-+            let weight = ((font.font_weight.value() / 100.0).round() * 100.0).clamp(100.0, 900.0);
-+            let _ = write!(
-+                text,
-+                "font-family:{};font-size:{}px;font-weight:{};font-style:{};",
-+                font.font_family.to_css_string(),
-+                font.font_size.computed_size().px(),
-+                weight,
-+                font.font_style.to_css_string(),
-+            );
++            if parent_font.is_none_or(|parent| parent.font_weight != font.font_weight) ||
++                named("font-weight")
++            {
++                let weight =
++                    ((font.font_weight.value() / 100.0).round() * 100.0).clamp(100.0, 900.0);
++                let _ = write!(text, "font-weight:{weight};");
++            }
++            if parent_font.is_none_or(|parent| parent.font_style != font.font_style) ||
++                named("font-style")
++            {
++                let _ = write!(text, "font-style:{};", font.font_style.to_css_string());
++            }
 +            // Where the text sits on its line, and the room between its letters and
 +            // words.
++            let inherited_box = style.get_inherited_box();
++            let parent_box = parent.map(|parent| parent.get_inherited_box());
++            if parent_box
++                .is_none_or(|parent| parent.dominant_baseline != inherited_box.dominant_baseline) ||
++                named("dominant-baseline")
++            {
++                let _ = write!(
++                    text,
++                    "dominant-baseline:{};",
++                    inherited_box.dominant_baseline.to_css_string()
++                );
++            }
 +            let inherited_text = style.get_inherited_text();
-+            let _ = write!(
-+                text,
-+                "dominant-baseline:{};letter-spacing:{};word-spacing:{};",
-+                style.get_inherited_box().dominant_baseline.to_css_string(),
-+                inherited_text.letter_spacing.to_css_string(),
-+                inherited_text.word_spacing.to_css_string(),
-+            );
++            let parent_text = parent.map(|parent| parent.get_inherited_text());
++            if parent_text
++                .is_none_or(|parent| parent.letter_spacing != inherited_text.letter_spacing) ||
++                named("letter-spacing")
++            {
++                let _ = write!(
++                    text,
++                    "letter-spacing:{};",
++                    inherited_text.letter_spacing.to_css_string()
++                );
++            }
++            if parent_text.is_none_or(|parent| parent.word_spacing != inherited_text.word_spacing) ||
++                named("word-spacing")
++            {
++                let _ =
++                    write!(text, "word-spacing:{};", inherited_text.word_spacing.to_css_string());
++            }
++            // What is the element's alone is applied to the picture as a whole where it
++            // is the `<svg>` itself.
++            if !is_root {
++                let opacity = style.get_effects().opacity;
++                if opacity != 1.0 {
++                    let _ = write!(text, "opacity:{opacity};");
++                }
++                if style.get_box().display.is_none() {
++                    text.push_str("display:none;");
++                }
++                // (Passed down: written as any inherited one, so that what is
++                // visible in a hidden group is written as visible.)
++                // (Not written on the `<svg>`: its children say theirs.)
++                if parent_is_root ||
++                    parent_box.is_none_or(|parent| parent.visibility != inherited_box.visibility) ||
++                    named("visibility")
++                {
++                    let visibility = inherited_box.visibility.to_css_string();
++                    let _ = write!(text, "visibility:{visibility};");
++                }
++            }
++            text
++        }
++
++        // The place of each in `originals`, and whether its style was written.
++        let place: rustc_hash::FxHashMap<*const Node, usize> = originals
++            .iter()
++            .enumerate()
++            .map(|(index, node)| (&**node as *const Node, index))
++            .collect();
++        let mut was_written = vec![false; originals.len()];
++        let style_attribute = LocalName::from(STYLE_FOR_THE_RENDERER);
++
++        let mut to_measure: Vec<usize> = vec![];
++        for (index, ((original, copy), style)) in
++            originals.iter().zip(copies.iter()).zip(styles.iter()).enumerate()
++        {
++            let (Some(original), Some(copy), Some(style)) = (
++                original.downcast::<Element>(),
++                copy.downcast::<Element>(),
++                style.as_ref(),
++            ) else {
++                continue;
++            };
++            if original.namespace() != &ns!(svg) || original.local_name() != copy.local_name() {
++                continue;
++            }
++            let is_root = index == 0;
++            let element_name = &**original.local_name();
++            // (Not drawn; a chart may have one in each of its bars.)
++            if matches!(element_name, "title" | "desc" | "metadata") {
++                continue;
++            }
++            let own = style.get_svg();
 +            // `overflow: visible` on the `<svg>` itself: what reaches beyond its box
 +            // is drawn too. The picture is made as large as what is drawn by the one
 +            // who makes it (`rasterize_vector_image` of the image cache), who is told
@@ -59220,82 +59453,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    }
 +                }
 +            }
-+            // What is the element's alone is applied to the picture as a whole where it
-+            // is the `<svg>` itself.
-+            if !is_root {
-+                let opacity = style.get_effects().opacity;
-+                if opacity != 1.0 {
-+                    let _ = write!(text, "opacity:{opacity};");
-+                }
-+                if style.get_box().display.is_none() {
-+                    text.push_str("display:none;");
-+                }
-+                // (Passed down: written as any inherited one, so that what is
-+                // visible in a hidden group is written as visible.)
-+                let visibility = style.get_inherited_box().visibility.to_css_string();
-+                let _ = write!(text, "visibility:{visibility};");
-+            }
-+
-+            // (kweb) Of the inherited declarations, those that differ from the parent's;
-+            // and any the element has an attribute or a declaration of its own of, so
-+            // that this, the outcome of the cascade, is what counts.
 +            let markup_style = String::from(copy.get_string_attribute(&local_name!("style")));
 +            let parent_index = original
 +                .upcast::<Node>()
 +                .GetParentNode()
 +                .and_then(|parent| place.get(&(&*parent as *const Node)).copied())
-+                .filter(|parent| declared[*parent].is_some());
-+            if let Some(parent_index) = parent_index &&
-+                parsed[parent_index].is_none()
-+            {
-+                parsed[parent_index] = Some(ranges(declared[parent_index].as_deref().unwrap()));
-+            }
-+            let parent_text = parent_index.and_then(|index| declared[index].as_deref()).unwrap_or("");
-+            let parent: Vec<(&str, &str)> = parent_index
-+                .and_then(|index| parsed[index].as_ref())
-+                .map(|ranges| {
-+                    ranges
-+                        .iter()
-+                        .map(|&(a, b, c, d)| (&parent_text[a..b], &parent_text[c..d]))
-+                        .collect()
-+                })
-+                .unwrap_or_default();
-+            let has_parent = !parent.is_empty();
-+            // The child's declarations come in the parent's order: look from where the
-+            // last one was found.
-+            let mut next_in_parent = 0;
-+            let attribute_names: Vec<LocalName> = original
-+                .attrs()
-+                .borrow()
-+                .iter()
-+                .map(|attribute| attribute.local_name().clone())
-+                .collect();
-+            let mut kept = String::with_capacity(text.len());
-+            for (name, value) in declarations(&text) {
-+                let in_parent = parent[next_in_parent.min(parent.len())..]
-+                    .iter()
-+                    .position(|(parent_name, _)| *parent_name == name)
-+                    .map(|offset| next_in_parent + offset)
-+                    .or_else(|| parent.iter().position(|(parent_name, _)| *parent_name == name));
-+                if let Some(found) = in_parent {
-+                    next_in_parent = found + 1;
-+                }
-+                let keep = is_root ||
-+                    NOT_INHERITED.contains(&name) ||
-+                    !has_parent ||
-+                    in_parent.map(|found| parent[found].1) != Some(value) ||
-+                    attribute_names.iter().any(|attribute| &**attribute == name) ||
-+                    markup_style.contains(name);
-+                if keep {
-+                    kept.push_str(name);
-+                    kept.push(':');
-+                    kept.push_str(value);
-+                    kept.push(';');
-+                }
-+            }
-+            drop(parent);
-+            declared[index] = Some(text);
-+            let text = kept;
++                .filter(|parent| was_written[*parent]);
++            let text = {
++                let attributes = original.attrs().borrow();
++                declarations_of(
++                    style,
++                    parent_index.and_then(|parent| styles[parent].as_deref()),
++                    parent_index == Some(0),
++                    element_name,
++                    is_root,
++                    &|name| {
++                        attributes.iter().any(|attribute| &**attribute.local_name() == name) ||
++                            markup_style.contains(name)
++                    },
++                )
++            };
++            was_written[index] = true;
 +
 +            // Where a shape is and how large, when CSS says so (`circle { r: 40px }`):
 +            // as the attributes the renderer reads. The attributes do not reach the
@@ -59303,37 +59481,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            // set, and the markup's attribute stands. A value with `calc()` of a
 +            // percentage is not carried.
 +            if !is_root {
-+                let mut geometry: Vec<(&str, String)> = vec![];
-+                let name = &**original.local_name();
-+                let zero_or_calc = |value: &str| value == "0px" || value == "auto" || value.contains("calc");
-+                if matches!(name, "circle" | "ellipse") {
-+                    geometry.push(("cx", own.cx.to_css_string()));
-+                    geometry.push(("cy", own.cy.to_css_string()));
-+                }
-+                if name == "circle" {
-+                    geometry.push(("r", own.r.to_css_string()));
-+                }
-+                if matches!(name, "ellipse" | "rect") {
-+                    geometry.push(("rx", own.rx.to_css_string()));
-+                    geometry.push(("ry", own.ry.to_css_string()));
-+                }
-+                if matches!(name, "rect" | "image" | "use" | "foreignObject") {
-+                    geometry.push(("x", own.x.to_css_string()));
-+                    geometry.push(("y", own.y.to_css_string()));
-+                }
-+                if matches!(name, "rect" | "image") {
-+                    let position = style.get_position();
-+                    geometry.push(("width", position.width.to_css_string()));
-+                    geometry.push(("height", position.height.to_css_string()));
-+                }
-+                for (attribute, value) in geometry {
-+                    if !zero_or_calc(&value) {
++                let name = element_name;
++                let mut place = |attribute: LocalName, value: String| {
++                    if value != "0px" && value != "auto" && !value.contains("calc") {
 +                        copy.set_string_attribute(
 +                            cx,
-+                            &LocalName::from(attribute),
++                            &attribute,
 +                            DOMString::from(value.trim_end_matches("px").to_owned()),
 +                        );
 +                    }
++                };
++                // (Mostly zero or `auto`: seen before it is written out.)
++                macro_rules! length {
++                    ($attribute:tt, $value:expr) => {
++                        if $value.to_length().is_none_or(|length| length.px() != 0.) {
++                            place(local_name!($attribute), $value.to_css_string());
++                        }
++                    };
++                }
++                macro_rules! length_or_auto {
++                    ($attribute:tt, $value:expr) => {
++                        if !$value.is_auto() {
++                            place(local_name!($attribute), $value.to_css_string());
++                        }
++                    };
++                }
++                if matches!(name, "circle" | "ellipse") {
++                    length!("cx", own.cx);
++                    length!("cy", own.cy);
++                }
++                if name == "circle" {
++                    length!("r", own.r.0);
++                }
++                if matches!(name, "ellipse" | "rect") {
++                    length_or_auto!("rx", own.rx);
++                    length_or_auto!("ry", own.ry);
++                }
++                if matches!(name, "rect" | "image" | "use" | "foreignObject") {
++                    length!("x", own.x);
++                    length!("y", own.y);
++                }
++                if matches!(name, "rect" | "image") {
++                    let position = style.get_position();
++                    length_or_auto!("width", position.width);
++                    length_or_auto!("height", position.height);
 +                }
 +            }
 +
@@ -59366,11 +59557,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            if copy.has_attribute(&local_name!("style")) {
 +                copy.remove_attribute(cx, &ns!(), &local_name!("style"));
 +            }
-+            copy.set_string_attribute(
-+                cx,
-+                &LocalName::from(STYLE_FOR_THE_RENDERER),
-+                DOMString::from(whole),
-+            );
++            if !whole.is_empty() {
++                copy.set_string_attribute(cx, &style_attribute, DOMString::from(whole));
++            }
 +        }
 +
 +        if !to_measure.is_empty() {
@@ -59768,12 +59957,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                let value = (**attribute.value()).to_owned();
 +                element.remove_attribute(cx, &ns!(xlink), &local_name!("href"));
 +                element.set_string_attribute(cx, &local_name!("href"), DOMString::from(value));
-+            }
+             }
 +            let href = element.get_string_attribute(&local_name!("href"));
 +            if !href.is_empty() && !href.str().starts_with('#') {
 +                self.embed_external_use(cx, element, root_node, &href.str(), index);
 +                continue;
-             }
++            }
 +            self.process_single_use_element(cx, element, root_node)
          }
      }
@@ -59870,7 +60059,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn process_single_use_element(
          &self,
          cx: &mut JSContext,
-@@ -132,7 +1260,10 @@
+@@ -132,7 +1298,10 @@
          };
  
          let document = self.upcast::<Node>().owner_doc();
@@ -59882,7 +60071,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return;
          };
          let referenced_node = referenced_element.upcast::<Node>();
-@@ -163,12 +1294,25 @@
+@@ -163,12 +1332,25 @@
          let _ = root_node.AppendChild(cx, &cloned_node);
      }
  
@@ -59909,7 +60098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              owner_window.layout_mut().remove_cached_image(url);
              owner_window.image_cache().evict_completed_image(
                  url,
-@@ -182,6 +1326,252 @@
+@@ -182,6 +1364,252 @@
      }
  }
  
@@ -60162,7 +60351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl<'dom> LayoutDom<'dom, SVGSVGElement> {
      pub(crate) fn data(self) -> SVGElementData<'dom> {
          let svg_id = self.unsafe_get().uuid;
-@@ -203,6 +1593,15 @@
+@@ -203,6 +1631,15 @@
      }
  }
  
@@ -60178,7 +60367,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl VirtualMethods for SVGSVGElement {
      fn super_type(&self) -> Option<&dyn VirtualMethods> {
          Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
-@@ -279,3 +1678,135 @@
+@@ -279,3 +1716,135 @@
          self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
      }
  }
@@ -85519,6 +85708,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/event_loop/script_thread.rs b/servo-script/event_loop/script_thread.rs
 --- a/servo-script/event_loop/script_thread.rs
 +++ b/servo-script/event_loop/script_thread.rs
+@@ -55,10 +55,10 @@
+ use hyper_serde::Serde;
+ use js::context::{JSContext, NoGC};
+ use js::glue::GetWindowProxyClass;
+-use js::jsapi::{GCReason, JSContext as UnsafeJSContext};
++use js::jsapi::{GCReason, JSContext as UnsafeJSContext, JSGCParamKey};
+ use js::jsval::UndefinedValue;
+ use js::rust::ParentRuntime;
+-use js::rust::wrappers2::{JS_AddInterruptCallback, JS_GC, SetWindowProxyClass};
++use js::rust::wrappers2::{JS_AddInterruptCallback, JS_GC, JS_GetGCParameter, SetWindowProxyClass};
+ use layout_api::{LayoutConfig, LayoutFactory, RestyleReason, ScriptThreadFactory};
+ use media::WindowGLContext;
+ use metrics::MAX_TASK_NS;
 @@ -163,6 +163,7 @@
      CommonScriptMsg, MainThreadScriptMsg, MixedMessage, ScriptEventLoopSender,
      ScriptThreadReceivers, ScriptThreadSenders,
@@ -85571,7 +85773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// An [`ImageCacheFactory`] to use for creating [`ImageCache`]s for all of the
      /// child `Pipeline`s.
      #[no_trace]
-@@ -411,6 +442,34 @@
+@@ -411,6 +442,39 @@
      #[no_trace]
      scheduled_update_the_rendering: RefCell<Option<TimerId>>,
  
@@ -85582,6 +85784,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) That timer, restarted by each exit.
 +    #[no_trace]
 +    scheduled_collect_after_exit: Cell<Option<TimerId>>,
++
++    /// (kweb) A frame's page exited and was not collected yet: see `collect_exited_frames`.
++    frame_exited: Cell<bool>,
++    /// (kweb) The number of the last garbage collection seen, and the heap's size after it.
++    heap_after_collection: Cell<(u32, u32)>,
 +
 +    /// (kweb) Set by a timer when every page of this thread has been in the background
 +    /// (hidden tabs, pages kept for Back) for a while: a shrinking collection is due
@@ -85606,7 +85813,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Whether an animation tick or ScriptThread-triggered rendering update is pending. This might
      /// either be because the Servo renderer is managing animations and the [`ScriptThread`] has
      /// received a [`ScriptThreadMessage::TickAllAnimations`] message, because the [`ScriptThread`]
-@@ -452,8 +511,14 @@
+@@ -452,8 +516,14 @@
      let res = ScriptThread::can_continue_running();
      if !res {
          ScriptThread::prepare_for_shutdown();
@@ -85622,7 +85829,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  /// In the event of thread panic, all data on the stack runs its destructor. However, there
-@@ -493,46 +558,58 @@
+@@ -493,46 +563,58 @@
      ) -> JoinHandle<()> {
          // Setup pipeline-namespace-installing for all threads in this process.
          // Idempotent in single-process mode.
@@ -85713,7 +85920,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              })
              .expect("Thread spawning failed")
      }
-@@ -882,6 +959,7 @@
+@@ -882,6 +964,7 @@
  
          let task_queue = TaskQueue::new(self_receiver);
  
@@ -85721,7 +85928,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let closing = Arc::new(AtomicBool::new(false));
          let background_hang_monitor_exit_signal = BHMExitSignal {
              closing: closing.clone(),
-@@ -970,6 +1048,9 @@
+@@ -970,6 +1053,9 @@
                      window_proxies: Default::default(),
                      incomplete_loads: DomRefCell::new(vec![]),
                      incomplete_parser_contexts: IncompleteParserContexts(RefCell::new(vec![])),
@@ -85731,12 +85938,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      senders,
                      receivers,
                      image_cache_factory,
-@@ -1003,6 +1084,13 @@
+@@ -1003,6 +1089,15 @@
                      gpu_id_hub,
                      layout_factory,
                      scheduled_update_the_rendering: Default::default(),
 +                    collect_after_exit: Default::default(),
 +                    scheduled_collect_after_exit: Default::default(),
++                    frame_exited: Default::default(),
++                    heap_after_collection: Default::default(),
 +                    collect_hidden: Default::default(),
 +                    scheduled_collect_hidden: Default::default(),
 +                    pending_long_tasks: Default::default(),
@@ -85745,7 +85954,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      needs_rendering_update: Arc::new(AtomicBool::new(false)),
                      #[cfg(feature = "devtools")]
                      debugger_global: debugger_global.as_traced(),
-@@ -1046,6 +1134,7 @@
+@@ -1046,6 +1141,7 @@
              debug!("Running script thread.");
          }
          debug!("Stopped script thread.");
@@ -85753,7 +85962,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Process input events as part of a "update the rendering task".
-@@ -1153,7 +1242,8 @@
+@@ -1153,7 +1249,8 @@
              // documents aren't currently correctly set to the visible state when navigating
  
              // doc's rendering is suppressed for view transitions; or
@@ -85763,7 +85972,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // doc's node navigable doesn't currently have a rendering opportunity.
              //
-@@ -1166,7 +1256,15 @@
+@@ -1166,7 +1263,15 @@
              // trigger new reasons for updating the rendering don't get lost.
              document.clear_rendering_update_reasons();
  
@@ -85780,7 +85989,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // `process_pending_input_events` handles the focusing steps as well as other events
              // from `Paint`.
  
-@@ -1226,7 +1324,6 @@
+@@ -1226,7 +1331,6 @@
                  // Note: this will reflow the doc.
                  depth = document.broadcast_active_resize_observations(cx);
              }
@@ -85788,7 +85997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if document.has_skipped_resize_observations() {
                  document.deliver_resize_loop_error_notification(cx);
                  // Ensure that another turn of the event loop occurs to process
-@@ -1242,14 +1339,17 @@
+@@ -1242,14 +1346,17 @@
              // > focus changed during ongoing navigation to false.
              document.focus_handler().perform_focus_fixup_rule(cx);
  
@@ -85808,7 +86017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // See <https://github.com/whatwg/html/issues/12704>.
              // Unspecified, but necessary: Any of the previous callbacks may have put the
-@@ -1268,6 +1368,22 @@
+@@ -1268,6 +1375,22 @@
                  painters_generating_frames.insert(document.webview_id().into());
              }
  
@@ -85831,7 +86040,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // TODO: Process top layer removals according to
              // https://drafts.csswg.org/css-position-4/#process-top-layer-removals.
          }
-@@ -1381,17 +1497,25 @@
+@@ -1381,17 +1504,35 @@
  
          // Notify the background-hang-monitor we are waiting for an event.
          self.background_hang_monitor.notify_wait();
@@ -85848,11 +86057,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -            &fully_active,
 -        );
 +        let mut next_event = if self.held_messages.borrow().is_empty() {
-+            Some(self.receivers.recv(
-+                &self.task_queue,
-+                &self.timer_scheduler.borrow(),
-+                &fully_active,
-+            ))
++            // (kweb) With nothing waiting, a moment to collect a frame that went.
++            let mut waiting = None;
++            if self.frame_exited.get() {
++                waiting = self.receivers.try_recv(&self.task_queue, &fully_active);
++                if waiting.is_none() {
++                    self.collect_exited_frames(cx);
++                }
++            }
++            waiting.or_else(|| {
++                Some(self.receivers.recv(
++                    &self.task_queue,
++                    &self.timer_scheduler.borrow(),
++                    &fully_active,
++                ))
++            })
 +        } else {
 +            self.receivers.try_recv(&self.task_queue, &fully_active)
 +        };
@@ -85863,7 +86082,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              debug!("Handling event: {event:?}");
  
              // Dispatch any completed timers, so that their tasks can be run below.
-@@ -1425,14 +1549,31 @@
+@@ -1425,14 +1566,31 @@
              // If any of our input sources has an event pending, we'll perform another
              // iteration and check for events. If there are no events pending, we'll move
              // on and execute the sequential events.
@@ -85900,7 +86119,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let result = match message
                  .pipeline_id()
                  .and_then(|id| self.documents.borrow().find_global(id))
-@@ -1450,6 +1591,24 @@
+@@ -1450,6 +1608,25 @@
              }
          }
          debug!("Done processing messages");
@@ -85914,6 +86133,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // (kweb) Long Tasks.
 +        self.report_long_tasks(cx);
 +
++        self.note_heap_after_collection(cx);
 +        // (kweb) Collect the pages that exited a moment ago.
 +        if self.collect_after_exit.swap(false, Ordering::Relaxed) {
 +            self.collect_exited_pages(cx);
@@ -85925,7 +86145,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          for (_, doc) in self.documents.borrow().iter() {
              let window = doc.window();
-@@ -1458,8 +1617,21 @@
+@@ -1458,8 +1635,21 @@
                  .perform_a_dom_garbage_collection_checkpoint();
          }
  
@@ -85949,7 +86169,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.maybe_fulfill_font_ready_promises(cx);
          self.maybe_resolve_pending_screenshot_readiness_requests(cx);
-@@ -1474,6 +1646,27 @@
+@@ -1474,6 +1664,27 @@
      }
  
      fn handle_message(&self, cx: &mut JSContext, message: MixedMessage) -> ControlFlow<()> {
@@ -85977,7 +86197,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          debug!("Processing: {message:?}");
  
          // If we've received the closed signal from the BHM, only handle exit messages.
-@@ -1533,6 +1726,122 @@
+@@ -1533,6 +1744,122 @@
          result
      }
  
@@ -86100,7 +86320,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn categorize_msg(&self, msg: &MixedMessage) -> ScriptThreadEventCategory {
          match *msg {
              MixedMessage::FromConstellation(ref inner_msg) => match *inner_msg {
-@@ -1567,6 +1876,7 @@
+@@ -1567,6 +1894,7 @@
          self.background_hang_monitor
              .notify_activity(HangAnnotation::Script(category.into()));
          let start = Instant::now();
@@ -86108,7 +86328,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if self.profile_script_events {
              let profiler_chan = self.senders.time_profiler_sender.clone();
              match category {
-@@ -1720,6 +2030,27 @@
+@@ -1720,6 +2048,27 @@
              f()
          };
          let task_duration = start.elapsed();
@@ -86136,7 +86356,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          for (doc_id, doc) in self.documents.borrow().iter() {
              if let Some(pipeline_id) = pipeline_id &&
                  pipeline_id == doc_id &&
-@@ -1815,7 +2146,7 @@
+@@ -1815,7 +2164,7 @@
                  self.handle_set_document_activity_msg(cx, pipeline_id, activity)
              },
              ScriptThreadMessage::SetThrottled(pipeline_id, throttled) => {
@@ -86145,7 +86365,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              ScriptThreadMessage::PostMessage {
                  target: target_pipeline_id,
-@@ -1879,6 +2210,13 @@
+@@ -1879,6 +2228,13 @@
                  if event == WebFontLoadEvent::LoadedSuccessfully {
                      self.handle_web_font_loaded(cx.no_gc(), pipeline_id)
                  }
@@ -86159,7 +86379,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              ScriptThreadMessage::IFrameLoadFinished {
                  target: browsing_context_id,
-@@ -1943,6 +2281,37 @@
+@@ -1943,6 +2299,37 @@
              msg @ ScriptThreadMessage::ExitScriptThread => {
                  panic!("should have handled {:?} already", msg)
              },
@@ -86197,7 +86417,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ScriptThreadMessage::SetScrollStates(pipeline_id, scroll_states) => {
                  self.handle_set_scroll_states(pipeline_id, scroll_states)
              },
-@@ -2022,6 +2391,15 @@
+@@ -2022,6 +2409,15 @@
              return;
          };
  
@@ -86213,7 +86433,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.profile_event(
              ScriptThreadEventCategory::SetScrollState,
              Some(pipeline_id),
-@@ -2032,6 +2410,15 @@
+@@ -2032,6 +2428,15 @@
              },
          );
  
@@ -86229,7 +86449,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          window
              .Document()
              .event_handler()
-@@ -2756,8 +3143,10 @@
+@@ -2756,8 +3161,10 @@
          let new_has_system_focus = new_state.has_system_focus.get();
          let system_focus_changed =
              webview_state.has_system_focus.replace(new_has_system_focus) != new_has_system_focus;
@@ -86241,7 +86461,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return;
          }
  
-@@ -2781,6 +3170,11 @@
+@@ -2781,6 +3188,11 @@
              if system_focus_changed {
                  document.gained_or_lost_system_focus(cx, new_has_system_focus);
              }
@@ -86253,7 +86473,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2862,11 +3256,20 @@
+@@ -2862,11 +3274,20 @@
          reports_chan.send(ProcessReports::new(reports));
      }
  
@@ -86275,7 +86495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              },
              None => {
-@@ -3230,6 +3633,62 @@
+@@ -3230,6 +3651,62 @@
              return None;
          };
  
@@ -86338,7 +86558,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let load = self.incomplete_loads.borrow_mut().remove(idx);
          metadata.map(|meta| self.load(cx, meta, load, origin))
      }
-@@ -3251,10 +3710,16 @@
+@@ -3251,10 +3728,16 @@
          discard_browsing_context: DiscardBrowsingContext,
      ) {
          debug!("{pipeline_id}: Starting pipeline exit.");
@@ -86355,7 +86575,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(document) = document {
              // We should never have a pipeline that's still an incomplete load, but also has a Document.
              debug_assert!(
-@@ -3269,11 +3734,34 @@
+@@ -3269,11 +3752,34 @@
                  parser.abort(cx, AbortReason::PipelineExited);
              }
  
@@ -86390,7 +86610,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Clear any active animations and unroot all of the associated DOM objects.
              debug!("{pipeline_id}: Clearing animations");
              document.animation_manager().clear();
-@@ -3326,9 +3814,89 @@
+@@ -3326,9 +3832,121 @@
          // or that have been dropped on other threads.
          LivePromiseReferences::expensive_prune_dropped_promises();
  
@@ -86398,6 +86618,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // script allocates enough, and the pages left on this thread may be idle.
 +        if page_exited {
 +            self.schedule_collect_after_exit();
++        } else {
++            self.frame_exited.set(true);
 +        }
 +
          debug!("{pipeline_id}: Finished pipeline exit");
@@ -86406,7 +86628,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) Collect exited pages five seconds after the last exit: closing several tabs
 +    /// at once costs one collection, and one that follows a page dropped from the
 +    /// back-forward cache comes after the new page's load. Pages only: frames come and
-+    /// go too often (ads), and what they leave is small and collected in time anyway.
++    /// go too often (ads); see `collect_exited_frames` for those.
 +    fn schedule_collect_after_exit(&self) {
 +        if let Some(timer_id) = self.scheduled_collect_after_exit.take() {
 +            self.timer_scheduler.borrow_mut().cancel_timer(timer_id);
@@ -86477,10 +86699,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        release_freed_memory();
 +    }
 +
++    /// (kweb) A collection in the first idle moment after a frame went, when there is
++    /// enough to collect: a frame's page is all garbage then, and left to the collector's
++    /// own thresholds it was swept in the middle of what the page did next (Speedometer,
++    /// whose every test is a page in a frame: 60 to 140 ms at a time, in the measured
++    /// steps). Small frames (ads come and go) are left to the thresholds: the heap must
++    /// have grown by some megabytes and by a quarter since the last collection.
++    #[expect(unsafe_code)]
++    fn collect_exited_frames(&self, cx: &mut JSContext) {
++        self.frame_exited.set(false);
++        const WORTH_IT: u32 = 3 * 1024 * 1024;
++        let size = unsafe { JS_GetGCParameter(cx, JSGCParamKey::JSGC_BYTES) };
++        let (_, after_last) = self.heap_after_collection.get();
++        let grown = size.saturating_sub(after_last);
++        if grown < WORTH_IT || grown < after_last / 4 {
++            return;
++        }
++        unsafe { JS_GC(cx, GCReason::API) };
++        self.note_heap_after_collection(cx);
++    }
++
++    /// (kweb) Remembers the heap's size when a collection has run since the last look.
++    #[expect(unsafe_code)]
++    fn note_heap_after_collection(&self, cx: &mut JSContext) {
++        let number = unsafe { JS_GetGCParameter(cx, JSGCParamKey::JSGC_MAJOR_GC_NUMBER) };
++        if number != self.heap_after_collection.get().0 {
++            let size = unsafe { JS_GetGCParameter(cx, JSGCParamKey::JSGC_BYTES) };
++            self.heap_after_collection.set((number, size));
++        }
++    }
++
      /// Handles a request to exit the script thread and shut down layout.
      fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
          debug!("Exiting script thread.");
-@@ -3417,10 +3985,11 @@
+@@ -3417,10 +4035,11 @@
          };
  
          let storage = match storage_type {
@@ -86495,7 +86747,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return;
          };
  
-@@ -3605,6 +4174,18 @@
+@@ -3605,6 +4224,18 @@
                  )
              },
          };
@@ -86514,7 +86766,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          #[cfg(feature = "devtools")]
          if self.senders.devtools_server_sender.is_some() {
              self.debugger_global.fire_add_debuggee(
-@@ -3615,6 +4196,13 @@
+@@ -3615,6 +4246,13 @@
              );
          }
  
@@ -86528,7 +86780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut realm = enter_auto_realm(cx, &*window);
          let cx = &mut realm;
  
-@@ -3638,6 +4226,14 @@
+@@ -3638,6 +4276,14 @@
              Some(final_url.clone()),
          );
  
@@ -86543,7 +86795,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3656,6 +4252,12 @@
+@@ -3656,6 +4302,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -86556,7 +86808,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -3702,6 +4304,20 @@
+@@ -3702,6 +4354,20 @@
              image_cache,
          );
  
@@ -86577,7 +86829,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 8. Let loadTimingInfo be a new document load timing info with its
          //   navigation start time set to navigationParams's response's timing
          //   info's start time.
-@@ -3873,6 +4489,9 @@
+@@ -3873,6 +4539,9 @@
  
          if incomplete.throttled {
              window.set_throttled(true);
@@ -86587,7 +86839,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          document
-@@ -4149,14 +4768,19 @@
+@@ -4149,14 +4818,19 @@
              self.start_synchronous_page_load(cx, incomplete, source_origin);
              return;
          }
@@ -86609,7 +86861,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              incomplete.webview_id(),
              incomplete.pipeline_id,
              incomplete.load_data.url.clone(),
-@@ -4165,6 +4789,10 @@
+@@ -4165,6 +4839,10 @@
              incomplete.target_snapshot_params,
              source_origin,
          );
@@ -86620,7 +86872,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.incomplete_parser_contexts
              .0
              .borrow_mut()
-@@ -4192,6 +4820,18 @@
+@@ -4192,6 +4870,18 @@
              return;
          };
  
@@ -86639,7 +86891,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match message {
              FetchResponseMsg::ProcessResponse(_request_id, metadata) => {
                  self.handle_fetch_metadata(cx, pipeline_id, metadata)
-@@ -4210,6 +4850,37 @@
+@@ -4210,6 +4900,37 @@
          }
      }
  
@@ -86677,7 +86929,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_fetch_metadata(
          &self,
          cx: &mut JSContext,
-@@ -4231,6 +4902,10 @@
+@@ -4231,6 +4952,10 @@
          if let Some(&mut (_, ref mut ctxt)) = parser {
              ctxt.process_response(self, cx, fetch_metadata);
          }
@@ -86688,7 +86940,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_fetch_chunk(&self, cx: &mut JSContext, pipeline_id: PipelineId, chunk: Bytes) {
-@@ -4616,18 +5291,121 @@
+@@ -4616,18 +5341,121 @@
              return;
          };
  
@@ -86762,7 +87014,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            ));
 +            return;
 +        }
-+
+ 
 +        // kweb: the script may name a world and ask for the frames as well (dom/worlds.rs).
 +        let (world, all_frames, format, script) = crate::dom::worlds::evaluation_target(&script);
 +        if all_frames {
@@ -86779,7 +87031,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                let _ = crate::dom::worlds::run_in_world(cx, &frame, world, script, "", None);
 +            }
 +        }
- 
++
 +        let global_scope = window.as_global_scope();
          rooted!(&in(cx) let mut return_value = UndefinedValue());
 -        if let Err(err) = global_scope.evaluate_js_on_global(
@@ -86817,7 +87069,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4805,3 +5583,114 @@
+@@ -4805,3 +5633,114 @@
      // TODO
      Some(browsing_context)
  }
@@ -88190,7 +88442,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -929,6 +1083,18 @@
+@@ -929,6 +1083,24 @@
          {
              p.element.insert_selector_flags(flags);
          }
@@ -88206,6 +88458,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            p.element
 +                .insert_selector_flags(ElementSelectorFlags::HAS_SLOW_SELECTOR);
 +        }
++    }
++
++    /// (kweb) What occurs in the element's subtree, so that `querySelector` can pass over it.
++    #[inline]
++    fn subtree_filter(&self) -> u64 {
++        self.element.subtree_names_for_layout()
      }
  
      fn add_element_unique_hashes(&self, filter: &mut BloomFilter) -> bool {

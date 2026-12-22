@@ -2684,6 +2684,55 @@ in the reflector (not read from the JS object), one copy fewer of a text field's
 gone page's trees dropped when it goes (not by the collector inside the next test). jQuery
 alone 344 → 321 ms; full runs 15.2 and 15.7 against 14.9 and 15.1 before.
 
+Tenth round, 2026-12-22 ("figure out why it is so slow compared to Chromium"). Measured
+with Speedometer served from this machine, five iterations, each browser bound to the same
+twelve processor threads:
+
+| | Before | Now | Firefox 161 | Chromium |
+|---|---|---|---|---|
+| Speedometer 3.1 | 16.1 | 18.8 | 24.3 | 29.7 |
+| Time of the twenty tests, Chromium = 1 (geometric mean) | 1.85 | 1.61 | 1.24 | 1 |
+
+Kite itself, not bound to any processors, on a headless KWin (`membench/classic.py speedo
+kweb`, two runs each): 15.2 and 15.1 before, 17.8 and 17.6 now; 15.6 with the changes to the
+code but without the profile.
+
+What the measuring said first, as most of it rules something out:
+
+- Nothing waits. In the timed steps the page's thread is on the processor all the time, and
+  waiting for the style and layout threads is 0.15 %. With one such thread instead of six the
+  score falls by a tenth.
+- The code is not badly fed: kweb stands still for lack of instructions in 22 % of the
+  cycles, Chromium in 28 %. kweb executes more instructions for the same step, and somewhat
+  fewer in each cycle.
+- No single part is slow. With every test weighing the same: SpiderMonkey 21 %, the page's own
+  compiled script 19 %, the DOM 14 %, layout and text 10 %, style 9 %, allocating memory 8 %
+  (from hundreds of places, none above 0.6 %), roots 2 %, the rest spread. Of all that, 29 % is
+  under a reflow.
+
+What was done:
+
+| Change | Effect |
+|---|---|
+| Building with a profile (`scripts/pgo.sh`, `scripts/pgo/README.md`): the compiler is told what kweb does most. Chromium and Firefox are built so; Kite was not. For now a build to be asked for: the releases are still built without | 14 % |
+| A frame's page is collected in the first idle moment after it goes, not in the middle of what the page does next | 3 %; ES5 18 % |
+| `querySelector` passes over parts of the page that have none of the names it looks for | ES6-Complex-DOM 21 % |
+| The styles of an `<svg>`'s elements are compared with the parent's as values, not as text | observable-plot 18 % |
+| Roots are made and dropped in line | under 1 % |
+
+And one fault, found because a run came out without a score: two frames loading the same script
+that is to be revalidated (`no-cache`) could leave the second with an empty script, half of one,
+or an error (`kwebt/refetch.py`, the patches' README).
+
+Measured and not done: link-time optimization on top of the profile (6 % slower), more of
+glibc's per-thread memory cache, huge pages (no difference).
+
+What is left is spread out. The largest gaps to Chromium are ES6-Complex-DOM (2.7×), jQuery (2.4×,
+`innerHTML`: some twenty small steps for each node, and the collector where the page itself makes
+the garbage), Svelte (2.2×) and ES5 (2.1×). Where a next round could look: SpiderMonkey is linked as
+Servo publishes it, built without a profile (some 3 % by estimate, for building it ourselves);
+dropping DOM objects in idle slices instead of inside the collection (about a tenth of jQuery).
+
 ### Processor time on pages that move
 
 Asked on 2026-12-13 (work.txt: "are we using webrender for gpu rendering, kite appears

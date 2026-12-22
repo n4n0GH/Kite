@@ -1,0 +1,29 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Training: data</title>
+<!-- What goes on without being seen: requests, JSON, streams, workers, storage, cryptography,
+     WebAssembly, text and dates in many forms, sound worked out and not played. See ../README.md. -->
+<body><script>
+"use strict";
+const wait = ms => new Promise(done => setTimeout(done, ms)), sure = async f => { try { return await f(); } catch (e) { (window.failed ??= []).push(String(e)); } };
+const big = () => ({ list: Array.from({ length: 1500 }, (_, i) => ({ id: i, name: "Näme " + i, tags: ["a", "b" + i % 9], at: new Date(1.7e12 + i * 1e7).toISOString(), deep: { x: i / 7, y: null, z: i % 2 == 0 } })) });
+const worker = new Worker(URL.createObjectURL(new Blob([`onmessage = e => { const t = JSON.parse(e.data); let s = 0; for (const i of t.list) s += i.deep.x; const b = new Uint8Array(50000).map((_, i) => i * 7); postMessage({ s, b }, [b.buffer]); }`], { type: "text/javascript" })));
+const ask = text => new Promise(done => { worker.onmessage = e => done(e.data); worker.postMessage(text); });
+const open = () => new Promise((done, no) => { const r = indexedDB.open("training", 1); r.onupgradeneeded = () => r.result.createObjectStore("s", { keyPath: "id" }); r.onsuccess = () => done(r.result); r.onerror = () => no(r.error); });
+// (module (func (export "f") (param i32) (result i32) — a loop that adds.)
+const wasm = Uint8Array.from([0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 1, 96, 1, 127, 1, 127, 3, 2, 1, 0, 7, 5, 1, 1, 102, 0, 0, 10, 27, 1, 25, 1, 1, 127, 3, 64, 32, 1, 32, 0, 106, 33, 1, 32, 0, 65, 1, 107, 34, 0, 13, 0, 11, 32, 1, 11]);
+(async () => {
+  const end = performance.now() + 7000; let round = 0; const db = await sure(open);
+  while (performance.now() < end) {
+    round++; const text = JSON.stringify(big()); JSON.parse(text, (k, v) => v); await sure(() => ask(text));
+    await sure(async () => { for (const page of ["document.html", "dom.html", "drawing.html"]) { const r = await fetch(page + "?" + round, { headers: { "X-Round": round } }); const t = await r.text(); new DOMParser().parseFromString(t, "text/html"); t.split(/\s+/).map(w => w.toLowerCase()).filter(w => /^[a-z]{3,}$/.test(w)).sort(); } });
+    await sure(async () => { const x = new XMLHttpRequest(); x.open("GET", "data.html?" + round); x.responseType = "arraybuffer"; await new Promise(done => { x.onloadend = done; x.send(); }); const bytes = new Uint8Array(x.response); new TextDecoder().decode(bytes); btoa(String.fromCharCode(...bytes.subarray(0, 4000))); await crypto.subtle.digest("SHA-256", bytes); });
+    await sure(async () => { const zip = new Blob([text]).stream().pipeThrough(new CompressionStream("gzip")).pipeThrough(new DecompressionStream("gzip")); await new Response(zip).text(); });
+    if (db) await sure(() => new Promise((done, no) => { const t = db.transaction("s", "readwrite"), s = t.objectStore("s"); for (const i of big().list.slice(0, 80)) s.put(i); s.getAll(); t.oncomplete = done; t.onerror = no; }));
+    await sure(async () => { const { instance } = await WebAssembly.instantiate(wasm); instance.exports.f(200000); });
+    await sure(() => { for (let i = 0; i < 60; i++) { localStorage.setItem("k" + i, text.slice(0, 200)); localStorage.getItem("k" + i); const u = new URL("../a/b?q=" + i + "&ü=1#h", location.href); u.searchParams.append("z", i); String(u); new Date(1.7e12 + i * 1e9).toLocaleDateString(); (i * 1234.5).toLocaleString(); structuredClone({ a: [i, new Map([[i, "x"]])] }); } });
+    if (round % 8 == 1) await sure(async () => { const s = crypto.subtle, bytes = new TextEncoder().encode(text), iv = crypto.getRandomValues(new Uint8Array(12)); const k = await s.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]); await s.decrypt({ name: "AES-GCM", iv }, k, await s.encrypt({ name: "AES-GCM", iv }, k, bytes)); const h = await s.generateKey({ name: "HMAC", hash: "SHA-256" }, true, ["sign"]); await s.sign("HMAC", h, bytes); const e = await s.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]); await s.verify({ name: "ECDSA", hash: "SHA-256" }, e.publicKey, await s.sign({ name: "ECDSA", hash: "SHA-256" }, e.privateKey, bytes), bytes); await s.digest("SHA-512", bytes); });
+    await sure(async () => { const a = new OfflineAudioContext(1, 8000, 16000), o = a.createOscillator(), g = a.createGain(); g.gain.linearRampToValueAtTime(0, .5); o.connect(g).connect(a.destination); o.start(); await a.startRendering(); });
+    await wait(0);
+  }
+  worker.terminate(); document.title = "done"; window.trained = round;
+})();
+</script>
