@@ -2333,7 +2333,10 @@ off ("Widevine EME disabled").
   answer: kweb tells it of no protected output, as Chromium on Linux does, so a key that needs
   HDCP is "output-restricted" and a service is to choose a lower resolution. Played with Shaka Player and Google's demo
   streams and test licence proxy, in a Kite tab too: WebM (VP9) and MP4 (H.264, CENC).
-  The CDM is loaded into Kite's process (Chromium and Firefox give it a process of its own),
+  The CDM is loaded with a page's first Widevine `MediaKeys`, not when a page only asks
+  whether there is Widevine (as sites and scripts that tell browsers apart do: Chromium and
+  Firefox answer that from its manifest too). It is loaded into Kite's process (Chromium and
+  Firefox give it a process of its own),
   and kweb does not prove to it what kweb is (no "verified media path", which Firefox on
   Linux has neither): services that ask for that, or for hardware security, may refuse it or
   give lower resolutions. Not tried with any streaming service yet. The Flatpak sees no other

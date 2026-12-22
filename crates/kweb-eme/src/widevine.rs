@@ -197,8 +197,13 @@ pub fn set_allowed(allowed: bool) {
 }
 
 /// Whether Widevine can be had: allowed, and its CDM there and loaded.
+///
+/// The CDM is not loaded for this: pages ask whether there is Widevine to know what they may play,
+/// and scripts that tell browsers apart ask it too. Its library is found once (Chromium and Firefox
+/// answer from its manifest the same way); it is loaded with the first `MediaKeys`.
 pub fn available() -> bool {
-    ALLOWED.load(std::sync::atomic::Ordering::Relaxed) && THREAD.is_some()
+    static FOUND: LazyLock<bool> = LazyLock::new(|| library().is_some());
+    ALLOWED.load(std::sync::atomic::Ordering::Relaxed) && *FOUND
 }
 
 /// The version of the CDM that is used, as it says it.
@@ -221,10 +226,12 @@ fn send(command: Command) -> bool {
 /// A new instance of the CDM for a `MediaKeys` (its number in `keys`); `ready` gets its number
 /// once it is initialized, or none. `events` gets what its sessions say, on the CDM's thread.
 pub fn new_instance(media_keys: u64, storage: Storage, events: Box<dyn Fn(Event) + Send>, ready: Box<dyn FnOnce(Option<u64>) + Send>) {
-    let command = Command::New { media_keys, storage, events, reply: ready };
-    if !send(command) {
-        // (The command, and with it `ready`, was dropped: nothing can be told.)
+    // (Here the CDM is loaded, with its thread, if it is not yet.)
+    if THREAD.is_none() {
+        ready(None);
+        return;
     }
+    send(Command::New { media_keys, storage, events, reply: ready });
 }
 
 pub fn create_session(instance: u64, init_type: &str, data: Vec<u8>, reply: Reply<String>) {
