@@ -459,6 +459,7 @@ fn engine() -> &'static kweb::Engine {
         spelling_changed();
         kweb::set_hardware_video_decoding(a.shared.settings().get_bool("engine.kwebHardwareVideo"));
         kweb::set_widevine(a.shared.settings().get_bool("engine.kwebWidevine"));
+        crate::widevine::tell_engine();
         cross_origin_isolation_changed();
         // Sites whose cookies were deleted before it ran, and those kept "until Kite
         // closes" (left over from a session that didn't end normally, as for QtWebEngine).
@@ -1058,6 +1059,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                     kweb::Event::NoticeClosed(id) => json!({"t": "noticeClosed", "id": id.to_string()}),
                     kweb::Event::BringUp => json!({"t": "bringUp"}),
                     kweb::Event::KeepsScreenOn(on) => json!({"t": "screenOn", "on": on}),
+                    kweb::Event::LacksWidevine(origin) => json!({"t": "lacksWidevine", "origin": origin}),
                     kweb::Event::HoldPointer { unadjusted } => json!({"t": "pointer", "hold": true, "unadjusted": unadjusted}),
                     kweb::Event::FreePointer => json!({"t": "pointer", "hold": false}),
                     kweb::Event::Load(load) => json!({"t": "load", "state": match load {

@@ -418,6 +418,10 @@ pub enum Event {
     BringUp,
     /// The page keeps the screen on now, or no longer (`navigator.wakeLock`).
     KeepsScreenOn(bool),
+    /// The page, or a frame it lets play protected media (the origin that asked), would play some
+    /// if there were a Widevine CDM ([`set_widevine_folder`]); it was told that there is none.
+    /// Comes for each time it asks.
+    LacksWidevine(String),
     /// The page wants the pointer held (`requestPointerLock()`): [`View::pointer_held`] when it
     /// is, then [`View::pointer_moved`]; [`View::pointer_free`] when it isn't, or no longer.
     /// `unadjusted`: moves without the desktop's acceleration.
@@ -1249,10 +1253,22 @@ pub fn set_hardware_video_decoding(on: bool) {
 }
 
 /// Whether video protected by Widevine plays, with a CDM that Chromium, Chrome or Firefox
-/// downloaded (`kweb_eme::widevine`). On at the start. Holds for `requestMediaKeySystemAccess`
-/// from then on.
+/// downloaded or that is in the embedder's folder (`kweb_eme::widevine`). On at the start.
+/// Holds for `requestMediaKeySystemAccess` from then on.
 pub fn set_widevine(allowed: bool) {
     kweb_eme::widevine::set_allowed(allowed);
+}
+
+/// Where the embedder keeps the Widevine CDMs it downloaded (`<folder>/<version>/
+/// libwidevinecdm.so`). To be called again when one was put there or taken away; pages
+/// loaded from then on have it.
+pub fn set_widevine_folder(folder: std::path::PathBuf) {
+    kweb_eme::widevine::set_folder(folder);
+}
+
+/// The Widevine CDM that is used, wherever it is from.
+pub fn widevine_library() -> Option<std::path::PathBuf> {
+    kweb_eme::widevine::library()
 }
 
 /// The most frames a second a view has, whatever its screen's rate (None, as at the

@@ -252,6 +252,9 @@ Q_SIGNALS:
     // The page that asked is gone: nobody waits for the answer.
     void permissionWithdrawn(const QString &id);
     void screenOnChanged(bool on);
+    // The page would play protected video if there were Widevine (`origin`: who asked, the
+    // page or a frame it lets have it). Comes for each time it asks.
+    void lacksWidevine(const QString &origin);
     void locatingChanged();
     void capturingChanged();
     // The page was let know where the user is, and the system can't say: 1 its location

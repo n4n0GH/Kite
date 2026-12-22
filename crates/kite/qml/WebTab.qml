@@ -144,6 +144,13 @@ Item {
         })))
     }
     property var pendingPermissions: []
+    // The page would play protected video and there is no Widevine: {origin, host} for the
+    // bar that offers to download it, or null.
+    property var widevineFor: null
+    function offerWidevine(origin) {
+        const host = Browser.hostOf(url)
+        if (widevineFor === null && app.mayOfferWidevine(host)) widevineFor = {origin: promptOrigin(origin), host: host}
+    }
     property var certError: null
     property string certFingerprint: ""
     // Only a tab being shown holds a certificate warning open: while one waits for an
@@ -1048,6 +1055,7 @@ Item {
         // (A page shown that is not the one whose load failed, with no load to say so:
         // a step back to a page the engine had kept. Its start-up screen goes.)
         if (loadError !== null && String(url) !== loadError.shown) loadError = null
+        if (widevineFor !== null && Browser.hostOf(url) !== widevineFor.host) widevineFor = null
     }
     onTitleChanged: window.setTabProperty(tabId, "title", title)
     onLoadingChanged: { window.setTabProperty(tabId, "loading", loading); if (!loading) app.trimSoon() }
@@ -1089,6 +1097,13 @@ Item {
                     Kirigami.Action { text: "Cancel"; icon.name: "dialog-cancel"; onTriggered: wt.externalPrompt = "" }
                 ]
             }
+        }
+
+        Loader {
+            Layout.fillWidth: true
+            active: wt.widevineFor !== null && wt.shownByKweb
+            visible: active
+            sourceComponent: WidevineBar { tab: wt }
         }
 
         Loader {

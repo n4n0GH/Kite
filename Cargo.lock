@@ -4691,6 +4691,7 @@ dependencies = [
  "rustls-native-certs",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tungstenite 0.28.0",
  "ureq",

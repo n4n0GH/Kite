@@ -71,6 +71,17 @@ pub enum Refusal {
     NotSupported(&'static str),
 }
 
+/// What Widevine can do for the media: in software, as the CDM is on Linux.
+const WIDEVINE_ROBUSTNESS: [&str; 3] = ["", "SW_SECURE_CRYPTO", "SW_SECURE_DECODE"];
+
+/// Whether a page is refused one of the configurations it offers only because there is no
+/// Widevine CDM: with one, it could play.
+pub fn lacks_widevine(key_system: &str, offered: &[Configuration], playable: impl Fn(&str) -> bool) -> bool {
+    key_system == crate::WIDEVINE
+        && crate::widevine::is_missing()
+        && offered.iter().any(|configuration| configuration_of(configuration, &WIDEVINE_ROBUSTNESS, true, &playable).is_some())
+}
+
 /// The init data types Clear Key reads.
 pub const INIT_DATA_TYPES: [&str; 3] = ["cenc", "keyids", "webm"];
 
@@ -85,8 +96,7 @@ pub fn supported(key_system: &str, offered: &[Configuration], playable: impl Fn(
     }
     let robustness: &[&str] = match key_system {
         crate::CLEAR_KEY => &[""],
-        // (In software, as the CDM is on Linux: no hardware's robustness.)
-        crate::WIDEVINE if crate::widevine::available() => &["", "SW_SECURE_CRYPTO", "SW_SECURE_DECODE"],
+        crate::WIDEVINE if crate::widevine::available() => &WIDEVINE_ROBUSTNESS,
         crate::WIDEVINE => return Err(Refusal::NotSupported("Widevine EME disabled")),
         _ => return Err(Refusal::NotSupported("Key system is unsupported")),
     };
@@ -149,6 +159,7 @@ mod tests {
 
     #[test]
     fn as_firefox_answers() {
+        let _turn = crate::widevine::TURN.lock().unwrap_or_else(|e| e.into_inner());
         let offered = Configuration {
             label: "x".into(),
             init_data_types: vec!["cenc".into(), "keyids".into(), "webm".into()],
@@ -165,12 +176,20 @@ mod tests {
         assert_eq!(supported(crate::CLEAR_KEY, &[], playable), Err(Refusal::TypeError("Candidate MediaKeySystemConfigs is empty")));
         assert_eq!(supported("org.example", &[offered.clone()], playable), Err(Refusal::NotSupported("Key system is unsupported")));
         // (Widevine as there is a CDM on the machine or not.)
-        let widevine = supported(crate::WIDEVINE, &[offered], playable);
+        let widevine = supported(crate::WIDEVINE, &[offered.clone()], playable);
         if crate::widevine::available() {
             assert!(widevine.is_ok());
         } else {
             assert_eq!(widevine, Err(Refusal::NotSupported("Widevine EME disabled")));
         }
+        // (It lacks one if there is none and there is something to play with it.)
+        let hardware = Configuration {
+            video: vec![Capability { robustness: "HW_SECURE_ALL".into(), ..video(r#"video/mp4; codecs="avc1.42E01E""#) }],
+            ..Default::default()
+        };
+        assert_eq!(lacks_widevine(crate::WIDEVINE, &[hardware.clone(), offered.clone()], playable), crate::widevine::is_missing());
+        assert!(!lacks_widevine(crate::WIDEVINE, &[hardware], playable));
+        assert!(!lacks_widevine(crate::CLEAR_KEY, &[offered], playable));
         // An empty one is given back empty.
         let nothing = supported(crate::CLEAR_KEY, &[Configuration::default()], playable).unwrap();
         assert!(nothing.video.is_empty() && nothing.init_data_types.is_empty());

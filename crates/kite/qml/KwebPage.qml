@@ -797,6 +797,7 @@ KwebView {
         _toldNavigation = ""
         // (What the page before asked for is nobody's any more.)
         if (wt.pendingPermissions.some(p => p.wakeLock || p.siteAnswer)) wt.pendingPermissions = wt.pendingPermissions.filter(p => !p.wakeLock && !p.siteAnswer)
+        wt.widevineFor = null
         wt.loadsStarted++
         wt.loadStartedAt = Date.now()
         wt.crashed = false
@@ -856,6 +857,7 @@ KwebView {
     }
     onPermissionWithdrawn: id => wt.withdrawCapture(id)
     onScreenOnChanged: on => wt.setWakeLock(on)
+    onLacksWidevine: origin => wt.offerWidevine(origin)
     onNoPlace: why => wt.window.toast(why === 1 ? "The system's location service has refused Kite. It decides by the system's own settings." : "This system has no location service (GeoClue), so the site can't be told where you are.", "mark-location", 8000)
     // Notifications of the page, as the desktop shows them: by their number, until they are gone.
     property var _notices: ({})

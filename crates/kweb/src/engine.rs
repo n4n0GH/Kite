@@ -333,6 +333,11 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             shared.push(Event::AsksToLeave(asks));
         }
     }));
+    script::protected_media::set_lack_sink(Box::new(|id, origin| {
+        if let Some(shared) = crate::downloads::view(id) {
+            shared.push(Event::LacksWidevine(origin));
+        }
+    }));
     script::wakelocks::set_wake_sink(Box::new(|id, on| {
         if let Some(shared) = crate::downloads::view(id) {
             shared.push(Event::KeepsScreenOn(on));

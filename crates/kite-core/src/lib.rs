@@ -57,6 +57,7 @@ pub mod translate;
 pub mod util;
 pub mod webext;
 pub mod welcome;
+pub mod widevine;
 pub mod zmachine;
 
 pub use paths::Profile;

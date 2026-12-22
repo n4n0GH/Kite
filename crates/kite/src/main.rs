@@ -31,6 +31,7 @@ mod siteanswers;
 mod startpage;
 mod state;
 mod translator;
+mod widevine;
 mod ytdlp;
 
 use std::ffi::CString;
@@ -444,6 +445,10 @@ fn main() {
         // addresses they keep for safe search that can't be switched off.
         if state::app().parental.restrictions().is_some_and(|r| r.safe_search) {
             flags.push(format!("--host-resolver-rules=\"{}\"", kite_core::parental::safe_search_resolver_rules()));
+        }
+        // Widevine that the user had Kite download (widevine.rs).
+        if let Some(path) = widevine::path_for_qtwebengine() {
+            flags.push(format!("--widevine-path=\"{}\"", path.display()));
         }
         if let Ok(user) = std::env::var("QTWEBENGINE_CHROMIUM_FLAGS") {
             flags.push(user);

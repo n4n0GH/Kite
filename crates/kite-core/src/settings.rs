@@ -202,6 +202,9 @@ pub fn defaults() -> Map<String, Value> {
         // processor (kweb::set_hardware_video_decoding).
         "engine.kwebHardwareVideo": true,
         "engine.kwebWidevine": true,
+        // A page that would play protected video and finds no Widevine: the user is offered
+        // to download it from Google (kite_core::widevine).
+        "engine.offerWidevine": true,
         // kweb paints on the graphics card (and, where Kite's window draws with OpenGL on
         // EGL, hands it the pictures without a copy); off: on the CPU, as at first. Read
         // when the engine starts.

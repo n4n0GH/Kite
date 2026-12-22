@@ -1195,7 +1195,44 @@ ManagerWindow {
             Hint { text: "Videos are decoded by the graphics card where it can (VA-API), which takes far less of the processor. Turn this off if videos show wrong colours, stutter or stay black with your graphics driver. Applies to videos started from now on." }
             // ("engine.kwebWidevine", kweb::set_widevine)
             Check { Kirigami.FormData.label: "Protected video:"; text: "Play video protected by Widevine (DRM)"; key: "engine.kwebWidevine" }
-            Hint { text: "Streaming sites protect their films with Widevine, Google's decryption module, which Kite may not bring along. kweb uses one that Chromium, Chrome or Firefox downloaded, if there is one, as QtWebEngine does. It runs inside Kite, and what it does cannot be looked into. Off: such sites say that they cannot play here. Applies to pages loaded from now on." }
+            Hint { text: "Streaming sites protect their films with Widevine, Google's decryption module, which Kite may not bring along. kweb uses one that Chromium, Chrome or Firefox downloaded, if there is one, as QtWebEngine does, or one that you had Kite download. It runs inside Kite, and what it does cannot be looked into. Off: such sites say that they cannot play here. Applies to pages loaded from now on." }
+            RowLayout {
+                id: widevineRow
+                readonly property var there: w.app.widevine
+                readonly property string size: there ? w.app.formatBytes(there.size) : ""
+                Component.onCompleted: w.app.readWidevine()
+                QQC2.Label {
+                    text: !widevineRow.there ? ""
+                        : widevineRow.there.running ? "Downloading Widevine from Google: " + w.app.formatBytes(widevineRow.there.done) + " of " + widevineRow.size
+                        : widevineRow.there.error !== "" ? "Widevine couldn't be downloaded."
+                        : widevineRow.there.from === "Kite" ? "Widevine " + widevineRow.there.own + ", downloaded by Kite."
+                        : widevineRow.there.from !== "" ? "Widevine is there: " + (widevineRow.there.from === "elsewhere" ? "from another place." : widevineRow.there.from + "'s.")
+                        : widevineRow.there.offered !== "" ? "There is no Widevine on this computer." : "There is no Widevine for this computer's processor."
+                    QQC2.ToolTip.text: widevineRow.there ? widevineRow.there.error : ""
+                    QQC2.ToolTip.visible: widevineHover.hovered && QQC2.ToolTip.text !== ""
+                    HoverHandler { id: widevineHover }
+                }
+                QQC2.Button {
+                    visible: !!widevineRow.there && !widevineRow.there.running && widevineRow.there.offered !== "" && (widevineRow.there.from === "" || widevineRow.there.old)
+                    text: widevineRow.there && widevineRow.there.old ? "Update…" : "Download…"
+                    icon.name: "download"
+                    onClicked: w.app.askWidevine()
+                }
+                QQC2.Button {
+                    visible: !!widevineRow.there && widevineRow.there.running
+                    text: "Cancel"
+                    icon.name: "dialog-cancel"
+                    onClicked: Browser.stopWidevineDownload()
+                }
+                QQC2.Button {
+                    visible: !!widevineRow.there && !widevineRow.there.running && widevineRow.there.own !== ""
+                    text: "Remove"
+                    icon.name: "edit-delete"
+                    onClicked: { const e = Browser.removeWidevine(); if (e !== "") w.app.toast("Widevine couldn't be removed: " + e, "dialog-error") }
+                }
+            }
+            Check { text: "Offer to download Widevine when a page asks for it"; key: "engine.offerWidevine" }
+            Hint { text: "Only where no browser on this computer has one. Nothing is downloaded before you say so. Pages shown with QtWebEngine use what Kite downloaded once Kite is started again, and don't ask." }
             // ("engine.kwebFrameRate60", kweb::set_frame_rate_cap)
             Check { Kirigami.FormData.label: "Motion:"; text: "Move pages at most 60 frames a second"; key: "engine.kwebFrameRate60" }
             Hint { text: "Animations, smooth scrolling and moving pictures go at your screen's refresh rate. On a screen faster than 60 Hz, this saves the processor work on pages that move, and they move less smoothly." }

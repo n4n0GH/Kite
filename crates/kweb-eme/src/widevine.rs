@@ -1,6 +1,7 @@
 //! Widevine: the Content Decryption Module that Chrome, Chromium and Firefox download from
 //! Google (`libwidevinecdm.so`), which kweb does not have and cannot bring along. One that is
-//! there is used, from where QtWebEngine looks for one (`library`). It decrypts samples for
+//! there is used, from where QtWebEngine looks for one, or that the embedder has downloaded
+//! for its user (`library`, `set_folder`). It decrypts samples for
 //! kweb's decoders ("decrypt only", as Chromium has it on desktops); its licence requests and
 //! answers go between the page and the page's licence server.
 //!
@@ -12,7 +13,7 @@ use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::KeyId;
@@ -46,8 +47,17 @@ unsafe extern "C" {
     ) -> u32;
 }
 
+/// The embedder's own folder of CDMs, a folder in it for each version.
+static FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Where the embedder keeps CDMs it downloaded: `<folder>/<version>/libwidevinecdm.so`.
+pub fn set_folder(folder: PathBuf) {
+    *FOLDER.lock().unwrap_or_else(|e| e.into_inner()) = Some(folder);
+    look_again();
+}
+
 /// The CDM's library: `KWEB_WIDEVINE`, else the newest of those Chromium, Chrome and Firefox
-/// downloaded for themselves (where QtWebEngine borrows one too).
+/// downloaded for themselves (where QtWebEngine borrows one too) and the embedder's own.
 pub fn library() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("KWEB_WIDEVINE") {
         let path = PathBuf::from(path);
@@ -75,6 +85,9 @@ pub fn library() -> Option<PathBuf> {
         for profile in profiles.flatten() {
             versions_in(&profile.path().join("gmp-widevinecdm"), "");
         }
+    }
+    if let Some(folder) = FOLDER.lock().unwrap_or_else(|e| e.into_inner()).as_deref() {
+        versions_in(folder, "");
     }
     let chrome = PathBuf::from("/opt/google/chrome/WidevineCdm").join(platform).join("libwidevinecdm.so");
     if chrome.is_file() {
@@ -179,15 +192,24 @@ thread_local! {
     static LATER: std::cell::RefCell<Later> = const { std::cell::RefCell::new(Later { timers: Vec::new(), tasks: Vec::new() }) };
 }
 
-/// The CDM's thread, started with the first `MediaKeys` of Widevine's (`None`: no library, or it
-/// would not load).
-static THREAD: LazyLock<Option<Mutex<Sender<Command>>>> = LazyLock::new(|| {
-    let path = library()?;
-    let (sender, receiver) = mpsc::channel();
-    let (ready, is_ready) = mpsc::channel();
-    std::thread::Builder::new().name("kweb-cdm".into()).spawn(move || run(&path, receiver, ready)).ok()?;
-    is_ready.recv().ok()?.then(|| Mutex::new(sender))
-});
+/// The CDM's thread, started with the first `MediaKeys` of Widevine's (`None`: not yet, or there
+/// was no library, or it would not load).
+static THREAD: Mutex<Option<Sender<Command>>> = Mutex::new(None);
+
+/// Starts it, if it has not been. Whether it is there. (A CDM that came later than the first try,
+/// downloaded, is found then; one that is loaded stays, whatever is downloaded.)
+fn start() -> bool {
+    let mut thread = THREAD.lock().unwrap_or_else(|e| e.into_inner());
+    if thread.is_none() {
+        *thread = library().and_then(|path| {
+            let (sender, receiver) = mpsc::channel();
+            let (ready, is_ready) = mpsc::channel();
+            std::thread::Builder::new().name("kweb-cdm".into()).spawn(move || run(&path, receiver, ready)).ok()?;
+            is_ready.recv().ok()?.then_some(sender)
+        });
+    }
+    thread.is_some()
+}
 
 /// Whether Widevine may be used (the user's setting; on at the start).
 static ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -202,8 +224,24 @@ pub fn set_allowed(allowed: bool) {
 /// and scripts that tell browsers apart ask it too. Its library is found once (Chromium and Firefox
 /// answer from its manifest the same way); it is loaded with the first `MediaKeys`.
 pub fn available() -> bool {
-    static FOUND: LazyLock<bool> = LazyLock::new(|| library().is_some());
-    ALLOWED.load(std::sync::atomic::Ordering::Relaxed) && *FOUND
+    ALLOWED.load(std::sync::atomic::Ordering::Relaxed) && is_found()
+}
+
+/// Whether Widevine may be used and is not there: a CDM would make the difference.
+pub fn is_missing() -> bool {
+    ALLOWED.load(std::sync::atomic::Ordering::Relaxed) && !is_found()
+}
+
+/// Whether there is a library, as it was last looked for.
+static FOUND: Mutex<Option<bool>> = Mutex::new(None);
+
+fn is_found() -> bool {
+    *FOUND.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| library().is_some())
+}
+
+/// One has been put there, or taken away.
+pub fn look_again() {
+    *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// The version of the CDM that is used, as it says it.
@@ -220,14 +258,14 @@ pub fn version() -> Option<String> {
 }
 
 fn send(command: Command) -> bool {
-    THREAD.as_ref().is_some_and(|thread| thread.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).send(command).is_ok())
+    THREAD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref().is_some_and(|thread| thread.send(command).is_ok())
 }
 
 /// A new instance of the CDM for a `MediaKeys` (its number in `keys`); `ready` gets its number
 /// once it is initialized, or none. `events` gets what its sessions say, on the CDM's thread.
 pub fn new_instance(media_keys: u64, storage: Storage, events: Box<dyn Fn(Event) + Send>, ready: Box<dyn FnOnce(Option<u64>) + Send>) {
     // (Here the CDM is loaded, with its thread, if it is not yet.)
-    if THREAD.is_none() {
+    if !start() {
         ready(None);
         return;
     }
@@ -668,4 +706,52 @@ unsafe extern "C" fn kweb_cdm_free(data: *mut u8, length: u32) {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn kweb_cdm_later(_owner: *mut c_void, task: unsafe extern "C" fn(*mut c_void), data: *mut c_void) {
     LATER.with(|later| later.borrow_mut().tasks.push((task, data)));
+}
+
+/// Whether there is a CDM is the whole process's: the tests that look take turns.
+#[cfg(test)]
+pub(crate) static TURN: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (One test: the environment is the process's.)
+    #[test]
+    fn finds_the_newest_and_looks_again() {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let base = std::env::temp_dir().join(format!("kweb-eme-cdm-{}", std::process::id()));
+        let own = base.join("own");
+        let put = |folder: &Path| {
+            std::fs::create_dir_all(folder).unwrap();
+            std::fs::write(folder.join("libwidevinecdm.so"), "no library").unwrap();
+        };
+        // SAFETY: the tests of this crate that read or write these take turns.
+        unsafe {
+            std::env::remove_var("KWEB_WIDEVINE");
+            std::env::set_var("HOME", &base);
+            std::env::remove_var("XDG_CONFIG_HOME");
+        }
+        std::fs::create_dir_all(&base).unwrap();
+        // (A machine with Google Chrome has one there whatever the home folder holds.)
+        let chrome = Path::new("/opt/google/chrome/WidevineCdm").exists();
+        set_folder(own.clone());
+        assert!(chrome || (is_missing() && !available()));
+        put(&own.join("4.9.3112.0"));
+        assert!(chrome || is_missing());
+        look_again();
+        assert!(available() && !is_missing());
+        put(&own.join("4.10.1.0"));
+        put(&own.join("not a version"));
+        assert_eq!(library(), Some(own.join("4.10.1.0/libwidevinecdm.so")));
+        put(&base.join(".config/chromium/WidevineCdm/4.10.2.0/_platform_specific/linux_x64"));
+        assert!(library().unwrap().starts_with(base.join(".config")));
+        // Off is not missing.
+        set_allowed(false);
+        assert!(!available() && !is_missing());
+        set_allowed(true);
+        // One that won't load is no thread's; the next try looks anew.
+        assert!(!start());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }

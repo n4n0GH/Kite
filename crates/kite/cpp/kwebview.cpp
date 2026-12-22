@@ -1200,6 +1200,8 @@ void KwebView::pump()
             setCapturing(e.value(QLatin1String("what")).toString());
         } else if (t == QLatin1String("locating")) {
             setLocating(e.value(QLatin1String("on")).toBool());
+        } else if (t == QLatin1String("lacksWidevine")) {
+            Q_EMIT lacksWidevine(e.value(QLatin1String("origin")).toString());
         } else if (t == QLatin1String("noPlace")) {
             Q_EMIT noPlace(e.value(QLatin1String("why")).toInt());
         } else if (t == QLatin1String("notice")) {

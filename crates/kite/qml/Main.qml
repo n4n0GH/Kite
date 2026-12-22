@@ -1862,6 +1862,21 @@ QtObject {
     }
     property Component _installComp: Component { InstallDialog {} }
     property Component _permissionComp: Component { PermissionDialog {} }
+    // Widevine, Google's module for protected video, which Kite may not bring along: what
+    // there is of it (crates/kite/src/widevine.rs, `state`), read when something first shows
+    // it; and the sites whose offer to download it was put off until Kite closes.
+    property var widevine: null
+    property var _widevinePutOff: ({})
+    function readWidevine() { widevine = JSON.parse(Browser.widevineState()) }
+    property Connections _widevineWatch: Connections { target: Browser; function onWidevineChanged() { app.readWidevine() } }
+    function mayOfferWidevine(host) {
+        if (!setting("engine.offerWidevine") || !parentalSession.allows.settings || _widevinePutOff[host]) return false
+        readWidevine()
+        return widevine.offered !== "" || widevine.from !== ""
+    }
+    function putOffWidevine(host) { _widevinePutOff[host] = true }
+    property Component _widevineComp: Component { WidevineDialog {} }
+    function askWidevine() { dialog(_widevineComp).show() }
     property Component _masterPasswordComp: Component { MasterPasswordDialog {} }
     // Parental controls: what this profile may do right now ({child, unlocked,
     // allows}), and the dialog asking for the parent password.

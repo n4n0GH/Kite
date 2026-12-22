@@ -1029,6 +1029,29 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "licenseText"]
         fn license_text(self: &Browser) -> QString;
+        /// Widevine, for protected video: what there is and what can be had, as JSON
+        /// (widevine.rs, `state`). `widevineChanged` when that changes.
+        #[qinvokable]
+        #[cxx_name = "widevineState"]
+        fn widevine_state(self: &Browser) -> QString;
+        /// What Google says with it.
+        #[qinvokable]
+        #[cxx_name = "widevineLicense"]
+        fn widevine_license(self: &Browser) -> QString;
+        /// Downloads it from Google: the user was asked.
+        #[qinvokable]
+        #[cxx_name = "downloadWidevine"]
+        fn download_widevine(self: Pin<&mut Browser>);
+        #[qinvokable]
+        #[cxx_name = "stopWidevineDownload"]
+        fn stop_widevine_download(self: &Browser);
+        /// Removes Kite's own copy; what went wrong, or "".
+        #[qinvokable]
+        #[cxx_name = "removeWidevine"]
+        fn remove_widevine(self: Pin<&mut Browser>) -> QString;
+        #[qsignal]
+        #[cxx_name = "widevineChanged"]
+        fn widevine_changed(self: Pin<&mut Browser>);
         #[qinvokable]
         #[cxx_name = "systemWheelPixels"]
         fn system_wheel_pixels(self: &Browser) -> i32;
@@ -3260,6 +3283,38 @@ impl qobject::Browser {
 
     fn license_text(&self) -> QString {
         q(include_str!("../../../LICENSE"))
+    }
+
+    fn widevine_state(&self) -> QString {
+        js(&crate::widevine::state())
+    }
+
+    fn widevine_license(&self) -> QString {
+        q(kite_core::widevine::LICENSE)
+    }
+
+    fn download_widevine(self: Pin<&mut Self>) {
+        // (As for the settings: not in a child's profile whose settings are locked.)
+        if !app().parental.allows(kite_core::parental::Permission::Settings) {
+            return;
+        }
+        let thread = self.qt_thread();
+        crate::widevine::download(move || {
+            let _ = thread.queue(|o| o.widevine_changed());
+        });
+    }
+
+    fn stop_widevine_download(&self) {
+        crate::widevine::stop();
+    }
+
+    fn remove_widevine(self: Pin<&mut Self>) -> QString {
+        if !app().parental.allows(kite_core::parental::Permission::Settings) {
+            return q(SETTINGS_LOCKED);
+        }
+        let error = crate::widevine::remove();
+        self.widevine_changed();
+        q(error)
     }
 
     fn system_wheel_pixels(&self) -> i32 {
