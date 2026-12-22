@@ -22047,7 +22047,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/undo.rs b/servo-script/dom/document/undo.rs
 --- a/servo-script/dom/document/undo.rs
 +++ b/servo-script/dom/document/undo.rs
-@@ -0,0 +1,558 @@
+@@ -0,0 +1,565 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -22093,6 +22093,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +thread_local! {
 +    /// An edit is being noted (asked for each change of every node: no more than a flag).
 +    static NOTING: Cell<bool> = const { Cell::new(false) };
++    /// Edits begun while one is noted (a page's command run by a listener during an edit): theirs
++    /// are the outer one's changes, and their end is not its end.
++    static NESTED: Cell<u32> = const { Cell::new(0) };
 +}
 +
 +/// Whether the changes being made now are to be noted.
@@ -22210,6 +22213,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// An edit begins: what it changes is noted from now on (and nothing while one is undone).
 +    pub(crate) fn begin(&self, cx: &mut JSContext, kind: EditKind, selection: &Selection) {
 +        if noting() {
++            NESTED.with(|nested| nested.set(nested.get() + 1));
 +            return;
 +        }
 +        *self.current.borrow_mut() = Some(Step { kind, changes: Vec::new(), before: Place::of(cx, selection), after: Place { anchor: None, focus: None } });
@@ -22282,6 +22286,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// The edit has ended: its step is kept, or goes on from the last of its kind.
 +    pub(crate) fn end(&self, cx: &mut JSContext, selection: &Selection) {
++        if NESTED.with(|nested| nested.replace(nested.get().saturating_sub(1))) > 0 {
++            return;
++        }
 +        if self.current.borrow().is_none() {
 +            return;
 +        }
@@ -24785,7 +24792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeysession.rs b/servo-script/dom/eme/mediakeysession.rs
 --- a/servo-script/dom/eme/mediakeysession.rs
 +++ b/servo-script/dom/eme/mediakeysession.rs
-@@ -0,0 +1,335 @@
+@@ -0,0 +1,339 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -24956,6 +24963,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            return;
 +        }
 +        self.session.borrow_mut().close();
++        self.media_keys.remove_session(self);
 +        self.statuses_changed(cx);
 +        let closed = self.closed.borrow().root(cx);
 +        closed.resolve_native(cx, &MediaKeySessionClosedReason::Closed_by_application);
@@ -25030,6 +25038,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let answer = self.session.borrow_mut().generate_request(&init_data_type.str(), &data);
 +        match answer {
 +            Ok(message) => self.later(&promise, Ok(()), move |cx, this| {
++                // (Kept by its MediaKeys until it is closed, as in other browsers: a page that let
++                // go of it must not lose its keys while it plays.)
++                this.media_keys.add_session(this);
 +                let event = MediaKeyMessageEvent::new(cx, &this.global(), MediaKeyMessageType::License_request, &message);
 +                event.upcast::<Event>().set_trusted(true);
 +                event.upcast::<Event>().fire(cx, this.upcast());
@@ -25124,7 +25135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeys.rs b/servo-script/dom/eme/mediakeys.rs
 --- a/servo-script/dom/eme/mediakeys.rs
 +++ b/servo-script/dom/eme/mediakeys.rs
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,214 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -25165,7 +25176,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    id: KeysOf,
 +    /// A media element has it (`setMediaKeys`): another cannot.
 +    bound: Cell<bool>,
-+    /// (Widevine) Its sessions that the CDM knows of: its events are theirs.
++    /// Its open sessions: kept alive by it until they are closed, as in other browsers (a page
++    /// may let go of a session whose keys play); the CDM's events go to them.
 +    sessions: DomRefCell<Vec<Dom<MediaKeySession>>>,
 +}
 +
@@ -25238,7 +25250,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        &self.bound
 +    }
 +
-+    /// A session the CDM made: its events go to it from now on.
++    /// A session that has begun: kept, and the CDM's events go to it from now on.
 +    pub(crate) fn add_session(&self, session: &MediaKeySession) {
 +        self.sessions.borrow_mut().push(Dom::from_ref(session));
 +    }
