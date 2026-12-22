@@ -5550,7 +5550,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MediaCapabilities.webidl b/servo-script-bindings/webidls/MediaCapabilities.webidl
 --- a/servo-script-bindings/webidls/MediaCapabilities.webidl
 +++ b/servo-script-bindings/webidls/MediaCapabilities.webidl
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,91 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -5576,6 +5576,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +dictionary MediaDecodingConfiguration : MediaConfiguration {
 +  required MediaDecodingType type;
++  // (kweb) Protected media: answered by the key system (EncryptedMediaExtensions.webidl).
++  MediaCapabilitiesKeySystemConfiguration keySystemConfiguration;
++};
++
++dictionary MediaCapabilitiesKeySystemConfiguration {
++  required DOMString keySystem;
++  DOMString initDataType = "";
++  MediaKeysRequirement distinctiveIdentifier = "optional";
++  MediaKeysRequirement persistentState = "optional";
++  sequence<DOMString> sessionTypes;
++  KeySystemTrackConfiguration audio;
++  KeySystemTrackConfiguration video;
++};
++
++dictionary KeySystemTrackConfiguration {
++  DOMString robustness = "";
++  DOMString? encryptionScheme = null;
 +};
 +
 +dictionary MediaEncodingConfiguration : MediaConfiguration {
@@ -5619,9 +5636,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +};
 +
 +dictionary MediaCapabilitiesDecodingInfo : MediaCapabilitiesInfo {
-+  // (A MediaKeySystemAccess, which kweb has not: always null, as for a configuration
-+  // without keySystemConfiguration in every browser. Typed so only to be null.)
-+  DOMString? keySystemAccess = null;
++  // (kweb) For a configuration with keySystemConfiguration, the key system's access; else null.
++  MediaKeySystemAccess? keySystemAccess = null;
 +};
 +
 +dictionary MediaCapabilitiesEncodingInfo : MediaCapabilitiesInfo {

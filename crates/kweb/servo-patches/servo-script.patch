@@ -25469,7 +25469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeysystemaccess.rs b/servo-script/dom/eme/mediakeysystemaccess.rs
 --- a/servo-script/dom/eme/mediakeysystemaccess.rs
 +++ b/servo-script/dom/eme/mediakeysystemaccess.rs
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,164 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -25503,6 +25503,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +}
 +
 +impl MediaKeySystemAccess {
++    /// (`navigator.mediaCapabilities.decodingInfo` with a `keySystemConfiguration`.) The
++    /// configuration made of what is asked, the access if the key system can do it.
++    pub(crate) fn for_capabilities(
++        cx: &mut JSContext,
++        global: &GlobalScope,
++        asked: &crate::dom::bindings::codegen::Bindings::MediaCapabilitiesBinding::MediaCapabilitiesKeySystemConfiguration,
++        video: Option<&crate::dom::bindings::codegen::Bindings::MediaCapabilitiesBinding::VideoConfiguration>,
++        audio: Option<&crate::dom::bindings::codegen::Bindings::MediaCapabilitiesBinding::AudioConfiguration>,
++    ) -> Option<DomRoot<Self>> {
++        let capability = |content_type: &DOMString, track: Option<&crate::dom::bindings::codegen::Bindings::MediaCapabilitiesBinding::KeySystemTrackConfiguration>| {
++            kweb_eme::config::Capability {
++                content_type: content_type.to_string(),
++                encryption_scheme: track.and_then(|track| track.encryptionScheme.as_ref()).map(|scheme| scheme.to_string()),
++                robustness: track.map(|track| track.robustness.to_string()).unwrap_or_default(),
++            }
++        };
++        let offered = kweb_eme::config::Configuration {
++            label: String::new(),
++            init_data_types: (!asked.initDataType.is_empty()).then(|| asked.initDataType.to_string()).into_iter().collect(),
++            audio: audio.map(|audio| capability(&audio.contentType, asked.audio.as_ref())).into_iter().collect(),
++            video: video.map(|video| capability(&video.contentType, asked.video.as_ref())).into_iter().collect(),
++            distinctive_identifier: requirement_of(asked.distinctiveIdentifier),
++            persistent_state: requirement_of(asked.persistentState),
++            session_types: asked.sessionTypes.as_ref().map(|kinds| kinds.iter().map(|kind| kind.to_string()).collect()),
++        };
++        let playable = |kind: &str| !matches!(servo_media::ServoMedia::get().can_play_type(kind), servo_media::SupportsMediaType::No);
++        let configuration = kweb_eme::config::supported(&asked.keySystem.str(), &[offered], playable).ok()?;
++        Some(Self::new(cx, global, asked.keySystem.to_string(), configuration))
++    }
++
 +    fn new(cx: &mut JSContext, global: &GlobalScope, key_system: String, configuration: kweb_eme::config::Configuration) -> DomRoot<Self> {
 +        reflect_dom_object(cx, Box::new(Self { reflector_: Reflector::new(), key_system, configuration }), global)
 +    }
@@ -41258,7 +41288,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediacapabilities.rs b/servo-script/dom/media/mediacapabilities.rs
 --- a/servo-script/dom/media/mediacapabilities.rs
 +++ b/servo-script/dom/media/mediacapabilities.rs
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,201 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -41415,7 +41445,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                powerEfficient: false,
 +            };
 +        }
-+        promise.resolve_native(cx, &MediaCapabilitiesDecodingInfo { parent: info, keySystemAccess: None });
++        // (kweb) Protected media: what the key system can do with these (the standard's "Check
++        // Encrypted Decoding Support", as Firefox answers it), an access to it if it can.
++        let mut access = None;
++        if let Some(keys) = configuration.keySystemConfiguration.as_ref() {
++            access = crate::dom::eme::MediaKeySystemAccess::for_capabilities(cx, &self.global(), keys, video, audio);
++            if access.is_none() {
++                info = MediaCapabilitiesInfo {
++                    supported: false,
++                    smooth: false,
++                    powerEfficient: false,
++                };
++            }
++        }
++        promise.resolve_native(cx, &MediaCapabilitiesDecodingInfo { parent: info, keySystemAccess: access });
 +        promise
 +    }
 +

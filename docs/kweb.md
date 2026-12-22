@@ -2301,6 +2301,10 @@ off ("Widevine EME disabled").
   `keyStatuses` and `keystatuseschange`, `close` and `closed`. The promise of a step is
   settled a task before its event, in Firefox's order. Kite's `kweb-eme` has the logic, the
   page's objects are servo-script's `dom/eme/`.
+- **`navigator.mediaCapabilities.decodingInfo`** with a `keySystemConfiguration` asks the
+  key system as `requestMediaKeySystemAccess` does and gives its `keySystemAccess`, or says
+  "not supported" (players such as Shaka ask this way first); without one, `null`. As Firefox
+  answers (`kwebt/emeref/firefox-dinfo.json`).
 - **`encrypted`:** a media element reads the boxes of what it fetches, and of what is
   appended to each of its source buffers, and tells each init segment's `pssh` boxes once
   ("cenc"), and of WebM each key id of its tracks (`ContentEncKeyID`, "webm"), as Firefox.
