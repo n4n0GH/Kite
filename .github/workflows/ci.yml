@@ -109,6 +109,11 @@ jobs:
       - name: Check the layout
         run: rustfmt --check --edition 2021 $(git ls-files 'crates/*.rs')
 
+      # The Flatpak's lists of sources are Cargo.lock's: a crate added without them stops
+      # the Flatpak's build (flatpak/update-cargo-sources.py writes them).
+      - name: Check the Flatpak's sources
+        run: python3 flatpak/update-cargo-sources.py --check
+
   audit:
     name: Advisories (cargo audit)
     runs-on: ubuntu-latest

@@ -10,12 +10,27 @@
 #
 #   flatpak/update-cargo-sources.py
 #
+# With --check it writes nothing and fails if the files are not what it would write
+# (scripts/check.sh: a Cargo.lock change without them broke the Flatpak's build).
+#
 # The same thing flatpak-builder-tools' flatpak-cargo-generator does for
 # crates from crates.io, without its dependencies: the checksums are in
 # Cargo.lock already. Crates from git repositories aren't handled; Kite has none.
 
 import json
 import sys
+
+CHECK = "--check" in sys.argv[1:]
+stale = []
+
+
+def write(path, text):
+    """Writes `text` to `path`, or with --check notes that it differs."""
+    if CHECK:
+        if not path.exists() or path.read_text() != text:
+            stale.append(path.name)
+        return
+    path.write_text(text)
 import tomllib
 from pathlib import Path
 
@@ -56,7 +71,7 @@ sources.append({
 })
 
 out = root / "flatpak" / "cargo-sources.json"
-out.write_text(json.dumps(sources, indent=2) + "\n")
+write(out, json.dumps(sources, indent=2) + "\n")
 print(f"{out}: {len(sources) // 2} crates")
 
 # kweb's.
@@ -97,5 +112,7 @@ for arch, target in (("x86_64", "x86_64-unknown-linux-gnu"), ("aarch64", "aarch6
         "only-arches": [arch],
     })
 out = root / "flatpak" / "kweb-sources.json"
-out.write_text(json.dumps(kweb, indent=2) + "\n")
+write(out, json.dumps(kweb, indent=2) + "\n")
 print(f"{out}: {len(kweb)} files")
+if stale:
+    sys.exit(f"not as Cargo.lock has it: {', '.join(stale)}; run flatpak/update-cargo-sources.py")
