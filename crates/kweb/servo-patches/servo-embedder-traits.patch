@@ -203,3 +203,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  }
  
  #[derive(Clone, Deserialize, Serialize)]
+@@ -957,6 +969,9 @@
+ 
+     /// The [`ExternalScrollId`] of the scroll tree node associated with this hit test item.
+     pub external_scroll_id: ExternalScrollId,
++
++    /// (kweb) The item is of a node at which a listener may cancel a turn of the wheel.
++    pub may_cancel_wheel: bool,
+ }
+ 
+ /// For a given pipeline, whether any animations are currently running

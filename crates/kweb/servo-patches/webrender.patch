@@ -37,7 +37,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/batch.rs b/webrender/src/batch.rs
 --- a/webrender/src/batch.rs
 +++ b/webrender/src/batch.rs
-@@ -3037,8 +3037,17 @@
+@@ -713,6 +713,9 @@
+             BlendMode::MultiplyDualSource |
+             BlendMode::Screen |
+             BlendMode::Exclusion |
++            BlendMode::MaskIntersect |
++            BlendMode::MaskSubtract |
++            BlendMode::MaskExclude |
+             BlendMode::PlusLighter => {
+                 self.alpha_batch_list
+                     .set_params_and_get_batch(key, features, bounding_rect, z_id)
+@@ -3037,8 +3040,17 @@
              };
  
              let added_clip = match clip_node.item.kind {
@@ -56,6 +66,124 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender
                  }
                  ClipItemKind::Rectangle { mode: ClipMode::ClipOut } => {
                      self.get_batch_list(is_first_clip)
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/command_buffer.rs b/webrender/src/command_buffer.rs
+--- a/webrender/src/command_buffer.rs
++++ b/webrender/src/command_buffer.rs
+@@ -194,8 +194,8 @@
+ }
+ 
+ 
+-// Non-Advanced variants map to 0..=8; Advanced(mode) maps to 9 + mode as u32.
+-// MixBlendMode is repr(u8) with values 0..=16, so Advanced covers 9..=25.
++// Non-Advanced variants map to 0..=11; Advanced(mode) maps to 12 + mode as u32.
++// MixBlendMode is repr(u8) with values 0..=19, so Advanced covers 12..=31. (kweb: three more.)
+ 
+ fn encode_blend_mode(blend_mode: BlendMode) -> u32 {
+     match blend_mode {
+@@ -208,7 +208,10 @@
+         BlendMode::Screen => 6,
+         BlendMode::Exclusion => 7,
+         BlendMode::PlusLighter => 8,
+-        BlendMode::Advanced(mode) => 9 + mode as u32,
++        BlendMode::MaskIntersect => 9,
++        BlendMode::MaskSubtract => 10,
++        BlendMode::MaskExclude => 11,
++        BlendMode::Advanced(mode) => 12 + mode as u32,
+     }
+ }
+ 
+@@ -223,7 +226,10 @@
+         6 => BlendMode::Screen,
+         7 => BlendMode::Exclusion,
+         8 => BlendMode::PlusLighter,
+-        _ => BlendMode::Advanced(unsafe { std::mem::transmute::<u8, MixBlendMode>((val - 9) as u8) }),
++        9 => BlendMode::MaskIntersect,
++        10 => BlendMode::MaskSubtract,
++        11 => BlendMode::MaskExclude,
++        _ => BlendMode::Advanced(unsafe { std::mem::transmute::<u8, MixBlendMode>((val - 12) as u8) }),
+     }
+ }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/device/gl.rs b/webrender/src/device/gl.rs
+--- a/webrender/src/device/gl.rs
++++ b/webrender/src/device/gl.rs
+@@ -4076,6 +4076,24 @@
+             (gl::ONE, gl::ONE),
+         );
+     }
++    /// (kweb) What is there, times the alpha of what comes.
++    pub fn set_blend_mode_mask_intersect(&mut self) {
++        self.set_blend_factors((gl::ZERO, gl::SRC_ALPHA), (gl::ZERO, gl::SRC_ALPHA));
++    }
++    /// (kweb) What comes, where nothing is there.
++    pub fn set_blend_mode_mask_subtract(&mut self) {
++        self.set_blend_factors(
++            (gl::ONE_MINUS_DST_ALPHA, gl::ZERO),
++            (gl::ONE_MINUS_DST_ALPHA, gl::ZERO),
++        );
++    }
++    /// (kweb) Each where the other is not.
++    pub fn set_blend_mode_mask_exclude(&mut self) {
++        self.set_blend_factors(
++            (gl::ONE_MINUS_DST_ALPHA, gl::ONE_MINUS_SRC_ALPHA),
++            (gl::ONE_MINUS_DST_ALPHA, gl::ONE_MINUS_SRC_ALPHA),
++        );
++    }
+     pub fn set_blend_mode_exclusion(&mut self) {
+         self.set_blend_factors(
+             (gl::ONE_MINUS_DST_COLOR, gl::ONE_MINUS_SRC_COLOR),
+@@ -4117,6 +4135,9 @@
+             MixBlendMode::PlusLighter => {
+                 return self.set_blend_mode_plus_lighter();
+             },
++            MixBlendMode::MaskIntersect | MixBlendMode::MaskSubtract | MixBlendMode::MaskExclude => {
++                unreachable!("bug: masks are put together by plain blending");
++            },
+             MixBlendMode::Multiply => gl::MULTIPLY_KHR,
+             MixBlendMode::Screen => gl::SCREEN_KHR,
+             MixBlendMode::Overlay => gl::OVERLAY_KHR,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/picture_composite_mode.rs b/webrender/src/picture_composite_mode.rs
+--- a/webrender/src/picture_composite_mode.rs
++++ b/webrender/src/picture_composite_mode.rs
+@@ -1170,6 +1170,9 @@
+     Color,
+     Luminosity,
+     PlusLighter,
++    MaskIntersect,
++    MaskSubtract,
++    MaskExclude,
+ }
+ 
+ impl From<Option<PictureCompositeMode>> for PictureCompositeKey {
+@@ -1194,6 +1197,9 @@
+                     MixBlendMode::Color => PictureCompositeKey::Color,
+                     MixBlendMode::Luminosity => PictureCompositeKey::Luminosity,
+                     MixBlendMode::PlusLighter => PictureCompositeKey::PlusLighter,
++                    MixBlendMode::MaskIntersect => PictureCompositeKey::MaskIntersect,
++                    MixBlendMode::MaskSubtract => PictureCompositeKey::MaskSubtract,
++                    MixBlendMode::MaskExclude => PictureCompositeKey::MaskExclude,
+                 }
+             }
+             Some(PictureCompositeMode::Filter(op)) => {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/picture.rs b/webrender/src/picture.rs
+--- a/webrender/src/picture.rs
++++ b/webrender/src/picture.rs
+@@ -1122,6 +1122,15 @@
+         // Reset raster config in case we early out below.
+         self.raster_config = None;
+ 
++        // (kweb) A mask takes away from what is on the surface it is drawn on.
++        if let (Some(PictureCompositeMode::MixBlend(mode)), Some(parent)) =
++            (&self.composite_mode, parent_surface_index)
++        {
++            if mode.is_of_mask() {
++                surfaces[parent.0].is_masked = true;
++            }
++        }
++
+         match self.composite_mode {
+             Some(ref composite_mode) => {
+                 let surface_spatial_node_index = self.spatial_node_index;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/prepare.rs b/webrender/src/prepare.rs
 --- a/webrender/src/prepare.rs
 +++ b/webrender/src/prepare.rs
@@ -296,6 +424,60 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender
      }
  
      /// Save a capture of the current frame state for debugging.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/renderer/mod.rs b/webrender/src/renderer/mod.rs
+--- a/webrender/src/renderer/mod.rs
++++ b/webrender/src/renderer/mod.rs
+@@ -645,6 +645,10 @@
+     Screen,
+     Exclusion,
+     PlusLighter,
++    /// (kweb) See `MixBlendMode::MaskIntersect` and the others.
++    MaskIntersect,
++    MaskSubtract,
++    MaskExclude,
+ }
+ 
+ impl BlendMode {
+@@ -661,6 +665,10 @@
+         // care must be taken to output alpha As + Ad*(1-As) regardless of what
+         // the RGB output is to comply with the mix-blend-mode spec.
+         Some(match mode {
++            // (kweb) Plain blending, whatever else there is: no blend equation has these.
++            MixBlendMode::MaskIntersect => BlendMode::MaskIntersect,
++            MixBlendMode::MaskSubtract => BlendMode::MaskSubtract,
++            MixBlendMode::MaskExclude => BlendMode::MaskExclude,
+             // If we have coherent advanced blend, just use that.
+             _ if advanced_blend && coherent => BlendMode::Advanced(mode),
+             // Screen can be implemented as Cs + Cd - Cs*Cd => Cs + Cd*(1-Cs)
+@@ -3071,6 +3079,15 @@
+                         BlendMode::PlusLighter => {
+                             self.device.set_blend_mode_plus_lighter();
+                         }
++                        BlendMode::MaskIntersect => {
++                            self.device.set_blend_mode_mask_intersect();
++                        }
++                        BlendMode::MaskSubtract => {
++                            self.device.set_blend_mode_mask_subtract();
++                        }
++                        BlendMode::MaskExclude => {
++                            self.device.set_blend_mode_mask_exclude();
++                        }
+                     }
+                     prev_blend_mode = batch.key.blend_mode;
+                 }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/renderer/shade.rs b/webrender/src/renderer/shade.rs
+--- a/webrender/src/renderer/shade.rs
++++ b/webrender/src/renderer/shade.rs
+@@ -413,6 +413,9 @@
+             BlendMode::PremultipliedDestOut |
+             BlendMode::Screen |
+             BlendMode::PlusLighter |
++            BlendMode::MaskIntersect |
++            BlendMode::MaskSubtract |
++            BlendMode::MaskExclude |
+             BlendMode::Exclusion => {
+                 if features.contains(BatchFeatures::ALPHA_PASS) {
+                     self.alpha
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/scene_builder_thread.rs b/webrender/src/scene_builder_thread.rs
 --- a/webrender/src/scene_builder_thread.rs
 +++ b/webrender/src/scene_builder_thread.rs
@@ -312,6 +494,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender
      }
  
      /// The scene builder thread's event loop.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/scene_building.rs b/webrender/src/scene_building.rs
+--- a/webrender/src/scene_building.rs
++++ b/webrender/src/scene_building.rs
+@@ -4530,6 +4530,11 @@
+             return false;
+         }
+ 
++        // (kweb) A mask is not to be seen itself, least of all where nothing is below it.
++        if composite_ops.mix_blend_mode.is_some_and(|mode| mode.is_of_mask()) {
++            return false;
++        }
++
+         // If a mix-blend is active, we'll need to apply it in most cases
+         if composite_ops.mix_blend_mode.is_some() {
+             match parent {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/spatial_tree.rs b/webrender/src/spatial_tree.rs
 --- a/webrender/src/spatial_tree.rs
 +++ b/webrender/src/spatial_tree.rs
@@ -398,6 +595,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender
  
          if child.coordinate_system_id == parent.coordinate_system_id {
              let scale_offset = child.content_transform.then(&parent.content_transform.inverse());
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/surface.rs b/webrender/src/surface.rs
+--- a/webrender/src/surface.rs
++++ b/webrender/src/surface.rs
+@@ -99,6 +99,9 @@
+     pub local_scale: (f32, f32),
+     /// If true, we know this surface is completely opaque.
+     pub is_opaque: bool,
++    /// (kweb) If true, a mask is drawn on this surface: it is not opaque, even where
++    /// something opaque was drawn before that.
++    pub is_masked: bool,
+     /// If true, allow snapping on this and child surfaces
+     pub allow_snapping: bool,
+     /// If true, the scissor rect must be set when drawing this surface
+@@ -140,6 +143,7 @@
+             unclipped_local_rect: PictureRect::zero(),
+             clipped_local_rect: PictureRect::zero(),
+             is_opaque: false,
++            is_masked: false,
+             clipping_rect: PictureRect::zero(),
+             map_local_to_picture,
+             raster_spatial_node_index,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/texture_cache.rs b/webrender/src/texture_cache.rs
 --- a/webrender/src/texture_cache.rs
 +++ b/webrender/src/texture_cache.rs
@@ -415,3 +633,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender
          allowed_in_shared_cache
      }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/tile_cache/mod.rs b/webrender/src/tile_cache/mod.rs
+--- a/webrender/src/tile_cache/mod.rs
++++ b/webrender/src/tile_cache/mod.rs
+@@ -2689,7 +2689,9 @@
+                     // - Be the same coordinate system (axis-aligned)
+                     // - Have no clip mask
+                     // - Have a rect that covers the surface local rect
++                    // - (kweb) Have no mask drawn after it
+                     if is_same_coord_system &&
++                       !surface.is_masked &&
+                        !prim_clip_chain.needs_mask &&
+                        prim_clip_chain.pic_coverage_rect.contains_box(&surface.unclipped_local_rect)
+                     {

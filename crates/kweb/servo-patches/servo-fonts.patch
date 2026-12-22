@@ -649,7 +649,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      pub line_gap: Au,
      pub zero_horizontal_advance: Option<Au>,
      pub ic_horizontal_advance: Option<Au>,
-@@ -313,6 +333,49 @@
+@@ -313,6 +333,52 @@
      /// This is the name as it is declared in the `name` table, *not* the name provided by the system
      /// font service.
      family_name: OnceLock<Result<Atom, NoUsableFamilyName>>,
@@ -668,6 +668,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +    /// (kweb) Whether the glyphs of this font are slanted in drawing, for a style that
 +    /// is italic or oblique where the family has no such face.
 +    synthetic_oblique: bool,
++
++    /// (kweb) See [`Font::axis_positions`].
++    axis_positions: OnceLock<Vec<i16>>,
 +}
 +
 +/// (kweb) How a font does `font-variant-caps`.
@@ -699,7 +702,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  /// An error indicating that the `name` table contained no usable family names.
-@@ -369,6 +432,23 @@
+@@ -369,6 +435,23 @@
          )?;
          let variation_axes = VariationAxes::from_platform_font(&handle);
  
@@ -723,7 +726,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          // Compute and apply the OpenType variations
          let handle = if servo_config::pref!(layout_css_font_variations_enabled) &&
              variation_axes.contains(VariationAxes::IS_VARIABLE)
-@@ -394,6 +474,10 @@
+@@ -394,6 +477,11 @@
              has_color_bitmap_or_colr_table: OnceLock::new(),
              can_do_fast_shaping: OnceLock::new(),
              family_name: Default::default(),
@@ -731,10 +734,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +            math_constants: OnceLock::new(),
 +            color_glyphs: OnceLock::new(),
 +            synthetic_oblique,
++            axis_positions: OnceLock::new(),
          })
      }
  
-@@ -407,7 +491,107 @@
+@@ -407,7 +495,107 @@
      }
  
      pub(crate) fn webrender_font_instance_flags(&self) -> FontInstanceFlags {
@@ -843,15 +847,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  
      pub(crate) fn webrender_font_instance_platform_options(&self) -> FontInstancePlatformOptions {
-@@ -451,6 +635,38 @@
+@@ -451,6 +639,77 @@
      pub(crate) fn variations(&self) -> &[FontVariation] {
          self.handle.variations()
      }
 +
++    /// (kweb) Where this font stands on each axis of its file, if that is a variable font:
++    /// numbers from -1 to 1 with 14 bits after the point, as the font's tables have them.
++    /// What draws glyphs without WebRender needs them, or a bold text is not bold.
++    pub fn axis_positions(&self) -> &[i16] {
++        self.axis_positions.get_or_init(|| {
++            use skrifa::MetadataProvider;
++
++            if self.variations().is_empty() {
++                return vec![];
++            }
++            let Ok(FontDataAndIndex { data, index }) = self.font_data_and_index() else {
++                return vec![];
++            };
++            let Ok(font) = skrifa::FontRef::from_index(data.as_ref(), *index) else {
++                return vec![];
++            };
++            font.axes()
++                .location(
++                    self.variations()
++                        .iter()
++                        .map(|variation| (Tag::from_u32(variation.tag), variation.value)),
++                )
++                .coords()
++                .iter()
++                .map(|position| position.to_bits())
++                .collect()
++        })
++    }
++
++    /// (kweb) Whether the letters of this font are drawn thicker than its file has them, and
++    /// whether they are slanted, for want of a face that is bold or italic.
++    pub fn is_made_bold_and_slanted(&self) -> (bool, bool) {
++        let flags = self.webrender_font_instance_flags();
++        (
++            flags.contains(FontInstanceFlags::SYNTHETIC_BOLD),
++            flags.contains(paint_api::SYNTHETIC_OBLIQUE),
++        )
++    }
++
 +    /// (kweb) The font as a PDF takes it in: `None` if its file cannot be read.
 +    pub fn for_paper(&self) -> Option<FontForPaper> {
 +        let FontDataAndIndex { data, index } = self.font_data_and_index().ok()?;
-+        let flags = self.webrender_font_instance_flags();
++        let (is_made_bold, is_made_slanted) = self.is_made_bold_and_slanted();
 +        Some(FontForPaper {
 +            data: data.clone(),
 +            index: *index,
@@ -860,8 +903,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +                .iter()
 +                .map(|variation| (variation.tag.to_be_bytes(), variation.value))
 +                .collect(),
-+            is_made_bold: flags.contains(FontInstanceFlags::SYNTHETIC_BOLD),
-+            is_made_slanted: flags.contains(paint_api::SYNTHETIC_OBLIQUE),
++            is_made_bold,
++            is_made_slanted,
 +        })
 +    }
 +
@@ -882,7 +925,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  bitflags! {
-@@ -462,6 +678,16 @@
+@@ -462,6 +721,16 @@
          const RTL_FLAG = 1 << 4;
          /// Set if word-break is set to keep-all.
          const KEEP_ALL_FLAG = 1 << 5;
@@ -899,7 +942,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  }
  
-@@ -522,9 +748,16 @@
+@@ -522,9 +791,16 @@
  impl Font {
      #[servo_tracing::instrument(name = "Font::shape_text", skip_all)]
      pub fn shape_text(&self, text: &str, options: &ShapingOptions) -> Arc<ShapedText> {
@@ -919,7 +962,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          let lookup_key = ShapeCacheEntry {
              text: text.to_owned(),
              letter_spacing: options.letter_spacing,
-@@ -629,18 +862,15 @@
+@@ -629,18 +905,15 @@
                  return *glyph;
              }
          }
@@ -946,7 +989,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
          let mut cache = self.cached_shape_data.write();
          cache.glyph_indices.insert(codepoint, glyph_index);
-@@ -680,6 +910,15 @@
+@@ -680,6 +953,15 @@
          self.handle.typographic_bounds(glyph_id)
      }
  
@@ -962,7 +1005,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Get the [`FontBaseline`] for this font.
      pub fn baseline(&self) -> Option<FontBaseline> {
          self.shaper.get_or_init(|| Shaper::new(self)).baseline()
-@@ -733,6 +972,94 @@
+@@ -733,6 +1015,94 @@
              .ok_or(NoUsableFamilyName)
      }
  
@@ -1057,7 +1100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Return the font's declared family name:
      ///  - Platform: fonts: A value from OpenType `name` table, or `None` if either the platform
      ///    does not support that query or the font does not have a usable name.
-@@ -753,6 +1080,39 @@
+@@ -753,6 +1123,39 @@
      }
  }
  
@@ -1097,7 +1140,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  #[derive(Clone, Debug, MallocSizeOf)]
  pub struct FontRef(#[conditional_malloc_size_of] pub(crate) Arc<Font>);
  
-@@ -802,6 +1162,22 @@
+@@ -802,6 +1205,22 @@
      /// It's unclear if this is the right thing to do. Perhaps fallbacks should
      /// always be stored here as it's quite likely that they will be used again.
      fallbacks: RwLock<HashMap<FallbackKey, FontRef>>,
@@ -1120,7 +1163,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  impl FontGroup {
-@@ -817,6 +1193,9 @@
+@@ -817,6 +1236,9 @@
              descriptor,
              families,
              fallbacks: Default::default(),
@@ -1130,7 +1173,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
      }
  
-@@ -824,6 +1203,19 @@
+@@ -824,6 +1246,19 @@
      /// `codepoint`. If no such font is found, returns the first available font or fallback font
      /// (which will cause a "glyph not found" character to be rendered). If no font at all can be
      /// found, returns None.
@@ -1150,7 +1193,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      pub fn find_by_codepoint(
          &self,
          font_context: &FontContext,
-@@ -839,12 +1231,27 @@
+@@ -839,12 +1274,27 @@
              _ => codepoint,
          };
  
@@ -1182,7 +1225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  return font.synthesized_small_caps.clone();
              }
              Some(font)
-@@ -867,11 +1274,36 @@
+@@ -867,11 +1317,36 @@
          let char_in_template =
              |template: FontTemplateRef| template.char_in_unicode_range(options.character);
  
@@ -1224,7 +1267,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
              return font_or_synthesized_small_caps(font);
          }
  
-@@ -889,11 +1321,11 @@
+@@ -889,11 +1364,11 @@
              &char_in_template,
              &font_has_glyph_and_presentation,
          ) {

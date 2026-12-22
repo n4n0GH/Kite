@@ -69,3 +69,4 @@ stylo = { path = "third_party/servo/stylo" }
 stylo_atoms = { path = "third_party/servo/stylo_atoms" }
 stylo_dom = { path = "third_party/servo/stylo_dom" }
 webrender = { path = "third_party/servo/webrender" }
+webrender_api = { path = "third_party/servo/webrender_api" }

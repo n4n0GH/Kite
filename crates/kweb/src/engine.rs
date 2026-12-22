@@ -1560,8 +1560,19 @@ struct Delegate {
     foreign: bool,
 }
 
+/// With `KWEB_FRAME_LOG=1`, when each frame of a view was painted (milliseconds since 1970, as
+/// a page's `Date.now()`): what reached the screen while the page's script was at work.
+fn note_frame() {
+    static WANTED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("KWEB_FRAME_LOG").is_some());
+    if *WANTED {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |now| now.as_secs_f64() * 1000.0);
+        eprintln!("kweb frame {now:.1}");
+    }
+}
+
 impl WebViewDelegate for Delegate {
     fn notify_new_frame_ready(&self, webview: WebView) {
+        note_frame();
         let _ = self.context.make_current();
         webview.paint();
         if self.handoff.is_some() {

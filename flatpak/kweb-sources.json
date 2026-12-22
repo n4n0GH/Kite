@@ -85,6 +85,12 @@
   },
   {
     "type": "file",
+    "url": "https://static.crates.io/crates/webrender_api/webrender_api-0.70.0.crate",
+    "sha256": "11fa15766536df782680147d2ed7a2d2cebd2dc9f0f48e89c56ca39f11259d76",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
     "url": "https://static.crates.io/crates/servo-pixels/servo-pixels-0.8.0.crate",
     "sha256": "abc53b5df22e4936a88b4e7b4bc973d9e8f9ec03fb4552a5f0f294e17fc12eb9",
     "dest": "kweb-sources"

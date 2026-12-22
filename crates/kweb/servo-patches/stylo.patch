@@ -677,7 +677,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/device/servo.rs b/stylo/device/servo.rs
 --- a/stylo/device/servo.rs
 +++ b/stylo/device/servo.rs
-@@ -49,6 +49,11 @@
+@@ -13,6 +13,7 @@
+ use crate::properties::ComputedValues;
+ use crate::properties::style_structs::Font;
+ use crate::queries::values::PrefersColorScheme;
++use crate::selector_map::PrecomputedHashSet;
+ use crate::servo::media_features::PointerCapabilities;
+ use crate::values::KeyframesName;
+ use crate::values::computed::font::GenericFontFamily;
+@@ -36,6 +37,7 @@
+ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+ use style_traits::{CSSPixel, DevicePixel};
+ 
++use crate::Atom;
+ use crate::device::Device;
+ 
+ /// A trait used to query font metrics in clients of Stylo. This is used by Device to
+@@ -49,6 +51,11 @@
          base_size: CSSPixelLength,
          flags: QueryFontMetricsFlags,
      ) -> FontMetrics;
@@ -689,13 +705,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
      /// Gets the base size given a generic font family.
      fn base_size_for_generic(&self, generic: GenericFontFamily) -> Length;
  }
-@@ -60,6 +65,23 @@
+@@ -60,6 +67,27 @@
      /// An implementation of a trait which implements support for querying font metrics.
      #[ignore_malloc_size_of = "Owned by embedder"]
      font_metrics_provider: Box<dyn FontMetricsProvider>,
 +    /// (kweb) See [`Printing`].
 +    #[ignore_malloc_size_of = "Pure stack type"]
 +    printing: Printing,
++    /// (kweb) The names of animations that any element's `animation-name` has had: rules of
++    /// `@keyframes` with other names change nothing for the elements there are.
++    #[ignore_malloc_size_of = "A handful of atoms"]
++    animation_names: RwLock<PrecomputedHashSet<Atom>>,
 +}
 +
 +/// (kweb) Whether the document is styled for paper, or for the screen again after that.
@@ -713,7 +733,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
  }
  
  #[derive(Debug, MallocSizeOf, Clone, PartialEq)]
-@@ -85,6 +107,9 @@
+@@ -85,6 +113,9 @@
      /// The union of the capabilities of all pointer inputs
      #[ignore_malloc_size_of = "Pure stack type"]
      pub all_pointer_capabilities: PointerCapabilities,
@@ -723,15 +743,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
  }
  
  impl Device {
-@@ -115,6 +140,7 @@
+@@ -115,6 +146,8 @@
              extra: ExtraDeviceData {
                  media_data,
                  font_metrics_provider,
 +                printing: Printing::No,
++                animation_names: Default::default(),
              },
          }
      }
-@@ -129,8 +155,16 @@
+@@ -129,8 +162,16 @@
          _element: Option<()>,
      ) -> NonNegativeLength {
          (match font.line_height {
@@ -750,7 +771,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
              LineHeight::Number(number) => font.font_size.computed_size() * number.0,
              LineHeight::Length(length) => length.0,
          })
-@@ -296,6 +330,16 @@
+@@ -158,9 +199,23 @@
+     }
+ 
+     /// Whether a given animation name may be referenced from style.
+-    pub fn animation_name_may_be_referenced(&self, _: &KeyframesName) -> bool {
+-        // Assume it is, since we don't have any good way to prove it's not.
+-        true
++    ///
++    /// (kweb: known from `note_animation_names`. Servo said yes to every name, so that a
++    /// style sheet with an animation in it had the whole page styled anew.)
++    pub fn animation_name_may_be_referenced(&self, name: &KeyframesName) -> bool {
++        self.extra.animation_names.read().contains(name.as_atom())
++    }
++
++    /// (kweb) Remembers which animations an element with this style asks for.
++    pub fn note_animation_names(&self, style: &ComputedValues) {
++        for name in style.get_ui().animation_name_iter() {
++            let Some(name) = name.as_atom() else {
++                continue;
++            };
++            if !self.extra.animation_names.read().contains(name) {
++                self.extra.animation_names.write().insert(name.clone());
++            }
++        }
+     }
+ 
+     /// Get the [`MediaData`] associated with this [`Device`].
+@@ -296,6 +351,16 @@
          self.extra.media_data.media_type = media_type;
      }
  
@@ -767,7 +815,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
      /// Return the media type of the current device.
      pub fn media_type(&self) -> MediaType {
          self.extra.media_data.media_type.clone()
-@@ -358,20 +402,48 @@
+@@ -358,20 +423,48 @@
          self.extra.media_data.all_pointer_capabilities
      }
  
@@ -822,7 +870,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/dev
      }
  
      pub(crate) fn system_color(
-@@ -448,14 +520,16 @@
+@@ -448,14 +541,16 @@
                  | SystemColor::Inactiveborder
                  | SystemColor::Threeddarkshadow
                  | SystemColor::Threedshadow
@@ -1260,49 +1308,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/inv
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/invalidation/element/invalidation_map.rs b/stylo/invalidation/element/invalidation_map.rs
 --- a/stylo/invalidation/element/invalidation_map.rs
 +++ b/stylo/invalidation/element/invalidation_map.rs
-@@ -399,6 +399,13 @@
+@@ -399,6 +399,12 @@
      pub used: bool,
      /// Flag indicating if invalidating a relative selector requires ancestor traversal.
      pub needs_ancestors_traversal: bool,
-+    /// (kweb) The element states that selectors inside `:has()` look at, all of them
-+    /// together (`:has(:checked)`, `:has(a:hover)`), for telling whether an attribute
-+    /// that a state goes by can change what a `:has()` sees. `:local-link`, which has
-+    /// no state, counts as the link states.
-+    pub kweb_states: ElementState,
++    /// (kweb) The dependencies of `state_affecting_selectors` for the selectors inside
++    /// `:has()` again (`:has(:checked)`, `:has(a:hover)`), in a list to go through.
++    /// `:local-link`, which has no state, counts as the link states.
++    pub kweb_state_dependencies: Vec<StateDependency>,
 +    /// (kweb) The dependencies of `ts_state_to_selector` again, in a list to go through.
 +    pub kweb_ts_dependencies: Vec<TSStateDependency>,
  }
  
  impl Default for AdditionalRelativeSelectorInvalidationMap {
-@@ -416,6 +423,8 @@
+@@ -416,6 +422,8 @@
              any_to_selector: SmallVec::default(),
              used: false,
              needs_ancestors_traversal: false,
-+            kweb_states: ElementState::empty(),
++            kweb_state_dependencies: Vec::new(),
 +            kweb_ts_dependencies: Vec::new(),
          }
      }
  
-@@ -424,6 +433,8 @@
+@@ -424,6 +432,8 @@
          self.ts_state_to_selector.clear();
          self.type_to_selector.clear();
          self.any_to_selector.clear();
-+        self.kweb_states = ElementState::empty();
++        self.kweb_state_dependencies.clear();
 +        self.kweb_ts_dependencies.clear();
      }
  
      /// Shrink the capacity of hash maps if needed.
-@@ -594,6 +605,9 @@
+@@ -594,6 +604,9 @@
      fn inner_scope_dependencies(&self) -> Option<ThinArc<(), Dependency>>;
      fn this_scope_dependencies(&mut self) -> &mut Option<Vec<Dependency>>;
      fn update_states(&mut self, element_state: ElementState, document_state: DocumentState);
-+    /// (kweb) Where the states a selector inside `:has()` looks at are gathered; `None`
-+    /// outside `:has()`.
-+    fn kweb_relative_states(&mut self) -> Option<&mut ElementState>;
++    /// (kweb) Where the dependencies on states of a selector inside `:has()` are gathered;
++    /// `None` outside `:has()`.
++    fn kweb_state_dependencies(&mut self) -> Option<&mut Vec<StateDependency>>;
  
      // In normal invalidations, type-based dependencies don't need to be explicitly tracked;
      // elements don't change their types, and mutations cause invalidations to go descendant
-@@ -612,6 +626,10 @@
+@@ -612,6 +625,10 @@
          unreachable!();
      }
  
@@ -1313,45 +1360,57 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/inv
      // Same story as type invalidation maps.
      fn any_vec(&mut self) -> &mut AnyDependencyMap {
          unreachable!();
-@@ -703,6 +721,14 @@
+@@ -703,6 +720,21 @@
              return add_attr_dependency(&local_name!("size"), collector);
          },
          NonTSPseudoClass::Lang(..) => local_name!("lang"),
-+        // (kweb) Goes by `href` and has no state: see `kweb_states`.
++        // (kweb) Goes by `href` and has no state: see `kweb_state_dependencies`.
 +        #[cfg(feature = "servo")]
 +        NonTSPseudoClass::LocalLink => {
-+            if let Some(states) = collector.kweb_relative_states() {
-+                *states |= ElementState::VISITED_OR_UNVISITED;
++            if collector.kweb_state_dependencies().is_some() {
++                let dep = collector.dependency();
++                collector
++                    .kweb_state_dependencies()
++                    .unwrap()
++                    .push(StateDependency {
++                        dep,
++                        state: ElementState::VISITED_OR_UNVISITED,
++                    });
 +            }
 +            return Ok(());
 +        },
          NonTSPseudoClass::CustomState(ref name) => {
              return add_custom_state_dependency(&name.0, collector);
          },
-@@ -720,6 +746,9 @@
-     if element_state.is_empty() {
+@@ -721,6 +753,12 @@
          return Ok(());
      }
-+    if let Some(states) = collector.kweb_relative_states() {
-+        *states |= element_state;
-+    }
      let dependency = collector.dependency();
++    if let Some(dependencies) = collector.kweb_state_dependencies() {
++        dependencies.push(StateDependency {
++            dep: dependency.clone(),
++            state: element_state,
++        });
++    }
      collector.state_map().insert(
          StateDependency {
-@@ -936,6 +965,12 @@
+             dep: dependency,
+@@ -936,6 +974,14 @@
          *self.document_state |= document_state;
      }
  
-+    fn kweb_relative_states(&mut self) -> Option<&mut ElementState> {
-+        self.relative_inner_collector
-+            .is_some()
-+            .then_some(&mut self.additional_relative_selector_invalidation_map.kweb_states)
++    fn kweb_state_dependencies(&mut self) -> Option<&mut Vec<StateDependency>> {
++        self.relative_inner_collector.is_some().then_some(
++            &mut self
++                .additional_relative_selector_invalidation_map
++                .kweb_state_dependencies,
++        )
 +    }
 +
      fn custom_state_map(&mut self) -> &mut CustomStateDependencyMap {
          if self.relative_inner_collector.is_none() {
              &mut self.map.custom_state_affecting_selectors
-@@ -966,6 +1001,12 @@
+@@ -966,6 +1012,12 @@
              .ts_state_to_selector
      }
  
@@ -1364,7 +1423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/inv
      fn any_vec(&mut self) -> &mut AnyDependencyMap {
          debug_assert!(
              self.relative_inner_collector.is_some(),
-@@ -1292,6 +1333,10 @@
+@@ -1292,6 +1344,10 @@
          return Ok(());
      }
      let dependency = collector.dependency();
@@ -1375,18 +1434,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/inv
      collector.ts_state_map().insert(
          TSStateDependency {
              dep: dependency,
-@@ -1463,6 +1508,10 @@
+@@ -1463,6 +1519,14 @@
          *self.document_state |= document_state;
      }
  
-+    fn kweb_relative_states(&mut self) -> Option<&mut ElementState> {
-+        Some(&mut self.additional_relative_selector_invalidation_map.kweb_states)
++    fn kweb_state_dependencies(&mut self) -> Option<&mut Vec<StateDependency>> {
++        Some(
++            &mut self
++                .additional_relative_selector_invalidation_map
++                .kweb_state_dependencies,
++        )
 +    }
 +
      fn type_map(&mut self) -> &mut LocalNameDependencyMap {
          &mut self
              .additional_relative_selector_invalidation_map
-@@ -1475,6 +1524,12 @@
+@@ -1475,6 +1539,12 @@
              .ts_state_to_selector
      }
  
@@ -1488,11 +1551,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
              return;
          }
  
-@@ -705,6 +736,22 @@
+@@ -705,6 +736,27 @@
          pseudo_element: Option<PseudoElement>,
      ) -> bool {
          use crate::animation::{AnimationSetKey, AnimationState};
 +        use crate::device::servo::Printing;
++
++        // (kweb) Which `@keyframes` are of interest at all.
++        if new_values.get_ui().specifies_animations() {
++            context.shared.stylist.device().note_animation_names(new_values);
++        }
 +
 +        // (kweb) Styled for paper, or for the screen again: see `Printing`.
 +        match context.shared.stylist.device().printing() {
@@ -1511,7 +1579,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
  
          // We need to call this before accessing the `ElementAnimationSet` from the
          // map because this call will do a RwLock::read().
-@@ -715,6 +762,30 @@
+@@ -715,6 +767,30 @@
              pseudo_element,
          );
  
@@ -1542,7 +1610,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
          let might_need_transitions_update = self.might_need_transitions_update(
              context,
              old_values.as_deref(),
-@@ -747,10 +818,35 @@
+@@ -747,10 +823,35 @@
                  PseudoElementResolution::IfApplicable,
              );
  
@@ -1578,7 +1646,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
                  &mut resolver,
              );
          }
-@@ -768,9 +864,12 @@
+@@ -768,9 +869,12 @@
              .transitions
              .retain(|transition| transition.state != AnimationState::Finished);
  
@@ -1594,7 +1662,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
  
          // If the ElementAnimationSet is empty, and don't store it in order to
          // save memory and to avoid extra processing later.
-@@ -806,7 +905,37 @@
+@@ -806,7 +910,37 @@
  
          let difference = self.compute_style_difference(old_values, new_values, pseudo);
  
@@ -1633,7 +1701,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/mat
  
          debug!(" > style difference: {:?}", difference);
  
-@@ -1161,6 +1290,13 @@
+@@ -1161,6 +1295,13 @@
                      // actually having a useful pseudo-element.  Check for that
                      // case.
                      let pseudo = PseudoElement::from_eager_index(i);
@@ -2256,8 +2324,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 +# (kweb) A list of widths, one for each gap in turn.
 +servo_restyle_damage = "rebuild_box"
 +spec = "https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-width"
- affects = "layout"
- 
++affects = "layout"
++
 +[column-rule-break]
 +type = "RuleBreak"
 +initial = "computed::RuleBreak::Normal"
@@ -2349,8 +2417,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
 +# (kweb) A list of widths, one for each gap in turn.
 +servo_restyle_damage = "rebuild_box"
 +spec = "https://drafts.csswg.org/css-gaps-1/#propdef-row-rule-width"
-+affects = "layout"
-+
+ affects = "layout"
+ 
 +[row-rule-break]
 +type = "RuleBreak"
 +initial = "computed::RuleBreak::Normal"
@@ -3033,7 +3101,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://svgwg.org/svg2-draft/coords.html#VectorEffects"
  affects = "layout"
-@@ -2525,6 +2999,36 @@
+@@ -2370,6 +2844,7 @@
+ extra_prefixes = ["webkit"]
+ animation_type = "discrete"
+ affects = "paint"
++servo_restyle_damage = "rebuild_stacking_context"
+ 
+ [mask-position-x]
+ type = "position::HorizontalPosition"
+@@ -2380,6 +2855,7 @@
+ spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-position"
+ vector = { animation_type = "repeatable_list" }
+ affects = "paint"
++servo_restyle_damage = "repaint"
+ 
+ [mask-position-y]
+ type = "position::VerticalPosition"
+@@ -2390,6 +2866,7 @@
+ spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-position"
+ vector = { animation_type = "repeatable_list" }
+ affects = "paint"
++servo_restyle_damage = "repaint"
+ 
+ [mask-repeat]
+ type = "BackgroundRepeat"
+@@ -2401,6 +2878,7 @@
+ spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-repeat"
+ vector = {}
+ affects = "paint"
++servo_restyle_damage = "rebuild_stacking_context"
+ 
+ [mask-size]
+ type = "background::BackgroundSize"
+@@ -2411,6 +2889,7 @@
+ spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-size"
+ vector = { animation_type = "repeatable_list" }
+ affects = "paint"
++servo_restyle_damage = "repaint"
+ 
+ [r]
+ type = "NonNegativeLengthPercentage"
+@@ -2525,6 +3004,36 @@
  animation_type = "discrete"
  affects = "overflow"
  
@@ -3070,7 +3178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [forced-color-adjust]
  type = "ForcedColorAdjust"
  initial = "computed::ForcedColorAdjust::Auto"
-@@ -2547,7 +3051,8 @@
+@@ -2547,7 +3056,8 @@
  type = "HyphenateLimitChars"
  initial = "computed::HyphenateLimitChars::auto()"
  struct = "inherited_text"
@@ -3080,7 +3188,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-text-4/#hyphenate-char-limits"
  affects = "layout"
  boxed = true
-@@ -2615,7 +3120,7 @@
+@@ -2615,7 +3125,7 @@
  type = "TextDecorationSkipInk"
  initial = "computed::TextDecorationSkipInk::Auto"
  struct = "inherited_text"
@@ -3089,7 +3197,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  animation_type = "discrete"
  spec = "https://drafts.csswg.org/css-text-decor-4/#text-decoration-skip-ink-property"
  affects = "overflow"
-@@ -2692,7 +3197,6 @@
+@@ -2692,7 +3202,6 @@
  gecko_pref = "layout.css.zoom.enabled"
  servo_pref = "layout.css.zoom.enabled"
  affects = "layout"
@@ -3097,7 +3205,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  
  [border-image-outset]
  type = "NonNegativeLengthOrNumberRect"
-@@ -3374,7 +3878,7 @@
+@@ -3374,7 +3883,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -3106,7 +3214,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-top"
-@@ -3384,7 +3888,7 @@
+@@ -3384,7 +3893,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -3115,7 +3223,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-right"
-@@ -3394,7 +3898,7 @@
+@@ -3394,7 +3903,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -3124,7 +3232,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-bottom"
-@@ -3404,7 +3908,7 @@
+@@ -3404,7 +3913,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -3133,7 +3241,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-margin-left"
-@@ -3414,7 +3918,7 @@
+@@ -3414,7 +3923,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -3142,7 +3250,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.4"
-@@ -3425,7 +3929,7 @@
+@@ -3425,7 +3934,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -3151,7 +3259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.5"
-@@ -3436,7 +3940,7 @@
+@@ -3436,7 +3945,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -3160,7 +3268,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.6"
-@@ -3447,7 +3951,7 @@
+@@ -3447,7 +3956,7 @@
  type = "Length"
  initial = "computed::Length::zero()"
  struct = "margin"
@@ -3169,7 +3277,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-margin"
  gecko_ffi_name = "mScrollMargin.7"
-@@ -3548,7 +4052,7 @@
+@@ -3548,7 +4057,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -3178,7 +3286,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.0"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-top"
-@@ -3558,7 +4062,7 @@
+@@ -3558,7 +4067,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -3187,7 +3295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.1"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-right"
-@@ -3568,7 +4072,7 @@
+@@ -3568,7 +4077,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -3196,7 +3304,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.2"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-bottom"
-@@ -3578,7 +4082,7 @@
+@@ -3578,7 +4087,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -3205,7 +3313,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.3"
  spec = "https://drafts.csswg.org/css-scroll-snap-1/#propdef-scroll-padding-left"
-@@ -3588,7 +4092,7 @@
+@@ -3588,7 +4097,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -3214,7 +3322,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.4"
-@@ -3599,7 +4103,7 @@
+@@ -3599,7 +4108,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -3223,7 +3331,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.5"
-@@ -3610,7 +4114,7 @@
+@@ -3610,7 +4119,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -3232,7 +3340,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.6"
-@@ -3621,7 +4125,7 @@
+@@ -3621,7 +4130,7 @@
  type = "NonNegativeLengthPercentageOrAuto"
  initial = "computed::NonNegativeLengthPercentageOrAuto::auto()"
  struct = "padding"
@@ -3241,7 +3349,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  logical = true
  logical_group = "scroll-padding"
  gecko_ffi_name = "mScrollPadding.7"
-@@ -3701,6 +4205,45 @@
+@@ -3701,6 +4210,45 @@
  type = "TopLayer"
  initial = "computed::TopLayer::None"
  
@@ -3287,7 +3395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [-servo-top-layer]
  struct = "box"
  engine = "servo"
-@@ -3751,7 +4294,9 @@
+@@ -3751,7 +4299,9 @@
  
  [column-fill]
  struct = "column"
@@ -3298,7 +3406,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-multicol/#propdef-column-fill"
  animation_type = "discrete"
  affects = "layout"
-@@ -3826,7 +4371,8 @@
+@@ -3826,7 +4376,8 @@
  
  [math-shift]
  struct = "font"
@@ -3308,7 +3416,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://w3c.github.io/mathml-core/#the-math-shift"
  animation_type = "discrete"
  affects = "layout"
-@@ -3884,7 +4430,7 @@
+@@ -3884,7 +4435,7 @@
  
  [image-orientation]
  struct = "inherited_box"
@@ -3317,7 +3425,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://drafts.csswg.org/css-images/#propdef-image-orientation"
  animation_type = "discrete"
  affects = "layout"
-@@ -3893,7 +4439,7 @@
+@@ -3893,7 +4444,7 @@
  
  [text-anchor]
  struct = "inherited_svg"
@@ -3326,7 +3434,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/text.html#TextAnchorProperty"
  animation_type = "discrete"
  affects = "layout"
-@@ -3902,7 +4448,7 @@
+@@ -3902,7 +4453,7 @@
  
  [color-interpolation]
  struct = "inherited_svg"
@@ -3335,7 +3443,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3911,7 +4457,7 @@
+@@ -3911,7 +4462,7 @@
  
  [color-interpolation-filters]
  struct = "inherited_svg"
@@ -3344,7 +3452,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ColorInterpolationFiltersProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3920,7 +4466,7 @@
+@@ -3920,7 +4471,7 @@
  
  [shape-rendering]
  struct = "inherited_svg"
@@ -3353,7 +3461,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "https://svgwg.org/svg2-draft/painting.html#ShapeRenderingProperty"
  animation_type = "discrete"
  affects = "paint"
-@@ -3988,6 +4534,7 @@
+@@ -3988,6 +4539,7 @@
  spec = "https://drafts.csswg.org/css-ruby/#ruby-align-property"
  animation_type = "discrete"
  affects = "layout"
@@ -3361,7 +3469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  type = "RubyAlign"
  initial = "computed::RubyAlign::SpaceAround"
  
-@@ -4074,6 +4621,17 @@
+@@ -4074,6 +4626,17 @@
  type = "BoxSizing"
  initial = "computed::BoxSizing::ContentBox"
  
@@ -3379,7 +3487,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  [object-fit]
  struct = "position"
  spec = "https://drafts.csswg.org/css-images/#propdef-object-fit"
-@@ -4228,19 +4786,21 @@
+@@ -4100,6 +4663,7 @@
+ vector = {}
+ type = "MaskMode"
+ initial = "computed::MaskMode::MatchSource"
++servo_restyle_damage = "rebuild_stacking_context"
+ 
+ [mask-clip]
+ type = "BackgroundClip"
+@@ -4112,6 +4676,7 @@
+ affects = "paint"
+ vector = {}
+ extra_prefixes = ["webkit"]
++servo_restyle_damage = "rebuild_stacking_context"
+ 
+ [mask-origin]
+ type = "BackgroundOrigin"
+@@ -4123,6 +4688,7 @@
+ affects = "paint"
+ vector = {}
+ extra_prefixes = ["webkit"]
++servo_restyle_damage = "repaint"
+ 
+ [mask-composite]
+ struct = "svg"
+@@ -4134,6 +4700,7 @@
+ extra_prefixes = ["webkit"]
+ type = "MaskComposite"
+ initial = "computed::MaskComposite::Add"
++servo_restyle_damage = "rebuild_stacking_context"
+ 
+ [table-layout]
+ struct = "table"
+@@ -4228,19 +4795,21 @@
  type = "WindowShadow"
  initial = "computed::WindowShadow::Auto"
  
@@ -3403,7 +3543,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "Nonstandard (https://developer.mozilla.org/en-US/docs/Web/CSS/box-align)"
  animation_type = "discrete"
  affects = "layout"
-@@ -4251,7 +4811,7 @@
+@@ -4251,7 +4820,7 @@
  
  [-moz-box-direction]
  struct = "xul"
@@ -3412,7 +3552,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "Nonstandard (https://developer.mozilla.org/en-US/docs/Web/CSS/box-direction)"
  animation_type = "discrete"
  affects = "layout"
-@@ -4262,7 +4822,7 @@
+@@ -4262,7 +4831,7 @@
  
  [-moz-box-orient]
  struct = "xul"
@@ -3421,7 +3561,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "Nonstandard (https://developer.mozilla.org/en-US/docs/Web/CSS/box-orient)"
  animation_type = "discrete"
  affects = "layout"
-@@ -4273,7 +4833,7 @@
+@@ -4273,7 +4842,7 @@
  
  [-moz-box-pack]
  struct = "xul"
@@ -3430,7 +3570,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/pro
  spec = "Nonstandard (https://developer.mozilla.org/en-US/docs/Web/CSS/box-pack)"
  animation_type = "discrete"
  affects = "layout"
-@@ -4325,7 +4885,8 @@
+@@ -4325,7 +4894,8 @@
  type = "ScopedName"
  initial = "computed::ScopedName::none()"
  struct = "ui"

@@ -1,6 +1,7 @@
 //! The document's list of things, sheet by sheet into the PDF.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use euclid::default::{Point2D, Vector2D};
@@ -11,6 +12,7 @@ use krilla::destination::XyzDestination;
 use krilla::error::KrillaError;
 use krilla::geom::{Point, Rect as PdfRect, Size, Transform};
 use krilla::image::{BitsPerComponent, CustomImage, ImageColorspace};
+use krilla::mask::{Mask, MaskType};
 use krilla::metadata::Metadata;
 use krilla::page::PageSettings;
 use krilla::paint::{Fill as PdfFill, FillRule, LineCap, LinearGradient, Paint, Pattern, RadialGradient, SpreadMethod, Stop, SweepGradient};
@@ -225,7 +227,28 @@ impl<'a> Drawn<'a> {
         self.draw_items(surface, part, 0..self.list.items.len(), &mut vec![], depth);
     }
 
-    fn draw_items(&self, surface: &mut Surface<'_>, part: &Part, items: std::ops::Range<usize>, colors: &mut Vec<Vec<ColorChange>>, depth: usize) {
+    fn draw_items(&self, surface: &mut Surface<'_>, part: &Part, items: Range<usize>, colors: &mut Vec<Vec<ColorChange>>, depth: usize) {
+        // What is masked is drawn through what its mask (the last thing in its group) lets
+        // through; the layers of a mask likewise through one another.
+        if let Some((mask, end, operator)) = self.last_mask(items.clone()) {
+            let (below, above) = (items.start..mask, mask + 1..end);
+            let mut through = |of: &Range<usize>, inverted: bool, what: &Range<usize>| {
+                let mask = self.mask(surface, part, of.clone(), inverted, depth);
+                surface.push_mask(mask);
+                self.draw_items(surface, part, what.clone(), colors, depth);
+                surface.pop();
+            };
+            match operator {
+                MixBlendMode::MaskSubtract => through(&below, true, &above),
+                MixBlendMode::MaskExclude => {
+                    through(&above, true, &below);
+                    through(&below, true, &above);
+                }
+                _ => through(&above, false, &below),
+            }
+            self.draw_items(surface, part, end + 1..items.end, colors, depth);
+            return;
+        }
         let mut chain: Option<(Option<usize>, bool, bool)> = None;
         let mut pushed = 0;
         let mut at = items.start;
@@ -314,6 +337,49 @@ impl<'a> Drawn<'a> {
         for _ in 0..pushed {
             surface.pop();
         }
+    }
+
+    /// The last of the groups among these (not in others of them) that is a mask for what is
+    /// before it: where it begins, where it ends, and how the two are put together.
+    fn last_mask(&self, items: Range<usize>) -> Option<(usize, usize, MixBlendMode)> {
+        let mut found = None;
+        let mut at = items.start;
+        while at < items.end {
+            let Kind::Group(group, end) = &self.list.items[at].kind else {
+                at += 1;
+                continue;
+            };
+            if matches!(group.blend, MixBlendMode::MaskIntersect | MixBlendMode::MaskSubtract | MixBlendMode::MaskExclude) {
+                found = Some((at, *end, group.blend));
+            }
+            at = end + 1;
+        }
+        found
+    }
+
+    /// A mask that lets through what these things cover, or what they do not.
+    fn mask(&self, surface: &mut Surface<'_>, part: &Part, items: Range<usize>, inverted: bool, depth: usize) -> Mask {
+        let mut builder = surface.stream_builder();
+        let mut within = builder.surface();
+        if inverted {
+            // White, and black where they are: by how light it is.
+            let all = part.held.map_or(part.shown, |held| held.union(&part.shown));
+            let all = rect_path(&all.inflate(1., 1.));
+            let fill = |within: &mut Surface<'_>, color| {
+                if let Some(all) = &all {
+                    fill_path(within, all, filled(color, FillRule::NonZero));
+                }
+            };
+            fill(&mut within, ColorF::WHITE);
+            let covered = self.mask(&mut within, part, items, false, depth);
+            within.push_mask(covered);
+            fill(&mut within, ColorF::BLACK);
+            within.pop();
+        } else {
+            self.draw_items(&mut within, part, items, &mut vec![], depth);
+        }
+        within.finish();
+        Mask::new(builder.finish(), if inverted { MaskType::Luminosity } else { MaskType::Alpha })
     }
 
     /// Cuts what follows to the part of the sheet and to a chain of clips; how often to pop.
@@ -739,7 +805,8 @@ fn begin_group(surface: &mut Surface<'_>, group: &crate::list::Group) -> usize {
         MixBlendMode::Saturation => Some(BlendMode::Saturation),
         MixBlendMode::Color => Some(BlendMode::Color),
         MixBlendMode::Luminosity => Some(BlendMode::Luminosity),
-        MixBlendMode::PlusLighter => None,
+        // (Masks: `Drawn::draw_items`.)
+        MixBlendMode::PlusLighter | MixBlendMode::MaskIntersect | MixBlendMode::MaskSubtract | MixBlendMode::MaskExclude => None,
     };
     if let Some(blend) = blend {
         surface.push_blend_mode(blend);

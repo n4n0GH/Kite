@@ -1,0 +1,31 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender_api/src/display_item.rs b/webrender_api/src/display_item.rs
+--- a/webrender_api/src/display_item.rs
++++ b/webrender_api/src/display_item.rs
+@@ -989,6 +989,27 @@
+     Color = 14,
+     Luminosity = 15,
+     PlusLighter = 16,
++    /// (kweb) The operators of `mask-composite`, for a stacking context that is (a layer of)
++    /// a mask: how it is put with what is below it in its group, which is the layers below,
++    /// or what is masked. For `MaskIntersect` what is below stays where this one is opaque;
++    /// for `MaskSubtract` this one stays where what is below is not; for `MaskExclude` what
++    /// only one of the two has. Of a mask only the alpha counts. Where the stacking context
++    /// paints nothing at all, nothing happens to what is below: it has to paint, if only
++    /// something clear, wherever the group does.
++    MaskIntersect = 17,
++    MaskSubtract = 18,
++    MaskExclude = 19,
++}
++
++impl MixBlendMode {
++    /// (kweb) Whether this is one of the operators of `mask-composite`: they can take away
++    /// what is below them.
++    pub fn is_of_mask(self) -> bool {
++        matches!(
++            self,
++            MixBlendMode::MaskIntersect | MixBlendMode::MaskSubtract | MixBlendMode::MaskExclude
++        )
++    }
+ }
+ 
+ #[repr(C)]

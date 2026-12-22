@@ -212,6 +212,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
 +        Size2D::new(text_bounds.width() + 2.0 * side, bottom - top + 2.0 * reach),
 +    )
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas/Cargo.toml b/servo-canvas/Cargo.toml
+--- a/servo-canvas/Cargo.toml
++++ b/servo-canvas/Cargo.toml
+@@ -58,6 +58,10 @@
+ version = "0.5"
+ optional = true
+ 
++[dependencies.glifo]
++version = "0.3.0"
++default-features = false
++
+ [dependencies.kurbo]
+ version = "0.13.1"
+ features = ["euclid"]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas/vello_backend.rs b/servo-canvas/vello_backend.rs
 --- a/servo-canvas/vello_backend.rs
 +++ b/servo-canvas/vello_backend.rs
@@ -227,7 +241,178 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas/vello_cpu_backend.rs b/servo-canvas/vello_cpu_backend.rs
 --- a/servo-canvas/vello_cpu_backend.rs
 +++ b/servo-canvas/vello_cpu_backend.rs
-@@ -291,20 +291,86 @@
+@@ -30,6 +30,52 @@
+     static SHARED_FONT_CACHE: RefCell<HashMap<FontIdentifier, peniko::FontData>> = RefCell::default();
+ }
+ 
++/// (kweb) How much wider and higher a letter gets that is made bold, for a font of this
++/// size: what WebRender does with the text of the page (`mozilla_glyphslot_embolden_less`).
++fn growth_of_bold(text_run: &TextRun) -> f32 {
++    if text_run.font.is_made_bold {
++        text_run.pt_size / 48.
++    } else {
++        0.
++    }
++}
++
++/// (kweb) Sets what makes the letters those of the font that was asked for: its size, its
++/// place on the axes of a variable font, and what is made up for want of a bold or an
++/// italic face.
++fn with_look_of_font<'a, B: glifo::GlyphRunBackend<'a>>(
++    run: glifo::GlyphRunBuilder<'a, B>,
++    text_run: &'a TextRun,
++) -> glifo::GlyphRunBuilder<'a, B> {
++    let mut run = run
++        .font_size(text_run.pt_size)
++        .normalized_coords(&text_run.font.axis_positions);
++    let growth = growth_of_bold(text_run) as f64;
++    if growth > 0. {
++        let on_each_side = kurbo::Diagonal2::new(growth / 2., growth / 2.);
++        run = run.font_embolden(glifo::FontEmbolden::new(on_each_side));
++    }
++    if text_run.font.is_made_slanted {
++        let angle = webrender_api::SyntheticItalics::enabled().to_radians() as f64;
++        run = run.glyph_transform(kurbo::Affine::skew(-angle.tan(), 0.));
++    }
++    run
++}
++
++/// (kweb) The glyphs of a run where they are to be drawn. (A letter made bold stays on the
++/// line and where it begins; it grows upwards and to the right.)
++fn glyphs_of(text_run: &TextRun) -> impl Iterator<Item = vello_cpu::Glyph> + Clone + '_ {
++    let shift = growth_of_bold(text_run) / 2.;
++    text_run
++        .glyphs_and_positions
++        .iter()
++        .map(move |glyph_and_position| vello_cpu::Glyph {
++            id: glyph_and_position.id,
++            x: glyph_and_position.point.x + shift,
++            y: glyph_and_position.point.y - shift,
++        })
++}
++
+ #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+ enum State {
+     /// Scene is drawing. It will be consumed when rendered.
+@@ -54,6 +100,8 @@
+     pixmap: vello_cpu::Pixmap,
+     clips: Vec<(Path, kurbo::Affine)>,
+     state: State,
++    /// (kweb) How many `copy_surface` are among what waits to be drawn.
++    puts_in_scene: u32,
+ }
+ 
+ impl VelloCPUDrawTarget {
+@@ -118,6 +166,7 @@
+                 self_.ctx.render(&mut self_.pixmap, &mut self_.resources);
+                 self_.ctx.reset();
+                 self_.state = State::Rendered;
++                self_.puts_in_scene = 0;
+             });
+         }
+ 
+@@ -176,6 +225,7 @@
+             pixmap: vello_cpu::Pixmap::new(size.width, size.height),
+             clips: Vec::new(),
+             state: State::Rendered,
++            puts_in_scene: 0,
+         }
+     }
+ 
+@@ -214,21 +264,70 @@
+         self.ctx.pop_layer();
+     }
+ 
++    /// (kweb) `putImageData`: the pixels at `destination` become those of `surface`, whatever
++    /// was there. (They were painted over what was there, so that clear ones changed nothing,
++    /// and taken from where they lie on the canvas instead of from the picture's own corner:
++    /// anywhere but at 0,0 its last row and column were smeared over the place.)
++    ///
++    /// Where nothing is waiting to be drawn they are written where they go. Else they join
++    /// what waits, so that a page that draws and puts in turns does not have the whole
++    /// canvas drawn for each; but not without end, as many puts in a row are faster written.
+     fn copy_surface(
+         &mut self,
+         surface: Self::SourceSurface,
+         source: Rect<i32>,
+         destination: Point2D<i32>,
+     ) {
+-        self.ensure_drawing();
+-        let destination: kurbo::Point = destination.cast::<f64>().into();
+-        let rect = kurbo::Rect::from_origin_size(destination, source.size.cast());
+-        self.ctx.set_transform(kurbo::Affine::IDENTITY);
+-        self.ignore_clips(|self_| {
+-            // Clipped blending does not work correctly:
+-            // https://github.com/linebender/vello/issues/1119
+-            // self_.push_layer(Some(rect.to_path(0.1)), Some(peniko::Compose::Copy.into()), None, None);
++        const PUTS_IN_SCENE: u32 = 16;
++        let canvas = Rect::from_size(self.size().to_i32());
++        let area = Rect::new(destination, source.size);
++        debug_assert!(canvas.contains_rect(&area));
++
++        if self.state == State::Drawing {
++            if area == canvas {
++                // Nothing of what waits would be seen.
++                self.ignore_clips(|self_| {
++                    self_.ctx.reset();
++                    self_.state = State::Rendered;
++                });
++            } else if self.puts_in_scene >= PUTS_IN_SCENE {
++                self.pixmap();
++            }
++        }
++
++        if self.state == State::Rendered {
++            self.puts_in_scene = 0;
++            let stride = canvas.size.width as usize;
++            let (left, top) = (area.origin.x as usize, area.origin.y as usize);
++            let (width, from_stride) = (area.size.width as usize, surface.width() as usize);
++            let pixels = self.pixmap.data_mut();
++            for (row, from) in surface
++                .data()
++                .chunks_exact(from_stride)
++                .take(area.size.height as usize)
++                .enumerate()
++            {
++                let start = (top + row) * stride + left;
++                pixels[start..start + width].copy_from_slice(&from[..width]);
++            }
++            return;
++        }
+ 
++        self.puts_in_scene += 1;
++        let origin: kurbo::Point = destination.cast::<f64>().into();
++        let rect = kurbo::Rect::from_origin_size(origin, source.size.cast());
++        self.ignore_clips(|self_| {
++            self_.ctx.set_transform(kurbo::Affine::IDENTITY);
++            // (Cleared first, as `clear_rect` does it. `Compose::Copy` in a clipped layer does
++            // not work: https://github.com/linebender/vello/issues/1119)
++            self_.ctx.push_layer(
++                Some(&rect.to_path(0.1)),
++                Some(peniko::Compose::Clear.into()),
++                None,
++                None,
++                None,
++            );
++            self_.ctx.pop_layer();
+             self_.ctx.set_paint(vello_cpu::Image {
+                 image: vello_cpu::ImageSource::Pixmap(surface),
+                 sampler: peniko::ImageSampler {
+@@ -238,9 +337,11 @@
+                     alpha: 1.0,
+                 },
+             });
++            self_
++                .ctx
++                .set_paint_transform(kurbo::Affine::translate(origin.to_vec2()));
+             self_.ctx.fill_rect(&rect);
+-
+-            // self_.ctx.pop_layer();
++            self_.ctx.reset_paint_transform();
+         });
+     }
+ 
+@@ -291,20 +392,86 @@
          })
      }
  
@@ -326,7 +511,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
      }
  
      fn fill(
-@@ -619,3 +685,78 @@
+@@ -351,17 +518,8 @@
+                     let Some(font) = font_cache.get(identifier) else {
+                         return;
+                     };
+-                    self_
+-                        .ctx
+-                        .glyph_run(&mut self_.resources, font)
+-                        .font_size(text_run.pt_size)
+-                        .fill_glyphs(text_run.glyphs_and_positions.iter().map(
+-                            |glyph_and_position| vello_cpu::Glyph {
+-                                id: glyph_and_position.id,
+-                                x: glyph_and_position.point.x,
+-                                y: glyph_and_position.point.y,
+-                            },
+-                        ));
++                    let run = self_.ctx.glyph_run(&mut self_.resources, font);
++                    with_look_of_font(run, text_run).fill_glyphs(glyphs_of(text_run));
+                 });
+             }
+         })
+@@ -458,17 +616,8 @@
+                     let Some(font) = font_cache.get(identifier) else {
+                         return;
+                     };
+-                    self_
+-                        .ctx
+-                        .glyph_run(&mut self_.resources, font)
+-                        .font_size(text_run.pt_size)
+-                        .stroke_glyphs(text_run.glyphs_and_positions.iter().map(
+-                            |glyph_and_position| vello_cpu::Glyph {
+-                                id: glyph_and_position.id,
+-                                x: glyph_and_position.point.x,
+-                                y: glyph_and_position.point.y,
+-                            },
+-                        ));
++                    let run = self_.ctx.glyph_run(&mut self_.resources, font);
++                    with_look_of_font(run, text_run).stroke_glyphs(glyphs_of(text_run));
+                 });
+             }
+         })
+@@ -619,3 +768,78 @@
          }
      }
  }

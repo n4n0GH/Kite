@@ -1,3 +1,19 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas-traits/canvas.rs b/servo-canvas-traits/canvas.rs
+--- a/servo-canvas-traits/canvas.rs
++++ b/servo-canvas-traits/canvas.rs
+@@ -965,6 +965,12 @@
+     /// If this font is a web font, this field contains the data for the font. If
+     /// the font is a local font, it will be `None`.
+     pub data: Option<FontDataAndIndex>,
++    /// (kweb) Where a variable font stands on each of its axes, as numbers of 2.14 bits.
++    pub axis_positions: Vec<i16>,
++    /// (kweb) The letters are drawn thicker than the font has them.
++    pub is_made_bold: bool,
++    /// (kweb) The letters are slanted in drawing.
++    pub is_made_slanted: bool,
+ }
+ 
+ impl CanvasFont {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas-traits/webgl.rs b/servo-canvas-traits/webgl.rs
 --- a/servo-canvas-traits/webgl.rs
 +++ b/servo-canvas-traits/webgl.rs
