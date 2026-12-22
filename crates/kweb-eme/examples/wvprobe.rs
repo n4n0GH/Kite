@@ -9,8 +9,14 @@ fn main() {
     let (events, heard) = mpsc::channel();
     let (ready, is_ready) = mpsc::channel();
     let told = events.clone();
+    // (WVPROBE_FOLDER=<folder>: with persistent state, its files kept there.)
+    let storage = match std::env::var_os("WVPROBE_FOLDER") {
+        Some(folder) => kweb_eme::widevine::Storage::Folder(folder.into()),
+        None => kweb_eme::widevine::Storage::None,
+    };
     kweb_eme::widevine::new_instance(
         1,
+        storage,
         Box::new(move |event| {
             let _ = told.send(format!("{event:?}").chars().take(160).collect::<String>());
         }),

@@ -20,7 +20,7 @@ use crate::KeyId;
 unsafe extern "C" {
     fn kweb_cdm_create(create: *mut c_void, key_system: *const c_char, owner: *mut c_void) -> *mut c_void;
     fn kweb_cdm_destroy(host: *mut c_void);
-    fn kweb_cdm_initialize(host: *mut c_void);
+    fn kweb_cdm_initialize(host: *mut c_void, persistent_state: bool);
     fn kweb_cdm_create_session(host: *mut c_void, promise: u32, init_type: u32, data: *const u8, size: u32);
     fn kweb_cdm_update_session(host: *mut c_void, promise: u32, id: *const c_char, id_size: u32, response: *const u8, size: u32);
     fn kweb_cdm_close_session(host: *mut c_void, promise: u32, id: *const c_char, id_size: u32);
@@ -128,8 +128,17 @@ pub struct Sample {
 
 type Reply<T> = Box<dyn FnOnce(Result<T, Refusal>) + Send>;
 
+/// Where an instance keeps its files: none (persistent state not allowed), in memory (a private
+/// window's), or in a folder (the site's, in the profile).
+#[derive(Clone, Debug)]
+pub enum Storage {
+    None,
+    Memory,
+    Folder(PathBuf),
+}
+
 enum Command {
-    New { media_keys: u64, events: Box<dyn Fn(Event) + Send>, reply: Box<dyn FnOnce(Option<u64>) + Send> },
+    New { media_keys: u64, storage: Storage, events: Box<dyn Fn(Event) + Send>, reply: Box<dyn FnOnce(Option<u64>) + Send> },
     CreateSession { instance: u64, init_type: u32, data: Vec<u8>, reply: Reply<String> },
     Update { instance: u64, session: String, response: Vec<u8>, reply: Reply<()> },
     Close { instance: u64, session: String, reply: Reply<()> },
@@ -147,6 +156,9 @@ enum Pending {
 struct Instance {
     host: *mut c_void,
     media_keys: u64,
+    storage: Storage,
+    /// The files kept in memory.
+    files: HashMap<String, Vec<u8>>,
     events: Box<dyn Fn(Event) + Send>,
     initialized: Option<Box<dyn FnOnce(Option<u64>) + Send>>,
     id: u64,
@@ -205,8 +217,8 @@ fn send(command: Command) -> bool {
 
 /// A new instance of the CDM for a `MediaKeys` (its number in `keys`); `ready` gets its number
 /// once it is initialized, or none. `events` gets what its sessions say, on the CDM's thread.
-pub fn new_instance(media_keys: u64, events: Box<dyn Fn(Event) + Send>, ready: Box<dyn FnOnce(Option<u64>) + Send>) {
-    let command = Command::New { media_keys, events, reply: ready };
+pub fn new_instance(media_keys: u64, storage: Storage, events: Box<dyn Fn(Event) + Send>, ready: Box<dyn FnOnce(Option<u64>) + Send>) {
+    let command = Command::New { media_keys, storage, events, reply: ready };
     if !send(command) {
         // (The command, and with it `ready`, was dropped: nothing can be told.)
     }
@@ -276,11 +288,14 @@ fn run(path: &Path, commands: Receiver<Command>, ready: Sender<bool>) {
         });
         match commands.recv_timeout(wait) {
             Ok(command) => match command {
-                Command::New { media_keys, events, reply } => {
+                Command::New { media_keys, storage, events, reply } => {
                     next += 1;
+                    let persistent = !matches!(storage, Storage::None);
                     let mut instance = Box::new(Instance {
                         host: std::ptr::null_mut(),
                         media_keys,
+                        storage,
+                        files: HashMap::new(),
                         events,
                         initialized: Some(reply),
                         id: next,
@@ -300,7 +315,7 @@ fn run(path: &Path, commands: Receiver<Command>, ready: Sender<bool>) {
                     let host = instance.host;
                     instances.insert(next, instance);
                     // SAFETY: a host made just now.
-                    unsafe { kweb_cdm_initialize(host) };
+                    unsafe { kweb_cdm_initialize(host, persistent) };
                 }
                 Command::CreateSession { instance, init_type, data, reply } => {
                     let Some(instance) = instances.get_mut(&instance) else {
@@ -551,6 +566,69 @@ unsafe extern "C" fn kweb_cdm_set_timer(owner: *mut c_void, delay_ms: i64, conte
     let host = unsafe { instance(owner) }.host;
     let due = Instant::now() + Duration::from_millis(delay_ms.max(0) as u64);
     LATER.with(|later| later.borrow_mut().timers.push((due, host, context)));
+}
+
+/// A name the CDM may give a file: its own, plain (Chromium allows no leading `_` either).
+fn file_name(name: *const c_char, size: u32) -> Option<String> {
+    let name = text(name, size);
+    let plain =
+        !name.is_empty() && name.len() <= 256 && !name.starts_with('_') && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    plain.then_some(name)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_file_load(owner: *mut c_void, name: *const c_char, size: u32, data: *mut *mut u8, length: *mut u32) -> bool {
+    let instance = unsafe { instance(owner) };
+    let Some(name) = file_name(name, size) else {
+        return false;
+    };
+    let bytes = match &instance.storage {
+        Storage::None => return false,
+        Storage::Memory => instance.files.get(&name).cloned().unwrap_or_default(),
+        Storage::Folder(folder) => std::fs::read(folder.join(&name)).unwrap_or_default(),
+    };
+    let bytes = bytes.into_boxed_slice();
+    // SAFETY: the host's out pointers; the bytes are given back with `kweb_cdm_free`.
+    unsafe {
+        *length = bytes.len() as u32;
+        *data = Box::into_raw(bytes) as *mut u8;
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_file_store(owner: *mut c_void, name: *const c_char, size: u32, data: *const u8, length: u32) -> bool {
+    let instance = unsafe { instance(owner) };
+    let Some(name) = file_name(name, size) else {
+        return false;
+    };
+    let bytes = if data.is_null() || length == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: the CDM's bytes, of that length, for the call.
+        unsafe { std::slice::from_raw_parts(data, length as usize) }.to_vec()
+    };
+    match &instance.storage {
+        Storage::None => false,
+        Storage::Memory => {
+            instance.files.insert(name, bytes);
+            true
+        }
+        // (Written whole, then put in its place: a file the CDM finds is never half written.)
+        Storage::Folder(folder) => {
+            let path = folder.join(&name);
+            let part = folder.join(format!(".{name}.part"));
+            std::fs::create_dir_all(folder).is_ok() && std::fs::write(&part, &bytes).is_ok() && std::fs::rename(&part, &path).is_ok()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_free(data: *mut u8, length: u32) {
+    if !data.is_null() {
+        // SAFETY: bytes `kweb_cdm_file_load` gave, of that length.
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(data, length as usize)) });
+    }
 }
 
 #[unsafe(no_mangle)]

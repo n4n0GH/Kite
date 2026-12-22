@@ -25124,7 +25124,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/eme/mediakeys.rs b/servo-script/dom/eme/mediakeys.rs
 --- a/servo-script/dom/eme/mediakeys.rs
 +++ b/servo-script/dom/eme/mediakeys.rs
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,194 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -25185,14 +25185,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +
 +    /// Widevine's: the promise of `createMediaKeys` is settled once the CDM's instance is ready.
-+    pub(crate) fn start_cdm(&self, promise: &RootedPromise) {
++    /// `persistent`: the page's configuration asked for persistent state, which is kept in the
++    /// site's folder of the profile (`opfs::kind_folder`, cleared with the site's data), in a
++    /// private window in memory.
++    pub(crate) fn start_cdm(&self, promise: &RootedPromise, persistent: bool) {
 +        let global = self.global();
++        let storage = match persistent {
++            false => kweb_eme::widevine::Storage::None,
++            true => match crate::opfs::kind_folder(&global, "widevine") {
++                Ok(folder) => kweb_eme::widevine::Storage::Folder(folder),
++                Err(()) => kweb_eme::widevine::Storage::Memory,
++            },
++        };
 +        let keys = Trusted::new(self);
 +        let events = global.task_manager().media_element_task_source().to_sendable();
 +        let ready = global.task_manager().media_element_task_source().to_sendable();
 +        let answer = (Trusted::new(self), TrustedPromise::new(promise));
 +        kweb_eme::widevine::new_instance(
 +            self.id(),
++            storage,
 +            Box::new(move |event| {
 +                let keys = keys.clone();
 +                events.queue(task!(media_keys_cdm_event: move |cx| {
@@ -25567,7 +25578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let keys = MediaKeys::new(cx, &global, self.key_system.clone());
 +        // (Widevine's once its CDM is ready.)
 +        if self.key_system == kweb_eme::WIDEVINE {
-+            keys.start_cdm(&promise);
++            keys.start_cdm(&promise, self.configuration.persistent_state == kweb_eme::config::Requirement::Required);
 +        } else {
 +            promise.resolve_native(cx, &keys);
 +        }
@@ -87689,8 +87700,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +}
 +
 +/// What is kept this way, each in a folder of its own: the origin private file system's files,
-+/// the Cache API's caches (`cache_api`).
-+const KINDS: [&str; 2] = ["opfs", "caches"];
++/// the Cache API's caches (`cache_api`), the Widevine CDM's files (`dom/eme`).
++const KINDS: [&str; 3] = ["opfs", "caches", "widevine"];
 +
 +/// The folder of `global`'s origin for `kind` (one of `KINDS`), made if it is not there.
 +pub(crate) fn kind_folder(global: &GlobalScope, kind: &str) -> Result<PathBuf, ()> {

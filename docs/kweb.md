@@ -2324,9 +2324,12 @@ off ("Widevine EME disabled").
   `crates/kweb-eme/cdm/`, `host.cpp`), on a thread of its own that has every instance (one a
   `MediaKeys`) and their timers (`kweb_eme::widevine`). Sessions are the CDM's: its licence
   requests go to the page, which sends them to its licence server, and the answers back. The
-  CDM decrypts each sample and kweb decodes it ("decrypt only", as Chromium on desktops);
-  without persistent state or an identifier, temporary sessions only, robustness of software
-  (`SW_SECURE_CRYPTO`, `SW_SECURE_DECODE`). Played with Shaka Player and Google's demo
+  CDM decrypts each sample and kweb decodes it ("decrypt only", as Chromium on desktops).
+  No distinctive identifier; persistent state where the page's configuration requires it
+  (`persistentState: "required"`, as some services ask), the CDM's files kept in the site's
+  folder of the profile (`widevine/`, beside the origin private file system's, and cleared
+  with the site's data; in a private window in memory); temporary sessions only; robustness
+  of software (`SW_SECURE_CRYPTO`, `SW_SECURE_DECODE`). Played with Shaka Player and Google's demo
   streams and test licence proxy, in a Kite tab too: WebM (VP9) and MP4 (H.264, CENC).
   The CDM is loaded into Kite's process (Chromium and Firefox give it a process of its own),
   and kweb does not prove to it what kweb is (no "verified media path", which Firefox on

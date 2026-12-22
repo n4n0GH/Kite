@@ -5,6 +5,7 @@
 
 #include <cstring>
 #include <ctime>
+#include <string>
 #include <vector>
 
 extern "C" {
@@ -21,6 +22,11 @@ void kweb_cdm_on_closed(void* owner, const char* id, uint32_t id_size);
 void kweb_cdm_set_timer(void* owner, int64_t delay_ms, void* context);
 // Tasks for later (a file's answer, output protection's): done after the call that asked.
 void kweb_cdm_later(void* owner, void (*task)(void*), void* data);
+// The CDM's files: one read (its bytes in `data`, to be given back with kweb_cdm_free; false:
+// a name not allowed), one written.
+bool kweb_cdm_file_load(void* owner, const char* name, uint32_t size, uint8_t** data, uint32_t* length);
+bool kweb_cdm_file_store(void* owner, const char* name, uint32_t size, const uint8_t* data, uint32_t length);
+void kweb_cdm_free(uint8_t* data, uint32_t length);
 }
 
 namespace {
@@ -47,11 +53,13 @@ struct Block : cdm::DecryptedBlock {
 
 struct Host;
 
-// Files a CDM keeps: none are kept (no persistent state is allowed), each opens empty.
+// Files a CDM keeps: in the site's folder of the profile, or in memory (src/widevine.rs).
 struct File : cdm::FileIO {
   Host* host;
   cdm::FileIOClient* client;
+  std::string name;
   std::vector<uint8_t> bytes;
+  bool allowed = false;
   File(Host* h, cdm::FileIOClient* c) : host(h), client(c) {}
   void Open(const char*, uint32_t) override;
   void Read() override;
@@ -112,8 +120,19 @@ struct Host : cdm::Host_10 {
   }
 };
 
-void File::Open(const char*, uint32_t) {
-  kweb_cdm_later(host->owner, [](void* f) { static_cast<File*>(f)->client->OnOpenComplete(cdm::FileIOClient::Status::kSuccess); }, this);
+void File::Open(const char* file_name, uint32_t size) {
+  name.assign(file_name, size);
+  uint8_t* data = nullptr;
+  uint32_t length = 0;
+  allowed = kweb_cdm_file_load(host->owner, name.data(), name.size(), &data, &length);
+  if (data != nullptr) {
+    bytes.assign(data, data + length);
+    kweb_cdm_free(data, length);
+  }
+  kweb_cdm_later(host->owner, [](void* f) {
+    auto* file = static_cast<File*>(f);
+    file->client->OnOpenComplete(file->allowed ? cdm::FileIOClient::Status::kSuccess : cdm::FileIOClient::Status::kError);
+  }, this);
 }
 void File::Read() {
   kweb_cdm_later(host->owner, [](void* f) {
@@ -123,7 +142,11 @@ void File::Read() {
 }
 void File::Write(const uint8_t* data, uint32_t size) {
   bytes.assign(data, data + size);
-  kweb_cdm_later(host->owner, [](void* f) { static_cast<File*>(f)->client->OnWriteComplete(cdm::FileIOClient::Status::kSuccess); }, this);
+  allowed = kweb_cdm_file_store(host->owner, name.data(), name.size(), data, size);
+  kweb_cdm_later(host->owner, [](void* f) {
+    auto* file = static_cast<File*>(f);
+    file->client->OnWriteComplete(file->allowed ? cdm::FileIOClient::Status::kSuccess : cdm::FileIOClient::Status::kError);
+  }, this);
 }
 
 void* host_for(int version, void* host) {
@@ -155,7 +178,8 @@ void kweb_cdm_destroy(void* h) {
   delete host;
 }
 
-void kweb_cdm_initialize(void* h) { static_cast<Host*>(h)->cdm->Initialize(false, false, false); }
+// No distinctive identifier; persistent state (files) where the page's configuration asked for it.
+void kweb_cdm_initialize(void* h, bool persistent_state) { static_cast<Host*>(h)->cdm->Initialize(false, persistent_state, false); }
 
 void kweb_cdm_create_session(void* h, uint32_t promise, uint32_t init_type, const uint8_t* data, uint32_t size) {
   static_cast<Host*>(h)->cdm->CreateSessionAndGenerateRequest(promise, cdm::kTemporary, static_cast<cdm::InitDataType>(init_type), data, size);

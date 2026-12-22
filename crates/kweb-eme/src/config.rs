@@ -92,17 +92,18 @@ pub fn supported(key_system: &str, offered: &[Configuration], playable: impl Fn(
     };
     offered
         .iter()
-        .find_map(|configuration| configuration_of(configuration, robustness, &playable))
+        .find_map(|configuration| configuration_of(configuration, robustness, key_system == crate::WIDEVINE, &playable))
         .ok_or(Refusal::NotSupported("Key system configuration is not supported"))
 }
 
-fn configuration_of(offered: &Configuration, robustness: &[&str], playable: &impl Fn(&str) -> bool) -> Option<Configuration> {
+/// `keeps`: the key system can keep state (Widevine's CDM, in the site's folder).
+fn configuration_of(offered: &Configuration, robustness: &[&str], keeps: bool, playable: &impl Fn(&str) -> bool) -> Option<Configuration> {
     let init_data_types: Vec<String> = offered.init_data_types.iter().filter(|kind| INIT_DATA_TYPES.contains(&kind.as_str())).cloned().collect();
     if !offered.init_data_types.is_empty() && init_data_types.is_empty() {
         return None;
     }
     // Clear Key keeps nothing and has no identifier.
-    if offered.distinctive_identifier == Requirement::Required || offered.persistent_state == Requirement::Required {
+    if offered.distinctive_identifier == Requirement::Required || (offered.persistent_state == Requirement::Required && !keeps) {
         return None;
     }
     let session_types = offered.session_types.clone().unwrap_or_else(|| vec!["temporary".to_owned()]);
@@ -128,7 +129,8 @@ fn configuration_of(offered: &Configuration, robustness: &[&str], playable: &imp
         audio: capabilities(&offered.audio)?,
         video: capabilities(&offered.video)?,
         distinctive_identifier: Requirement::NotAllowed,
-        persistent_state: Requirement::NotAllowed,
+        // (Kept where the page asks for it: else not.)
+        persistent_state: if offered.persistent_state == Requirement::Required { Requirement::Required } else { Requirement::NotAllowed },
         session_types: Some(session_types),
     })
 }
