@@ -108,7 +108,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/mod.rs b/servo-constellation-traits/structured_data/mod.rs
 --- a/servo-constellation-traits/structured_data/mod.rs
 +++ b/servo-constellation-traits/structured_data/mod.rs
-@@ -59,6 +59,26 @@
+@@ -59,6 +59,31 @@
      pub image_data: Option<FxHashMap<ImageDataId, SerializableImageData>>,
      /// Serialized crypto key objects.
      pub crypto_keys: Option<FxHashMap<CryptoKeyId, SerializableCryptoKey>>,
@@ -116,6 +116,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    #[serde(skip)]
 +    #[ignore_malloc_size_of = "kept for the one who reads"]
 +    pub for_this_process: ForThisProcess,
++    /// (kweb) The WebAssembly modules of the message, which its data names by their place:
++    /// the code itself, which the reader's module shares. None goes to another process.
++    #[serde(skip)]
++    #[ignore_malloc_size_of = "Shared with the modules"]
++    pub wasm_modules: ForThisProcess,
 +}
 +
 +/// (kweb) What a message written for this process alone holds on to: its data names
@@ -135,3 +140,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  }
  
  impl StructuredSerializedData {
+@@ -108,6 +133,7 @@
+ 
+         let mut cloned = StructuredSerializedData {
+             serialized,
++            wasm_modules: self.wasm_modules.clone(),
+             ..Default::default()
+         };
+ 

@@ -4137,6 +4137,88 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              EventTargetTypeId::AudioNode(AudioNodeTypeId::ChannelMergerNode) => {
                  return Err(Error::InvalidState(Some(
                      "Cannot change channel count mode of a ChannelMergerNode".into(),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/audioparammap.rs b/servo-script/dom/audio/audioparammap.rs
+--- a/servo-script/dom/audio/audioparammap.rs
++++ b/servo-script/dom/audio/audioparammap.rs
+@@ -0,0 +1,78 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use script_bindings::cell::DomRefCell;
++use script_bindings::like::Maplike;
++use script_bindings::reflector::{Reflector, reflect_dom_object};
++
++use crate::dom::audioparam::AudioParam;
++use crate::dom::bindings::codegen::Bindings::AudioWorkletNodeBinding::AudioParamMapMethods;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::window::Window;
++
++/// (kweb) <https://webaudio.github.io/web-audio-api/#AudioParamMap>: the parameters of a
++/// worklet's node by their names, in the order the script has given them.
++#[dom_struct]
++pub(crate) struct AudioParamMap {
++    reflector_: Reflector,
++    params: DomRefCell<Vec<(String, Dom<AudioParam>)>>,
++}
++
++impl AudioParamMap {
++    pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<Self> {
++        let map = AudioParamMap {
++            reflector_: Reflector::new(),
++            params: Default::default(),
++        };
++        reflect_dom_object(cx, Box::new(map), window)
++    }
++
++    pub(crate) fn add(&self, name: &str, param: &AudioParam) {
++        self.params
++            .borrow_mut()
++            .push((name.to_owned(), Dom::from_ref(param)));
++    }
++
++    fn find(&self, name: &str) -> Option<DomRoot<AudioParam>> {
++        let params = self.params.borrow();
++        let (_, param) = params.iter().find(|(other, _)| other == name)?;
++        Some(DomRoot::from_ref(&**param))
++    }
++}
++
++impl AudioParamMapMethods<crate::DomTypeHolder> for AudioParamMap {
++    fn Size(&self) -> u32 {
++        self.params.borrow().len() as u32
++    }
++}
++
++impl Maplike for AudioParamMap {
++    type Key = DOMString;
++    type Value = DomRoot<AudioParam>;
++
++    fn get_index(&self, _cx: &mut JSContext, index: u32) -> Option<(Self::Key, Self::Value)> {
++        let params = self.params.borrow();
++        let (name, param) = params.get(index as usize)?;
++        Some((DOMString::from(name.clone()), DomRoot::from_ref(&**param)))
++    }
++
++    fn get(&self, _cx: &mut JSContext, key: Self::Key) -> Option<Self::Value> {
++        self.find(&key.to_string())
++    }
++    fn size(&self, _cx: &mut JSContext) -> u32 {
++        self.Size()
++    }
++    fn has(&self, _cx: &mut JSContext, key: Self::Key) -> bool {
++        self.find(&key.to_string()).is_some()
++    }
++    // (Read only.)
++    fn set(&self, _cx: &mut JSContext, _key: Self::Key, _value: Self::Value) {}
++    fn clear(&self, _cx: &mut JSContext) {}
++    fn delete(&self, _cx: &mut JSContext, _key: Self::Key) -> bool {
++        false
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/audioparam.rs b/servo-script/dom/audio/audioparam.rs
 --- a/servo-script/dom/audio/audioparam.rs
 +++ b/servo-script/dom/audio/audioparam.rs
@@ -4215,6 +4297,471 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.message_node(AudioNodeMessage::SetParam(
              self.param,
              UserAutomationEvent::SetValue(*value),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/audioworkletnode.rs b/servo-script/dom/audio/audioworkletnode.rs
+--- a/servo-script/dom/audio/audioworkletnode.rs
++++ b/servo-script/dom/audio/audioworkletnode.rs
+@@ -0,0 +1,338 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::cell::RefCell;
++use std::rc::Rc;
++use std::sync::atomic::{AtomicU32, Ordering};
++use std::time::Duration;
++
++use crossbeam_channel::{Receiver, RecvTimeoutError, bounded};
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::conversions::ToJSValConvertible;
++use js::jsval::UndefinedValue;
++use js::rust::{HandleObject, HandleValue};
++use rustc_hash::FxHashMap;
++use script_bindings::reflector::reflect_weak_referenceable_dom_object_with_proto;
++use script_bindings::weakref::{WeakRef, WeakReferenceable};
++use servo_media::audio::audio_node::{AudioNodeInit, AudioNodeType};
++use servo_media::audio::audio_worklet_node::{
++    AudioWorkletNodeOptions as EngineOptions, AudioWorkletRenderer, Quantum, Rendered,
++};
++use servo_media::audio::param::{ParamRate, ParamType};
++use stylo_atoms::Atom;
++
++use crate::dom::audionode::{AudioNode, AudioNodeOptionsHelper};
++use crate::dom::audioparam::AudioParam;
++use crate::dom::audioparammap::AudioParamMap;
++use crate::dom::audioworklet::{AudioWorklet, port_to_worklet};
++use crate::dom::audioworkletglobalscope::AudioWorkletGlobalScope;
++use crate::dom::baseaudiocontext::BaseAudioContext;
++use crate::dom::bindings::codegen::Bindings::AudioNodeBinding::{
++    ChannelCountMode, ChannelInterpretation,
++};
++use crate::dom::bindings::codegen::Bindings::AudioParamBinding::{
++    AudioParamMethods, AutomationRate,
++};
++use crate::dom::bindings::codegen::Bindings::AudioWorkletNodeBinding::{
++    AudioWorkletNodeMethods, AudioWorkletNodeOptions,
++};
++use crate::dom::bindings::error::{Error, ErrorInfo, Fallible};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::reflector::DomGlobal;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::console::Console;
++use crate::dom::errorevent::ErrorEvent;
++use crate::dom::event::{Event, EventBubbles, EventCancelable};
++use crate::dom::messageport::MessagePort;
++use crate::dom::offlineaudiocontext::OfflineAudioContext;
++use crate::dom::window::Window;
++use crate::dom::worklet::WorkletExecutor;
++use crate::dom::workletglobalscope::WorkletGlobalScope;
++
++/// How long the sound of a context waits for a script. (It is silent then, and does what the
++/// page asks of it before it waits again.)
++const PATIENCE: Duration = Duration::from_millis(100);
++
++/// The same of an offline context, which nobody hears: it is a script in a loop without end.
++const PATIENCE_OFFLINE: Duration = Duration::from_secs(20);
++
++thread_local! {
++    /// The nodes of this thread's pages, for the news of their processors.
++    static NODES: RefCell<FxHashMap<u32, WeakRef<AudioWorkletNode>>> = RefCell::default();
++}
++
++/// (kweb) <https://webaudio.github.io/web-audio-api/#AudioWorkletNode>
++#[dom_struct]
++pub(crate) struct AudioWorkletNode {
++    node: AudioNode,
++    parameters: Dom<AudioParamMap>,
++    port: Dom<MessagePort>,
++    /// Holds this one while its processor goes on by itself.
++    worklet: Dom<AudioWorklet>,
++    listed: Listed,
++}
++
++/// The place of a node in `NODES`.
++#[derive(JSTraceable, MallocSizeOf)]
++struct Listed(u32);
++
++impl Drop for Listed {
++    fn drop(&mut self) {
++        let _ = NODES.try_with(|nodes| nodes.borrow_mut().remove(&self.0));
++    }
++}
++
++/// The way from the context's thread to the processor.
++struct Renderer {
++    id: u32,
++    executor: WorkletExecutor,
++    patience: Duration,
++    offline: bool,
++    /// What is still to come from the last call, which took too long.
++    overdue: Option<Receiver<Option<Quantum>>>,
++}
++
++impl Renderer {
++    fn wait(&mut self, answer: Receiver<Option<Quantum>>) -> Rendered {
++        match answer.recv_timeout(self.patience) {
++            Ok(Some(quantum)) => Rendered::Done(quantum),
++            Err(RecvTimeoutError::Timeout) if !self.offline => {
++                self.overdue = Some(answer);
++                Rendered::Late
++            },
++            _ => Rendered::Failed,
++        }
++    }
++}
++
++impl AudioWorkletRenderer for Renderer {
++    fn render(&mut self, mut quantum: Quantum) -> Rendered {
++        if let Some(answer) = self.overdue.take() {
++            match self.wait(answer) {
++                // (Its time is over.)
++                Rendered::Done(_) => {},
++                other => return other,
++            }
++        }
++        let (sender, answer) = bounded(1);
++        let id = self.id;
++        self.executor.schedule_a_worklet_task(Box::new(
++            move |cx: &mut JSContext, global: &WorkletGlobalScope| {
++                let rendered = global
++                    .downcast::<AudioWorkletGlobalScope>()
++                    .is_some_and(|scope| scope.render(cx, id, &mut quantum));
++                let _ = sender.send(rendered.then_some(quantum));
++            },
++        ));
++        self.wait(answer)
++    }
++}
++
++impl Drop for Renderer {
++    fn drop(&mut self) {
++        let id = self.id;
++        self.executor.schedule_a_worklet_task(Box::new(
++            move |cx: &mut JSContext, global: &WorkletGlobalScope| {
++                if let Some(scope) = global.downcast::<AudioWorkletGlobalScope>() {
++                    scope.drop_processor(cx, id);
++                }
++            },
++        ));
++    }
++}
++
++/// The processor of a node has failed, or doesn't go on by itself any more.
++pub(crate) fn hear_of_processor(cx: &mut JSContext, id: u32, failure: Option<ErrorInfo>) {
++    let node = NODES.with_borrow(|nodes| nodes.get(&id).and_then(|node| node.root()));
++    let Some(node) = node else {
++        return;
++    };
++    node.worklet.let_go(id);
++    let Some(failure) = failure else {
++        return;
++    };
++    let global = node.global();
++    let place = if failure.filename.is_empty() {
++        String::new()
++    } else {
++        format!(" ({}:{})", failure.filename, failure.lineno)
++    };
++    let text = format!("The processor of an AudioWorkletNode has failed: {}{place}", failure.message);
++    Console::internal_error(cx, &global, text);
++    // <https://webaudio.github.io/web-audio-api/#dom-audioworkletnode-onprocessorerror>
++    let event = ErrorEvent::new(
++        cx,
++        &global,
++        Atom::from("processorerror"),
++        EventBubbles::DoesNotBubble,
++        EventCancelable::NotCancelable,
++        failure.message.into(),
++        failure.filename.into(),
++        failure.lineno,
++        failure.column,
++        HandleValue::undefined(),
++    );
++    event.upcast::<Event>().fire(cx, node.upcast());
++}
++
++/// (The texts are Firefox's.)
++fn words(text: String) -> String {
++    format!("AudioWorkletNode constructor: {text}")
++}
++
++fn check_options(options: &AudioWorkletNodeOptions) -> Fallible<()> {
++    let (inputs, outputs) = (options.numberOfInputs, options.numberOfOutputs);
++    if inputs == 0 && outputs == 0 {
++        return Err(Error::NotSupported(Some(words(
++            "Must have nonzero numbers of inputs or outputs".into(),
++        ))));
++    }
++    for (name, number) in [("numberOfInputs", inputs), ("numberOfOutputs", outputs)] {
++        if number > u16::MAX as u32 {
++            let text = words(format!("The value for the {name} is outside the valid range."));
++            return Err(Error::Range(std::ffi::CString::new(text).unwrap_or_default()));
++        }
++    }
++    let check_count = |count: u32| {
++        if AudioNode::channel_count_check(count) {
++            return Err(Error::NotSupported(Some(words(format!(
++                "Channel count ({count}) must be in the range [1, max supported channel count]"
++            )))));
++        }
++        Ok(())
++    };
++    if let Some(counts) = &options.outputChannelCount {
++        if counts.len() != outputs as usize {
++            return Err(Error::IndexSize(Some(words(format!(
++                "Length of outputChannelCount ({}) does not match numberOfOutputs ({outputs})",
++                counts.len()
++            )))));
++        }
++        counts.iter().try_for_each(|count| check_count(*count))?;
++    }
++    options.parent.channelCount.map_or(Ok(()), check_count)
++}
++
++impl AudioWorkletNodeMethods<crate::DomTypeHolder> for AudioWorkletNode {
++    /// <https://webaudio.github.io/web-audio-api/#dom-audioworkletnode-audioworkletnode>
++    fn Constructor(
++        cx: &mut JSContext,
++        window: &Window,
++        proto: Option<HandleObject>,
++        context: &BaseAudioContext,
++        name: DOMString,
++        options: &AudioWorkletNodeOptions,
++    ) -> Fallible<DomRoot<AudioWorkletNode>> {
++        let name = String::from(name);
++        let worklet = context.audio_worklet(cx);
++        let known = worklet.definition(&name);
++        let Some((params, executor)) =
++            known.and_then(|params| Some((params, worklet.executor()?)))
++        else {
++            return Err(Error::InvalidState(Some(words(format!(
++                "Unknown AudioWorklet name '{name}'"
++            )))));
++        };
++        check_options(options)?;
++        let (inputs, outputs) = (options.numberOfInputs, options.numberOfOutputs);
++
++        rooted!(&in(cx) let mut handed_over = UndefinedValue());
++        options.to_jsval(cx, handed_over.handle_mut());
++        let (port, message) =
++            port_to_worklet(cx, window.as_global_scope(), handed_over.handle())?;
++
++        static NEXT: AtomicU32 = AtomicU32::new(0);
++        let id = NEXT.fetch_add(1, Ordering::Relaxed);
++        let offline = context.is::<OfflineAudioContext>();
++        let renderer = Renderer {
++            id,
++            executor: executor.clone(),
++            patience: if offline { PATIENCE_OFFLINE } else { PATIENCE },
++            offline,
++            overdue: None,
++        };
++        let init = AudioNodeInit::AudioWorkletNode(EngineOptions {
++            inputs,
++            outputs,
++            output_channels: options
++                .outputChannelCount
++                .as_ref()
++                .map(|counts| counts.iter().map(|count| *count as u8).collect()),
++            params: params.iter().map(|(_, param)| *param).collect(),
++            renderer: Box::new(renderer),
++        });
++        // (Before the context's thread has the node, which asks for samples at once.)
++        executor.schedule_a_worklet_task(Box::new(
++            move |cx: &mut JSContext, global: &WorkletGlobalScope| {
++                if let Some(scope) = global.downcast::<AudioWorkletGlobalScope>() {
++                    scope.make_processor(cx, id, &name, message);
++                }
++            },
++        ));
++        let node_options =
++            options
++                .parent
++                .unwrap_or(2, ChannelCountMode::Max, ChannelInterpretation::Speakers);
++        let node_id = AudioNode::generate_audio_node_id(cx, &node_options, init, context);
++
++        let parameters = AudioParamMap::new(cx, window);
++        for (index, (name, param)) in params.iter().enumerate() {
++            let made = AudioParam::new(
++                cx,
++                window,
++                context,
++                node_id,
++                AudioNodeType::AudioWorkletNode,
++                ParamType::Worklet(index as u32),
++                match param.rate {
++                    ParamRate::ARate => AutomationRate::A_rate,
++                    ParamRate::KRate => AutomationRate::K_rate,
++                },
++                param.default,
++                param.min,
++                param.max,
++            );
++            let given = options
++                .parameterData
++                .as_ref()
++                .and_then(|given| given.get(&DOMString::from(name.clone())));
++            if let Some(value) = given {
++                made.SetValue(Finite::wrap(**value as f32));
++            }
++            parameters.add(name, &made);
++        }
++
++        let node = reflect_weak_referenceable_dom_object_with_proto(
++            cx,
++            Rc::new(AudioWorkletNode {
++                node: AudioNode::new_inherited(node_id, context, node_options, inputs, outputs),
++                parameters: Dom::from_ref(&parameters),
++                port: Dom::from_ref(&port),
++                worklet: Dom::from_ref(&worklet),
++                listed: Listed(id),
++            }),
++            window,
++            proto,
++        );
++        NODES.with_borrow_mut(|nodes| nodes.insert(id, node.downgrade()));
++        worklet.hold(id, &node);
++        Ok(node)
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-audioworkletnode-parameters>
++    fn Parameters(&self) -> DomRoot<AudioParamMap> {
++        DomRoot::from_ref(&self.parameters)
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-audioworkletnode-port>
++    fn Port(&self) -> DomRoot<MessagePort> {
++        DomRoot::from_ref(&self.port)
++    }
++
++    // <https://webaudio.github.io/web-audio-api/#dom-audioworkletnode-onprocessorerror>
++    event_handler!(processorerror, GetOnprocessorerror, SetOnprocessorerror);
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/audioworklet.rs b/servo-script/dom/audio/audioworklet.rs
+--- a/servo-script/dom/audio/audioworklet.rs
++++ b/servo-script/dom/audio/audioworklet.rs
+@@ -0,0 +1,119 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use std::rc::Rc;
++use std::sync::{Arc, Mutex};
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::jsval::UndefinedValue;
++use js::rust::HandleValue;
++use script_bindings::cell::DomRefCell;
++use script_bindings::reflector::{DomObject, reflect_dom_object};
++use servo_constellation_traits::StructuredSerializedData;
++use servo_media::audio::audio_worklet_node::AudioWorkletParam;
++
++use crate::dom::audioworkletglobalscope::{AudioWorkletScopeInit, Definitions};
++use crate::dom::audioworkletnode::AudioWorkletNode;
++use crate::dom::baseaudiocontext::BaseAudioContext;
++use crate::dom::bindings::codegen::Bindings::AudioWorkletBinding::AudioWorkletMethods;
++use crate::dom::bindings::codegen::Bindings::BaseAudioContextBinding::BaseAudioContextMethods;
++use crate::dom::bindings::error::Fallible;
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::bindings::structuredclone;
++use crate::dom::bindings::trace::HashMapTracedValues;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::messageport::MessagePort;
++use crate::dom::window::Window;
++use crate::dom::worklet::{AudioWorkletThread, Worklet, WorkletExecutor};
++use crate::dom::workletglobalscope::{WorkletGlobalScopeInit, WorkletGlobalScopeType};
++
++/// (kweb) <https://webaudio.github.io/web-audio-api/#AudioWorklet>: where a page puts the
++/// modules with the processors of one audio context.
++#[dom_struct]
++pub(crate) struct AudioWorklet {
++    worklet: Worklet,
++    port: Dom<MessagePort>,
++    #[no_trace]
++    #[ignore_malloc_size_of = "Shared with the worklet's thread"]
++    definitions: Definitions,
++    /// The nodes whose processors go on by themselves. They are not to go while they do: the
++    /// page may wait for their events.
++    sounding: DomRefCell<HashMapTracedValues<u32, Dom<AudioWorkletNode>>>,
++}
++
++/// A port of the page's, and a message with its other end, and `value` in it, for another thread.
++pub(crate) fn port_to_worklet(
++    cx: &mut JSContext,
++    global: &GlobalScope,
++    value: HandleValue,
++) -> Fallible<(DomRoot<MessagePort>, StructuredSerializedData)> {
++    let near = MessagePort::new(cx, global);
++    let far = MessagePort::new(cx, global);
++    global.track_message_port(&near, None);
++    global.track_message_port(&far, None);
++    global.entangle_ports(*near.message_port_id(), *far.message_port_id());
++    auto_root!(&in(cx) let transfer = vec![far.reflector().get_jsobject().get()]);
++    let message = structuredclone::write_for_this_process(cx, global, value, Some(transfer))?;
++    Ok((near, message))
++}
++
++impl AudioWorklet {
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
++        context: &BaseAudioContext,
++    ) -> DomRoot<AudioWorklet> {
++        let global = window.as_global_scope();
++        rooted!(&in(cx) let nothing = UndefinedValue());
++        let (port, other_end) = port_to_worklet(cx, global, nothing.handle())
++            .expect("There is nothing in it that can't be copied");
++        let definitions = Definitions::default();
++        let mut init = WorkletGlobalScopeInit::from(window);
++        init.audio = Some(AudioWorkletScopeInit {
++            sample_rate: *context.SampleRate(),
++            definitions: definitions.clone(),
++            port: Arc::new(Mutex::new(Some(other_end))),
++            cross_origin_isolated: global.cross_origin_isolated(),
++        });
++        let pipeline_id = window.pipeline_id();
++        let worklet = Worklet::new_inherited(
++            window,
++            WorkletGlobalScopeType::Audio,
++            Box::new(move |id| Rc::new(AudioWorkletThread::spawn(id, pipeline_id, init))),
++        );
++        let worklet = AudioWorklet {
++            worklet,
++            port: Dom::from_ref(&port),
++            definitions,
++            sounding: Default::default(),
++        };
++        reflect_dom_object(cx, Box::new(worklet), window)
++    }
++
++    /// The parameters of the processors registered under this name, if there are such.
++    pub(crate) fn definition(&self, name: &str) -> Option<Arc<Vec<(String, AudioWorkletParam)>>> {
++        self.definitions.lock().unwrap().get(name).cloned()
++    }
++
++    /// (Not to be asked before there is a definition: it begins the thread.)
++    pub(crate) fn executor(&self) -> Option<WorkletExecutor> {
++        self.worklet.worklet_thread_pool().executor()
++    }
++
++    pub(crate) fn hold(&self, id: u32, node: &AudioWorkletNode) {
++        self.sounding.borrow_mut().insert(id, Dom::from_ref(node));
++    }
++
++    pub(crate) fn let_go(&self, id: u32) {
++        self.sounding.borrow_mut().remove(&id);
++    }
++}
++
++impl AudioWorkletMethods<crate::DomTypeHolder> for AudioWorklet {
++    /// <https://webaudio.github.io/web-audio-api/#dom-audioworklet-port>
++    fn Port(&self) -> DomRoot<MessagePort> {
++        DomRoot::from_ref(&self.port)
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/baseaudiocontext.rs b/servo-script/dom/audio/baseaudiocontext.rs
 --- a/servo-script/dom/audio/baseaudiocontext.rs
 +++ b/servo-script/dom/audio/baseaudiocontext.rs
@@ -4226,15 +4773,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      AudioContext, AudioContextOptions, OfflineAudioContextOptions, ProcessingState,
      RealTimeAudioContextOptions,
  };
-@@ -53,6 +54,7 @@
+@@ -53,8 +54,10 @@
  use crate::dom::audio::constantsourcenode::ConstantSourceNode;
  use crate::dom::audio::convolvernode::ConvolverNode;
  use crate::dom::audio::delaynode::DelayNode;
 +use crate::dom::audio::dynamicscompressornode::DynamicsCompressorNode;
  use crate::dom::audio::gainnode::GainNode;
  use crate::dom::audio::iirfilternode::IIRFilterNode;
++use crate::dom::audio::audioworklet::AudioWorklet;
  use crate::dom::audio::oscillatornode::OscillatorNode;
-@@ -73,6 +75,9 @@
+ use crate::dom::audio::pannernode::PannerNode;
+ use crate::dom::audio::periodicwave::PeriodicWave;
+@@ -73,6 +76,9 @@
  use crate::dom::bindings::codegen::Bindings::ChannelMergerNodeBinding::ChannelMergerOptions;
  use crate::dom::bindings::codegen::Bindings::ChannelSplitterNodeBinding::ChannelSplitterOptions;
  use crate::dom::bindings::codegen::Bindings::ConstantSourceNodeBinding::ConstantSourceOptions;
@@ -4244,7 +4794,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::codegen::Bindings::GainNodeBinding::GainOptions;
  use crate::dom::bindings::codegen::Bindings::IIRFilterNodeBinding::IIRFilterOptions;
  use crate::dom::bindings::codegen::Bindings::OscillatorNodeBinding::OscillatorOptions;
-@@ -175,6 +180,11 @@
+@@ -132,6 +138,8 @@
+     /// been "closed()".
+     state: Cell<AudioContextState>,
+     channel_count: u32,
++    /// (kweb)
++    audio_worklet: MutNullableDom<AudioWorklet>,
+ }
+ 
+ impl BaseAudioContext {
+@@ -163,6 +171,7 @@
+             sample_rate,
+             state: Cell::new(AudioContextState::Suspended),
+             channel_count: channel_count.into(),
++            audio_worklet: Default::default(),
+         })
+     }
+ 
+@@ -175,6 +184,11 @@
          self.audio_context_impl.clone()
      }
  
@@ -4256,7 +4823,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn destination_node(&self) -> NodeId {
          self.audio_context_impl.lock().unwrap().dest_node()
      }
-@@ -185,7 +195,8 @@
+@@ -185,7 +199,8 @@
  
      // https://webaudio.github.io/web-audio-api/#allowed-to-start
      pub(crate) fn is_allowed_to_start(&self) -> bool {
@@ -4266,7 +4833,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn push_pending_resume_promise(&self, promise: &RootedPromise) {
-@@ -327,7 +338,11 @@
+@@ -293,6 +308,12 @@
+     pub(crate) fn channel_count(&self) -> u32 {
+         self.channel_count
+     }
++
++    /// (kweb) <https://webaudio.github.io/web-audio-api/#dom-baseaudiocontext-audioworklet>
++    pub(crate) fn audio_worklet(&self, cx: &mut JSContext) -> DomRoot<AudioWorklet> {
++        self.audio_worklet
++            .or_init(|| AudioWorklet::new(cx, self.global().as_window(), self))
++    }
+ }
+ 
+ impl BaseAudioContextMethods<crate::DomTypeHolder> for BaseAudioContext {
+@@ -312,6 +333,11 @@
+         self.state.get()
+     }
+ 
++    /// <https://webaudio.github.io/web-audio-api/#dom-baseaudiocontext-audioworklet>
++    fn AudioWorklet(&self, cx: &mut JSContext) -> DomRoot<AudioWorklet> {
++        self.audio_worklet(cx)
++    }
++
+     /// <https://webaudio.github.io/web-audio-api/#dom-baseaudiocontext-resume>
+     fn Resume(&self, cx: &mut CurrentRealm) -> RootedPromise {
+         // Step 1.
+@@ -327,7 +353,11 @@
          }
  
          // Step 3.
@@ -4279,7 +4871,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              promise.resolve_native(cx, &());
              return promise;
          }
-@@ -380,6 +395,17 @@
+@@ -380,6 +410,17 @@
          )
      }
  
@@ -4297,7 +4889,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://webaudio.github.io/web-audio-api/#dom-baseaudiocontext-createoscillator>
      fn CreateOscillator(&self, cx: &mut JSContext) -> Fallible<DomRoot<OscillatorNode>> {
          OscillatorNode::Constructor(
-@@ -402,6 +428,20 @@
+@@ -402,6 +443,20 @@
          )
      }
  
@@ -4542,7 +5134,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/audio/mod.rs b/servo-script/dom/audio/mod.rs
 --- a/servo-script/dom/audio/mod.rs
 +++ b/servo-script/dom/audio/mod.rs
-@@ -19,7 +19,9 @@
+@@ -10,16 +10,21 @@
+ pub(crate) mod audiolistener;
+ pub(crate) mod audionode;
+ pub(crate) mod audioparam;
++pub(crate) mod audioparammap;
+ pub(crate) mod audioscheduledsourcenode;
+ pub(crate) mod audiotrack;
+ pub(crate) mod audiotracklist;
++pub(crate) mod audioworklet;
++pub(crate) mod audioworkletnode;
+ pub(crate) mod baseaudiocontext;
+ pub(crate) mod biquadfilternode;
+ pub(crate) mod channelmergernode;
  pub(crate) mod channelsplitternode;
  pub(crate) mod constantsourcenode;
  pub(crate) mod convolvernode;
@@ -4891,7 +5495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  quota,
                  requested,
              )));
-@@ -254,7 +264,63 @@
+@@ -254,7 +264,80 @@
  }
  
  impl ErrorInfo {
@@ -4918,6 +5522,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                _ => "Error",
 +            })
 +        })
++    }
++
++    /// (kweb) Has the message for a page say what kind of error it is ("TypeError: x is
++    /// undefined", "SyntaxError: …" of a DOMException), as in Firefox; the kind was missing.
++    /// A worker's error goes to its maker so as well, and that of an audio worklet's processor.
++    pub(crate) fn name_kind(&mut self, cx: &mut JSContext, value: HandleValue) {
++        if !value.is_object() {
++            return;
++        }
++        rooted!(&in(cx) let object = value.to_object());
++        if let Some(name) = ErrorInfo::shown_name(cx, object.handle()) {
++            self.message = format!("{name}: {}", self.message);
++        } else if root_from_handleobject::<DOMException>(cx, object.handle()).is_ok() &&
++            let Some(message) = self.message.strip_prefix("uncaught exception: ")
++        {
++            self.message = message.to_owned();
++        }
 +    }
 +
 +    /// (kweb) The name a native error goes by in the message a page is given: its `name`
@@ -4956,7 +5577,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          js::rust::borrowed_error_report(cx, |cx, report| {
              let success = unsafe { JS_ErrorFromException(cx, object, report) };
              if !success {
-@@ -297,6 +363,15 @@
+@@ -297,6 +380,15 @@
  
      fn from_dom_exception(cx: &mut JSContext, object: HandleObject) -> Option<ErrorInfo> {
          let exception = root_from_handleobject::<DOMException>(cx, object).ok()?;
@@ -4972,7 +5593,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let scripted_caller = describe_scripted_caller(cx).unwrap_or_default();
          Some(ErrorInfo {
              message: exception.stringifier().into(),
-@@ -343,6 +418,38 @@
+@@ -343,6 +435,38 @@
  }
  
  /// Report a pending exception, thereby clearing it.
@@ -5011,6 +5632,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) fn report_pending_exception(cx: &mut CurrentRealm) {
      rooted!(&in(cx) let mut value = UndefinedValue());
      if let Some(error_info) = error_info_from_pending_exception(cx, value.handle_mut()) {
+@@ -350,7 +474,7 @@
+     }
+ }
+ 
+-fn error_info_from_pending_exception(
++pub(crate) fn error_info_from_pending_exception(
+     cx: &mut JSContext,
+     value: MutableHandleValue,
+ ) -> Option<ErrorInfo> {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/frozenarray.rs b/servo-script/dom/bindings/frozenarray.rs
 --- a/servo-script/dom/bindings/frozenarray.rs
 +++ b/servo-script/dom/bindings/frozenarray.rs
@@ -5026,10 +5656,118 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn get_or_init<F: FnOnce() -> Vec<T>, T: ToJSValConvertible>(
          &self,
          cx: &mut JSContext,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/mod.rs b/servo-script/dom/bindings/mod.rs
+--- a/servo-script/dom/bindings/mod.rs
++++ b/servo-script/dom/bindings/mod.rs
+@@ -162,6 +162,7 @@
+ pub(crate) mod trace;
+ pub(crate) mod transferable;
+ pub(crate) mod utils;
++pub(crate) mod wasmmodule;
+ pub(crate) mod weakref;
+ pub(crate) mod xmlname;
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/structuredclone.rs b/servo-script/dom/bindings/structuredclone.rs
 --- a/servo-script/dom/bindings/structuredclone.rs
 +++ b/servo-script/dom/bindings/structuredclone.rs
-@@ -620,14 +620,25 @@
+@@ -9,6 +9,7 @@
+ use std::ffi::CStr;
+ use std::os::raw;
+ use std::ptr::{self, NonNull};
++use std::sync::Arc;
+ 
+ use js::context::{JSContext, NoGC};
+ use js::conversions::ToJSValConvertible;
+@@ -46,6 +47,7 @@
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::bindings::serializable::StorageKey;
+ use crate::dom::bindings::transferable::Transferable;
++use crate::dom::bindings::wasmmodule::WasmModuleRef;
+ use crate::dom::blob::Blob;
+ #[cfg(feature = "subtlecrypto")]
+ use crate::dom::cryptokey::CryptoKey;
+@@ -96,6 +98,8 @@
+     ImageData = 0xFFFF8014,
+     #[cfg(feature = "subtlecrypto")]
+     CryptoKey = 0xFFFF8015,
++    /// (kweb)
++    WasmModule = 0xFFFF8016,
+     Max = 0xFFFFFFFF,
+ }
+ 
+@@ -237,12 +241,27 @@
+     false
+ }
+ 
++/// (kweb) What the engine's callbacks are given while a message is read, and written. (`data`
++/// is first: most of them know of no more.)
++#[repr(C)]
++struct Reader<'a> {
++    data: StructuredDataReader<'a>,
++    wasm_modules: Option<Arc<Vec<WasmModuleRef>>>,
++}
++
++#[repr(C)]
++struct Writer {
++    data: StructuredDataWriter,
++    /// None where the message is to be kept, and may have none.
++    wasm_modules: Option<Vec<WasmModuleRef>>,
++}
++
+ unsafe extern "C" fn read_callback(
+     cx: *mut RawJSContext,
+     r: *mut JSStructuredCloneReader,
+     _policy: *const CloneDataPolicy,
+     tag: u32,
+-    _data: u32,
++    data: u32,
+     closure: *mut raw::c_void,
+ ) -> *mut JSObject {
+     assert!(
+@@ -258,7 +277,16 @@
+     let mut cx = unsafe { JSContext::from_ptr(NonNull::new(cx).unwrap()) };
+     let cx = &mut cx;
+ 
+-    let sc_reader = unsafe { &mut *(closure as *mut StructuredDataReader<'_>) };
++    let closure = unsafe { &mut *(closure as *mut Reader<'_>) };
++
++    if tag == StructuredCloneTags::WasmModule as u32 {
++        return closure
++            .wasm_modules
++            .as_ref()
++            .and_then(|modules| modules.get(data as usize))
++            .map_or(ptr::null_mut(), |module| module.create_object(cx));
++    }
++    let sc_reader = &mut closure.data;
+ 
+     let mut realm = CurrentRealm::assert(cx);
+     let global = GlobalScope::from_current_realm(&mut realm);
+@@ -334,7 +362,23 @@
+     let mut cx = unsafe { JSContext::from_ptr(NonNull::new(cx).unwrap()) };
+     let cx = &mut cx;
+ 
+-    let sc_writer = unsafe { &mut *(closure as *mut StructuredDataWriter) };
++    let closure = unsafe { &mut *(closure as *mut Writer) };
++
++    if let Some(module) = WasmModuleRef::of(cx, obj) {
++        // (To be kept, a module isn't let: as in every browser.)
++        let Some(modules) = closure.wasm_modules.as_mut() else {
++            return false;
++        };
++        modules.push(module);
++        return unsafe {
++            JS_WriteUint32PairUnchecked(
++                w,
++                StructuredCloneTags::WasmModule as u32,
++                modules.len() as u32 - 1,
++            )
++        };
++    }
++    let sc_writer = &mut closure.data;
+ 
+     let mut realm = CurrentRealm::assert(cx);
+     let global = GlobalScope::from_current_realm(&mut realm);
+@@ -620,14 +664,25 @@
      }
  }
  
@@ -5056,20 +5794,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  static STRUCTURED_CLONE_CALLBACKS: JSStructuredCloneCallbacks = JSStructuredCloneCallbacks {
      read: Some(read_callback),
      write: Some(write_callback),
-@@ -645,6 +656,48 @@
+@@ -639,39 +694,106 @@
+     sabCloned: Some(sab_cloned_callback),
+ };
+ 
++/// (kweb) Whom a message is for.
++#[derive(Clone, Copy, PartialEq)]
++enum For {
++    /// It is kept, or goes who knows where.
++    Storage,
++    /// Other globals, now: it may hold WebAssembly modules.
++    Others,
++    /// Those of this process that share its memory.
++    ThisProcess,
++}
++
+ /// Writes a structured clone. Returns a `DataClone` error if that fails.
+ pub(crate) fn write(
+     cx: &mut JSContext,
      message: HandleValue,
      transfer: Option<CustomAutoRooterGuard<Vec<*mut JSObject>>>,
  ) -> Fallible<StructuredSerializedData> {
-+    write_as(cx, message, transfer, false)
++    write_as(cx, message, transfer, For::Storage)
++}
++
++/// (kweb) Writes a structured clone of a message to another window or a broadcast, which may
++/// hold WebAssembly modules, as in every browser; it threw a `DataCloneError`.
++pub(crate) fn write_message(
++    cx: &mut JSContext,
++    message: HandleValue,
++    transfer: Option<CustomAutoRooterGuard<Vec<*mut JSObject>>>,
++) -> Fallible<StructuredSerializedData> {
++    write_as(cx, message, transfer, For::Others)
 +}
 +
 +/// (kweb) Writes a structured clone of a message that a worker of this page, the page
 +/// of this worker, or this global itself reads (`postMessage` between a page and its
-+/// dedicated worker, `structuredClone`). Where `global` is cross-origin isolated the
++/// dedicated worker, `structuredClone`), or that goes through a port. Where `global` is cross-origin isolated the
 +/// message may hold shared memory (a `SharedArrayBuffer`, a shared WebAssembly memory),
 +/// which the reader then shares, as in every browser; it threw a `DataCloneError`.
-+/// Messages that go other ways (ports, broadcast channels, other windows, storage) are
-+/// written by [`write`] and hold none.
++/// Messages that go other ways (broadcast channels, other windows, storage) are written by
++/// [`write_message`] and [`write`] and hold none; one that came through a port to another
++/// origin can't be read there.
 +///
 +/// Such a message is written for this process: the memory is named by its address,
 +/// and the buffer it was written into, which holds the memory, goes with the message
@@ -5088,15 +5854,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .any(|object| unsafe { !js::jsapi::UnwrapArrayBuffer(*object).is_null() })
 +    });
 +    let share = global.cross_origin_isolated() && !transfers_a_buffer;
-+    write_as(cx, message, transfer, share)
++    write_as(cx, message, transfer, if share { For::ThisProcess } else { For::Others })
 +}
 +
 +fn write_as(
 +    cx: &mut JSContext,
 +    message: HandleValue,
 +    transfer: Option<CustomAutoRooterGuard<Vec<*mut JSObject>>>,
-+    for_this_process: bool,
++    whom: For,
 +) -> Fallible<StructuredSerializedData> {
++    let for_this_process = whom == For::ThisProcess;
 +    let scope = if for_this_process {
 +        StructuredCloneScope::SameProcess
 +    } else {
@@ -5105,9 +5872,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      unsafe {
          rooted!(&in(cx) let mut val = UndefinedValue());
          if let Some(transfer) = transfer {
-@@ -653,20 +706,18 @@
-         let mut sc_writer = StructuredDataWriter::default();
-         let sc_writer_ptr = &mut sc_writer as *mut _;
+             transfer.to_jsval(cx, val.handle_mut());
+         }
+-        let mut sc_writer = StructuredDataWriter::default();
+-        let sc_writer_ptr = &mut sc_writer as *mut _;
++        let mut writer = Writer {
++            data: StructuredDataWriter::default(),
++            wasm_modules: (whom != For::Storage).then(Vec::new),
++        };
++        let sc_writer_ptr = &mut writer as *mut _;
  
 -        let scbuf = JSAutoStructuredCloneBufferWrapper::new(
 -            StructuredCloneScope::DifferentProcess,
@@ -5131,7 +5904,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              &policy,
              &STRUCTURED_CLONE_CALLBACKS,
              sc_writer_ptr as *mut raw::c_void,
-@@ -705,6 +756,12 @@
+             val.handle(),
+         );
++        let mut sc_writer = writer.data;
+         if !result {
+             let error = if JS_IsExceptionPending(cx) {
+                 Error::JSFailed
+@@ -705,6 +827,18 @@
              offscreen_canvases: sc_writer.offscreen_canvases.take(),
              image_data: sc_writer.image_data.take(),
              crypto_keys: sc_writer.crypto_keys.take(),
@@ -5141,13 +5920,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                        as std::sync::Arc<dyn std::any::Any + Send + Sync>
 +                }),
 +            ),
++            wasm_modules: servo_constellation_traits::ForThisProcess(
++                writer
++                    .wasm_modules
++                    .filter(|modules| !modules.is_empty())
++                    .map(|modules| Arc::new(modules) as Arc<dyn std::any::Any + Send + Sync>),
++            ),
          };
  
          Ok(data)
-@@ -744,11 +801,18 @@
+@@ -723,7 +857,7 @@
+     let cx = &mut realm.current_realm();
+ 
+     rooted_vec!(let mut roots);
+-    let mut sc_reader = StructuredDataReader {
++    let data_reader = StructuredDataReader {
+         error: None,
+         roots,
+         port_impls: data.ports.take(),
+@@ -743,12 +877,27 @@
+         image_data: data.image_data.take(),
          crypto_keys: data.crypto_keys.take(),
      };
-     let sc_reader_ptr = &mut sc_reader as *mut _;
+-    let sc_reader_ptr = &mut sc_reader as *mut _;
++    let mut reader = Reader {
++        data: data_reader,
++        wasm_modules: data
++            .wasm_modules
++            .0
++            .take()
++            .and_then(|modules| modules.downcast().ok()),
++    };
++    let sc_reader_ptr = &mut reader as *mut _;
 +    // (kweb) A message written for this process (`write_for_this_process`) is read as
 +    // one, and what it holds on to is kept until it is read: then the reader holds the
 +    // shared memory itself. Only a cross-origin isolated global is given shared memory.
@@ -5167,7 +5971,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let scdata = &mut ((*scbuf.as_raw_ptr()).data_);
  
          WriteBytesToJSStructuredCloneData(
-@@ -761,15 +825,16 @@
+@@ -761,15 +910,17 @@
              cx,
              scdata,
              JS_STRUCTURED_CLONE_VERSION,
@@ -5184,9 +5988,110 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              sc_reader_ptr as *mut raw::c_void,
          );
 +        drop(kept);
++        let mut sc_reader = reader.data;
          if !result {
              let error = if JS_IsExceptionPending(cx) {
                  Error::JSFailed
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/bindings/wasmmodule.rs b/servo-script/dom/bindings/wasmmodule.rs
+--- a/servo-script/dom/bindings/wasmmodule.rs
++++ b/servo-script/dom/bindings/wasmmodule.rs
+@@ -0,0 +1,96 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The code of a `WebAssembly.Module`, apart from the object a script has of it: what a
++//! message with a module in it takes to another thread, where a new object is made of it.
++//! Nothing is compiled anew.
++//!
++//! This is `JS::WasmModule` of SpiderMonkey's `js/WasmModule.h`, made for this. It is a C++
++//! class with virtual methods and a count of those who hold it, neither of which has a name to
++//! call it by from here. Its layout is what the C++ ABI of Linux makes of the header:
++//!
++//! ```cpp
++//! struct WasmModule : js::AtomicRefCounted<WasmModule> {   // the methods' table; the count
++//!   virtual ~WasmModule() = default;                       // 0, and 1 with a delete after it
++//!   virtual JSObject* createObject(JSContext* cx) const;   // 2
++//! ```
++
++use std::ffi::c_void;
++use std::mem::MaybeUninit;
++use std::ptr::NonNull;
++use std::sync::atomic::{AtomicUsize, Ordering, fence};
++
++use js::context::JSContext;
++use js::jsapi::{HandleObject, IsWasmModuleObject, JSContext as RawJSContext, JSObject};
++
++#[repr(C)]
++struct Methods {
++    destroy: unsafe extern "C" fn(*const WasmModule),
++    destroy_and_delete: unsafe extern "C" fn(*const WasmModule),
++    create_object: unsafe extern "C" fn(*const WasmModule, *mut RawJSContext) -> *mut JSObject,
++}
++
++#[repr(C)]
++struct WasmModule {
++    methods: *const Methods,
++    holders: AtomicUsize,
++}
++
++/// A `RefPtr<JS::WasmModule>` as a function returns it: written to a place the caller names, as
++/// it has a destructor. (Rust does so with what is too large for registers. The function
++/// writes the first field and no other.)
++#[repr(C)]
++struct Returned {
++    module: *const WasmModule,
++    too_large_for_registers: [usize; 3],
++}
++
++unsafe extern "C" {
++    #[link_name = "\u{1}_ZN2JS13GetWasmModuleENS_6HandleIP8JSObjectEE"]
++    fn GetWasmModule(object: HandleObject) -> MaybeUninit<Returned>;
++}
++
++/// One of those who hold a module's code.
++pub(crate) struct WasmModuleRef(NonNull<WasmModule>);
++
++// SAFETY: it is made to be held, used and let go of on any thread (`js/WasmModule.h`).
++unsafe impl Send for WasmModuleRef {}
++unsafe impl Sync for WasmModuleRef {}
++
++impl WasmModuleRef {
++    /// The code of this object, if it is a `WebAssembly.Module`.
++    pub(crate) fn of(_cx: &mut JSContext, object: HandleObject) -> Option<WasmModuleRef> {
++        if !unsafe { IsWasmModuleObject(object) } {
++            return None;
++        }
++        // (What is returned counts as one who holds it, which is this one now.)
++        let returned = unsafe { GetWasmModule(object) };
++        let module = unsafe { (&raw const (*returned.as_ptr()).module).read() };
++        NonNull::new(module.cast_mut()).map(WasmModuleRef)
++    }
++
++    /// A new `WebAssembly.Module` of this code in the current realm. Null, with an exception
++    /// pending, if there is no memory for one.
++    pub(crate) fn create_object(&self, cx: &mut JSContext) -> *mut JSObject {
++        unsafe {
++            let module = self.0.as_ptr();
++            ((*(*module).methods).create_object)(module, cx.raw_cx())
++        }
++    }
++}
++
++impl Drop for WasmModuleRef {
++    fn drop(&mut self) {
++        let module = self.0.as_ptr();
++        unsafe {
++            if (*module).holders.fetch_sub(1, Ordering::Release) != 1 {
++                return;
++            }
++            fence(Ordering::Acquire);
++            // `js_delete`: the destructor, and `js_free`, which is `free`.
++            ((*(*module).methods).destroy)(module);
++            libc::free(module.cast::<c_void>());
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/canvas/2d/canvasrenderingcontext2d.rs b/servo-script/dom/canvas/2d/canvasrenderingcontext2d.rs
 --- a/servo-script/dom/canvas/2d/canvasrenderingcontext2d.rs
 +++ b/servo-script/dom/canvas/2d/canvasrenderingcontext2d.rs
@@ -32779,6 +33684,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/globalscope/broadcastchannel.rs b/servo-script/dom/globalscope/broadcastchannel.rs
+--- a/servo-script/dom/globalscope/broadcastchannel.rs
++++ b/servo-script/dom/globalscope/broadcastchannel.rs
+@@ -89,7 +89,7 @@
+         }
+ 
+         // Step 6, StructuredSerialize(message).
+-        let data = structuredclone::write(cx, message, None)?;
++        let data = structuredclone::write_message(cx, message, None)?;
+ 
+         let global = self.global();
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/globalscope/globalscope.rs b/servo-script/dom/globalscope/globalscope.rs
 --- a/servo-script/dom/globalscope/globalscope.rs
 +++ b/servo-script/dom/globalscope/globalscope.rs
@@ -32809,7 +33726,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_js_dir: unminify_js.then(|| unminified_path("unminified-js")),
              byte_length_queuing_strategy_size_function: OnceCell::new(),
              count_queuing_strategy_size_function: OnceCell::new(),
-@@ -1840,6 +1844,23 @@
+@@ -1148,7 +1152,16 @@
+         // Note: we are in the task, and running the relevant steps.
+ 
+         // Let finalTargetPort be the MessagePort in whose port message queue the task now finds itself.
+-        if let Some((dom_port, PortMessageTask { origin, data })) = should_dispatch {
++        if let Some((dom_port, PortMessageTask { origin, mut data })) = should_dispatch {
++            // (kweb) Memory is shared with globals of the same origin only (their agent
++            // cluster): elsewhere this message can't be read.
++            let own_origin = match self.downcast::<crate::dom::workletglobalscope::WorkletGlobalScope>() {
++                Some(worklet) => worklet.page_origin().clone(),
++                None => self.origin().immutable().clone(),
++            };
++            if origin != own_origin {
++                data.for_this_process.0 = None;
++            }
+             // Let messageEventTarget be finalTargetPort's message event target.
+             let message_event_target = dom_port.upcast();
+ 
+@@ -1202,7 +1215,8 @@
+                             message_event_target,
+                             self,
+                             message_clone.handle(),
+-                            Some(origin.ascii_serialization().as_ref()),
++                            // (kweb) (Without an origin, as the standard and the others have it.)
++                            None,
+                             None,
+                             ports,
+                         );
+@@ -1840,6 +1854,23 @@
          id
      }
  
@@ -32833,7 +33778,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn send_to_file_manager(&self, msg: FileManagerThreadMsg) {
          let resource_threads = self.resource_threads();
          let _ = resource_threads.send(CoreResourceMsg::ToFileManager(msg));
-@@ -1856,12 +1877,34 @@
+@@ -1856,12 +1887,34 @@
          GlobalScope::read_msg(recv)
      }
  
@@ -32868,7 +33813,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (file_id, size) = match self.get_blob_bytes_or_file_id(blob_id) {
              BlobResult::Bytes(bytes) => {
                  // If we have all the bytes in memory, queue them and close the stream.
-@@ -2421,7 +2464,20 @@
+@@ -2421,7 +2474,20 @@
              Referrer::Client(url)
          } else {
              // Substep 3."client".3. Otherwise, let referrerSource be environment’s creation URL.
@@ -32890,7 +33835,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2475,12 +2531,41 @@
+@@ -2475,12 +2541,41 @@
          error_info: ErrorInfo,
          value: HandleValue,
      ) {
@@ -32935,29 +33880,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ),
          ));
  
-@@ -2494,6 +2579,21 @@
+@@ -2494,6 +2589,9 @@
              }
          });
  
-+        // (kweb) The page's message says what kind of error it is ("TypeError: x is undefined",
-+        // "SyntaxError: …" of a DOMException), as in Firefox; the kind was missing. A worker's
-+        // error goes to its maker so as well.
 +        let mut error_info = error_info;
-+        if value.is_object() {
-+            rooted!(&in(cx) let object = value.to_object());
-+            if let Some(name) = crate::dom::bindings::error::ErrorInfo::shown_name(cx, object.handle()) {
-+                error_info.message = format!("{name}: {}", error_info.message);
-+            } else if root_from_handleobject::<crate::dom::domexception::DOMException>(cx, object.handle()).is_ok() &&
-+                let Some(message) = error_info.message.strip_prefix("uncaught exception: ")
-+            {
-+                error_info.message = message.to_owned();
-+            }
-+        }
++        error_info.name_kind(cx, value);
 +
          // Step 1. Let notHandled be true.
          let mut not_handled = true;
  
-@@ -2816,6 +2916,15 @@
+@@ -2816,6 +2914,15 @@
          }
      }
  
@@ -32973,7 +33906,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Returns the ["current"] global object.
      ///
      /// ["current"]: https://html.spec.whatwg.org/multipage/#current
-@@ -2867,6 +2976,7 @@
+@@ -2867,6 +2974,7 @@
              || {
                  EntryType::VARIANTS
                      .iter()
@@ -32981,7 +33914,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .map(|t| DOMString::from(t.as_str()))
                      .collect()
              },
-@@ -2878,6 +2988,75 @@
+@@ -2878,6 +2986,75 @@
          self.inherited_secure_context
      }
  
@@ -33057,7 +33990,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#secure-context>
      pub(crate) fn is_secure_context(&self) -> bool {
          // This differs from the specification, but it seems that
-@@ -3043,7 +3222,7 @@
+@@ -3043,7 +3220,7 @@
                  .map(|js| js.get())
                  .collect::<Vec<_>>());
  
@@ -33066,7 +33999,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          structuredclone::read(cx, self, data, retval)?;
  
-@@ -3233,6 +3412,8 @@
+@@ -3233,6 +3410,8 @@
  ) -> DomRoot<GlobalScope> {
      unsafe {
          assert!(!global.is_null());
@@ -33075,7 +34008,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let clasp = get_object_class(global);
          assert_ne!(
              ((*clasp).flags & (JSCLASS_IS_DOMJSCLASS | JSCLASS_IS_GLOBAL)),
-@@ -3246,6 +3427,8 @@
+@@ -3246,6 +3425,8 @@
  #[expect(unsafe_code)]
  unsafe fn global_scope_from_global_static(global: *mut JSObject) -> DomRoot<GlobalScope> {
      assert!(!global.is_null());
@@ -33084,6 +34017,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      let clasp = unsafe { get_object_class(global) };
  
      unsafe {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/globalscope/messageport.rs b/servo-script/dom/globalscope/messageport.rs
+--- a/servo-script/dom/globalscope/messageport.rs
++++ b/servo-script/dom/globalscope/messageport.rs
+@@ -154,7 +154,9 @@
+         }
+ 
+         // Step 5
+-        let data = structuredclone::write(cx, message, Some(transfer))?;
++        // (kweb) (It may hold shared memory, and WebAssembly modules.)
++        let data =
++            structuredclone::write_for_this_process(cx, &self.global(), message, Some(transfer))?;
+ 
+         if doomed {
+             // TODO: The spec says to optionally report such a case to a dev console.
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/highlightregistry.rs b/servo-script/dom/highlightregistry.rs
 --- a/servo-script/dom/highlightregistry.rs
 +++ b/servo-script/dom/highlightregistry.rs
@@ -63137,6 +64084,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .ok_or(Error::IndexSize(None))
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/testing/testworklet.rs b/servo-script/dom/testing/testworklet.rs
+--- a/servo-script/dom/testing/testworklet.rs
++++ b/servo-script/dom/testing/testworklet.rs
+@@ -49,7 +49,7 @@
+             cx,
+             window,
+             WorkletGlobalScopeType::Test,
+-            Box::new(|| Rc::new(StatelessWorkletThreadPool::spawn(worklet_global_scope_init))),
++            Box::new(|_| Rc::new(StatelessWorkletThreadPool::spawn(worklet_global_scope_init))),
+         );
+         reflect_dom_object_with_proto(
+             cx,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/url/url.rs b/servo-script/dom/url/url.rs
 --- a/servo-script/dom/url/url.rs
 +++ b/servo-script/dom/url/url.rs
@@ -79314,6 +80273,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-opener>
+@@ -249,7 +250,7 @@
+         transfer: CustomAutoRooterGuard<Vec<*mut JSObject>>,
+     ) -> ErrorResult {
+         // Step 6-7.
+-        let data = structuredclone::write(cx, message, Some(transfer))?;
++        let data = structuredclone::write_message(cx, message, Some(transfer))?;
+ 
+         self.post_message(target_origin, data)
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/window/external.rs b/servo-script/dom/window/external.rs
 --- a/servo-script/dom/window/external.rs
 +++ b/servo-script/dom/window/external.rs
@@ -82556,7 +83524,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -571,6 +834,10 @@
+@@ -571,6 +834,12 @@
          self.stop_geolocation_watches();
          self.as_global_scope()
              .remove_web_messaging_and_dedicated_workers_infra();
@@ -82564,10 +83532,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        crate::dom::workers::sharedworker::SharedWorker::owner_gone(
 +            self.as_global_scope() as *const GlobalScope as usize,
 +        );
++        // (kweb) Nor does a script of its audio worklets go on, which may be in a loop.
++        crate::dom::worklet::AudioWorkletThread::window_gone(self);
          self.current_state.set(WindowState::Zombie);
          self.as_global_scope()
              .task_manager()
-@@ -594,6 +861,34 @@
+@@ -594,6 +863,34 @@
          }
      }
  
@@ -82602,7 +83572,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The `Geolocation` object of this `Window`'s `Navigator`.
      pub(crate) fn maybe_geolocation(&self) -> Option<DomRoot<Geolocation>> {
          self.navigator.get()?.maybe_geolocation()
-@@ -818,6 +1113,14 @@
+@@ -761,7 +1058,7 @@
+             cx,
+             self,
+             WorkletGlobalScopeType::Paint,
+-            Box::new(|| Rc::new(StatelessWorkletThreadPool::spawn(worklet_global_scope_init))),
++            Box::new(|_| Rc::new(StatelessWorkletThreadPool::spawn(worklet_global_scope_init))),
+         )
+     }
+ 
+@@ -818,6 +1115,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -82617,7 +83596,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +1133,30 @@
+@@ -830,6 +1135,30 @@
          nodes.remove();
      }
  
@@ -82648,7 +83627,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1190,23 @@
+@@ -863,6 +1192,23 @@
          &self.paint_api
      }
  
@@ -82672,7 +83651,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -904,6 +1248,11 @@
+@@ -904,6 +1250,11 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#nav-stop>
@@ -82684,7 +83663,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn stop_loading(&self, cx: &mut JSContext) {
          // 1. Let document be navigable's active document.
          let document = self.Document();
-@@ -981,19 +1330,34 @@
+@@ -981,19 +1332,34 @@
          // Step 2: If window's relevant settings object's origin and window's relevant settings
          // object's top-level origin are not same origin-domain, then return true.
          //
@@ -82725,7 +83704,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5: Return false.
          false
-@@ -1018,6 +1382,33 @@
+@@ -1018,6 +1384,33 @@
          &self.close_watcher_manager
      }
  
@@ -82759,7 +83738,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn perform_a_microtask_checkpoint(&self, cx: &mut JSContext) {
          self.script_thread().perform_a_microtask_checkpoint(cx);
      }
-@@ -1041,6 +1432,23 @@
+@@ -1041,6 +1434,23 @@
      }
  
      /// Part of <https://fetch.spec.whatwg.org/#populate-request-from-client>
@@ -82783,7 +83762,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn request_client(&self, no_gc: Option<&NoGC>) -> RequestClient {
          // Step 1.2.2. If global is a Window object and global’s navigable is not null,
          // then set request’s traversable for user prompts to global’s navigable’s traversable navigable.
-@@ -1274,23 +1682,14 @@
+@@ -1274,23 +1684,14 @@
          // Step 6: If userPromptHandler is "none", then:
          //  1. Show message to the user, treating U+000A LF as a line break.
          //  2. Optionally, pause while waiting for the user to acknowledge the message.
@@ -82810,7 +83789,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1330,6 +1729,7 @@
+@@ -1330,6 +1731,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Confirm {
              id: self.Document().embedder_controls().next_control_id(),
@@ -82818,7 +83797,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1381,6 +1781,7 @@
+@@ -1381,6 +1783,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Prompt {
              id: self.Document().embedder_controls().next_control_id(),
@@ -82826,7 +83805,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              default: String::from(default),
              response_sender: sender,
-@@ -1536,6 +1937,10 @@
+@@ -1536,6 +1939,10 @@
          if window_proxy.is_closing() {
              return;
          }
@@ -82837,7 +83816,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Note: check the length of the "session history", as opposed to the joint session history?
          // see https://github.com/whatwg/html/issues/3734
          if let Ok(history_length) = self.History(cx).GetLength() {
-@@ -1579,6 +1984,16 @@
+@@ -1579,6 +1986,16 @@
          self.Document().history(cx)
      }
  
@@ -82854,7 +83833,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1633,11 +2048,15 @@
+@@ -1633,11 +2050,15 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-localstorage>
@@ -82872,7 +83851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2. Let map be the result of running obtain a local storage bottle map
-@@ -1656,7 +2075,7 @@
+@@ -1656,7 +2077,7 @@
          self.local_storage.set(Some(&storage));
  
          // Step 6. Return storage.
@@ -82881,7 +83860,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://cookiestore.spec.whatwg.org/#Window>
-@@ -1692,7 +2111,15 @@
+@@ -1692,7 +2113,15 @@
              return None;
          }
          // Step 7.
@@ -82898,7 +83877,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1880,6 +2307,11 @@
+@@ -1880,6 +2309,11 @@
      // https://html.spec.whatwg.org/multipage/#windoweventhandlers
      window_event_handlers!();
  
@@ -82910,7 +83889,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://developer.mozilla.org/en-US/docs/Web/API/Window/screen>
      fn Screen(&self, cx: &mut JSContext) -> DomRoot<Screen> {
          self.screen.or_init(|| Screen::new(cx, self))
-@@ -1897,6 +2329,188 @@
+@@ -1897,6 +2331,188 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -83099,7 +84078,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2647,61 @@
+@@ -2033,10 +2649,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -83161,7 +84140,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2709,14 @@
+@@ -2044,6 +2711,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -83176,7 +84155,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2854,10 @@
+@@ -2181,7 +2856,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -83188,7 +84167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2250,6 +2926,15 @@
+@@ -2250,6 +2928,15 @@
          self.client_window().min.x
      }
  
@@ -83204,7 +84183,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +3052,19 @@
+@@ -2367,6 +3054,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -83224,7 +84203,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2534,6 +3232,37 @@
+@@ -2516,7 +3216,7 @@
+         transfer: CustomAutoRooterGuard<Vec<*mut JSObject>>,
+     ) -> ErrorResult {
+         // Step 1-2, 6-8.
+-        let data = structuredclone::write(cx, message, Some(transfer))?;
++        let data = structuredclone::write_message(cx, message, Some(transfer))?;
+ 
+         // Step 3-5.
+         let target_origin = match target_origin.0[..].as_ref() {
+@@ -2534,6 +3234,37 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -83262,7 +84250,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +3360,498 @@
+@@ -2631,11 +3362,498 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -83763,7 +84751,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3877,8 @@
+@@ -2661,6 +3879,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -83772,7 +84760,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2740,9 +3958,7 @@
+@@ -2740,9 +3960,7 @@
          // layouts (for queries and scrolling) are not blocked, as they do not display
          // anything and script expects the layout to be up-to-date after they run.
          let pipeline_id = self.pipeline_id();
@@ -83783,7 +84771,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              debug!("Suppressing pre-load-event reflow pipeline {pipeline_id}");
              return Default::default();
          }
-@@ -2778,7 +3994,8 @@
+@@ -2778,7 +3996,8 @@
                  document.dirty_all_nodes(cx.no_gc());
              }
  
@@ -83793,7 +84781,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let pending_restyles = document.drain_pending_restyles(cx.no_gc());
              let dirty_root = document
                  .take_dirty_root()
-@@ -2790,6 +4007,7 @@
+@@ -2790,6 +4009,7 @@
                  reason: restyle_reason,
                  dirty_root,
                  stylesheets_changed,
@@ -83801,7 +84789,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  pending_restyles,
              })
          } else {
-@@ -2800,7 +4018,7 @@
+@@ -2800,7 +4020,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -83810,7 +84798,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +4045,7 @@
+@@ -2827,6 +4047,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -83818,7 +84806,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2835,11 +4054,21 @@
+@@ -2835,11 +4056,21 @@
              origin: self.origin().immutable().clone(),
              reflow_goal,
              animation_timeline_value: document.current_animation_timeline_value(),
@@ -83841,7 +84829,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2848,7 +4077,28 @@
+@@ -2848,7 +4079,28 @@
              accessibility,
          };
  
@@ -83871,7 +84859,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +4113,35 @@
+@@ -2863,11 +4115,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -83909,7 +84897,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2880,7 +4154,17 @@
+@@ -2880,7 +4156,17 @@
              );
          }
  
@@ -83928,7 +84916,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              document
                  .iframes()
                  .handle_new_iframe_sizes_after_layout(cx, self, iframe_sizes);
-@@ -2888,6 +4172,51 @@
+@@ -2888,6 +4174,51 @@
  
          document.update_animations_post_reflow();
  
@@ -83980,7 +84968,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3013,7 +4342,8 @@
+@@ -3013,7 +4344,8 @@
      }
  
      pub(crate) fn layout_blocked(&self) -> bool {
@@ -83990,7 +84978,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn flush_ancestor_layouts_if_necessary(&self, cx: &mut JSContext) {
-@@ -3067,6 +4397,28 @@
+@@ -3067,6 +4399,28 @@
          );
      }
  
@@ -84019,7 +85007,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4476,26 @@
+@@ -3124,14 +4478,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -84047,7 +85035,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4526,41 @@
+@@ -3162,6 +4528,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -84089,7 +85077,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4651,9 @@
+@@ -3252,6 +4653,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -84099,7 +85087,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3389,6 +4791,12 @@
+@@ -3389,6 +4793,12 @@
          self.layout().hit_test(flags, point)
      }
  
@@ -84112,7 +85100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn query_effective_overflow(&self, node: &Node) -> Option<AxesOverflow> {
          self.layout_reflow_deprecated(QueryMsg::EffectiveOverflow);
          self.query_effective_overflow_without_reflow(node)
-@@ -3505,6 +4913,13 @@
+@@ -3505,6 +4915,13 @@
      /// Handle a potential change to the [`ViewportDetails`] of this [`Window`],
      /// triggering a reflow if any change occurred.
      pub(crate) fn set_viewport_details(&self, viewport_details: ViewportDetails) {
@@ -84126,7 +85114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.viewport_details.set(viewport_details);
          if !self.layout_mut().set_viewport_details(viewport_details) {
              return;
-@@ -3517,6 +4932,66 @@
+@@ -3517,6 +4934,66 @@
          self.viewport_details.get()
      }
  
@@ -84193,7 +85181,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn get_or_init_visual_viewport(
          &self,
          cx: &mut JSContext,
-@@ -3663,6 +5138,96 @@
+@@ -3663,6 +5140,96 @@
          self.parent_info.is_none()
      }
  
@@ -84290,7 +85278,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +5343,28 @@
+@@ -3778,6 +5345,28 @@
          self.throttled.get()
      }
  
@@ -84319,7 +85307,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3794,6 +5381,11 @@
+@@ -3794,6 +5383,11 @@
          self.navigation_start.get()
      }
  
@@ -84331,7 +85319,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3859,14 +5451,26 @@
+@@ -3859,14 +5453,26 @@
  
          if !changed_web_fonts.added_font_faces.is_empty() {
              fonts.switch_to_loading(cx);
@@ -84363,7 +85351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
-@@ -3924,10 +5528,8 @@
+@@ -3924,10 +5530,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -84374,7 +85362,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,12 +5591,112 @@
+@@ -3989,12 +5593,112 @@
              }
          }
  
@@ -84492,7 +85480,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[expect(unsafe_code)]
-@@ -4150,8 +5852,14 @@
+@@ -4150,8 +5854,14 @@
              script_chan: control_chan,
          };
  
@@ -84507,7 +85495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5894,7 @@
+@@ -4186,6 +5896,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -84515,7 +85503,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4195,7 +5904,15 @@
+@@ -4195,7 +5906,15 @@
              unhandled_resize_event: Default::default(),
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
@@ -84531,7 +85519,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4211,8 +5928,33 @@
+@@ -4211,8 +5930,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -84565,7 +85553,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5963,22 @@
+@@ -4221,11 +5965,22 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -84588,7 +85576,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5988,13 @@
+@@ -4235,6 +5990,13 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -84602,7 +85590,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +6267,43 @@
+@@ -4507,6 +6269,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -84646,7 +85634,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HasOrigin for Window {
-@@ -4514,3 +6311,70 @@
+@@ -4514,3 +6313,70 @@
          Window::origin(self)
      }
  }
@@ -85227,6 +86215,1444 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      // https://html.spec.whatwg.org/multipage/#handler-worker-onmessage
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worklet/audioworkletglobalscope.rs b/servo-script/dom/worklet/audioworkletglobalscope.rs
+--- a/servo-script/dom/worklet/audioworkletglobalscope.rs
++++ b/servo-script/dom/worklet/audioworkletglobalscope.rs
+@@ -0,0 +1,671 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Where the processors of an audio context run: they are made, and asked for 128
++//! samples at a time, by tasks that the page's and the context's threads send here.
++
++#![cfg_attr(crown, allow(crown::jscontext_first_arg))]
++
++use std::cell::Cell;
++use std::collections::HashMap;
++use std::ptr;
++use std::sync::atomic::AtomicBool;
++use std::sync::{Arc, Mutex};
++
++use dom_struct::dom_struct;
++use js::context::{JSContext, NoGC};
++use js::jsapi::{
++    HandleValueArray, Heap, IsCallable, IsConstructor, JSObject, JSPROP_ENUMERATE,
++};
++use js::jsval::{JSVal, ObjectValue, UndefinedValue};
++use js::realm::CurrentRealm;
++use js::rust::wrappers2::{
++    Call, Construct1, JS_DefineUCProperty2, JS_FreezeObject, JS_NewPlainObject, NewArrayObject,
++};
++use js::rust::{HandleObject, MutableHandleObject, ToBoolean};
++use js::typedarray::{CreateWith, Float32, TypedArray};
++use script_bindings::callback::{HasCallbackHolder, RootedCallback};
++use script_bindings::cell::DomRefCell;
++use script_bindings::interfaces::HasOrigin;
++use servo_base::id::PipelineId;
++use servo_constellation_traits::StructuredSerializedData;
++use servo_media::audio::audio_worklet_node::{AudioWorkletParam, Channels, Quantum};
++use servo_media::audio::block::FRAMES_PER_BLOCK_USIZE;
++use servo_media::audio::param::ParamRate;
++use servo_url::{MutableOrigin, ServoUrl};
++
++use crate::dom::audioworkletnode;
++use crate::dom::audioworkletprocessor::AudioWorkletProcessor;
++use crate::dom::bindings::codegen::Bindings::AudioWorkletGlobalScopeBinding;
++use crate::dom::bindings::codegen::Bindings::AudioWorkletGlobalScopeBinding::{
++    AudioParamDescriptor, AudioWorkletGlobalScopeMethods,
++};
++use crate::dom::bindings::codegen::Bindings::VoidFunctionBinding::VoidFunction;
++use crate::dom::bindings::conversions::{get_property_jsval, root_from_object};
++use crate::dom::bindings::error::{
++    Error, ErrorInfo, Fallible, error_info_from_pending_exception,
++};
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::num::Finite;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
++use crate::dom::bindings::str::DOMString;
++use crate::dom::bindings::structuredclone;
++use crate::dom::bindings::trace::HashMapTracedValues;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::messageport::MessagePort;
++use crate::dom::worklet::WorkletExecutor;
++use crate::dom::workletglobalscope::{WorkletGlobalScope, WorkletGlobalScopeInit};
++use crate::realms::enter_auto_realm;
++
++/// The parameters of each registered processor, by its name: the scope puts them here, and the
++/// page makes its nodes by them.
++/// <https://webaudio.github.io/web-audio-api/#node-name-to-parameter-descriptor-map>
++pub(crate) type Definitions = Arc<Mutex<HashMap<String, Arc<Vec<(String, AudioWorkletParam)>>>>>;
++
++/// What the scope is told by the context whose it is.
++#[derive(Clone)]
++pub(crate) struct AudioWorkletScopeInit {
++    pub(crate) sample_rate: f32,
++    pub(crate) definitions: Definitions,
++    /// The other end of the page's `audioWorklet.port`.
++    pub(crate) port: Arc<Mutex<Option<StructuredSerializedData>>>,
++    pub(crate) cross_origin_isolated: bool,
++}
++
++/// The arrays the samples of all inputs, or all outputs, are handed over in. They are the same
++/// ones at each call, as long as the numbers of channels are.
++#[derive(JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++struct Ports {
++    #[ignore_malloc_size_of = "mozjs"]
++    list: Box<Heap<*mut JSObject>>,
++    /// The channels of each.
++    counts: Vec<usize>,
++    /// The samples of each channel, one input after the other.
++    #[ignore_malloc_size_of = "mozjs"]
++    arrays: Vec<Box<Heap<*mut JSObject>>>,
++}
++
++/// A processor of the page's.
++#[derive(JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++struct Processor {
++    #[ignore_malloc_size_of = "mozjs"]
++    object: Box<Heap<*mut JSObject>>,
++    names: Vec<String>,
++    inputs: Option<Ports>,
++    outputs: Option<Ports>,
++    /// (Its list is the object with the parameters' names.)
++    params: Option<Ports>,
++    /// Whether the page's node has been told that it doesn't go on by itself.
++    has_paused: Cell<bool>,
++}
++
++#[derive(Clone, Copy)]
++enum Which {
++    Inputs,
++    Outputs,
++    Params,
++}
++
++/// Why there is nothing from a processor any more.
++type Failure = ErrorInfo;
++
++/// <https://webaudio.github.io/web-audio-api/#AudioWorkletGlobalScope>
++#[dom_struct]
++pub(crate) struct AudioWorkletGlobalScope {
++    worklet_global: WorkletGlobalScope,
++    sample_rate: f32,
++    frame: Cell<u64>,
++    time: Cell<f64>,
++    port: MutNullableDom<MessagePort>,
++    #[no_trace]
++    #[ignore_malloc_size_of = "The page's"]
++    definitions: Definitions,
++    /// <https://webaudio.github.io/web-audio-api/#node-name-to-processor-constructor-map>
++    #[ignore_malloc_size_of = "mozjs"]
++    constructors: DomRefCell<HashMapTracedValues<String, Box<Heap<JSVal>>>>,
++    processors: DomRefCell<HashMapTracedValues<u32, Box<Processor>>>,
++    /// The port of the processor that is being made.
++    /// <https://webaudio.github.io/web-audio-api/#pending-processor-construction-data>
++    pending_port: MutNullableDom<MessagePort>,
++}
++
++/// The samples in an array of the script's, unless it has given them away.
++fn samples<'a>(array: *mut JSObject, no_gc: &'a NoGC) -> Option<&'a mut [f32]> {
++    TypedArray::<Float32, *mut JSObject>::from(array)
++        .ok()?
++        .as_mut_slice_safe(no_gc)
++        .filter(|samples| samples.len() == FRAMES_PER_BLOCK_USIZE)
++}
++
++fn unknown_error() -> Failure {
++    ErrorInfo {
++        message: "Unknown processor error".into(),
++        ..Default::default()
++    }
++}
++
++/// What the script has thrown.
++fn thrown(cx: &mut CurrentRealm) -> Failure {
++    rooted!(&in(cx) let mut value = UndefinedValue());
++    let Some(mut info) = error_info_from_pending_exception(cx, value.handle_mut()) else {
++        return unknown_error();
++    };
++    info.name_kind(cx, value.handle());
++    info
++}
++
++fn counts(ports: &[Channels]) -> Vec<usize> {
++    ports.iter().map(Channels::count).collect()
++}
++
++impl AudioWorkletGlobalScope {
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        pipeline_id: PipelineId,
++        base_url: ServoUrl,
++        inherited_secure_context: Option<bool>,
++        executor: WorkletExecutor,
++        init: &WorkletGlobalScopeInit,
++        closing: Arc<AtomicBool>,
++    ) -> DomRoot<AudioWorkletGlobalScope> {
++        let audio = init.audio.as_ref().expect("An audio worklet has a context");
++        let scope = Box::new(AudioWorkletGlobalScope {
++            worklet_global: WorkletGlobalScope::new_inherited(
++                pipeline_id,
++                base_url,
++                inherited_secure_context,
++                executor,
++                init,
++                closing,
++            ),
++            sample_rate: audio.sample_rate,
++            frame: Cell::new(0),
++            time: Cell::new(0.),
++            port: Default::default(),
++            definitions: audio.definitions.clone(),
++            constructors: Default::default(),
++            processors: Default::default(),
++            pending_port: Default::default(),
++        });
++        AudioWorkletGlobalScopeBinding::Wrap::<crate::DomTypeHolder>(cx, &scope.origin(), scope)
++    }
++
++    /// The rest of its making, once its interfaces are there.
++    pub(crate) fn begin(&self, cx: &mut CurrentRealm, init: &WorkletGlobalScopeInit) {
++        let Some(audio) = &init.audio else {
++            return;
++        };
++        let global = self.upcast::<GlobalScope>();
++        global.set_cross_origin_isolated(cx, audio.cross_origin_isolated);
++        let data = audio.port.lock().unwrap().take();
++        if let Some(data) = data {
++            rooted!(&in(cx) let mut nothing = UndefinedValue());
++            if let Ok(ports) = structuredclone::read(cx, global, data, nothing.handle_mut()) {
++                self.port.set(ports.first().map(|port| &**port));
++            }
++        }
++    }
++
++    pub(crate) fn take_pending_port(&self) -> Option<DomRoot<MessagePort>> {
++        let port = self.pending_port.get();
++        self.pending_port.set(None);
++        port
++    }
++
++    /// Makes the processor of the page's node `id`.
++    ///
++    /// <https://webaudio.github.io/web-audio-api/#instantiation-of-AudioWorkletNode-and-AudioWorkletProcessor>
++    pub(crate) fn make_processor(
++        &self,
++        cx: &mut JSContext,
++        id: u32,
++        name: &str,
++        options: StructuredSerializedData,
++    ) {
++        let mut realm = enter_auto_realm(cx, self);
++        let cx = &mut realm.current_realm();
++        if let Err(failure) = self.try_make_processor(cx, id, name, options) {
++            self.tell_node(id, Some(failure));
++        }
++    }
++
++    #[expect(unsafe_code)]
++    fn try_make_processor(
++        &self,
++        cx: &mut CurrentRealm,
++        id: u32,
++        name: &str,
++        options: StructuredSerializedData,
++    ) -> Result<(), Failure> {
++        rooted!(&in(cx) let mut constructor = UndefinedValue());
++        if let Some(found) = self.constructors.borrow().get(name) {
++            constructor.set(found.get());
++        }
++        rooted!(&in(cx) let mut value = UndefinedValue());
++        let ports =
++            structuredclone::read(cx, self.upcast(), options, value.handle_mut())
++                .map_err(|_| unknown_error())?;
++        if !constructor.is_object() {
++            return Err(unknown_error());
++        }
++
++        self.pending_port.set(ports.first().map(|port| &**port));
++        rooted_vec!(let mut arguments);
++        arguments.push(value.get());
++        let arguments = HandleValueArray::from(&arguments);
++        rooted!(&in(cx) let mut object = ptr::null_mut::<JSObject>());
++        let made =
++            unsafe { Construct1(cx, constructor.handle(), &arguments, object.handle_mut()) };
++        self.pending_port.set(None);
++        if !made {
++            return Err(thrown(cx));
++        }
++        if unsafe { root_from_object::<AudioWorkletProcessor>(cx, object.get()) }.is_err() {
++            return Err(ErrorInfo {
++                message: "TypeError: Return value of AudioWorkletProcessorConstructor does not \
++                          implement interface AudioWorkletProcessor."
++                    .into(),
++                column: 1,
++                ..Default::default()
++            });
++        }
++
++        let names = self.definitions.lock().unwrap().get(name).map_or_else(Vec::new, |params| {
++            params.iter().map(|(name, _)| name.clone()).collect()
++        });
++        self.processors.safe_borrow_mut(cx).insert(
++            id,
++            Box::new(Processor {
++                object: Heap::boxed(object.get()),
++                names,
++                inputs: None,
++                outputs: None,
++                params: None,
++                has_paused: Cell::new(false),
++            }),
++        );
++        Ok(())
++    }
++
++    /// The page's node is gone, or its context is.
++    pub(crate) fn drop_processor(&self, cx: &mut JSContext, id: u32) {
++        self.processors.safe_borrow_mut(cx).remove(&id);
++    }
++
++    /// Has the processor of the page's node `id` make 128 samples. Whether it has.
++    pub(crate) fn render(&self, cx: &mut JSContext, id: u32, quantum: &mut Quantum) -> bool {
++        self.frame.set(quantum.frame);
++        self.time.set(quantum.time);
++        if !self.processors.borrow().contains_key(&id) {
++            return false;
++        }
++        let mut realm = enter_auto_realm(cx, self);
++        let cx = &mut realm.current_realm();
++        match self.call_process(cx, id, quantum) {
++            Ok(()) => {
++                let processors = self.processors.borrow();
++                if !quantum.active &&
++                    processors.get(&id).is_some_and(|processor| !processor.has_paused.replace(true))
++                {
++                    self.tell_node(id, None);
++                }
++                true
++            },
++            Err(failure) => {
++                self.tell_node(id, Some(failure));
++                self.drop_processor(cx, id);
++                false
++            },
++        }
++    }
++
++    #[expect(unsafe_code)]
++    fn call_process(
++        &self,
++        cx: &mut CurrentRealm,
++        id: u32,
++        quantum: &mut Quantum,
++    ) -> Result<(), Failure> {
++        rooted!(&in(cx) let mut processor = UndefinedValue());
++        if let Some(found) = self.processors.borrow().get(&id) {
++            processor.set(ObjectValue(found.object.get()));
++        }
++        rooted!(&in(cx) let processor_object = processor.to_object());
++        rooted!(&in(cx) let mut process = UndefinedValue());
++        if get_property_jsval(cx, processor_object.handle(), c"process", process.handle_mut())
++            .is_err()
++        {
++            return Err(thrown(cx));
++        }
++        if !process.is_object() || unsafe { !IsCallable(process.to_object()) } {
++            return Err(unknown_error());
++        }
++
++        let (inputs, outputs) = (counts(&quantum.inputs), counts(&quantum.outputs));
++        let params = [quantum.params.len() / FRAMES_PER_BLOCK_USIZE];
++        self.make_ports(cx, id, Which::Inputs, &inputs)?;
++        self.make_ports(cx, id, Which::Outputs, &outputs)?;
++        self.make_ports(cx, id, Which::Params, &params)?;
++
++        rooted_vec!(let mut arguments);
++        {
++            let processors = self.processors.borrow();
++            let processor = processors.get(&id).ok_or_else(unknown_error)?;
++            let handed_over = [
++                (&processor.inputs, quantum.inputs.iter().map(|input| &input.samples[..]).collect()),
++                (&processor.outputs, quantum.outputs.iter().map(|output| &output.samples[..]).collect()),
++                (&processor.params, vec![&quantum.params[..]]),
++            ];
++            for (ports, from) in handed_over {
++                let ports = ports.as_ref().ok_or_else(unknown_error)?;
++                let from = from.iter().flat_map(|all| all.chunks_exact(FRAMES_PER_BLOCK_USIZE));
++                for (array, from) in ports.arrays.iter().zip(from) {
++                    if let Some(samples) = samples(array.get(), cx) {
++                        samples.copy_from_slice(from);
++                    }
++                }
++                arguments.push(ObjectValue(ports.list.get()));
++            }
++        }
++
++        let arguments = HandleValueArray::from(&arguments);
++        rooted!(&in(cx) let mut result = UndefinedValue());
++        if unsafe {
++            !Call(cx, processor.handle(), process.handle(), &arguments, result.handle_mut())
++        } {
++            return Err(thrown(cx));
++        }
++        quantum.active = unsafe { ToBoolean(result.handle()) };
++
++        let processors = self.processors.borrow();
++        let ports = processors.get(&id).and_then(|processor| processor.outputs.as_ref());
++        let to = quantum
++            .outputs
++            .iter_mut()
++            .flat_map(|output| output.samples.chunks_exact_mut(FRAMES_PER_BLOCK_USIZE));
++        for (array, to) in ports.iter().flat_map(|ports| &ports.arrays).zip(to) {
++            if let Some(samples) = samples(array.get(), cx) {
++                to.copy_from_slice(samples);
++            }
++        }
++        Ok(())
++    }
++
++    /// Sees to it that there are arrays for so many channels, all with their samples (the
++    /// script may have given the last ones to another thread: they are made anew then, as in
++    /// Chromium, where Firefox lets the processor fail).
++    fn make_ports(
++        &self,
++        cx: &mut CurrentRealm,
++        id: u32,
++        which: Which,
++        wanted: &[usize],
++    ) -> Result<(), Failure> {
++        let names = {
++            let processors = self.processors.borrow();
++            let processor = processors.get(&id).ok_or_else(unknown_error)?;
++            let ports = match which {
++                Which::Inputs => &processor.inputs,
++                Which::Outputs => &processor.outputs,
++                Which::Params => &processor.params,
++            };
++            let fine = ports.as_ref().is_some_and(|ports| {
++                ports.counts == wanted &&
++                    ports.arrays.iter().all(|array| samples(array.get(), cx).is_some())
++            });
++            if fine {
++                return Ok(());
++            }
++            match which {
++                Which::Params => Some(processor.names.clone()),
++                _ => None,
++            }
++        };
++
++        rooted_vec!(let mut arrays);
++        rooted!(&in(cx) let mut list = ptr::null_mut::<JSObject>());
++        let made = match names {
++            Some(names) => make_params(cx, &names, &mut arrays, list.handle_mut()),
++            None => make_lists(cx, wanted, &mut arrays, list.handle_mut()),
++        };
++        if made.is_err() {
++            return Err(thrown(cx));
++        }
++
++        let ports = Some(Ports {
++            list: Heap::boxed(list.get()),
++            counts: wanted.to_vec(),
++            arrays: arrays.iter().map(|array: &JSVal| Heap::boxed(array.to_object())).collect(),
++        });
++        if let Some(processor) = self.processors.safe_borrow_mut(cx).get_mut(&id) {
++            match which {
++                Which::Inputs => processor.inputs = ports,
++                Which::Outputs => processor.outputs = ports,
++                Which::Params => processor.params = ports,
++            }
++        }
++        Ok(())
++    }
++
++    /// Tells the page's node that its processor has failed, or doesn't go on by itself.
++    fn tell_node(&self, id: u32, failure: Option<Failure>) {
++        self.worklet_global.queue_on_page(task!(audio_worklet_processor_news: move |cx| {
++            audioworkletnode::hear_of_processor(cx, id, failure);
++        }));
++    }
++}
++
++#[expect(unsafe_code)]
++fn make_array(cx: &mut JSContext, arrays: &mut Vec<JSVal>) -> Result<(), ()> {
++    rooted!(&in(cx) let mut array = ptr::null_mut::<JSObject>());
++    unsafe {
++        TypedArray::<Float32, *mut JSObject>::create(
++            cx,
++            CreateWith::Length(FRAMES_PER_BLOCK_USIZE),
++            array.handle_mut(),
++        )?;
++    }
++    arrays.push(ObjectValue(array.get()));
++    Ok(())
++}
++
++/// A list with a list of channels for each input or output.
++#[expect(unsafe_code)]
++fn make_lists(
++    cx: &mut JSContext,
++    counts: &[usize],
++    arrays: &mut Vec<JSVal>,
++    mut list: MutableHandleObject,
++) -> Result<(), ()> {
++    rooted_vec!(let mut lists);
++    for &count in counts {
++        rooted_vec!(let mut channels);
++        for _ in 0..count {
++            make_array(cx, arrays)?;
++            channels.extend(arrays.last().copied());
++        }
++        let channels = HandleValueArray::from(&channels);
++        let channels = unsafe { NewArrayObject(cx, &channels) };
++        if channels.is_null() {
++            return Err(());
++        }
++        lists.push(ObjectValue(channels));
++    }
++    let lists = HandleValueArray::from(&lists);
++    list.set(unsafe { NewArrayObject(cx, &lists) });
++    if list.is_null() { Err(()) } else { Ok(()) }
++}
++
++/// An object with the values of each parameter, by its name.
++#[expect(unsafe_code)]
++fn make_params(
++    cx: &mut JSContext,
++    names: &[String],
++    arrays: &mut Vec<JSVal>,
++    mut list: MutableHandleObject,
++) -> Result<(), ()> {
++    list.set(unsafe { JS_NewPlainObject(cx) });
++    if list.is_null() {
++        return Err(());
++    }
++    for name in names {
++        make_array(cx, arrays)?;
++        rooted!(&in(cx) let array = arrays.last().copied().unwrap_or(UndefinedValue()));
++        let name: Vec<u16> = name.encode_utf16().collect();
++        if unsafe {
++            !JS_DefineUCProperty2(
++                cx,
++                list.handle(),
++                name.as_ptr(),
++                name.len(),
++                array.handle(),
++                JSPROP_ENUMERATE as u32,
++            )
++        } {
++            return Err(());
++        }
++    }
++    if unsafe { JS_FreezeObject(cx, list.handle()) } {
++        Ok(())
++    } else {
++        Err(())
++    }
++}
++
++/// The texts are Firefox's, and so is the order of what is looked at.
++fn words(text: &str) -> String {
++    format!("AudioWorkletGlobalScope.registerProcessor: {text}")
++}
++
++fn type_error(text: &str) -> Error {
++    Error::Type(std::ffi::CString::new(words(text)).unwrap_or_default())
++}
++
++/// <https://webaudio.github.io/web-audio-api/#dom-audioworkletglobalscope-registerprocessor>'s
++/// steps for `parameterDescriptors`.
++fn read_params(
++    cx: &mut JSContext,
++    constructor: HandleObject,
++) -> Fallible<Vec<(String, AudioWorkletParam)>> {
++    rooted!(&in(cx) let mut value = UndefinedValue());
++    get_property_jsval(cx, constructor, c"parameterDescriptors", value.handle_mut())?;
++    if value.is_undefined() {
++        return Ok(vec![]);
++    }
++    use js::conversions::{ConversionResult, FromJSValConvertible};
++    let descriptors = match Vec::<AudioParamDescriptor>::from_jsval(cx, value.handle(), ()) {
++        Ok(ConversionResult::Success(descriptors)) => descriptors,
++        Ok(ConversionResult::Failure(_)) => {
++            return Err(type_error(
++                "AudioWorkletProcessor.parameterDescriptors can't be converted to a sequence.",
++            ));
++        },
++        Err(()) => return Err(Error::JSFailed),
++    };
++    let mut params: Vec<(String, AudioWorkletParam)> = vec![];
++    for descriptor in descriptors {
++        let name = String::from(descriptor.name);
++        if params.iter().any(|(other, _)| *other == name) {
++            return Err(Error::NotSupported(Some(words(&format!(
++                "Duplicated name \"{name}\" in parameterDescriptors."
++            )))));
++        }
++        let param = AudioWorkletParam {
++            default: *descriptor.defaultValue,
++            min: *descriptor.minValue,
++            max: *descriptor.maxValue,
++            rate: match &*descriptor.automationRate.str() {
++                "k-rate" => ParamRate::KRate,
++                // (Firefox doesn't know of rates.)
++                rate if rate == "a-rate" || crate::firefox_identity() => ParamRate::ARate,
++                rate => {
++                    return Err(type_error(&format!(
++                        "'{rate}' (value of 'automationRate' member of AudioParamDescriptor) is \
++                         not a valid value for enumeration AutomationRate."
++                    )));
++                },
++            },
++        };
++        if param.min > param.max {
++            return Err(Error::InvalidState(Some(words(&format!(
++                "In parameterDescriptors, {name} minValue should be smaller than maxValue."
++            )))));
++        }
++        if param.default < param.min || param.default > param.max {
++            return Err(Error::InvalidState(Some(words(
++                "In parameterDescriptors, a defaultValue is out of the range defined by \
++                 minValue and maxValue.",
++            ))));
++        }
++        params.push((name, param));
++    }
++    Ok(params)
++}
++
++impl AudioWorkletGlobalScopeMethods<crate::DomTypeHolder> for AudioWorkletGlobalScope {
++    /// <https://webaudio.github.io/web-audio-api/#dom-audioworkletglobalscope-registerprocessor>
++    #[expect(unsafe_code)]
++    fn RegisterProcessor(
++        &self,
++        cx: &mut JSContext,
++        name: DOMString,
++        constructor: RootedCallback<VoidFunction>,
++    ) -> Fallible<()> {
++        let name = String::from(name);
++        rooted!(&in(cx) let constructor = constructor.callback_holder().get());
++        if name.is_empty() {
++            return Err(Error::NotSupported(Some(words(
++                "Argument 1 should not be an empty string.",
++            ))));
++        }
++        if self.constructors.borrow().contains_key(&name) {
++            return Err(Error::NotSupported(Some(words(
++                "Argument 1 is invalid: a class with the same name is already registered.",
++            ))));
++        }
++        if unsafe { !IsConstructor(constructor.get()) } {
++            return Err(type_error("Argument 2 is not a constructor."));
++        }
++        rooted!(&in(cx) let mut prototype = UndefinedValue());
++        get_property_jsval(cx, constructor.handle(), c"prototype", prototype.handle_mut())?;
++        if !prototype.is_object() {
++            return Err(type_error("processorCtor.prototype is not an object."));
++        }
++        let params = read_params(cx, constructor.handle())?;
++        self.constructors
++            .safe_borrow_mut(cx)
++            .insert(name.clone(), Heap::boxed(ObjectValue(constructor.get())));
++        self.definitions.lock().unwrap().insert(name, Arc::new(params));
++        Ok(())
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-audioworkletglobalscope-currentframe>
++    fn CurrentFrame(&self) -> u64 {
++        self.frame.get()
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-audioworkletglobalscope-currenttime>
++    fn CurrentTime(&self) -> Finite<f64> {
++        Finite::wrap(self.time.get())
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-audioworkletglobalscope-samplerate>
++    fn SampleRate(&self) -> Finite<f32> {
++        Finite::wrap(self.sample_rate)
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-audioworkletglobalscope-port>
++    fn Port(&self) -> DomRoot<MessagePort> {
++        self.port.get().expect("Set before any script runs")
++    }
++}
++
++impl HasOrigin for AudioWorkletGlobalScope {
++    fn origin(&self) -> MutableOrigin {
++        self.upcast::<WorkletGlobalScope>().origin()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worklet/audioworkletprocessor.rs b/servo-script/dom/worklet/audioworkletprocessor.rs
+--- a/servo-script/dom/worklet/audioworkletprocessor.rs
++++ b/servo-script/dom/worklet/audioworkletprocessor.rs
+@@ -0,0 +1,46 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++use dom_struct::dom_struct;
++use js::context::JSContext;
++use js::rust::HandleObject;
++use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
++
++use crate::dom::audioworkletglobalscope::AudioWorkletGlobalScope;
++use crate::dom::bindings::codegen::Bindings::AudioWorkletProcessorBinding::AudioWorkletProcessorMethods;
++use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::root::{Dom, DomRoot};
++use crate::dom::messageport::MessagePort;
++
++/// (kweb) <https://webaudio.github.io/web-audio-api/#AudioWorkletProcessor>: what the page's
++/// processors are made from.
++#[dom_struct]
++pub(crate) struct AudioWorkletProcessor {
++    reflector_: Reflector,
++    port: Dom<MessagePort>,
++}
++
++impl AudioWorkletProcessorMethods<crate::DomTypeHolder> for AudioWorkletProcessor {
++    /// <https://webaudio.github.io/web-audio-api/#dom-audioworkletprocessor-audioworkletprocessor>
++    fn Constructor(
++        cx: &mut JSContext,
++        global: &AudioWorkletGlobalScope,
++        proto: Option<HandleObject>,
++    ) -> Fallible<DomRoot<AudioWorkletProcessor>> {
++        // (Only while a node of the page's has one made, and only once.)
++        let port = global.take_pending_port().ok_or_else(|| {
++            Error::Type(c"AudioWorkletProcessor constructor: Illegal constructor.".into())
++        })?;
++        let processor = AudioWorkletProcessor {
++            reflector_: Reflector::new(),
++            port: Dom::from_ref(&port),
++        };
++        Ok(reflect_dom_object_with_proto(cx, Box::new(processor), global, proto))
++    }
++
++    /// <https://webaudio.github.io/web-audio-api/#dom-audioworkletprocessor-port>
++    fn Port(&self) -> DomRoot<MessagePort> {
++        DomRoot::from_ref(&self.port)
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worklet/mod.rs b/servo-script/dom/worklet/mod.rs
+--- a/servo-script/dom/worklet/mod.rs
++++ b/servo-script/dom/worklet/mod.rs
+@@ -3,6 +3,8 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ pub(crate) use self::worklet::*;
++pub(crate) mod audioworkletglobalscope;
++pub(crate) mod audioworkletprocessor;
+ pub(crate) mod paintsize;
+ pub(crate) mod paintworkletglobalscope;
+ #[allow(clippy::module_inception, reason = "The interface name is Worklet")]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worklet/workletglobalscope.rs b/servo-script/dom/worklet/workletglobalscope.rs
+--- a/servo-script/dom/worklet/workletglobalscope.rs
++++ b/servo-script/dom/worklet/workletglobalscope.rs
+@@ -32,18 +32,21 @@
+ use crate::dom::bindings::trace::{CustomTraceable, HashMapTracedValues};
+ use crate::dom::bindings::utils::define_all_exposed_interfaces;
+ use crate::dom::globalscope::GlobalScope;
++use crate::dom::audioworkletglobalscope::{AudioWorkletGlobalScope, AudioWorkletScopeInit};
+ use crate::dom::paintworkletglobalscope::PaintWorkletGlobalScope;
+ #[cfg(feature = "testbinding")]
+ use crate::dom::testworkletglobalscope::TestWorkletGlobalScope;
+ #[cfg(feature = "webgpu")]
+ use crate::dom::webgpu::identityhub::IdentityHub;
+ use crate::dom::worklet::WorkletExecutor;
+-use crate::messaging::MainThreadScriptMsg;
++use crate::messaging::{CommonScriptMsg, MainThreadScriptMsg};
+ use crate::realms::enter_auto_realm;
+ use crate::runtime::job_queue::job_queue_microtask_checkpoint;
++use crate::runtime::script_runtime::ScriptThreadEventCategory;
+ use crate::scripting::script_module::{ModuleRequest, ModuleStatus};
+-use crate::tasks::task::TaskCanceller;
++use crate::tasks::task::{TaskCanceller, TaskOnce};
+ use crate::tasks::task_manager::TaskManager;
++use crate::tasks::task_source::TaskSourceName;
+ 
+ #[dom_struct]
+ /// <https://drafts.css-houdini.org/worklets/#workletglobalscope>
+@@ -65,6 +68,10 @@
+     #[no_trace]
+     origin: MutableOrigin,
+ 
++    /// (kweb) The page's, whose `blob:` addresses its modules may import.
++    #[no_trace]
++    page_origin: ImmutableOrigin,
++
+     /// The [`TaskManager`] for this [`WorkletGlobalScope`].
+     #[conditional_malloc_size_of]
+     task_manager: Rc<TaskManager>,
+@@ -102,6 +109,15 @@
+                 cx,
+                 closing,
+             )),
++            WorkletGlobalScopeType::Audio => DomRoot::upcast(AudioWorkletGlobalScope::new(
++                cx,
++                pipeline_id,
++                base_url,
++                inherited_secure_context,
++                executor,
++                init,
++                closing,
++            )),
+             WorkletGlobalScopeType::Paint => DomRoot::upcast(PaintWorkletGlobalScope::new(
+                 cx,
+                 pipeline_id,
+@@ -116,6 +132,9 @@
+         let mut realm = enter_auto_realm(cx, &*scope);
+         let mut realm = realm.current_realm();
+         define_all_exposed_interfaces(&mut realm, scope.upcast());
++        if let Some(audio) = scope.downcast::<AudioWorkletGlobalScope>() {
++            audio.begin(&mut realm, init);
++        }
+ 
+         scope
+     }
+@@ -160,6 +179,7 @@
+                 }),
+             )),
+             origin: MutableOrigin::new(ImmutableOrigin::new_opaque()),
++            page_origin: init.page_origin.clone(),
+             closing,
+             module_map: Default::default(),
+         }
+@@ -175,6 +195,10 @@
+         self.origin.clone()
+     }
+ 
++    pub(crate) fn page_origin(&self) -> &ImmutableOrigin {
++        &self.page_origin
++    }
++
+     pub(crate) fn pipeline_id(&self) -> PipelineId {
+         self.pipeline_id
+     }
+@@ -196,6 +220,20 @@
+             .expect("Worklet thread outlived script thread.");
+     }
+ 
++    /// (kweb) Has the page do something.
++    pub(crate) fn queue_on_page(&self, task: impl TaskOnce + 'static) {
++        let message = CommonScriptMsg::Task(
++            ScriptThreadEventCategory::WorkletEvent,
++            Box::new(task),
++            Some(self.pipeline_id),
++            TaskSourceName::DOMManipulation,
++        );
++        // (There may be no page any more.)
++        let _ = self
++            .to_script_thread_sender
++            .send(MainThreadScriptMsg::Common(message));
++    }
++
+     /// The base URL of this global.
+     pub(crate) fn base_url(&self) -> ServoUrl {
+         self.base_url.clone()
+@@ -222,6 +260,7 @@
+         let global_scope = window.as_global_scope();
+ 
+         WorkletGlobalScopeInit {
++            page_origin: global_scope.origin().immutable().clone(),
+             to_script_thread_sender: window.main_thread_script_chan().clone(),
+             resource_threads: global_scope.resource_threads().clone(),
+             storage_threads: global_scope.storage_threads().clone(),
+@@ -234,6 +273,7 @@
+             image_cache: global_scope.image_cache(),
+             #[cfg(feature = "webgpu")]
+             gpu_id_hub: global_scope.wgpu_id_hub(),
++            audio: None,
+         }
+     }
+ }
+@@ -241,6 +281,7 @@
+ /// Resources required by workletglobalscopes
+ #[derive(Clone)]
+ pub(crate) struct WorkletGlobalScopeInit {
++    pub(crate) page_origin: ImmutableOrigin,
+     /// Channel to the main script thread
+     pub(crate) to_script_thread_sender: Sender<MainThreadScriptMsg>,
+     /// Channel to a resource thread
+@@ -262,6 +303,8 @@
+     #[cfg(feature = "webgpu")]
+     pub(crate) gpu_id_hub: Arc<IdentityHub>,
+     pub(crate) script_to_constellation_sender: ScriptToConstellationSender,
++    /// (kweb) What only the scope of an audio worklet needs.
++    pub(crate) audio: Option<AudioWorkletScopeInit>,
+ }
+ 
+ /// <https://drafts.css-houdini.org/worklets/#worklet-global-scope-type>
+@@ -272,4 +315,6 @@
+     Test,
+     /// A paint worklet
+     Paint,
++    /// (kweb) An audio worklet
++    Audio,
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worklet/worklet.rs b/servo-script/dom/worklet/worklet.rs
+--- a/servo-script/dom/worklet/worklet.rs
++++ b/servo-script/dom/worklet/worklet.rs
+@@ -16,22 +16,26 @@
+ use std::cmp::max;
+ use std::collections::hash_map;
+ use std::rc::Rc;
+-use std::sync::Arc;
+ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
++use std::sync::{Arc, Mutex};
+ use std::thread;
+ 
+ use crossbeam_channel::{Receiver, SendError, Sender, unbounded};
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
+-use js::jsapi::{GCReason, JSGCParamKey, JSTracer};
++use js::jsapi::{GCReason, JSContext as RawJSContext, JSGCParamKey, JSTracer};
++use js::jsval::UndefinedValue;
+ use js::realm::CurrentRealm;
+-use js::rust::wrappers2::{JS_GC, JS_GetGCParameter};
++use js::rust::ThreadSafeJSContext;
++use js::rust::wrappers2::{JS_AddInterruptCallback, JS_GC, JS_GetGCParameter};
+ use malloc_size_of::malloc_size_of_is_0;
++use net_traits::blob_url_store::UrlWithBlobClaim;
+ use net_traits::policy_container::PolicyContainer;
+ use net_traits::request::{Destination, Origin, PreloadedResources, RequestClient};
+ use rustc_hash::FxHashMap;
+ use script_bindings::reflector::{Reflector, reflect_dom_object};
+-use servo_base::id::PipelineId;
++use servo_base::id::{PipelineId, PipelineNamespace};
++use servo_constellation_traits::StructuredSerializedData;
+ use servo_url::{ImmutableOrigin, ServoUrl};
+ use style::thread_state::{self, ThreadState};
+ use swapper::{Swapper, swapper};
+@@ -45,9 +49,12 @@
+ use crate::dom::bindings::error::Error;
+ use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::refcounted::TrustedPromise;
++use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::bindings::str::USVString;
++use crate::dom::bindings::structuredclone;
+ use crate::dom::bindings::trace::{JSTraceable, RootedTraceableBox};
++use crate::dom::audioworkletglobalscope::AudioWorkletGlobalScope;
+ use crate::dom::globalscope::GlobalScope;
+ use crate::dom::promise::Promise;
+ use crate::dom::window::Window;
+@@ -101,19 +108,26 @@
+     droppable_field: DroppableField,
+ }
+ 
++/// (kweb) Makes the threads of the worklet with this id, when they are first needed.
++pub(crate) type WorkletThreadPoolConstructor =
++    Box<dyn FnOnce(WorkletId) -> Rc<dyn WorkletThreadPool>>;
++
+ impl Worklet {
+-    fn new_inherited(
++    pub(crate) fn new_inherited(
+         window: &Window,
+         global_type: WorkletGlobalScopeType,
+-        thread_pool_constructor: Box<dyn FnOnce() -> Rc<dyn WorkletThreadPool>>,
++        thread_pool_constructor: WorkletThreadPoolConstructor,
+     ) -> Worklet {
++        let worklet_id = WorkletId::new();
+         Worklet {
+             reflector: Reflector::new(),
+             window: Dom::from_ref(window),
+             global_type,
+             droppable_field: DroppableField {
+-                worklet_id: WorkletId::new(),
+-                thread_pool: LazyCellWithBoxedInitializer::new(thread_pool_constructor),
++                worklet_id,
++                thread_pool: LazyCellWithBoxedInitializer::new(Box::new(move || {
++                    thread_pool_constructor(worklet_id)
++                })),
+                 is_thread_pool_initialized: Cell::new(false),
+             },
+         }
+@@ -123,7 +137,7 @@
+         cx: &mut JSContext,
+         window: &Window,
+         global_type: WorkletGlobalScopeType,
+-        thread_pool_constructor: Box<dyn FnOnce() -> Rc<dyn WorkletThreadPool>>,
++        thread_pool_constructor: WorkletThreadPoolConstructor,
+     ) -> DomRoot<Worklet> {
+         debug!("Creating worklet {:?}.", global_type);
+         reflect_dom_object(
+@@ -170,7 +184,11 @@
+             Err(err) => {
+                 // Step 3. If moduleURLRecord is failure, then return a promise rejected with a "SyntaxError" DOMException.
+                 debug!("URL {:?} parse error {:?}.", module_url.0, err);
+-                promise.reject_error(realm, Error::Syntax(None));
++                // (kweb) (The words are Firefox's.)
++                promise.reject_error(
++                    realm,
++                    Error::Syntax(Some("An invalid or illegal string was specified".into())),
++                );
+ 
+                 return promise;
+             },
+@@ -179,7 +197,10 @@
+ 
+         let global_scope = self.window.as_global_scope();
+ 
+-        let pending_tasks_struct = PendingTasksStruct::new();
++        let pending_tasks_struct = PendingTasksStruct::new(match self.global_type {
++            WorkletGlobalScopeType::Audio => 1,
++            _ => WORKLET_THREAD_POOL_SIZE as isize,
++        });
+ 
+         // NOTE: The following steps are split between `WorkletThread::get_worklet_global_scope` and `WorkledThread::fetch_and_invoke_a_worklet_script` methods:
+         // Step 5. Let workletInstance be this.
+@@ -201,7 +222,9 @@
+                 self.global_type,
+                 self.window.origin().immutable().clone(),
+                 global_scope.api_base_url(),
+-                module_url_record,
++                // (kweb) Claimed here: a `blob:` address is the page's, and it may take it back
++                // while the worklet comes to it.
++                ensure_blob_referenced_by_url_is_kept_alive(global_scope, module_url_record),
+                 global_scope.policy_container(),
+                 options.credentials,
+                 pending_tasks_struct,
+@@ -232,10 +255,8 @@
+ pub(crate) struct PendingTasksStruct(Arc<AtomicIsize>);
+ 
+ impl PendingTasksStruct {
+-    fn new() -> PendingTasksStruct {
+-        PendingTasksStruct(Arc::new(AtomicIsize::new(
+-            WORKLET_THREAD_POOL_SIZE as isize,
+-        )))
++    fn new(threads: isize) -> PendingTasksStruct {
++        PendingTasksStruct(Arc::new(AtomicIsize::new(threads)))
+     }
+ 
+     fn set_counter_to(&self, value: isize) -> isize {
+@@ -261,7 +282,7 @@
+         global_type: WorkletGlobalScopeType,
+         origin: ImmutableOrigin,
+         base_url: ServoUrl,
+-        script_url: ServoUrl,
++        script_url: UrlWithBlobClaim,
+         policy_container: Arc<PolicyContainer>,
+         credentials: RequestCredentials,
+         pending_tasks_struct: PendingTasksStruct,
+@@ -278,6 +299,185 @@
+     /// The task will be executed in the context of the [`WorkletGlobalScope`]
+     /// represented by the [`WorketId`].
+     fn perform_a_worklet_task(&self, worklet_id: WorkletId, worklet_task: WorkletTask);
++    /// (kweb) What gives the worklet's one thread something to do from any other thread, where
++    /// it has one thread.
++    fn executor(&self) -> Option<WorkletExecutor> {
++        None
++    }
++}
++
++/// (kweb) The thread of an audio worklet: one, as its processors keep something from one call
++/// to the next, and its own for each context, as in Firefox: a page's sounds don't wait for
++/// another's script.
++///
++/// It is the primary thread and the backup of itself. Modules are loaded and messages are
++/// handled between two calls, and memory is cleared up when SpiderMonkey finds it due, not
++/// after each message.
++#[derive(JSTraceable)]
++pub(crate) struct AudioWorkletThread {
++    executor: WorkletExecutor,
++    #[no_trace]
++    end: EndOfThread,
++}
++
++type ContextForInterrupt = Arc<Mutex<Option<ThreadSafeJSContext>>>;
++
++impl AudioWorkletThread {
++    pub(crate) fn spawn(
++        worklet_id: WorkletId,
++        pipeline_id: PipelineId,
++        global_init: WorkletGlobalScopeInit,
++    ) -> AudioWorkletThread {
++        let mut role = WorkletThreadRole::new(false, true);
++        role.is_only_one = true;
++        let sender = role.sender.clone();
++        let closing = Arc::new(AtomicBool::new(false));
++        let context_for_interrupt = ContextForInterrupt::default();
++        let init = WorkletThreadInit {
++            primary_sender: sender.clone(),
++            hot_backup_sender: sender.clone(),
++            cold_backup_sender: sender.clone(),
++            global_init,
++            only_one: Some((worklet_id, closing.clone(), context_for_interrupt.clone())),
++        };
++        let control_sender = WorkletThread::spawn(role, init, 0);
++        let end = EndOfThread {
++            closing,
++            context_for_interrupt,
++            sender: sender.clone(),
++        };
++        AUDIO_THREADS.with_borrow_mut(|threads| threads.push((pipeline_id, worklet_id, end.clone())));
++        AudioWorkletThread {
++            executor: WorkletExecutor {
++                worklet_id,
++                primary_sender: sender.clone(),
++                hot_backup_sender: sender.clone(),
++                cold_backup_sender: sender,
++                control_sender,
++            },
++            end,
++        }
++    }
++}
++
++thread_local! {
++    /// (kweb) What ends the audio worklets' threads of this thread's windows, by the window.
++    static AUDIO_THREADS: RefCell<Vec<(PipelineId, WorkletId, EndOfThread)>> = const { RefCell::new(Vec::new()) };
++}
++
++#[derive(Clone)]
++struct EndOfThread {
++    closing: Arc<AtomicBool>,
++    context_for_interrupt: ContextForInterrupt,
++    sender: Sender<WorkletData>,
++}
++
++impl EndOfThread {
++    /// (A script may be in a loop without end. What comes after it isn't begun.)
++    fn now(&self) {
++        self.closing.store(true, Ordering::SeqCst);
++        if let Some(context) = self.context_for_interrupt.lock().unwrap().as_ref() {
++            context.request_interrupt_callback();
++        }
++        let _ = self.sender.send(WorkletData::Quit);
++    }
++}
++
++impl AudioWorkletThread {
++    /// The page is left: its worklets' threads end now, not when the collector comes to them. (An
++    /// offline context holds its page until it is done, and may wait for a script in a loop.)
++    pub(crate) fn window_gone(window: &Window) {
++        let pipeline_id = window.pipeline_id();
++        let ends = AUDIO_THREADS.with_borrow_mut(|threads| {
++            threads
++                .extract_if(.., |(pipeline, ..)| *pipeline == pipeline_id)
++                .collect::<Vec<_>>()
++        });
++        for (_, _, end) in ends {
++            end.now();
++        }
++    }
++}
++
++impl Drop for AudioWorkletThread {
++    fn drop(&mut self) {
++        self.end.now();
++        let id = self.executor.worklet_id;
++        let _ = AUDIO_THREADS.try_with(|threads| {
++            threads.borrow_mut().retain(|(_, worklet, _)| *worklet != id)
++        });
++    }
++}
++
++impl WorkletThreadPool for AudioWorkletThread {
++    #[allow(clippy::too_many_arguments)]
++    fn fetch_and_invoke_a_worklet_script(
++        &self,
++        pipeline_id: PipelineId,
++        worklet_id: WorkletId,
++        global_type: WorkletGlobalScopeType,
++        origin: ImmutableOrigin,
++        base_url: ServoUrl,
++        script_url: UrlWithBlobClaim,
++        policy_container: Arc<PolicyContainer>,
++        credentials: RequestCredentials,
++        pending_tasks_struct: PendingTasksStruct,
++        promise: &RootedPromise,
++        inherited_secure_context: Option<bool>,
++    ) {
++        let _ = self
++            .executor
++            .control_sender
++            .send(WorkletControl::FetchAndInvokeAWorkletScript {
++                pipeline_id,
++                worklet_id,
++                global_type,
++                origin,
++                base_url,
++                script_url,
++                policy_container,
++                credentials,
++                pending_tasks_struct,
++                promise: TrustedPromise::from(promise),
++                inherited_secure_context,
++            });
++        self.wake_threads();
++    }
++
++    fn exit_worklet(&self, worklet_id: WorkletId) {
++        let _ = self
++            .executor
++            .control_sender
++            .send(WorkletControl::ExitWorklet(worklet_id));
++        self.wake_threads();
++    }
++
++    fn wake_threads(&self) {
++        let _ = self.executor.wake_threads();
++    }
++
++    fn perform_a_worklet_task(&self, _: WorkletId, worklet_task: WorkletTask) {
++        self.executor.schedule_a_worklet_task(worklet_task);
++    }
++
++    fn executor(&self) -> Option<WorkletExecutor> {
++        Some(self.executor.clone())
++    }
++}
++
++thread_local! {
++    /// (kweb) Set where the thread is to stop whatever its script does.
++    static CLOSING: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
++}
++
++#[expect(unsafe_code)]
++unsafe extern "C" fn interrupt_callback(_: *mut RawJSContext) -> bool {
++    // (False ends the script.)
++    CLOSING.with_borrow(|closing| {
++        !closing
++            .as_ref()
++            .is_some_and(|closing| closing.load(Ordering::SeqCst))
++    })
+ }
+ 
+ /// The `StatelessWorkletThreadPool` executes the associated
+@@ -373,6 +573,7 @@
+             hot_backup_sender: hot_backup_sender.clone(),
+             cold_backup_sender: cold_backup_sender.clone(),
+             global_init,
++            only_one: None,
+         };
+         StatelessWorkletThreadPool {
+             primary_sender,
+@@ -394,7 +595,7 @@
+         global_type: WorkletGlobalScopeType,
+         origin: ImmutableOrigin,
+         base_url: ServoUrl,
+-        script_url: ServoUrl,
++        script_url: UrlWithBlobClaim,
+         policy_container: Arc<PolicyContainer>,
+         credentials: RequestCredentials,
+         pending_tasks_struct: PendingTasksStruct,
+@@ -470,7 +671,7 @@
+         global_type: WorkletGlobalScopeType,
+         origin: ImmutableOrigin,
+         base_url: ServoUrl,
+-        script_url: ServoUrl,
++        script_url: UrlWithBlobClaim,
+         policy_container: Arc<PolicyContainer>,
+         credentials: RequestCredentials,
+         pending_tasks_struct: PendingTasksStruct,
+@@ -491,6 +692,8 @@
+     sender: Sender<WorkletData>,
+     is_hot_backup: bool,
+     is_cold_backup: bool,
++    /// (kweb) There is no other thread to change roles with.
++    is_only_one: bool,
+ }
+ 
+ impl WorkletThreadRole {
+@@ -501,6 +704,7 @@
+             receiver,
+             is_hot_backup,
+             is_cold_backup,
++            is_only_one: false,
+         }
+     }
+ }
+@@ -515,6 +719,10 @@
+ 
+     /// Data for initializing new worklet global scopes
+     global_init: WorkletGlobalScopeInit,
++
++    /// (kweb) Of a thread that is a worklet's only one: which, the flag that ends it, and where
++    /// to put what interrupts its script.
++    only_one: Option<(WorkletId, Arc<AtomicBool>, ContextForInterrupt)>,
+ }
+ 
+ /// A thread for executing worklets.
+@@ -570,15 +778,39 @@
+         let (control_sender, control_receiver) = unbounded();
+         let control_sender_clone = control_sender.clone();
+         let _ = thread::Builder::new()
+-            .name(format!("Worklet#{thread_index}"))
++            .name(match &init.only_one {
++                Some(_) => "AudioWorklet".to_owned(),
++                None => format!("Worklet#{thread_index}"),
++            })
+             .spawn(move || {
+                 // TODO: add a new IN_WORKLET thread state?
+                 // TODO: set interrupt handler?
+                 // TODO: configure the JS runtime (e.g. discourage GC, encourage agressive JIT)
+                 debug!("Initializing worklet thread.");
+                 thread_state::initialize(ThreadState::SCRIPT | ThreadState::IN_WORKER);
+-                let runtime = Runtime::new(None);
++                // (kweb) (For the ids of its message ports.)
++                PipelineNamespace::auto_install();
++                // (kweb) (Without a way back to this event loop nothing came of what
++                // SpiderMonkey does elsewhere: `WebAssembly.instantiate()`.)
++                let event_loop = init.only_one.as_ref().map(|(worklet_id, ..)| {
++                    WorkletExecutor {
++                        worklet_id: *worklet_id,
++                        primary_sender: init.primary_sender.clone(),
++                        hot_backup_sender: init.hot_backup_sender.clone(),
++                        cold_backup_sender: init.cold_backup_sender.clone(),
++                        control_sender: control_sender_clone.clone(),
++                    }
++                    .event_loop_sender()
++                });
++                let runtime = Runtime::new(event_loop);
+                 let mut cx = unsafe { runtime.cx() };
++                let mut closing = Arc::new(AtomicBool::new(false));
++                if let Some((_, flag, context)) = init.only_one {
++                    CLOSING.set(Some(flag.clone()));
++                    closing = flag;
++                    unsafe { JS_AddInterruptCallback(&mut cx, Some(interrupt_callback)) };
++                    *context.lock().unwrap() = Some(runtime.thread_safe_js_context());
++                }
+                 let mut thread = RootedTraceableBox::new(WorkletThread {
+                     role,
+                     control_receiver,
+@@ -591,7 +823,7 @@
+                     control_buffer: None,
+                     runtime,
+                     should_gc: false,
+-                    closing: Arc::new(AtomicBool::new(false)),
++                    closing,
+                     gc_threshold: MIN_GC_THRESHOLD,
+                 });
+                 thread.run(&mut cx);
+@@ -605,6 +837,9 @@
+         loop {
+             // The handler for data messages
+             let message = self.role.receiver.recv().unwrap();
++            if self.closing.load(Ordering::SeqCst) {
++                return;
++            }
+             match message {
+                 // The whole point of this thread pool is to perform tasks!
+                 WorkletData::Task(id, task) => {
+@@ -656,6 +891,9 @@
+                     worklet_global_scope.perform_a_microtask_checkpoint(cx);
+                 }
+ 
++                if self.role.is_only_one {
++                    continue;
++                }
+                 self.gc(cx);
+             } else if self.control_buffer.is_none() &&
+                 let Ok(control) = self.control_receiver.try_recv()
+@@ -754,14 +992,14 @@
+         global_scope: &WorkletGlobalScope,
+         pipeline_id: PipelineId,
+         origin: ImmutableOrigin,
+-        script_url: ServoUrl,
++        script_url: UrlWithBlobClaim,
+         policy_container: Arc<PolicyContainer>,
+         credentials: RequestCredentials,
+         pending_tasks_struct: PendingTasksStruct,
+         promise: TrustedPromise,
+         cx: &mut JSContext,
+     ) {
+-        debug!("Fetching from {}.", script_url);
++        debug!("Fetching from {}.", script_url.url());
+         // TODO: Settings object?
+ 
+         // TODO: Fetch the script asynchronously?
+@@ -788,7 +1026,6 @@
+         let promise_task = Rc::new(RefCell::new(Some(promise)));
+         let script_thread_sender = self.global_init.to_script_thread_sender.clone();
+         let rooted_global = DomRoot::from_ref(global);
+-        let script_url = ensure_blob_referenced_by_url_is_kept_alive(global, script_url);
+ 
+         // NOTE: We implement the rest of the steps in AddModule here
+         // <https://html.spec.whatwg.org/multipage/#dom-worklet-addmodule>
+@@ -801,7 +1038,11 @@
+             global,
+             script_url,
+             request_client,
+-            Destination::PaintWorklet,
++            if global_scope.is::<AudioWorkletGlobalScope>() {
++                Destination::AudioWorklet
++            } else {
++                Destination::PaintWorklet
++            },
+             global.get_referrer(),
+             credentials.convert(),
+             Some(IntroductionType::WORKLET),
+@@ -815,6 +1056,7 @@
+                             &pending_tasks_struct,
+                             promise_task.borrow_mut(),
+                             script_thread_sender.clone(),
++                            None,
+                         );
+                     },
+                     Some(script) => {
+@@ -824,13 +1066,15 @@
+                         // Step 6.4.2. If script's error to rethrow is not null:
+                         // NOTE: The `AddModule` specification in the Step 6.4.2.1.1.2. requires the promise to be rejected with the script's "rethrow error".
+                         // However, the `JSVal` from `rethrow_error` cannot be used with the `promise_task` here because they are from different runtimes.
+-                        // So we throw an AbortError instead.
+-                        if script.has_rethrow_error() {
++                        // (kweb) So the page gets a copy of it. It got an AbortError without words.
++                        if let Some(error) = script.rethrow_error() {
++                            let error = structuredclone::write(cx, error.handle(), None).ok();
+                             // Step 6.4.2.1. and its substeps are handled by `reject_promise` function
+                             reject_promise(
+                                 &pending_tasks_struct,
+                                 promise_task.borrow_mut(),
+                                 script_thread_sender.clone(),
++                                error,
+                             );
+ 
+                             // Step 6.4.2.2. Abort these steps.
+@@ -959,6 +1203,7 @@
+     pending_tasks_struct: &PendingTasksStruct,
+     mut promise_task: RefMut<'_, Option<TrustedPromise>>,
+     script_thread_sender: Sender<MainThreadScriptMsg>,
++    error: Option<StructuredSerializedData>,
+ ) {
+     // Step 6.4.1.1.1.1. Set pendingTasks to −1
+     let old_counter = pending_tasks_struct.set_counter_to(-1);
+@@ -966,10 +1211,25 @@
+     // 6.4.1.1.1. If pendingTasks is not −1:
+     if old_counter > 0 {
+         // 6.4.1.1.1.2. Reject promise with an "AbortError" DOMException
+-        let task = promise_task
++        // (kweb) Or with the module's error, for one that could not be compiled.
++        let promise = promise_task
+             .take()
+-            .expect("promise_task must be consumed exactly once")
+-            .reject_task(Error::Abort(None));
++            .expect("promise_task must be consumed exactly once");
++        let task = task!(reject_add_module: move |cx| {
++            let promise = promise.root(cx);
++            let global = promise.global();
++            let mut realm = enter_auto_realm(cx, &*global);
++            let cx = &mut realm.current_realm();
++            rooted!(&in(cx) let mut value = UndefinedValue());
++            let copied = error.is_some_and(|error| {
++                structuredclone::read(cx, &global, error, value.handle_mut()).is_ok()
++            });
++            if copied {
++                promise.reject(cx, value.handle());
++            } else {
++                promise.reject_error(cx, Error::Abort(None));
++            }
++        });
+ 
+         let msg = CommonScriptMsg::Task(
+             ScriptThreadEventCategory::WorkletEvent,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worlds.rs b/servo-script/dom/worlds.rs
 --- a/servo-script/dom/worlds.rs
 +++ b/servo-script/dom/worlds.rs
@@ -95088,6 +97514,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        sink(webview_id, text);
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/url.rs b/servo-script/url.rs
+--- a/servo-script/url.rs
++++ b/servo-script/url.rs
+@@ -5,7 +5,9 @@
+ use net_traits::blob_url_store::{BlobResolver, UrlWithBlobClaim};
+ use servo_url::ServoUrl;
+ 
++use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::globalscope::GlobalScope;
++use crate::dom::workletglobalscope::WorkletGlobalScope;
+ 
+ pub(crate) fn ensure_blob_referenced_by_url_is_kept_alive(
+     global: &GlobalScope,
+@@ -14,8 +16,13 @@
+     match UrlWithBlobClaim::for_url(url) {
+         Ok(lock) => lock,
+         Err(url) => {
++            // (kweb) A worklet has an origin of its own, which has no such addresses.
++            let origin = match global.downcast::<WorkletGlobalScope>() {
++                Some(worklet) => worklet.page_origin().clone(),
++                None => global.origin().immutable().clone(),
++            };
+             let token = BlobResolver {
+-                origin: global.origin().immutable().clone(),
++                origin,
+                 resource_threads: global.resource_threads(),
+             }
+             .acquire_blob_token_for(&url);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/view_sound.rs b/servo-script/view_sound.rs
 --- a/servo-script/view_sound.rs
 +++ b/servo-script/view_sound.rs

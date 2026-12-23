@@ -125,7 +125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/audio_node.rs b/servo-media-audio/audio_node.rs
 --- a/servo-media-audio/audio_node.rs
 +++ b/servo-media-audio/audio_node.rs
-@@ -3,13 +3,14 @@
+@@ -3,13 +3,15 @@
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
  use std::cmp::min;
@@ -139,10 +139,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  use servo_media_streams::{MediaSocket, MediaStreamId};
  
 +use crate::analyser_node::AnalysisEngine;
++use crate::audio_worklet_node::AudioWorkletNodeOptions;
  use crate::biquad_filter_node::{BiquadFilterNodeMessage, BiquadFilterNodeOptions};
  use crate::block::{Block, Chunk, Tick};
  use crate::buffer_source_node::{AudioBufferSourceNodeMessage, AudioBufferSourceNodeOptions};
-@@ -17,6 +18,7 @@
+@@ -17,6 +19,7 @@
  use crate::constant_source_node::ConstantSourceNodeOptions;
  use crate::convolver_node::{ConvolverNodeMessage, ConvolverNodeOptions};
  use crate::delay_node::DelayNodeOptions;
@@ -150,7 +151,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  use crate::gain_node::GainNodeOptions;
  use crate::iir_filter_node::IIRFilterNodeOptions;
  use crate::media_element_source_node::MediaElementSourceNodeMessage;
-@@ -29,7 +31,7 @@
+@@ -29,16 +32,17 @@
  /// Information required to construct an audio node
  #[derive(MallocSizeOf)]
  pub enum AudioNodeInit {
@@ -159,7 +160,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      BiquadFilterNode(BiquadFilterNodeOptions),
      AudioBuffer,
      AudioBufferSourceNode(AudioBufferSourceNodeOptions),
-@@ -38,7 +40,7 @@
++    AudioWorkletNode(#[ignore_malloc_size_of = "The script's"] AudioWorkletNodeOptions),
+     ChannelMergerNode(ChannelNodeOptions),
+     ChannelSplitterNode,
      ConstantSourceNode(ConstantSourceNodeOptions),
      ConvolverNode(ConvolverNodeOptions),
      DelayNode(DelayNodeOptions),
@@ -168,7 +171,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      GainNode(GainNodeOptions),
      IIRFilterNode(IIRFilterNodeOptions),
      MediaElementSourceNode,
-@@ -141,6 +143,32 @@
+@@ -61,6 +65,7 @@
+     BiquadFilterNode,
+     AudioBuffer,
+     AudioBufferSourceNode,
++    AudioWorkletNode,
+     ChannelMergerNode,
+     ChannelSplitterNode,
+     ConstantSourceNode,
+@@ -141,6 +146,32 @@
      }
  }
  
@@ -201,7 +212,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  pub(crate) trait AudioNodeCommon {
      fn channel_info(&self) -> &ChannelInfo;
  
-@@ -153,6 +181,22 @@
+@@ -153,6 +184,22 @@
  
      fn process(&mut self, inputs: Chunk, info: &BlockInfo) -> Chunk;
  
@@ -224,6 +235,224 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      /// <https://webaudio.github.io/web-audio-api/#mute>
      ///
      /// Muting an AudioNode means that its output MUST be silence for the
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/audio_worklet_node.rs b/servo-media-audio/audio_worklet_node.rs
+--- a/servo-media-audio/audio_worklet_node.rs
++++ b/servo-media-audio/audio_worklet_node.rs
+@@ -0,0 +1,214 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The node whose sound a script of the page makes, 128 samples at a time:
++//! <https://webaudio.github.io/web-audio-api/#AudioWorkletNode>. The script runs in a thread
++//! of its own, which this one hands a [`Quantum`] and waits for.
++
++use crate::audio_node::{Activity, AudioNodeEngine, AudioNodeType, BlockInfo, ChannelInfo};
++use crate::block::{Block, Chunk, FRAMES_PER_BLOCK_USIZE, Tick};
++use crate::param::{Param, ParamRate, ParamType};
++
++/// One of the parameters the script has named for its processor.
++#[derive(Clone, Copy, Debug)]
++pub struct AudioWorkletParam {
++    pub default: f32,
++    pub min: f32,
++    pub max: f32,
++    pub rate: ParamRate,
++}
++
++/// The samples of one input or output: 128 of each channel, a channel after the other.
++#[derive(Debug, Default)]
++pub struct Channels {
++    pub samples: Vec<f32>,
++}
++
++impl Channels {
++    pub fn count(&self) -> usize {
++        self.samples.len() / FRAMES_PER_BLOCK_USIZE
++    }
++
++    fn set_silent(&mut self, channels: usize) {
++        self.samples.clear();
++        self.samples.resize(channels * FRAMES_PER_BLOCK_USIZE, 0.);
++    }
++}
++
++/// What a processor is handed for 128 samples, and what it gives for them.
++#[derive(Debug, Default)]
++pub struct Quantum {
++    /// The context's, at the first sample.
++    pub frame: u64,
++    pub time: f64,
++    /// (An input nothing sounds at has no channel.)
++    pub inputs: Vec<Channels>,
++    /// 128 values of each parameter, one parameter after the other.
++    pub params: Vec<f32>,
++    /// Silent when it is handed over.
++    pub outputs: Vec<Channels>,
++    /// What the script's `process()` said: whether it has something to give by itself.
++    pub active: bool,
++}
++
++/// What became of a quantum.
++pub enum Rendered {
++    Done(Quantum),
++    /// The script has not come to it in time. It is asked again for the next one.
++    Late,
++    /// It has failed, or its thread is gone: it is not asked again.
++    Failed,
++}
++
++/// The way to the script. It lets go of the script's processor when it is dropped.
++pub trait AudioWorkletRenderer: Send {
++    fn render(&mut self, quantum: Quantum) -> Rendered;
++}
++
++pub struct AudioWorkletNodeOptions {
++    pub inputs: u32,
++    pub outputs: u32,
++    /// The channels of each output. None: one output, with as many as the one input has.
++    pub output_channels: Option<Vec<u8>>,
++    pub params: Vec<AudioWorkletParam>,
++    pub renderer: Box<dyn AudioWorkletRenderer>,
++}
++
++#[derive(AudioNodeCommon)]
++pub(crate) struct AudioWorkletNode {
++    channel_info: ChannelInfo,
++    inputs: u32,
++    outputs: u32,
++    output_channels: Option<Vec<u8>>,
++    params: Vec<Param>,
++    renderer: Box<dyn AudioWorkletRenderer>,
++    activity: Activity,
++    /// The last one, for its memory.
++    spare: Quantum,
++}
++
++impl AudioWorkletNode {
++    pub fn new(options: AudioWorkletNodeOptions, channel_info: ChannelInfo) -> Self {
++        let params = options.params.iter().map(|param| {
++            let mut made = match param.rate {
++                ParamRate::ARate => Param::new(param.default),
++                ParamRate::KRate => Param::new_krate(param.default),
++            };
++            made.update_range((param.min, param.max));
++            made
++        });
++        Self {
++            channel_info,
++            inputs: options.inputs,
++            outputs: options.outputs,
++            output_channels: options.output_channels,
++            params: params.collect(),
++            renderer: options.renderer,
++            // (Until the script has been asked once.)
++            activity: Activity::Playing,
++            spare: Quantum::default(),
++        }
++    }
++
++    fn fill(&mut self, inputs: &Chunk, info: &BlockInfo) -> Quantum {
++        let mut quantum = std::mem::take(&mut self.spare);
++        quantum.frame = info.frame.0;
++        quantum.time = info.time;
++        quantum.active = false;
++
++        quantum.inputs.resize_with(self.inputs as usize, Default::default);
++        for (input, block) in quantum.inputs.iter_mut().zip(&inputs.blocks) {
++            input.samples.clear();
++            if !block.is_silence() {
++                for channel in 0..block.chan_count() {
++                    input.samples.extend_from_slice(block.data_chan(channel));
++                }
++            }
++        }
++
++        quantum.params.clear();
++        quantum.params.resize(self.params.len() * FRAMES_PER_BLOCK_USIZE, 0.);
++        let values = quantum.params.chunks_exact_mut(FRAMES_PER_BLOCK_USIZE);
++        for (param, values) in self.params.iter_mut().zip(values) {
++            param.flush_to_block(info, values);
++        }
++
++        let as_the_input = quantum.inputs.first().map_or(1, |input| input.count().max(1));
++        quantum.outputs.resize_with(self.outputs as usize, Default::default);
++        for (index, output) in quantum.outputs.iter_mut().enumerate() {
++            output.set_silent(match &self.output_channels {
++                Some(channels) => channels[index] as usize,
++                None if self.inputs == 1 && self.outputs == 1 => as_the_input,
++                None => 1,
++            });
++        }
++        quantum
++    }
++
++    fn silence(&self) -> Chunk {
++        let mut chunk = Chunk::default();
++        chunk.blocks.resize(self.outputs as usize, Block::default());
++        chunk
++    }
++}
++
++impl AudioNodeEngine for AudioWorkletNode {
++    fn node_type(&self) -> AudioNodeType {
++        AudioNodeType::AudioWorkletNode
++    }
++
++    fn activity(&self) -> Activity {
++        self.activity
++    }
++
++    fn process(&mut self, inputs: Chunk, info: &BlockInfo) -> Chunk {
++        if self.activity == Activity::Finished {
++            return self.silence();
++        }
++        // It has nothing to give by itself, and hears nothing. (Its parameters go on.)
++        let hears = inputs.blocks.iter().any(|input| !input.is_silence());
++        if self.activity == Activity::Passive && !hears {
++            for param in &mut self.params {
++                param.update(info, Tick(0));
++            }
++            return self.silence();
++        }
++        let quantum = self.fill(&inputs, info);
++        match self.renderer.render(quantum) {
++            Rendered::Done(quantum) => {
++                self.activity = if quantum.active {
++                    Activity::Playing
++                } else {
++                    Activity::Passive
++                };
++                let mut chunk = Chunk::default();
++                for output in &quantum.outputs {
++                    chunk.blocks.push(Block::for_vec(output.samples.clone()));
++                }
++                self.spare = quantum;
++                chunk
++            },
++            Rendered::Late => self.silence(),
++            Rendered::Failed => {
++                self.activity = Activity::Finished;
++                self.silence()
++            },
++        }
++    }
++
++    fn input_count(&self) -> u32 {
++        self.inputs
++    }
++
++    fn output_count(&self) -> u32 {
++        self.outputs
++    }
++
++    fn get_param(&mut self, id: ParamType) -> &mut Param {
++        match id {
++            ParamType::Worklet(index) => &mut self.params[index as usize],
++            _ => panic!("Unknown param {:?} for AudioWorkletNode", id),
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/biquad_filter_node.rs b/servo-media-audio/biquad_filter_node.rs
 --- a/servo-media-audio/biquad_filter_node.rs
 +++ b/servo-media-audio/biquad_filter_node.rs
@@ -667,7 +896,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      OnEndedCallback, ShouldPlay,
  };
  use crate::block::{Block, Chunk, FRAMES_PER_BLOCK, Tick};
-@@ -160,14 +160,13 @@
+@@ -160,32 +160,45 @@
          0
      }
  
@@ -686,7 +915,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let (start_at, stop_at) = match self.should_play_at(info.frame) {
              ShouldPlay::No => {
                  inputs.blocks.push(Default::default());
-@@ -176,16 +175,24 @@
+                 return inputs;
+             },
++            // (kweb) At the very end of this block: it begins with the next one. A page's script
++            // sees whether there is something.
++            ShouldPlay::Between(start, _) if start >= Tick::FRAMES_PER_BLOCK => {
++                inputs.blocks.push(Default::default());
++                return inputs;
++            },
              ShouldPlay::Between(start, end) => (start.0 as usize, end.0 as usize),
          };
  
@@ -715,7 +951,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              }
          }
  
-@@ -318,10 +325,14 @@
+@@ -318,10 +331,14 @@
                      }
  
                      if self.loop_enabled {
@@ -734,7 +970,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                          }
                      } else if pos < 0. || pos >= buffer.len() as f64 {
                          break;
-@@ -416,7 +427,14 @@
+@@ -416,7 +433,14 @@
      // https://ccrma.stanford.edu/~jos/resample/resample.pdf
      // There are Rust bindings: https://github.com/rust-av/speexdsp-rs
      pub fn interpolate(&self, chan: u8, pos: f64) -> f32 {
@@ -750,6 +986,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
          let prev = pos.floor() as usize;
          let offset = pos - pos.floor();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/channel_node.rs b/servo-media-audio/channel_node.rs
+--- a/servo-media-audio/channel_node.rs
++++ b/servo-media-audio/channel_node.rs
+@@ -39,6 +39,12 @@
+ 
+         let mut block = Block::default();
+         block.repeat(self.channels);
++        // (kweb) Silence stays what it is.
++        if inputs.blocks.iter().all(Block::is_silence) {
++            inputs.blocks.clear();
++            inputs.blocks.push(block);
++            return inputs;
++        }
+         block.explicit_repeat();
+ 
+         for (i, channel) in block
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/constant_source_node.rs b/servo-media-audio/constant_source_node.rs
 --- a/servo-media-audio/constant_source_node.rs
 +++ b/servo-media-audio/constant_source_node.rs
@@ -772,6 +1024,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +
      fn process(&mut self, mut inputs: Chunk, info: &BlockInfo) -> Chunk {
          debug_assert!(inputs.is_empty());
+ 
+@@ -61,6 +65,11 @@
+             ShouldPlay::No => {
+                 return inputs;
+             },
++            // (kweb) At the very end of this block: it begins with the next one. A page's script
++            // sees whether there is something.
++            ShouldPlay::Between(start, _) if start >= Tick::FRAMES_PER_BLOCK => {
++                return inputs;
++            },
+             ShouldPlay::Between(start, end) => (start, end),
+         };
  
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/context.rs b/servo-media-audio/context.rs
 --- a/servo-media-audio/context.rs
@@ -1869,7 +2133,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      /// Get the id of the AudioListener in this graph
-@@ -368,27 +483,20 @@
+@@ -368,27 +483,21 @@
      /// <https://webaudio.github.io/web-audio-api/#rendering-loop>
      pub fn process(&mut self, info: &BlockInfo) -> Chunk {
          // Step 4.2. Order the AudioNodes of the BaseAudioContext to be processed.
@@ -1886,6 +2150,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            self.put_in_order(info);
 +        }
 +        let mut ended = Vec::new();
++        let mut turned = Vec::new();
  
          let mut blocks: SmallVec<[SmallVec<[Block; 1]>; 1]> = SmallVec::new();
          let mut output_counts: SmallVec<[u32; 1]> = SmallVec::new();
@@ -1905,7 +2170,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                      // Step 4.2.7. If nodes contains cycles, mute all the AudioNodes
                      // that are part of this cycle, and remove them from nodes.
                      let chunk = curr.as_mut().mute_node();
-@@ -424,11 +532,10 @@
+@@ -424,11 +533,10 @@
                  for edge in self.graph.edges_directed(ix, Direction::Incoming) {
                      let edge = edge.weight();
                      for connection in &edge.connections {
@@ -1921,9 +2186,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
                          match connection.input_idx {
                              PortIndex::Port(idx) => {
-@@ -489,6 +596,17 @@
+@@ -488,7 +596,23 @@
+                 }
  
                  // actually run the node engine
++                let before = curr.activity();
                  let mut out = curr.process(chunk, info);
 +                // (kweb) One such sample, from a filter that is swept too far, say, silenced
 +                // all that comes after it for good.
@@ -1933,13 +2200,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                        curr.reset();
 +                    }
 +                }
-+                if curr.activity() == Activity::Finished {
++                let after = curr.activity();
++                if after == Activity::Finished {
 +                    ended.push(ix);
++                } else if after != before {
++                    // (A script's: it says after each quantum whether it goes on by itself.)
++                    turned.push(ix);
 +                }
  
                  assert_eq!(out.len(), curr.output_count() as usize);
                  if curr.output_count() == 0 {
-@@ -534,8 +652,13 @@
+@@ -534,8 +658,18 @@
                  }
              }
          }
@@ -1948,13 +2219,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            self.remove(ix);
 +            self.changed = true;
 +        }
++        if !turned.is_empty() {
++            self.maybe_unheard.extend(&turned);
++            self.touched.append(&mut turned);
++            self.changed = true;
++        }
          // The destination node stores its output on itself, extract it.
 -        self.graph[self.dest_id.0]
 +        self.graph[self.nodes[&self.dest_id]]
              .node
              .borrow_mut()
              .destination_data()
-@@ -543,8 +666,176 @@
+@@ -543,8 +677,187 @@
      }
  
      /// Obtain a mutable reference to a node
@@ -1997,13 +2273,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        self.drop_unheard_nodes(&live);
 +
 +        // Each after what it hears, from those something comes of: the destinations, the
-+        // analysers, and what plays, heard or not (it is to end in time).
++        // analysers, the page's scripts, and what plays, heard or not (it is to end in time).
 +        self.order.clear();
 +        let mut seen = FxHashSet::default();
 +        let dests = self.dests.iter().filter_map(|id| self.index(*id));
 +        let others = live.iter().copied().filter(|ix| {
 +            self.activity(*ix) == Activity::Playing ||
-+                self.graph[*ix].node.borrow().node_type() == AudioNodeType::AnalyserNode
++                matches!(
++                    self.node_type(*ix),
++                    AudioNodeType::AnalyserNode | AudioNodeType::AudioWorkletNode
++                )
 +        });
 +        let mut roots: Vec<_> = dests.chain(others).collect();
 +        // (The same order of the same graph each time.)
@@ -2038,6 +2317,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        } else {
 +            FxHashSet::default()
 +        };
++    }
++
++    fn node_type(&self, ix: NodeIndex<DefaultIx>) -> AudioNodeType {
++        self.graph[ix].node.borrow().node_type()
 +    }
 +
 +    fn activity(&self, ix: NodeIndex<DefaultIx>) -> Activity {
@@ -2107,6 +2390,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                Activity::Playing => false,
 +                Activity::Idle | Activity::Finished => true,
 +                Activity::Always => !heard,
++                // (A script does more with what it hears than to pass it on.)
++                Activity::Passive if self.node_type(ix) == AudioNodeType::AudioWorkletNode => {
++                    !hears && !live.contains(&ix)
++                },
 +                Activity::Passive => !heard || (!hears && !live.contains(&ix)),
 +            };
 +            if goes {
@@ -2133,7 +2420,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      /// Detect cycles in this graph and return the indices of their nodes.
-@@ -622,9 +913,13 @@
+@@ -622,9 +935,13 @@
  }
  
  impl Node {
@@ -2202,7 +2489,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/lib.rs b/servo-media-audio/lib.rs
 --- a/servo-media-audio/lib.rs
 +++ b/servo-media-audio/lib.rs
-@@ -32,6 +32,7 @@
+@@ -22,6 +22,7 @@
+ 
+ pub mod analyser_node;
+ pub mod audio_node;
++pub mod audio_worklet_node;
+ pub mod biquad_filter_node;
+ pub mod block;
+ pub mod buffer_source_node;
+@@ -32,6 +33,7 @@
  pub mod decoder;
  pub mod delay_node;
  pub mod destination_node;
@@ -2292,7 +2587,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      fn process(&mut self, mut inputs: Chunk, info: &BlockInfo) -> Chunk {
          use std::f64::consts::PI;
          debug_assert!(inputs.is_empty());
-@@ -139,6 +143,8 @@
+@@ -120,6 +124,11 @@
+             ShouldPlay::No => {
+                 return inputs;
+             },
++            // (kweb) At the very end of this block: it begins with the next one. A page's script
++            // sees whether there is something.
++            ShouldPlay::Between(start, _) if start >= Tick::FRAMES_PER_BLOCK => {
++                return inputs;
++            },
+             ShouldPlay::Between(start, end) => (start, end),
+         };
+ 
+@@ -139,6 +148,8 @@
              // Also, if the frequency changes the phase should not
              let mut oscillator_frequency = self.compute_oscillator_frequency(sample_rate);
              let mut step = two_pi * oscillator_frequency / sample_rate;
@@ -2301,7 +2608,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              while let Some(mut frame) = iter.next() {
                  let tick = frame.tick();
                  if tick < start_at {
-@@ -152,13 +158,9 @@
+@@ -152,13 +163,9 @@
                  if self.update_parameters(info, tick) {
                      oscillator_frequency = self.compute_oscillator_frequency(sample_rate);
                      step = two_pi * oscillator_frequency / sample_rate;
@@ -2328,7 +2635,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
  use malloc_size_of_derive::MallocSizeOf;
  
-@@ -23,6 +22,12 @@
+@@ -23,6 +22,14 @@
      Up(ParamDir),
      Orientation(ParamDir),
      Offset,
@@ -2338,10 +2645,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    Ratio,
 +    Attack,
 +    Release,
++    /// (kweb) An AudioWorkletNode's, by its place among them.
++    Worklet(u32),
  }
  
  #[derive(Clone, Copy, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, MallocSizeOf)]
-@@ -38,25 +43,40 @@
+@@ -38,25 +45,40 @@
  #[derive(Debug)]
  pub struct Param {
      val: f32,
@@ -2388,7 +2697,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  #[derive(Copy, Clone, Eq, PartialEq, Debug, MallocSizeOf)]
  pub enum ParamRate {
      /// Value is held for entire block
-@@ -69,17 +89,18 @@
+@@ -69,17 +91,18 @@
      pub fn new(val: f32) -> Self {
          Param {
              val,
@@ -2411,7 +2720,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              dirty: false,
          }
      }
-@@ -87,37 +108,22 @@
+@@ -87,37 +110,22 @@
      pub fn new_krate(val: f32) -> Self {
          Param {
              val,
@@ -2454,7 +2763,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      /// Update the value of this param to the next
      ///
      /// Invariant: This should be called with monotonically increasing
-@@ -128,7 +134,15 @@
+@@ -128,7 +136,15 @@
          let mut changed = self.dirty;
          self.dirty = false;
          if tick.0 == 0 {
@@ -2470,7 +2779,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              if let Some(first) = self.blocks.pop() {
                  // first sum them together
                  // https://webaudio.github.io/web-audio-api/#dom-audionode-connect-destinationparam-output
-@@ -154,76 +168,136 @@
+@@ -154,76 +170,136 @@
              false
          };
  
@@ -2666,7 +2975,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      pub fn value(&self) -> f32 {
-@@ -250,99 +324,80 @@
+@@ -250,99 +326,80 @@
          self.val_range = range;
      }
  
@@ -2824,7 +3133,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      pub(crate) fn add_block(&mut self, block: Block) {
-@@ -353,6 +408,8 @@
+@@ -353,6 +410,8 @@
          // and should clear our inputs
          if self.summed {
              self.blocks.clear();
@@ -2833,7 +3142,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
          self.blocks.push(block)
      }
-@@ -364,7 +421,10 @@
+@@ -364,7 +423,10 @@
      /// Invariant: `block` must be a FRAMES_PER_BLOCK length array filled with silence
      pub(crate) fn flush_to_block(&mut self, info: &BlockInfo, block: &mut [f32]) {
          // common case
@@ -2845,7 +3154,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              if self.val != 0. {
                  for block_tick in &mut block[0..FRAMES_PER_BLOCK_USIZE] {
                      // ideally this can use some kind of vectorized memset()
-@@ -373,9 +433,9 @@
+@@ -373,9 +435,9 @@
              }
          // if the value is zero, our buffer is already zeroed
          } else {
@@ -2858,7 +3167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              }
          }
      }
-@@ -500,122 +560,21 @@
+@@ -500,122 +562,21 @@
          }
      }
  
@@ -2987,7 +3296,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
      }
  
-@@ -629,87 +588,4 @@
+@@ -629,87 +590,4 @@
              _ => {},
          }
      }
@@ -3554,7 +3863,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  use std::sync::mpsc::{Receiver, Sender};
  
  use malloc_size_of_derive::MallocSizeOf;
-@@ -17,6 +19,7 @@
+@@ -9,6 +11,7 @@
+ 
+ use crate::analyser_node::AnalyserNode;
+ use crate::audio_node::{AudioNodeEngine, AudioNodeInit, AudioNodeMessage, BlockInfo, ChannelInfo};
++use crate::audio_worklet_node::AudioWorkletNode;
+ use crate::biquad_filter_node::BiquadFilterNode;
+ use crate::block::{Chunk, FRAMES_PER_BLOCK, Tick};
+ use crate::buffer_source_node::AudioBufferSourceNode;
+@@ -17,6 +20,7 @@
  use crate::context::{AudioContextOptions, ProcessingState, StateChangeResult};
  use crate::convolver_node::ConvolverNode;
  use crate::delay_node::DelayNode;
@@ -3562,7 +3879,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  use crate::gain_node::GainNode;
  use crate::graph::{AudioGraph, InputPort, NodeId, OutputPort, PortId};
  use crate::iir_filter_node::IIRFilterNode;
-@@ -35,14 +38,15 @@
+@@ -35,14 +39,15 @@
  
  #[derive(MallocSizeOf)]
  pub enum AudioRenderThreadMsg {
@@ -3580,7 +3897,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
      DisconnectAllFrom(NodeId),
      DisconnectOutput(PortId<OutputPort>),
-@@ -141,6 +145,8 @@
+@@ -141,6 +146,8 @@
      pub current_time: f64,
      pub current_frame: Tick,
      pub muted: bool,
@@ -3589,7 +3906,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  impl AudioRenderThread {
-@@ -152,6 +158,7 @@
+@@ -152,6 +159,7 @@
          sample_rate: f32,
          graph: AudioGraph,
          options: AudioContextOptions,
@@ -3597,7 +3914,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      ) -> Result<Self, AudioSinkError> {
          let sink_factory = Box::new(|| B::make_sink().map(|s| Box::new(s) as Box<dyn AudioSink>));
          let reader_factory = Box::new(|id, sample_rate| B::make_streamreader(id, sample_rate));
-@@ -174,6 +181,7 @@
+@@ -174,6 +182,7 @@
              current_time: 0.,
              current_frame: Tick(0),
              muted: false,
@@ -3605,7 +3922,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          })
      }
  
-@@ -187,8 +195,10 @@
+@@ -187,8 +196,10 @@
          graph: AudioGraph,
          options: AudioContextOptions,
          init_sender: Sender<Result<(), AudioSinkError>>,
@@ -3617,7 +3934,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              Ok(thread) => {
                  let _ = init_sender.send(Ok(()));
                  thread
-@@ -206,7 +216,7 @@
+@@ -206,7 +217,7 @@
  
      make_render_thread_state_change!(suspend, Suspended, stop);
  
@@ -3626,7 +3943,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let mut needs_listener = false;
          let mut is_dest = false;
          let node: Box<dyn AudioNodeEngine> = match node_type {
-@@ -251,9 +261,12 @@
+@@ -214,6 +225,9 @@
+             AudioNodeInit::AudioBufferSourceNode(options) => {
+                 Box::new(AudioBufferSourceNode::new(options, ch))
+             },
++            AudioNodeInit::AudioWorkletNode(options) => {
++                Box::new(AudioWorkletNode::new(options, ch))
++            },
+             AudioNodeInit::BiquadFilterNode(options) => {
+                 Box::new(BiquadFilterNode::new(options, ch, self.sample_rate))
+             },
+@@ -251,9 +265,12 @@
              AudioNodeInit::WaveShaperNode(options) => Box::new(WaveShaperNode::new(options, ch)),
              AudioNodeInit::MediaElementSourceNode => Box::new(MediaElementSourceNode::new(ch)),
              AudioNodeInit::IIRFilterNode(options) => Box::new(IIRFilterNode::new(options, ch)),
@@ -3640,7 +3967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          if needs_listener {
              let listener = self.graph.listener_id().output(0);
              self.graph.add_edge(listener, id.listener());
-@@ -261,7 +274,7 @@
+@@ -261,7 +278,7 @@
          if is_dest {
              self.graph.add_extra_dest(id);
          }
@@ -3649,7 +3976,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      fn connect_ports(&mut self, output: PortId<OutputPort>, input: PortId<InputPort>) {
-@@ -269,16 +282,18 @@
+@@ -269,16 +286,18 @@
      }
  
      fn process(&mut self) -> Chunk {
@@ -3673,7 +4000,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      fn set_mute(&mut self, val: bool) {
-@@ -290,9 +305,13 @@
+@@ -290,9 +309,13 @@
          let handle_msg = move |context: &mut Self, msg: AudioRenderThreadMsg| -> bool {
              let mut break_loop = false;
              match msg {
@@ -3689,7 +4016,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                  AudioRenderThreadMsg::ConnectPorts(output, input) => {
                      context.connect_ports(output, input);
                  },
-@@ -306,11 +325,21 @@
+@@ -306,11 +329,21 @@
                      let _ = tx.send(context.suspend());
                      break_loop = true;
                  },
@@ -3715,7 +4042,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                  },
                  AudioRenderThreadMsg::SinkNeedData => {
                      // Do nothing. This will simply unblock the thread so we
-@@ -356,10 +385,17 @@
+@@ -356,10 +389,17 @@
              } else {
                  // If we have not pushed enough data into the audio sink yet,
                  // we process the control message queue
@@ -3737,7 +4064,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                      break;
                  }
  
-@@ -375,6 +411,8 @@
+@@ -375,6 +415,8 @@
                      // increment current frame by the render quantum size.
                      self.current_frame += FRAMES_PER_BLOCK;
                      self.current_time = self.current_frame / self.sample_rate as f64;

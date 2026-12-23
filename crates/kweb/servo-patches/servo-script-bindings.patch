@@ -1,16 +1,27 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/Bindings.conf b/servo-script-bindings/codegen/Bindings.conf
 --- a/servo-script-bindings/codegen/Bindings.conf
 +++ b/servo-script-bindings/codegen/Bindings.conf
-@@ -53,7 +53,7 @@
+@@ -52,8 +52,18 @@
+     'cx':['CreateMediaElementSource', 'CreateMediaStreamDestination', 'CreateMediaStreamSource', 'CreateMediaStreamTrackSource'],
  },
  
++'AudioWorkletGlobalScope': {
++    'additionalTraits': ["crate::interfaces::HasOrigin"],
++    'cx': ['RegisterProcessor'],
++},
++
++'AudioWorkletNode': {
++    'weakReferenceable': True,
++    'cx': ['SetOnprocessorerror'],
++},
++
  'BaseAudioContext': {
 -    'cx': ['CreateBuffer', 'CreateConvolver', 'CreateDelay', 'CreateGain', 'CreateOscillator', 'CreatePanner', 'CreatePeriodicWave', 'CreateStereoPanner', 'CreateBiquadFilter', 'CreateIIRFilter', 'CreateAnalyser', 'CreateConstantSource', 'CreateChannelMerger', 'CreateChannelSplitter', 'CreateBufferSource', 'Destination', 'Listener'],
-+    'cx': ['CreateBuffer', 'CreateConvolver', 'CreateWaveShaper', 'CreateDelay', 'CreateGain', 'CreateOscillator', 'CreatePanner', 'CreatePeriodicWave', 'CreateStereoPanner', 'CreateBiquadFilter', 'CreateIIRFilter', 'CreateAnalyser', 'CreateConstantSource', 'CreateChannelMerger', 'CreateChannelSplitter', 'CreateBufferSource', 'CreateDynamicsCompressor', 'Destination', 'Listener'],
++    'cx': ['CreateBuffer', 'CreateConvolver', 'CreateWaveShaper', 'CreateDelay', 'CreateGain', 'CreateOscillator', 'CreatePanner', 'CreatePeriodicWave', 'CreateStereoPanner', 'CreateBiquadFilter', 'CreateIIRFilter', 'CreateAnalyser', 'CreateConstantSource', 'CreateChannelMerger', 'CreateChannelSplitter', 'CreateBufferSource', 'CreateDynamicsCompressor', 'Destination', 'Listener', 'AudioWorklet'],
      'realm': ['DecodeAudioData', 'Resume'],
  },
  
-@@ -98,11 +98,11 @@
+@@ -98,11 +108,11 @@
  },
  
  'CacheStorage': {
@@ -24,7 +35,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'CanvasRenderingContext2D': {
-@@ -119,7 +119,7 @@
+@@ -119,7 +129,7 @@
  },
  
  'Clipboard': {
@@ -33,7 +44,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'ClipboardItem': {
-@@ -128,7 +128,7 @@
+@@ -128,7 +138,7 @@
  },
  
  'console': {
@@ -42,7 +53,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'CloseWatcher': {
-@@ -139,6 +139,10 @@
+@@ -139,6 +149,10 @@
      'cx': ['SetBuffer']
  },
  
@@ -53,7 +64,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CookieStore': {
      'cx': ['Set', 'Set_', 'Get', 'Get_', 'GetAll', 'GetAll_', 'Delete', 'Delete_'],
  },
-@@ -159,8 +163,60 @@
+@@ -159,8 +173,60 @@
      'realm': ['Get', 'Store', 'Create', 'PreventSilentAccess'],
  },
  
@@ -115,7 +126,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'CSSFontFaceDescriptors':  {
-@@ -183,8 +239,39 @@
+@@ -183,8 +249,39 @@
      'cx': ['Style'],
  },
  
@@ -156,7 +167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['AppendRule', 'SetName'],
  },
  
-@@ -196,6 +283,15 @@
+@@ -196,6 +293,15 @@
      'cx': ['Media'],
  },
  
@@ -172,7 +183,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CSSNestedDeclarations': {
      'cx': ['Style'],
  },
-@@ -205,7 +301,7 @@
+@@ -205,7 +311,7 @@
  },
  
  'CSSStyleRule': {
@@ -181,7 +192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['SetSelectorText'],
  },
  
-@@ -231,6 +327,11 @@
+@@ -231,6 +337,11 @@
      'cx': ['RemoveProperty', 'SetProperty', 'Style']
  },
  
@@ -193,7 +204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CustomElementRegistry': {
      'cx': ['Define', 'Get'],
      'realm': ['WhenDefined'],
-@@ -262,7 +363,11 @@
+@@ -262,7 +373,11 @@
  'Document': {
      'additionalTraits': ["crate::interfaces::DocumentHelpers"],
      'cx': [
@@ -205,7 +216,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'Anchors',
          'Append',
          'Applets',
-@@ -321,13 +426,16 @@
+@@ -321,13 +436,16 @@
          'SetBody',
          'SetDir',
          'SetFgColor',
@@ -223,7 +234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'DissimilarOriginWindow': {
-@@ -380,7 +488,7 @@
+@@ -380,7 +498,7 @@
      'cx': ['FromRect', 'FromQuad', 'GetBounds'],
  },
  'DOMRect': {
@@ -232,7 +243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  'DOMRectReadOnly': {
      'cx': ['FromRect'],
-@@ -396,6 +504,9 @@
+@@ -396,6 +514,9 @@
  
  'Element': {
      'cx': [
@@ -242,7 +253,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'After',
          'Animate',
          'Append',
-@@ -405,6 +516,13 @@
+@@ -405,6 +526,13 @@
          'Children',
          'ClassList',
          'CurrentCSSZoom',
@@ -256,7 +267,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'GetAttribute',
          'GetAttributeNS',
          'GetAttributeNode',
-@@ -448,13 +566,14 @@
+@@ -448,13 +576,14 @@
          'SetHTMLUnsafe',
          'ToggleAttribute',
      ],
@@ -273,7 +284,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'ElementInternals': {
-@@ -462,6 +581,18 @@
+@@ -462,6 +591,18 @@
      'no_gc': ['GetWillValidate'],
  },
  
@@ -292,7 +303,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Event': {
      'cx': ['TimeStamp'],
      'additionalTraits': ["crate::traits::DomEventTrait<Self>"],
-@@ -509,17 +640,20 @@
+@@ -509,17 +650,20 @@
      'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
  },
  
@@ -316,7 +327,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'GlobalScope': {
-@@ -666,8 +800,33 @@
+@@ -666,8 +810,33 @@
      'weakReferenceable': True,
  },
  
@@ -351,7 +362,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['WillValidate'],
  },
  
-@@ -694,6 +853,7 @@
+@@ -694,6 +863,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -359,7 +370,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -708,6 +868,9 @@
+@@ -708,6 +878,9 @@
          'GetOuterText',
          'InnerText',
          'Style',
@@ -369,7 +380,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
  },
  
-@@ -730,11 +893,12 @@
+@@ -730,11 +903,12 @@
  },
  
  'HTMLImageElement': {
@@ -383,7 +394,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'CheckValidity',
          'GetLabels',
          'GetValueAsDate',
-@@ -745,6 +909,7 @@
+@@ -745,6 +919,7 @@
          'SetCustomValidity',
          'SetRangeText',
          'SetRangeText_',
@@ -391,7 +402,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'StepDown',
          'StepUp',
          'ValidationMessage',
-@@ -767,7 +932,7 @@
+@@ -767,7 +942,7 @@
  },
  
  'HTMLMediaElement': {
@@ -400,7 +411,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'weakReferenceable': True,
      'cx': ['AddTextTrack', 'AudioTracks', 'Buffered', 'Played', 'Seekable', 'TextTracks', 'Load', 'Pause', 'VideoTracks'],
  },
-@@ -897,7 +1062,29 @@
+@@ -897,7 +1072,29 @@
  },
  
  'KeyframeEffect': {
@@ -431,7 +442,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -915,11 +1102,11 @@
+@@ -915,11 +1112,11 @@
  },
  
  'MathMLElement': {
@@ -445,7 +456,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['EnumerateDevices'],
  },
  
-@@ -931,12 +1118,40 @@
+@@ -931,12 +1128,40 @@
      'weakReferenceable': True,
  },
  
@@ -487,7 +498,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaStream': {
-@@ -976,20 +1191,100 @@
+@@ -976,20 +1201,100 @@
  },
  
  'Navigator': {
@@ -589,7 +600,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,12 +1343,36 @@
+@@ -1048,12 +1353,36 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -627,7 +638,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Permissions': {
-@@ -1071,6 +1390,10 @@
+@@ -1071,6 +1400,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -638,7 +649,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1100,14 +1423,38 @@
+@@ -1100,14 +1433,38 @@
      'cx': ['CreateFromJson', 'Clone', 'Error', 'Redirect', 'Text', 'Blob', 'FormData', 'Json', 'ArrayBuffer', 'Bytes', 'Headers', 'TextStream'],
  },
  
@@ -680,7 +691,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Sanitizer': {
-@@ -1128,6 +1475,7 @@
+@@ -1128,6 +1485,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -688,7 +699,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1187,7 +1535,32 @@
+@@ -1187,7 +1545,32 @@
  },
  
  'StorageManager': {
@@ -722,7 +733,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'StyleSheet': {
-@@ -1204,8 +1577,12 @@
+@@ -1204,8 +1587,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -736,7 +747,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1370,7 +1747,18 @@
+@@ -1370,7 +1757,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -755,7 +766,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1454,10 +1842,16 @@
+@@ -1454,10 +1852,16 @@
      'cx': ['Focus', 'Navigate'],
  },
  
@@ -772,7 +783,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1866,7 @@
+@@ -1472,6 +1876,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -780,7 +791,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1492,12 +1887,25 @@
+@@ -1492,12 +1897,25 @@
          'SetInterval',
          'SetOpener',
          'SetTimeout',
@@ -806,7 +817,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1521,7 +1929,7 @@
+@@ -1521,7 +1939,7 @@
  },
  
  'WorkerNavigator': {
@@ -815,7 +826,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
-@@ -1607,7 +2015,11 @@
+@@ -1607,7 +2025,11 @@
  
  'ReadableStream': {
      'realm': ['PipeTo', 'PipeThrough'],
@@ -828,7 +839,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  "ReadableStreamDefaultController": {
-@@ -1681,6 +2093,38 @@
+@@ -1681,6 +2103,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -867,7 +878,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CSPViolationReportBody': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -1807,6 +2251,26 @@
+@@ -1807,6 +2261,26 @@
  }
  
  Unions = {
@@ -1219,7 +1230,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              for member in dictionary.members]
  
      def define(self) -> str:
-@@ -9525,6 +9657,22 @@
+@@ -9441,7 +9573,17 @@
+                 """,
+                 trt=trait,
+                 method=methodName))
+-        elif methodName in ["has", "delete", "get"]:  # one argument
++        elif methodName == "get":  # (kweb) `undefined` for a key that isn't there; it was `null`.
++            CGGeneric.__init__(self, fill(
++                """
++                let Some(result) = ${trt}::${method}(this, cx, arg0) else {
++                    args.rval().set(UndefinedValue());
++                    return true;
++                };
++                """,
++                trt=trait,
++                method=methodName))
++        elif methodName in ["has", "delete"]:  # one argument
+             CGGeneric.__init__(self, fill(
+                 """
+                 let result = ${trt}::${method}(this, cx, arg0);
+@@ -9525,6 +9667,22 @@
      return "_".join(m.group(0).upper() for m in re.finditer("[A-Z][a-z]*", s))
  
  
@@ -1242,7 +1272,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  def process_arg(expr: str, arg: IDLArgument | FakeArgument) -> str:
      if arg.type.isGeckoInterface() and not arg.type.unroll().inner.isCallback():
          if arg.variadic or arg.type.isSequence():
-@@ -9779,12 +9927,12 @@
+@@ -9779,12 +9937,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
@@ -2211,6 +2241,100 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  interface AudioTrack {
    readonly attribute DOMString id;
    readonly attribute DOMString kind;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioWorkletGlobalScope.webidl b/servo-script-bindings/webidls/AudioWorkletGlobalScope.webidl
+--- a/servo-script-bindings/webidls/AudioWorkletGlobalScope.webidl
++++ b/servo-script-bindings/webidls/AudioWorkletGlobalScope.webidl
+@@ -0,0 +1,25 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++/*
++ * (kweb) The origin of this IDL file is
++ * https://webaudio.github.io/web-audio-api/#AudioWorkletGlobalScope
++ */
++
++dictionary AudioParamDescriptor {
++  required DOMString name;
++  float defaultValue = 0;
++  float minValue = -3.4028235e38;
++  float maxValue = 3.4028235e38;
++  // (Read by hand: under the Firefox identity any will do, as Firefox doesn't look at it.)
++  DOMString automationRate = "a-rate";
++};
++
++[Global=(Worklet,AudioWorklet), Exposed=AudioWorklet]
++interface AudioWorkletGlobalScope : WorkletGlobalScope {
++  [Throws] undefined registerProcessor(DOMString name, VoidFunction processorCtor);
++  readonly attribute unsigned long long currentFrame;
++  readonly attribute double currentTime;
++  readonly attribute float sampleRate;
++  readonly attribute MessagePort port;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioWorkletNode.webidl b/servo-script-bindings/webidls/AudioWorkletNode.webidl
+--- a/servo-script-bindings/webidls/AudioWorkletNode.webidl
++++ b/servo-script-bindings/webidls/AudioWorkletNode.webidl
+@@ -0,0 +1,28 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++/*
++ * (kweb) The origin of this IDL file is
++ * https://webaudio.github.io/web-audio-api/#AudioWorkletNode
++ */
++
++[SecureContext, Exposed=Window]
++interface AudioParamMap {
++  readonly maplike<DOMString, AudioParam>;
++};
++
++dictionary AudioWorkletNodeOptions : AudioNodeOptions {
++  unsigned long numberOfInputs = 1;
++  unsigned long numberOfOutputs = 1;
++  sequence<unsigned long> outputChannelCount;
++  record<DOMString, double> parameterData;
++  object processorOptions;
++};
++
++[SecureContext, Exposed=Window]
++interface AudioWorkletNode : AudioNode {
++  [Throws] constructor(BaseAudioContext context, DOMString name, optional AudioWorkletNodeOptions options = {});
++  readonly attribute AudioParamMap parameters;
++  readonly attribute MessagePort port;
++  attribute EventHandler onprocessorerror;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioWorkletProcessor.webidl b/servo-script-bindings/webidls/AudioWorkletProcessor.webidl
+--- a/servo-script-bindings/webidls/AudioWorkletProcessor.webidl
++++ b/servo-script-bindings/webidls/AudioWorkletProcessor.webidl
+@@ -0,0 +1,13 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++/*
++ * (kweb) The origin of this IDL file is
++ * https://webaudio.github.io/web-audio-api/#AudioWorkletProcessor
++ */
++
++[Exposed=AudioWorklet]
++interface AudioWorkletProcessor {
++  [Throws] constructor();
++  readonly attribute MessagePort port;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioWorklet.webidl b/servo-script-bindings/webidls/AudioWorklet.webidl
+--- a/servo-script-bindings/webidls/AudioWorklet.webidl
++++ b/servo-script-bindings/webidls/AudioWorklet.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++/*
++ * (kweb) The origin of this IDL file is
++ * https://webaudio.github.io/web-audio-api/#AudioWorklet
++ */
++
++[SecureContext, Exposed=Window]
++interface AudioWorklet : Worklet {
++  readonly attribute MessagePort port;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/BarProp.webidl b/servo-script-bindings/webidls/BarProp.webidl
 --- a/servo-script-bindings/webidls/BarProp.webidl
 +++ b/servo-script-bindings/webidls/BarProp.webidl
@@ -2228,7 +2352,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/BaseAudioContext.webidl b/servo-script-bindings/webidls/BaseAudioContext.webidl
 --- a/servo-script-bindings/webidls/BaseAudioContext.webidl
 +++ b/servo-script-bindings/webidls/BaseAudioContext.webidl
-@@ -41,13 +41,13 @@
+@@ -22,6 +22,8 @@
+   readonly attribute double currentTime;
+   readonly attribute AudioListener listener;
+   readonly attribute AudioContextState  state;
++  // (kweb)
++  [SameObject, SecureContext] readonly attribute AudioWorklet audioWorklet;
+   Promise<undefined> resume();
+   attribute EventHandler onstatechange;
+   [Throws] AudioBuffer createBuffer(unsigned long numberOfChannels,
+@@ -41,13 +43,13 @@
    [Throws] BiquadFilterNode createBiquadFilter();
    [Throws] IIRFilterNode createIIRFilter(sequence<double> feedforward,
                                  sequence<double> feedback);
@@ -2857,7 +2990,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    boolean is2D;
 +};
 +
-+[Exposed=(Window,Worklet)]
++[Exposed=(Window,PaintWorklet)]
 +interface CSSMatrixComponent : CSSTransformComponent {
 +    [Throws] constructor(DOMMatrixReadOnly matrix, optional CSSMatrixComponentOptions options = {});
 +    attribute DOMMatrix matrix;
@@ -2994,7 +3127,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// (kweb)
 +typedef (CSSNumericValue or CSSKeywordValue or USVString) CSSPerspectiveValue;
 +
-+[Exposed=(Window,Worklet)]
++[Exposed=(Window,PaintWorklet)]
 +interface CSSPerspective : CSSTransformComponent {
 +    [Throws] constructor(CSSPerspectiveValue length);
 +    [SetterThrows] attribute CSSPerspectiveValue length;
@@ -3108,7 +3241,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +// https://drafts.css-houdini.org/css-typed-om-1/#cssrotate
 +// (kweb)
-+[Exposed=(Window,Worklet)]
++[Exposed=(Window,PaintWorklet)]
 +interface CSSRotate : CSSTransformComponent {
 +    [Throws] constructor(CSSNumericValue angle);
 +    [Throws] constructor(CSSNumberish x, CSSNumberish y, CSSNumberish z, CSSNumericValue angle);
@@ -3139,7 +3272,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +// https://drafts.css-houdini.org/css-typed-om-1/#cssscale
 +// (kweb)
-+[Exposed=(Window,Worklet)]
++[Exposed=(Window,PaintWorklet)]
 +interface CSSScale : CSSTransformComponent {
 +    [Throws] constructor(CSSNumberish x, CSSNumberish y, optional CSSNumberish z);
 +    [SetterThrows] attribute CSSNumberish x;
@@ -3170,7 +3303,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +// https://drafts.css-houdini.org/css-typed-om-1/#cssskew
 +// (kweb)
-+[Exposed=(Window,Worklet)]
++[Exposed=(Window,PaintWorklet)]
 +interface CSSSkew : CSSTransformComponent {
 +    [Throws] constructor(CSSNumericValue ax, CSSNumericValue ay);
 +    [SetterThrows] attribute CSSNumericValue ax;
@@ -3186,7 +3319,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +// https://drafts.css-houdini.org/css-typed-om-1/#cssskewx
 +// (kweb)
-+[Exposed=(Window,Worklet)]
++[Exposed=(Window,PaintWorklet)]
 +interface CSSSkewX : CSSTransformComponent {
 +    [Throws] constructor(CSSNumericValue ax);
 +    [SetterThrows] attribute CSSNumericValue ax;
@@ -3201,7 +3334,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +// https://drafts.css-houdini.org/css-typed-om-1/#cssskewy
 +// (kweb)
-+[Exposed=(Window,Worklet)]
++[Exposed=(Window,PaintWorklet)]
 +interface CSSSkewY : CSSTransformComponent {
 +    [Throws] constructor(CSSNumericValue ay);
 +    [SetterThrows] attribute CSSNumericValue ay;
@@ -3295,7 +3428,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +// https://drafts.css-houdini.org/css-typed-om-1/#csstransformcomponent
 +// (kweb)
-+[Exposed=(Window,Worklet)]
++[Exposed=(Window,PaintWorklet)]
 +interface CSSTransformComponent {
 +    stringifier;
 +    attribute boolean is2D;
@@ -3311,7 +3444,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +// https://drafts.css-houdini.org/css-typed-om-1/#csstransformvalue
 +// (kweb)
-+[Exposed=(Window,Worklet)]
++[Exposed=(Window,PaintWorklet)]
 +interface CSSTransformValue : CSSStyleValue {
 +    [Throws] constructor(sequence<CSSTransformComponent> transforms);
 +    iterable<CSSTransformComponent>;
@@ -3344,7 +3477,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +// https://drafts.css-houdini.org/css-typed-om-1/#csstranslate
 +// (kweb)
-+[Exposed=(Window,Worklet)]
++[Exposed=(Window,PaintWorklet)]
 +interface CSSTranslate : CSSTransformComponent {
 +    [Throws] constructor(CSSNumericValue x, CSSNumericValue y, optional CSSNumericValue z);
 +    [SetterThrows] attribute CSSNumericValue x;
@@ -6156,6 +6289,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    attribute EventHandler onaddtrack;
 +                    attribute EventHandler onremovetrack;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MessageEvent.webidl b/servo-script-bindings/webidls/MessageEvent.webidl
+--- a/servo-script-bindings/webidls/MessageEvent.webidl
++++ b/servo-script-bindings/webidls/MessageEvent.webidl
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://html.spec.whatwg.org/multipage/#messageevent
+-[Exposed=(Window,Worker)]
++[Exposed=(Window,Worker,AudioWorklet)]
+ interface MessageEvent : Event {
+   [Throws] constructor(DOMString type, optional MessageEventInit eventInitDict = {});
+   readonly attribute any data;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MessagePort.webidl b/servo-script-bindings/webidls/MessagePort.webidl
+--- a/servo-script-bindings/webidls/MessagePort.webidl
++++ b/servo-script-bindings/webidls/MessagePort.webidl
+@@ -6,7 +6,7 @@
+  * https://html.spec.whatwg.org/multipage/#messageport
+  */
+ 
+-[Exposed=(Window,Worker), Transferable]
++[Exposed=(Window,Worker,AudioWorklet), Transferable]
+ interface MessagePort : EventTarget {
+   [Throws] undefined postMessage(any message, sequence<object> transfer);
+   [Throws] undefined postMessage(any message, optional StructuredSerializeOptions options = {});
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/MouseEvent.webidl b/servo-script-bindings/webidls/MouseEvent.webidl
 --- a/servo-script-bindings/webidls/MouseEvent.webidl
 +++ b/servo-script-bindings/webidls/MouseEvent.webidl
@@ -7813,7 +7970,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -// NOTE: should this be exposed to Window?
 -[Pref="dom_worklet_enabled", Exposed=(Worklet)]
 +// (kweb: for windows too.)
-+[Exposed=(Window,Worklet)]
++[Exposed=(Window,PaintWorklet)]
  interface StylePropertyMapReadOnly {
 -    CSSStyleValue? get(DOMString property);
 -    // sequence<CSSStyleValue> getAll(DOMString property);
@@ -7829,7 +7986,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    [Throws] boolean has(USVString property);
 +    readonly attribute unsigned long size;
 +    // What paint worklets have of it in Servo.
-+    [Exposed=Worklet] sequence<DOMString> getProperties();
++    [Exposed=PaintWorklet] sequence<DOMString> getProperties();
  };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/StylePropertyMap.webidl b/servo-script-bindings/webidls/StylePropertyMap.webidl
 --- a/servo-script-bindings/webidls/StylePropertyMap.webidl
@@ -9577,6 +9734,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [SecureContext] attribute EventHandler ondevicemotion;
 +  [SecureContext] attribute EventHandler ondeviceorientation;
 +  [SecureContext] attribute EventHandler ondeviceorientationabsolute;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WorkletGlobalScope.webidl b/servo-script-bindings/webidls/WorkletGlobalScope.webidl
+--- a/servo-script-bindings/webidls/WorkletGlobalScope.webidl
++++ b/servo-script-bindings/webidls/WorkletGlobalScope.webidl
+@@ -5,6 +5,6 @@
+ // https://drafts.css-houdini.org/worklets/#workletglobalscope
+ // TODO: The spec IDL doesn't make this a subclass of EventTarget
+ //       https://github.com/whatwg/html/issues/2611
+-[Pref="dom_worklet_enabled", Exposed=Worklet]
++[Exposed=Worklet]
+ interface WorkletGlobalScope: GlobalScope {
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Worklet.webidl b/servo-script-bindings/webidls/Worklet.webidl
+--- a/servo-script-bindings/webidls/Worklet.webidl
++++ b/servo-script-bindings/webidls/Worklet.webidl
+@@ -3,11 +3,12 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://drafts.css-houdini.org/worklets/#worklet
+-[Pref="dom_worklet_enabled", Exposed=(Window)]
++// (kweb) Without the setting for `CSS.paintWorklet`: every audio context has one.
++[SecureContext, Exposed=(Window)]
+ interface Worklet {
+     [NewObject] Promise<undefined> addModule(USVString moduleURL, optional WorkletOptions options = {});
+ };
+ 
+ dictionary WorkletOptions {
+-    RequestCredentials credentials = "omit";
++    RequestCredentials credentials = "same-origin";
  };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/wrap.rs b/servo-script-bindings/wrap.rs
 --- a/servo-script-bindings/wrap.rs
