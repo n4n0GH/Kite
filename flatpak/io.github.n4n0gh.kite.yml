@@ -101,7 +101,7 @@ modules:
   # The Hello application style (github.com/n4n0GH/hello), for users whose desktop
   # uses it: the runtime has only Breeze, and can't load the host's styles, so
   # without this Kite would draw with Breeze. Only the style is built; the rest of
-  # Hello (window decoration, Plasma theme, colours, icons) belongs to the desktop.
+  # Hello (window decoration, Plasma and GTK themes, colours, icons) belongs to the desktop.
   # The latest release is pinned: flatpak/update-hello.py moves it to a newer one.
   # Releases up to v2.2.1 don't have the Qt 6 style yet and so build nothing:
   # CMake's own install, unlike ninja's, takes nothing to install without failing.
@@ -112,7 +112,7 @@ modules:
         cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/app -DCMAKE_INSTALL_LIBDIR=lib
         -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DWITH_APPLICATION_STYLE=ON
         -DWITH_COLOR_SCHEME=OFF -DWITH_PLASMA_THEME=OFF -DWITH_WINDOW_DECORATION=OFF -DWITH_ICONS=OFF
-        -DWITH_SPLASH_SCREEN=OFF
+        -DWITH_SPLASH_SCREEN=OFF -DWITH_GTK_THEME=OFF
       - cmake --build build
       - cmake --install build
     # The style's own settings program, which Kite has no use for.
@@ -125,8 +125,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/n4n0GH/hello.git
-        tag: v2.4.0
-        commit: 1d27c266c3c1178b866c6d2c6bb46373d4fdc3b8
+        tag: v2.5.0
+        commit: 7b391fdddc605dea3550915cb32443db416ec299
         x-checker-data:
           type: git
           tag-pattern: ^v([\d.]+)$
