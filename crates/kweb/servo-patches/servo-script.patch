@@ -465,7 +465,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [dependencies.keyboard-types]
  version = "0.8.3"
  features = [
-@@ -443,12 +449,33 @@
+@@ -443,12 +449,36 @@
  [dependencies.unicode-script]
  version = "0.5"
  
@@ -480,6 +480,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
 +[dependencies.kweb-capture]
 +path = "../../../crates/kweb-capture"
++
++[dependencies.kweb-gamepad]
++path = "../../../crates/kweb-gamepad"
 +
 +[dependencies.kweb-print]
 +path = "../../../crates/kweb-print"
@@ -16820,7 +16823,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/document_event_handler.rs b/servo-script/dom/document/document_event_handler.rs
 --- a/servo-script/dom/document/document_event_handler.rs
 +++ b/servo-script/dom/document/document_event_handler.rs
-@@ -9,7 +9,7 @@
+@@ -9,19 +9,16 @@
  use std::time::{Duration, Instant};
  
  use embedder_traits::{
@@ -16829,10 +16832,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      KeyboardEvent as EmbedderKeyboardEvent, MouseButton, MouseButtonAction, MouseButtonEvent,
      MouseLeftViewportEvent, MouseMoveEvent, TouchEvent as EmbedderTouchEvent, TouchEventType,
      TouchId, TouchPointerType, UntrustedNodeAddress, WheelEvent as EmbedderWheelEvent,
-@@ -18,10 +18,11 @@
- use embedder_traits::{
-     GamepadEvent as EmbedderGamepadEvent, GamepadSupportedHapticEffects, GamepadUpdateType,
  };
+-#[cfg(feature = "gamepad")]
+-use embedder_traits::{
+-    GamepadEvent as EmbedderGamepadEvent, GamepadSupportedHapticEffects, GamepadUpdateType,
+-};
 -use euclid::{Point2D, Vector2D};
 +use euclid::{Point2D, Rect, Size2D, Vector2D};
  use js::context::{JSContext, NoGC};
@@ -16843,8 +16847,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use layout_api::{HitTestFlags, ScrollContainerQueryFlags, node_id_from_scroll_id};
  use rustc_hash::FxHashMap;
-@@ -33,8 +34,11 @@
- use script_bindings::codegen::GenericBindings::GamepadBinding::GamepadMappingType;
+@@ -29,12 +26,13 @@
+ use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
+ use script_bindings::codegen::GenericBindings::ElementBinding::ScrollLogicalPosition;
+ use script_bindings::codegen::GenericBindings::EventBinding::EventMethods;
+-#[cfg(feature = "gamepad")]
+-use script_bindings::codegen::GenericBindings::GamepadBinding::GamepadMappingType;
  use script_bindings::codegen::GenericBindings::HTMLElementBinding::HTMLElementMethods;
  use script_bindings::codegen::GenericBindings::HTMLLabelElementBinding::HTMLLabelElementMethods;
 +use script_bindings::codegen::GenericBindings::SelectionBinding::SelectionMethods;
@@ -16855,7 +16863,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use script_bindings::codegen::GenericBindings::WindowBinding::{ScrollBehavior, WindowMethods};
  use script_bindings::inheritance::Castable;
  use script_bindings::num::Finite;
-@@ -58,7 +62,7 @@
+@@ -58,15 +56,11 @@
  use crate::dom::bindings::trace::NoTrace;
  use crate::dom::document::FireMouseEventType;
  use crate::dom::document::editing::{
@@ -16864,7 +16872,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use crate::dom::document::focus::FocusableArea;
  use crate::dom::document::interactive_element_command::InteractiveElementCommand;
-@@ -76,10 +80,55 @@
+ use crate::dom::event::{EventBubbles, EventCancelable, EventComposed, EventFlags};
+-#[cfg(feature = "gamepad")]
+-use crate::dom::gamepad::gamepad::{Gamepad, contains_user_gesture};
+-#[cfg(feature = "gamepad")]
+-use crate::dom::gamepad::gamepadevent::GamepadEventType;
+ use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
+ use crate::dom::inputevent::HitTestResult;
+ use crate::dom::iterators::ShadowIncluding;
+@@ -76,10 +70,55 @@
  use crate::dom::node::{self, Node, NodeTraits};
  use crate::dom::pointerevent::{PointerEvent, PointerId};
  use crate::dom::types::{
@@ -16923,7 +16939,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::drag::drag_gesture::DragGesture;
  use crate::navigation::navigate;
  use crate::realms::enter_auto_realm;
-@@ -229,6 +278,9 @@
+@@ -229,6 +268,9 @@
      /// The most recent mouse movement point, used for processing `mouseleave` events.
      #[no_trace]
      most_recent_mousemove_point: Cell<Option<Point2D<f32, CSSPixel>>>,
@@ -16933,7 +16949,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The currently set [`Cursor`] or `None` if the `Document` isn't being hovered
      /// by the cursor.
      #[no_trace]
-@@ -256,6 +308,8 @@
+@@ -256,6 +298,8 @@
      /// The current drag gesture, if one exists. Events that affect this drag
      /// gesture will be forwarded to it.
      drag_gesture: DomRefCell<Option<DragGesture>>,
@@ -16942,7 +16958,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl DocumentEventHandler {
-@@ -273,6 +327,7 @@
+@@ -273,6 +317,7 @@
              current_active_element: Default::default(),
              most_recently_clicked_element: Default::default(),
              most_recent_mousemove_point: Default::default(),
@@ -16950,7 +16966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_cursor: Default::default(),
              active_touch_points: Default::default(),
              touch_sequence_click_allowed: Cell::new(true),
-@@ -283,6 +338,7 @@
+@@ -283,6 +328,7 @@
              pending_pointer_capture: Default::default(),
              pointer_capture_target: Default::default(),
              drag_gesture: Default::default(),
@@ -16958,7 +16974,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -388,6 +444,16 @@
+@@ -388,6 +434,16 @@
          for event in pending_input_events {
              self.active_keyboard_modifiers
                  .set(event.active_keyboard_modifiers);
@@ -16975,18 +16991,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let result = match event.event.event {
                  InputEvent::MouseButton(mouse_button_event) => {
                      self.handle_native_mouse_button_event(cx, mouse_button_event, &event);
-@@ -422,7 +488,9 @@
+@@ -422,12 +478,12 @@
                  InputEvent::Keyboard(keyboard_event) => {
                      self.handle_keyboard_event(cx, keyboard_event)
                  },
 -                InputEvent::Ime(ime_event) => self.handle_ime_event(cx, ime_event),
+-                #[cfg(feature = "gamepad")]
+-                InputEvent::Gamepad(gamepad_event) => {
+-                    self.handle_gamepad_event(gamepad_event);
+-                    InputEventResult::default()
 +                InputEvent::Ime(ime_event) => {
 +                    self.window.Document().handle_ime_event(cx, ime_event)
-+                },
-                 #[cfg(feature = "gamepad")]
-                 InputEvent::Gamepad(gamepad_event) => {
-                     self.handle_gamepad_event(gamepad_event);
-@@ -437,6 +505,20 @@
+                 },
++                #[cfg(feature = "gamepad")]
++                // (kweb) They do not come this way: see `dom::gamepad::pads`.
++                InputEvent::Gamepad(_) => InputEventResult::default(),
+                 InputEvent::EditingAction(clipboard_action) => {
+                     let document = self.window.Document();
+                     let focused_node = document
+@@ -437,6 +493,20 @@
                      let editing_context = document.editing_context(cx.no_gc(), &focused_node);
                      document.handle_clipboard_action(cx, &editing_context, clipboard_action)
                  },
@@ -17007,7 +17030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              };
  
              input_event_outcomes.push(InputEventOutcome {
-@@ -504,23 +586,52 @@
+@@ -504,23 +574,52 @@
          ));
      }
  
@@ -17066,7 +17089,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      self.window
                          .hit_test_from_point_in_viewport(HitTestFlags::empty(), point)
                  })
-@@ -564,6 +675,7 @@
+@@ -564,6 +663,7 @@
              // then clear it.
              self.window
                  .send_to_embedder(EmbedderMsg::Status(self.window.webview_id(), None));
@@ -17074,7 +17097,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.set_cursor(None);
          } else {
              self.current_cursor.set(None);
-@@ -571,6 +683,7 @@
+@@ -571,6 +671,7 @@
  
          self.current_hover_target.set(None);
          self.most_recent_mousemove_point.set(None);
@@ -17082,7 +17105,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_mouse_enter_leave_event(
-@@ -589,19 +702,25 @@
+@@ -589,19 +690,25 @@
  
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -17115,7 +17138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .collect();
  
          // The order for dispatching mouseenter/pointerenter events starts from the topmost
-@@ -641,6 +760,190 @@
+@@ -641,6 +748,190 @@
          }
      }
  
@@ -17306,7 +17329,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/uievents/#handle-native-mouse-move>
      fn handle_native_mouse_move_event(
          &self,
-@@ -649,6 +952,14 @@
+@@ -649,6 +940,14 @@
      ) {
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -17321,7 +17344,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // First check if the capture target is disconnected and release it if so.
          // This must happen before any pointer event fires.
          let pointer_id = PointerId::Mouse as i32;
-@@ -677,6 +988,14 @@
+@@ -677,6 +976,14 @@
              return;
          };
  
@@ -17336,7 +17359,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          {
              let mut maybe_drag_gesture = self.drag_gesture.borrow_mut();
              if maybe_drag_gesture.as_mut().is_some_and(|drag_gesture| {
-@@ -686,9 +1005,24 @@
+@@ -686,9 +993,24 @@
              }
          }
  
@@ -17361,7 +17384,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Always dispatch compatibility `mousemove` events, even at the same
          // point as the previous one.
          if !is_compatibility_event_for_touch &&
-@@ -698,12 +1032,13 @@
+@@ -698,12 +1020,13 @@
          }
  
          // Update the cursor when the mouse moves, if it has changed.
@@ -17380,7 +17403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return;
          };
-@@ -718,109 +1053,13 @@
+@@ -718,109 +1041,13 @@
          // Here we know the target has changed, so we must update the state,
          // dispatch mouseout to the previous one, mouseover to the new one.
          if target_has_changed {
@@ -17497,7 +17520,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Send mousemove event to topmost target, unless it's an iframe, in which case
-@@ -874,6 +1113,13 @@
+@@ -874,6 +1101,13 @@
          let previous_hover_target = self.current_hover_target.get();
          self.current_hover_target.set(new_hover_target.as_deref());
  
@@ -17511,7 +17534,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // If the new hover target is an anchor with a status value, inform the embedder
          // of the new value.
          if let Some(target) = self.current_hover_target.get() &&
-@@ -975,6 +1221,57 @@
+@@ -975,6 +1209,57 @@
      ) {
          let is_compatibility_event_for_touch = input_event.is_compatibility_event_for_touch();
  
@@ -17569,7 +17592,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          {
              let mut maybe_drag_gesture = self.drag_gesture.borrow_mut();
              if maybe_drag_gesture
-@@ -1012,10 +1309,9 @@
+@@ -1012,10 +1297,9 @@
                  .set_sequential_focus_navigation_starting_point(&hit_test_result.node);
          }
  
@@ -17583,7 +17606,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return;
          };
-@@ -1023,6 +1319,20 @@
+@@ -1023,6 +1307,20 @@
          let node = element.upcast::<Node>();
          debug!("{:?} on {:?}", mouse_button_event.action, node.debug_str());
  
@@ -17604,7 +17627,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // <https://html.spec.whatwg.org/multipage/#selector-active>
          // > If the element is being actively pointed at the element is being activated.
          // Disabled elements can also be activated, so this must happen before the
-@@ -1077,6 +1387,14 @@
+@@ -1077,6 +1375,14 @@
              click_count,
          );
  
@@ -17619,7 +17642,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match mouse_button_event.action {
              MouseButtonAction::Down => {
                  // Step 6. Dispatch pointerdown event.
-@@ -1136,15 +1454,48 @@
+@@ -1136,15 +1442,48 @@
                  // If neither the `mousedown` nor the `pointerdown` event had `preventDefault()`
                  // called on them, call the default mousdown handler on retargeted node
                  // (`mouse_event.target` is mutated by `dispatch` above).
@@ -17674,7 +17697,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
  
                  // Step 8. If result is true and target is a focusable area
-@@ -1168,6 +1519,23 @@
+@@ -1168,6 +1507,23 @@
              },
              // https://w3c.github.io/pointerevents/#dfn-handle-native-mouse-up
              MouseButtonAction::Up => {
@@ -17698,7 +17721,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  if !is_compatibility_event_for_touch {
                      // Step 6. Dispatch pointerup event.
                      let mouse_button_state = self.mouse_button_state.get();
-@@ -1222,10 +1590,16 @@
+@@ -1222,10 +1578,16 @@
                  }
  
                  // Step 7. dispatch event at target.
@@ -17716,7 +17739,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Click counts should still work for other buttons even though they
                  // do not trigger "click" and "dblclick" events, so we increment
                  // even when those events are not fired.
-@@ -1240,6 +1614,18 @@
+@@ -1240,6 +1602,18 @@
                      &hit_test_result,
                      &element,
                  );
@@ -17735,7 +17758,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
          }
      }
-@@ -1279,7 +1665,15 @@
+@@ -1279,7 +1653,15 @@
                  input_event.active_keyboard_modifiers,
                  click_count,
              );
@@ -17752,7 +17775,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              event.dispatch(cx, element.upcast(), false);
              event.flags()
          };
-@@ -1319,7 +1713,10 @@
+@@ -1319,7 +1701,10 @@
              // > depends upon the pointer device and the environment configuration, e.g., it
              // > MAY depend on the screen location or the delay between the press and
              // > release of the pointing device button.
@@ -17763,7 +17786,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              MouseButton::Back |
              MouseButton::Forward |
              MouseButton::Other(..) => {
-@@ -1327,7 +1724,13 @@
+@@ -1327,7 +1712,13 @@
                  if !event_flags.intersects(EventFlags::Canceled | EventFlags::Handled) &&
                      event.button == MouseButton::Auxiliary
                  {
@@ -17778,7 +17801,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
              },
              _ => {},
-@@ -1350,8 +1753,13 @@
+@@ -1350,8 +1741,13 @@
              EventBubbles::Bubbles,       // can_bubble
              EventCancelable::Cancelable, // cancelable
              Some(&self.window),          // view
@@ -17794,7 +17817,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              hit_test_result.point_in_frame.to_i32(),
              hit_test_result
                  .point_relative_to_initial_containing_block
-@@ -1364,7 +1772,7 @@
+@@ -1364,7 +1760,7 @@
              PointerId::Mouse as i32,         // pointer_id
              1,                               // width
              1,                               // height
@@ -17803,7 +17826,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              0.0,                             // tangential_pressure
              0,                               // tilt_x
              0,                               // tilt_y
-@@ -1377,6 +1785,7 @@
+@@ -1377,6 +1773,7 @@
              vec![],                          // predicted_events
          );
          menu_event.upcast::<Event>().set_composed(true);
@@ -17811,7 +17834,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 3. Let result = dispatch menuevent at target.
          let result = menu_event.upcast::<Event>().fire(cx, target);
-@@ -1406,10 +1815,7 @@
+@@ -1406,10 +1803,7 @@
  
          let TouchId(identifier) = event.touch_id;
  
@@ -17823,7 +17846,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              self.update_active_touch_points_when_early_return(event);
              return Default::default();
-@@ -1771,7 +2177,7 @@
+@@ -1771,7 +2165,7 @@
      }
  
      /// The entry point for all key processing for web content
@@ -17832,7 +17855,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          &self,
          cx: &mut JSContext,
          keyboard_event: EmbedderKeyboardEvent,
-@@ -1788,6 +2194,17 @@
+@@ -1788,6 +2182,17 @@
          event.set_composed(true);
          event.fire(cx, target);
  
@@ -17850,7 +17873,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // From https://w3c.github.io/uievents/#keys-cancelable-keys:
          // > Canceling the default action of a keydown event MUST NOT affect its
          // > respective keyup event, but it MUST prevent the respective beforeinput and
-@@ -1823,60 +2240,6 @@
+@@ -1823,60 +2228,6 @@
          self.run_default_keydown_handler(cx, target, &keyboard_event, flags.into())
      }
  
@@ -17911,7 +17934,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_wheel_event(
          &self,
          cx: &mut JSContext,
-@@ -1890,10 +2253,8 @@
+@@ -1890,10 +2241,8 @@
              return Default::default();
          };
  
@@ -17924,7 +17947,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          else {
              return Default::default();
          };
-@@ -1907,16 +2268,31 @@
+@@ -1907,16 +2256,31 @@
  
          let event_type = "wheel".into();
  
@@ -17962,7 +17985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          );
          // https://w3c.github.io/uievents/#event-wheelevents
          let dom_event = WheelEvent::new(
-@@ -1927,7 +2303,11 @@
+@@ -1927,7 +2291,11 @@
              cancelable,
              Some(&self.window),
              0i32,
@@ -17975,7 +17998,230 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              hit_test_result.point_in_frame.to_i32(),
              hit_test_result
                  .point_relative_to_initial_containing_block
-@@ -2186,10 +2566,7 @@
+@@ -1955,222 +2323,6 @@
+         dom_event.flags().into()
+     }
+ 
+-    #[cfg(feature = "gamepad")]
+-    fn handle_gamepad_event(&self, gamepad_event: EmbedderGamepadEvent) {
+-        match gamepad_event {
+-            EmbedderGamepadEvent::Connected(index, name, bounds, supported_haptic_effects) => {
+-                self.handle_gamepad_connect(
+-                    index.0,
+-                    name,
+-                    bounds.axis_bounds,
+-                    bounds.button_bounds,
+-                    supported_haptic_effects,
+-                );
+-            },
+-            EmbedderGamepadEvent::Disconnected(index) => {
+-                self.handle_gamepad_disconnect(index.0);
+-            },
+-            EmbedderGamepadEvent::Updated(index, update_type) => {
+-                self.receive_new_gamepad_button_or_axis(index.0, update_type);
+-            },
+-        };
+-    }
+-
+-    /// <https://www.w3.org/TR/gamepad/#dfn-gamepadconnected>
+-    #[cfg(feature = "gamepad")]
+-    fn handle_gamepad_connect(
+-        &self,
+-        // As the spec actually defines how to set the gamepad index, the GilRs index
+-        // is currently unused, though in practice it will almost always be the same.
+-        // More infra is currently needed to track gamepads across windows.
+-        _index: usize,
+-        name: String,
+-        axis_bounds: (f64, f64),
+-        button_bounds: (f64, f64),
+-        supported_haptic_effects: GamepadSupportedHapticEffects,
+-    ) {
+-        // Step 1. Let document be the current global object's associated Document; otherwise null.
+-        let doc = self.window.Document();
+-
+-        // Step 2. If document is not null and is not allowed to use the "gamepad" permission,
+-        //         then abort these steps.
+-        if !doc.allowed_to_use_feature(PermissionName::Gamepad) {
+-            return;
+-        }
+-
+-        let trusted_window = Trusted::new(&*self.window);
+-
+-        // Step 3. Queue a global task on the gamepad task source with the current global object
+-        //         to perform the following steps:
+-        self.window
+-            .upcast::<GlobalScope>()
+-            .task_manager()
+-            .gamepad_task_source()
+-            .queue(task!(gamepad_connected: move |cx| {
+-                let window = trusted_window.root();
+-
+-                // Step 3.1. Let gamepad be a new Gamepad representing the gamepad.
+-                // Step 3.2. Let navigator be gamepad's relevant global object's Navigator object.
+-                let navigator = window.Navigator(cx);
+-                let selected_index = navigator.select_gamepad_index();
+-                let gamepad = Gamepad::new(
+-                    cx,
+-                    &window,
+-                    selected_index,
+-                    name,
+-                    GamepadMappingType::Standard,
+-                    axis_bounds,
+-                    button_bounds,
+-                    supported_haptic_effects,
+-                    false,
+-                );
+-
+-                // Step 3.3. Set navigator.[[gamepads]][gamepad.index] to gamepad.
+-                navigator.set_gamepad(selected_index as usize, Some(&gamepad));
+-
+-                // Step 3.4. If navigator.[[hasGamepadGesture]] is true:
+-                if navigator.has_gamepad_gesture() {
+-                    // Step 3.4.1. Set gamepad.[[exposed]] to true.
+-                    gamepad.set_exposed(true);
+-                    // Step 3.4.2. If document is not null and is fully active, then fire an
+-                    //            event named gamepadconnected at gamepad's relevant global
+-                    //            object using GamepadEvent with its gamepad attribute
+-                    //            initialized to gamepad.
+-                    if window.Document().is_fully_active() {
+-                        gamepad.notify_event(cx, GamepadEventType::Connected);
+-                    }
+-                }
+-            }));
+-    }
+-
+-    /// <https://www.w3.org/TR/gamepad/#dfn-gamepaddisconnected>
+-    #[cfg(feature = "gamepad")]
+-    fn handle_gamepad_disconnect(&self, index: usize) {
+-        // Step 1. Let gamepad be the Gamepad representing the unavailable device.
+-        // Step 2. Queue a global task on the gamepad task source with
+-        //         gamepad's relevant global object to perform the following steps:
+-        let trusted_window = Trusted::new(&*self.window);
+-        self.window
+-            .upcast::<GlobalScope>()
+-            .task_manager()
+-            .gamepad_task_source()
+-            .queue(task!(gamepad_disconnected: move |cx| {
+-                let window = trusted_window.root();
+-                let navigator = window.Navigator(cx);
+-
+-                if let Some(gamepad) = navigator.get_gamepad(index) {
+-                    // Step 2.1. Set gamepad.[[connected]] to false.
+-                    gamepad.update_connected(false);
+-                    // Step 2.2. Let document be gamepad's relevant global object's
+-                    //           associated Document; otherwise null.
+-                    // Step 2.3. If gamepad.[[exposed]] is true and document is not null
+-                    //           and is fully active, then fire an event named
+-                    //           gamepaddisconnected at gamepad's relevant global object
+-                    //           using GamepadEvent with its gamepad attribute
+-                    //           initialized to gamepad.
+-                    if gamepad.exposed() && window.Document().is_fully_active() {
+-                        gamepad.notify_event(cx, GamepadEventType::Disconnected);
+-                    }
+-                }
+-
+-                // Step 2.4. Let navigator be gamepad's relevant global object's
+-                //           Navigator object.
+-                // Step 2.5. Set navigator.[[gamepads]][gamepad.index] to null.
+-                navigator.set_gamepad(index, None);
+-                // Step 2.6. While navigator.[[gamepads]] is not empty and the last item of
+-                //           navigator.[[gamepads]] is null, remove the last item of navigator.[[gamepads]].
+-                navigator.shrink_gamepads_list();
+-            }));
+-    }
+-
+-    /// <https://www.w3.org/TR/gamepad/#receiving-inputs>
+-    #[cfg(feature = "gamepad")]
+-    fn receive_new_gamepad_button_or_axis(&self, index: usize, update_type: GamepadUpdateType) {
+-        // Step 1. Let gamepad be the Gamepad object representing the device that received
+-        //         new button or axis input values.
+-        let trusted_window = Trusted::new(&*self.window);
+-
+-        // Step 2. Queue a global task on the gamepad task source with gamepad's
+-        //         relevant global object to update gamepad state for gamepad.
+-        self.window
+-            .upcast::<GlobalScope>()
+-            .task_manager()
+-            .gamepad_task_source()
+-            .queue(task!(update_gamepad_state: move |cx| {
+-                let window = trusted_window.root();
+-                let document = window.Document();
+-                document.event_handler().update_gamepad_state(cx, index, update_type);
+-            }));
+-    }
+-
+-    /// <https://w3c.github.io/gamepad/#dfn-update-gamepad-state>
+-    #[cfg(feature = "gamepad")]
+-    fn update_gamepad_state(
+-        &self,
+-        cx: &mut JSContext,
+-        gamepad_index: usize,
+-        update_type: GamepadUpdateType,
+-    ) {
+-        use script_bindings::codegen::GenericBindings::PerformanceBinding::PerformanceMethods;
+-        // Step 1. Let now be the current high resolution time given
+-        //         gamepad's relevant global object.
+-        let now = *self.window.Performance(cx).Now();
+-
+-        // Step 6. Let navigator be gamepad's relevant global object's
+-        //         Navigator object.
+-        let navigator = self.window.Navigator(cx);
+-
+-        if let Some(gamepad) = navigator.get_gamepad(gamepad_index) {
+-            // Step 2. Set gamepad.[[timestamp]] to now.
+-            gamepad.update_timestamp(now);
+-            // Step 3. Run the steps to map and normalize axes for gamepad.
+-            // Step 4. Run the steps to map and normalize buttons for gamepad.
+-            match update_type {
+-                GamepadUpdateType::Axis(axis_index, value) => {
+-                    gamepad.map_and_normalize_axes(axis_index, value);
+-                },
+-                GamepadUpdateType::Button(button_index, value) => {
+-                    gamepad.map_and_normalize_buttons(button_index, value);
+-                },
+-            };
+-            // TODO Step 5. Run the steps to record touches for gamepad.
+-
+-            // Step 7. If navigator.[[hasGamepadGesture]] is false and
+-            //         gamepad contains a gamepad user gesture:
+-            if !navigator.has_gamepad_gesture() && contains_user_gesture(update_type) {
+-                // Step 7.1. Set navigator.[[hasGamepadGesture]] to true.
+-                navigator.set_has_gamepad_gesture(true);
+-                // Step 7.2. For each connectedGamepad of navigator.[[gamepads]]:
+-                navigator
+-                    .get_connected_gamepad()
+-                    .iter()
+-                    .for_each(|connected_gamepad| {
+-                        // Step 7.2.1. Set connectedGamepad.[[exposed]] to true.
+-                        connected_gamepad.set_exposed(true);
+-                        // Step 7.2.2. Set connectedGamepad.[[timestamp]] to now.
+-                        connected_gamepad.update_timestamp(now);
+-                        // Step 7.2.3. Let document be gamepad's relevant global
+-                        //             object's associated Document; otherwise null.
+-                        // Step 7.2.4. If document is not null and is fully active,
+-                        //             then queue a global task on the gamepad task
+-                        //             source to fire an event named gamepadconnected
+-                        //             at gamepad's relevant global object.
+-                        let trusted_gamepad = Trusted::new(&**connected_gamepad);
+-                        if self.window.Document().is_fully_active() {
+-                            self.window
+-                                .upcast::<GlobalScope>()
+-                                .task_manager()
+-                                .gamepad_task_source()
+-                                .queue(task!(fire_gamepad_connected: move |cx| {
+-                                    let gamepad = trusted_gamepad.root();
+-                                    gamepad.notify_event(cx, GamepadEventType::Connected);
+-                                }));
+-                        }
+-                    });
+-            }
+-        }
+-    }
+-
+     /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
+     #[expect(unsafe_code)]
+     pub(crate) fn handle_embedder_scroll_event(&self, scrolled_node: ExternalScrollId) {
+@@ -2186,10 +2338,7 @@
              let node = unsafe {
                  node::from_untrusted_node_address(UntrustedNodeAddress::from_id(node_id))
              };
@@ -17987,7 +18233,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              };
  
-@@ -2321,6 +2698,20 @@
+@@ -2321,6 +2470,20 @@
              if scrolling_box.is_viewport() {
                  break;
              }
@@ -18008,7 +18254,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parent = scrolling_box.parent().unwrap_or_else(|| {
                  document.viewport_scrolling_box(ScrollContainerQueryFlags::Inclusive)
              });
-@@ -2357,11 +2748,27 @@
+@@ -2357,11 +2520,27 @@
              )
          };
  
@@ -18037,7 +18283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let (_, delta) = calculate_current_scroll_offset_and_delta();
              self.window
                  .paint_api()
-@@ -2396,7 +2803,39 @@
+@@ -2396,7 +2575,39 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta();
@@ -18078,7 +18324,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Get or create a pointer ID for the given touch identifier.
-@@ -3036,6 +3475,88 @@
+@@ -3036,6 +3247,88 @@
          }
      }
  
@@ -18167,7 +18413,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      pub(crate) fn install_drag_gesture(&self, drag_gesture: DragGesture) {
          *self.drag_gesture.borrow_mut() = Some(drag_gesture);
-@@ -3043,7 +3564,12 @@
+@@ -3043,7 +3336,12 @@
  
      /// Maybe activate a link in this node or one of its ancestors when it is the target
      /// of an auxiliary click.
@@ -18181,7 +18427,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let no_gc = cx.no_gc();
          let Some(url) = node
              .inclusive_ancestors_unrooted(no_gc, ShadowIncluding::Yes)
-@@ -3059,17 +3585,21 @@
+@@ -3059,17 +3357,21 @@
          else {
              return;
          };
@@ -18497,7 +18743,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn image_cache(&self) -> StdArc<dyn ImageCache> {
          self.image_cache.clone()
      }
-@@ -880,6 +1038,30 @@
+@@ -880,6 +1038,36 @@
              self.salvageable.set(false);
          }
  
@@ -18519,6 +18765,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            locks.gone();
 +        }
 +
++        // (kweb) And its game controllers (one that is kept finds them again).
++        #[cfg(feature = "gamepad")]
++        if !self.window_detached() {
++            crate::dom::gamepad::pads::gone(&self.window);
++        }
++
 +        // (kweb) A page with MIDI devices is not kept (as Chromium: "RequestedMIDIPermission"):
 +        // Kite lets them go.
 +        if !self.window_detached() && crate::dom::midi::midiclient::page_gone(&self.window) {
@@ -18528,7 +18780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.clean_up_media_elements(cx.no_gc());
  
          // Step 3. For each WebTransport object transport whose relevant global object is window, run the context cleanup steps given transport.
-@@ -940,6 +1122,22 @@
+@@ -940,6 +1128,22 @@
          }
      }
  
@@ -18551,7 +18803,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn document_element_changed(&self) {
          if self.GetDocumentElement().is_some() {
              // This ensures that if the document element is removed in the future, it
-@@ -1100,6 +1298,16 @@
+@@ -1100,6 +1304,16 @@
  
      /// <https://html.spec.whatwg.org/multipage/#concept-document-bc>
      #[inline]
@@ -18568,7 +18820,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn browsing_context(&self) -> Option<DomRoot<WindowProxy>> {
          if self.has_browsing_context {
              self.window.undiscarded_window_proxy()
-@@ -1122,6 +1330,14 @@
+@@ -1122,6 +1336,14 @@
          self.is_html_document
      }
  
@@ -18583,22 +18835,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn is_xhtml_document(&self) -> bool {
          self.content_type.matches(APPLICATION, "xhtml+xml")
      }
-@@ -1175,7 +1391,14 @@
+@@ -1175,7 +1397,17 @@
          if activity != DocumentActivity::FullyActive {
              if !self.window_detached() {
                  self.window().suspend(cx);
+-            }
 +                // (kweb) Nor is the user followed for it, or shown what it had to say.
 +                if let Some(geolocation) = self.window().maybe_geolocation() {
 +                    geolocation.page_rests();
 +                }
-             }
++                // (A frame of a page that is left is told by this alone.)
++                #[cfg(feature = "gamepad")]
++                crate::dom::gamepad::pads::gone(self.window());
++            }
 +            crate::notices::gone(pipeline_id);
 +            crate::capture::gone(pipeline_id);
 +            crate::rtc::gone(pipeline_id);
              media.suspend(&client_context_id);
              return;
          }
-@@ -1187,8 +1410,21 @@
+@@ -1187,8 +1419,23 @@
          self.title_changed();
          self.notify_embedder_favicon();
          self.dirty_all_nodes(cx.no_gc());
@@ -18617,10 +18873,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if let Some(geolocation) = self.window().maybe_geolocation() {
 +            geolocation.handle_visibility_change(self.VisibilityState());
 +        }
++        #[cfg(feature = "gamepad")]
++        crate::dom::gamepad::pads::visibility_changed(cx, self.window(), !self.Hidden());
  
          if self.ready_state.get() != DocumentReadyState::Complete {
              return;
-@@ -1211,7 +1447,8 @@
+@@ -1211,7 +1458,8 @@
                  // Step 4.6.2 Set document's page showing flag to true.
                  document.page_showing.set(true);
                  // Step 4.6.3 Update the visibility state of document to "visible".
@@ -18630,7 +18888,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 4.6.4 Fire a page transition event named pageshow at document's relevant
                  // global object with true.
                  let event = PageTransitionEvent::new(
-@@ -1268,7 +1505,27 @@
+@@ -1268,7 +1516,27 @@
      }
  
      pub(crate) fn set_url(&self, url: ServoUrl) {
@@ -18658,7 +18916,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn about_base_url(&self) -> Option<ServoUrl> {
-@@ -1286,9 +1543,12 @@
+@@ -1286,9 +1554,12 @@
          if document_url.as_str() == "about:srcdoc" {
              // Step 1.1: Assert: document's about base URL is non-null.
              // Step 1.2: Return document's about base URL.
@@ -18674,7 +18932,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2: If document's URL matches about:blank and document's about base URL is
-@@ -1383,6 +1643,8 @@
+@@ -1383,6 +1654,8 @@
              .next();
          self.target_base_element
              .set(new_target_base_element.as_deref());
@@ -18683,7 +18941,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn quirks_mode(&self) -> QuirksMode {
-@@ -1392,7 +1654,13 @@
+@@ -1392,7 +1665,13 @@
      pub(crate) fn set_quirks_mode(&self, new_mode: QuirksMode) {
          let old_mode = self.quirks_mode.replace(new_mode);
  
@@ -18698,7 +18956,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.window.layout_mut().set_quirks_mode(new_mode);
          }
      }
-@@ -1418,25 +1686,25 @@
+@@ -1418,25 +1697,25 @@
      }
  
      /// Remove any existing association between the provided id and any elements in this document.
@@ -18731,7 +18989,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn register_form_id_listener<T: ?Sized + FormControl>(
-@@ -1622,6 +1890,10 @@
+@@ -1622,6 +1901,10 @@
                  LoadStatus::Started,
              ));
              self.send_to_embedder(EmbedderMsg::Status(webview_id, None));
@@ -18742,7 +19000,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.ready_state.set(DocumentReadyState::Loading);
-@@ -1677,6 +1949,8 @@
+@@ -1677,6 +1960,8 @@
      pub(crate) fn scripting_enabled(&self) -> bool {
          // Scripting is enabled for a node node if node's node document's browsing context is non-null,
          // and scripting is enabled for node's relevant settings object.
@@ -18751,7 +19009,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.has_browsing_context() &&
          // Either settings's global object is not a Window object,
          // or settings's global object's associated Document's active sandboxing flag
-@@ -1789,31 +2063,30 @@
+@@ -1789,31 +2074,30 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -18802,7 +19060,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2: For each item (target, type) in doc’s pending scroll events, in
-@@ -1823,16 +2096,29 @@
+@@ -1823,16 +2107,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -18840,7 +19098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1843,6 +2129,32 @@
+@@ -1843,6 +2140,32 @@
          // Note: This is done above.
      }
  
@@ -18873,7 +19131,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
      ///
      /// > Whenever a viewport gets scrolled (whether in response to user interaction or
-@@ -1886,9 +2198,112 @@
+@@ -1886,9 +2209,112 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
@@ -18986,7 +19244,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
      pub(crate) fn node_from_nodes_and_strings(
          &self,
-@@ -2010,6 +2425,7 @@
+@@ -2010,6 +2436,7 @@
  
      pub(crate) fn invalidate_stylesheets(&self, no_gc: &NoGC) {
          self.stylesheets.borrow_mut().force_dirty(OriginSet::all());
@@ -18994,7 +19252,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Mark the document element dirty so a reflow will be performed.
          //
-@@ -2376,27 +2792,35 @@
+@@ -2376,27 +2803,35 @@
              self.salvageable.set(false);
          }
          let mut can_unload = true;
@@ -19036,7 +19294,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  can_unload = document.check_if_unloading_is_cancelled(cx, true);
                  if !document.salvageable() {
                      self.salvageable.set(false);
-@@ -2496,6 +2920,8 @@
+@@ -2496,6 +2931,8 @@
  
          // Step 2. Set document's completely loaded time to the current time.
          self.completely_loaded.set(true);
@@ -19045,7 +19303,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 3. Let container be document's node navigable's container.
          // TODO
  
-@@ -2577,6 +3003,15 @@
+@@ -2577,6 +3014,15 @@
                  );
                  load_event.set_trusted(true);
                  debug!("About to dispatch load for {:?}", document.url());
@@ -19061,7 +19319,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  window.dispatch_event_with_target_override(cx, &load_event);
  
                  // Step 9.6. Invoke WebDriver BiDi load complete with the Document's browsing context,
-@@ -2618,6 +3053,13 @@
+@@ -2618,6 +3064,13 @@
                  if let Some(fragment) = document.url().fragment() {
                      document.scroll_to_the_fragment(cx, fragment);
                  }
@@ -19075,7 +19333,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }));
  
          // Step 9.
-@@ -2640,6 +3082,14 @@
+@@ -2640,6 +3093,14 @@
          }
      }
  
@@ -19090,7 +19348,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn completely_loaded(&self) -> bool {
          self.completely_loaded.get()
      }
-@@ -2832,7 +3282,11 @@
+@@ -2832,7 +3293,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -19102,7 +19360,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,16 +3844,27 @@
+@@ -3390,16 +3855,27 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -19132,7 +19390,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.current_rendering_epoch
-@@ -3411,7 +3876,10 @@
+@@ -3411,7 +3887,10 @@
              .dirty_canvases
              .borrow_mut()
              .drain(..)
@@ -19144,7 +19402,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .collect();
  
          // The renderer should wait to display the frame until all canvas images are
-@@ -3428,8 +3896,68 @@
+@@ -3428,8 +3907,68 @@
              );
          }
  
@@ -19215,7 +19473,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -3517,6 +4045,12 @@
+@@ -3517,6 +4056,12 @@
          cx: &mut JSContext,
          depth: &ResizeObservationDepth,
      ) -> bool {
@@ -19228,7 +19486,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // As the interior of the loop can trigger garbage collection, we must clone the resize observers
          // before iterating them.
          let mut has_active_resize_observations = false;
-@@ -3605,7 +4139,7 @@
+@@ -3605,7 +4150,7 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#allowed-to-use>
@@ -19237,7 +19495,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. If document's browsing context is null, then return false.
          if !self.has_browsing_context {
              return false;
-@@ -3619,9 +4153,24 @@
+@@ -3619,9 +4164,24 @@
          // Step 3. If the result of running is feature enabled in document for origin on
          // feature, document, and document's origin is "Enabled", then return true.
          // Step 4. Return false.
@@ -19264,7 +19522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Add an [`IntersectionObserver`] to the [`Document`], to be processed in the [`Document`]'s event loop.
-@@ -3657,12 +4206,77 @@
+@@ -3657,12 +4217,77 @@
          self.window()
              .reflow_for_non_flushing_update_the_rendering_queries(cx);
  
@@ -19342,7 +19600,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Step 2.1-2.2 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
      fn update_single_intersection_observer_steps(
          &self,
-@@ -4087,6 +4701,16 @@
+@@ -4087,6 +4712,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -19359,7 +19617,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4252,6 +4876,7 @@
+@@ -4252,6 +4887,7 @@
              document_or_shadow_root: DocumentOrShadowRoot::new(window),
              window: Dom::from_ref(window),
              has_browsing_context,
@@ -19367,7 +19625,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              implementation: Default::default(),
              content_type,
              last_modified,
-@@ -4266,6 +4891,7 @@
+@@ -4266,6 +4902,7 @@
              // https://dom.spec.whatwg.org/#concept-document-encoding
              encoding: Cell::new(encoding),
              is_html_document: is_html_document == IsHTMLDocument::HTMLDocument,
@@ -19375,7 +19633,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              activity: Cell::new(activity),
              tag_map: DomRefCell::new(HashMapTracedValues::new_fx()),
              tagns_map: DomRefCell::new(HashMapTracedValues::new_fx()),
-@@ -4275,11 +4901,13 @@
+@@ -4275,11 +4912,13 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -19389,7 +19647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              stylesheet_list: MutNullableDom::new(None),
              // https://html.spec.whatwg.org/multipage/#current-document-readiness
              // > Each Document has a current document readiness, a string, initially "complete".
-@@ -4313,22 +4941,34 @@
+@@ -4313,22 +4952,34 @@
              ignore_opens_during_unload_counter: Default::default(),
              spurious_animation_frames: Cell::new(0),
              fullscreen_element: MutNullableDom::new(None),
@@ -19424,7 +19682,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              media_controls: DomRefCell::new(HashMap::new()),
              dirty_canvases: DomRefCell::new(Default::default()),
              has_pending_animated_image_update: Cell::new(false),
-@@ -4350,6 +4990,7 @@
+@@ -4350,6 +5001,7 @@
              has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
              intersection_observer_task_queued: Cell::new(false),
              intersection_observers: Default::default(),
@@ -19432,7 +19690,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              highlighted_dom_node: Default::default(),
              lcp_candidates: DomRefCell::new(Default::default()),
              paint_timing_info: Cell::new(PaintTimingInfo::now()),
-@@ -4357,6 +4998,7 @@
+@@ -4357,6 +5009,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -19440,7 +19698,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +5008,8 @@
+@@ -4366,6 +5019,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -19449,7 +19707,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +5030,9 @@
+@@ -4386,6 +5041,9 @@
              )),
              image_cache,
              history: Default::default(),
@@ -19459,7 +19717,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4530,9 +5177,24 @@
+@@ -4530,9 +5188,24 @@
          pipeline_id: PipelineId,
          image_cache: StdArc<dyn ImageCache>,
      ) -> DomRoot<Document> {
@@ -19484,7 +19742,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              None,
              has_browsing_context,
              url,
-@@ -4560,6 +5222,7 @@
+@@ -4560,6 +5233,7 @@
      fn new_with_proto(
          cx: &mut JSContext,
          window: &Window,
@@ -19492,7 +19750,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          proto: Option<HandleObject>,
          has_browsing_context: HasBrowsingContext,
          url: Option<ServoUrl>,
-@@ -4582,34 +5245,46 @@
+@@ -4582,34 +5256,46 @@
          image_cache: StdArc<dyn ImageCache>,
      ) -> DomRoot<Document> {
          let timeline = DocumentTimeline::new(cx, window);
@@ -19565,7 +19823,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          {
              let node = document.upcast::<Node>();
              node.set_owner_doc(&document);
-@@ -4633,6 +5308,16 @@
+@@ -4633,6 +5319,16 @@
          self.resource_fetch_timing.borrow()
      }
  
@@ -19582,7 +19840,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn navigation_timing(&self) -> Rc<NavigationTiming> {
          self.navigation_timing.clone()
      }
-@@ -4665,6 +5350,43 @@
+@@ -4665,6 +5361,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -19626,7 +19884,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4733,17 +5455,19 @@
+@@ -4733,17 +5466,19 @@
      }
  
      /// Flushes the stylesheet list, and returns whether any stylesheet changed.
@@ -19652,7 +19910,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn salvageable(&self) -> bool {
-@@ -4807,6 +5531,25 @@
+@@ -4807,6 +5542,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -19678,7 +19936,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5568,13 @@
+@@ -4825,6 +5579,13 @@
              return;
          }
  
@@ -19692,7 +19950,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -4950,6 +5700,15 @@
+@@ -4950,6 +5711,15 @@
          shadow_roots.remove(&Dom::from_ref(shadow_root));
      }
  
@@ -19708,7 +19966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn invalidate_shadow_roots_stylesheets(&self) {
          self.shadow_roots_styles_changed.set(true);
      }
-@@ -5046,15 +5805,10 @@
+@@ -5046,15 +5816,10 @@
          debug_assert!(cssom_stylesheet.is_constructed());
  
          let sheet = cssom_stylesheet.style_stylesheet().clone();
@@ -19728,7 +19986,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.has_browsing_context() {
              self.add_stylesheet_to_stylist(
-@@ -5152,6 +5906,14 @@
+@@ -5152,6 +5917,14 @@
              .current_time_in_seconds()
      }
  
@@ -19743,7 +20001,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5977,9 @@
+@@ -5215,6 +5988,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -19753,7 +20011,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5326,6 +6091,26 @@
+@@ -5326,6 +6102,26 @@
          *self.declarative_refresh.borrow_mut() = Some(refresh);
      }
  
@@ -19780,21 +20038,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#visibility-state>
      fn update_visibility_state(
          &self,
-@@ -5380,6 +6165,13 @@
-                 });
+@@ -5365,19 +6161,19 @@
+             geolocation.handle_visibility_change(visibility_state);
          }
  
+-        // <https://www.w3.org/TR/gamepad/#handling-visibility-change>
++        // (kweb) Game controllers are for the page that is to be seen.
+         #[cfg(feature = "gamepad")]
++        crate::dom::gamepad::pads::visibility_changed(
++            cx,
++            &self.window,
++            visibility_state == DocumentVisibilityState::Visible,
++        );
++
 +        // (kweb) <https://w3c.github.io/screen-wake-lock/#handling-document-loss-of-visibility>
-+        if visibility_state == DocumentVisibilityState::Hidden {
+         if visibility_state == DocumentVisibilityState::Hidden {
+-            self.window
+-                .Navigator(cx)
+-                .GetGamepads(cx)
+-                .unwrap_or_default()
+-                .iter_mut()
+-                .for_each(|gamepad| {
+-                    if let Some(g) = gamepad {
+-                        g.vibration_actuator().handle_visibility_change();
+-                    }
+-                });
 +            if let Some(locks) = self.window.wake_lock_if_any() {
 +                locks.release_all(cx);
 +            }
-+        }
-+
+         }
+ 
          // Step 7 Fire an event named visibilitychange at document, with its bubbles attribute initialized to true.
-         self.upcast::<EventTarget>()
-             .fire_bubbling_event(cx, atom!("visibilitychange"));
-@@ -5399,9 +6191,13 @@
+@@ -5399,9 +6195,13 @@
          self.has_trustworthy_ancestor_origin.get()
      }
  
@@ -19810,7 +20085,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://fetch.spec.whatwg.org/#determine-the-network-partition-key>
-@@ -5490,6 +6286,149 @@
+@@ -5490,6 +6290,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -19960,7 +20235,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -5505,6 +6444,44 @@
+@@ -5505,6 +6448,44 @@
          self.favicon.borrow().clone()
      }
  
@@ -20005,7 +20280,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fullscreen_element(&self) -> Option<DomRoot<Element>> {
          self.fullscreen_element.get()
      }
-@@ -5579,6 +6556,14 @@
+@@ -5579,6 +6560,14 @@
          self.theme.get()
      }
  
@@ -20020,7 +20295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_theme(&self, new_theme: Option<Theme>) {
          self.theme.set(new_theme);
          self.window.refresh_theme();
-@@ -5649,6 +6634,7 @@
+@@ -5649,6 +6638,7 @@
          Ok(Document::new_with_proto(
              cx,
              window,
@@ -20028,7 +20303,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              proto,
              HasBrowsingContext::No,
              None,
-@@ -6045,9 +7031,11 @@
+@@ -6045,9 +7035,11 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -20042,7 +20317,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )));
          }
  
-@@ -6682,6 +7670,12 @@
+@@ -6682,6 +7674,12 @@
          })
      }
  
@@ -20055,7 +20330,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -6791,6 +7785,10 @@
+@@ -6791,6 +7789,10 @@
          }
  
          let url = self.url();
@@ -20066,7 +20341,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (tx, rx) =
              profile_generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let _ = self
-@@ -6815,6 +7813,9 @@
+@@ -6815,6 +7817,9 @@
          if !cookie.is_valid_for_cookie() {
              return Ok(());
          }
@@ -20076,7 +20351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let cookies = if let Some(cookie) = Cookie::parse(cookie.to_string()).ok().map(Serde) {
              vec![cookie]
-@@ -6840,6 +7841,33 @@
+@@ -6840,6 +7845,33 @@
          self.set_body_attribute(cx, &local_name!("bgcolor"), value)
      }
  
@@ -20110,7 +20385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-fgcolor>
      fn FgColor(&self) -> DOMString {
          self.get_body_attribute(&local_name!("text"))
-@@ -7019,6 +8047,39 @@
+@@ -7019,6 +8051,39 @@
          )
      }
  
@@ -20150,7 +20425,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7270,6 +8331,20 @@
+@@ -7270,6 +8335,20 @@
          _show_ui: bool,
          value: TrustedHTMLOrString,
      ) -> Fallible<bool> {
@@ -20171,7 +20446,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if command_id == "insertHTML" {
              TrustedHTML::get_trusted_type_compliant_string(
                  cx,
-@@ -7286,17 +8361,25 @@
+@@ -7286,17 +8365,25 @@
              }
          };
  
@@ -20198,7 +20473,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // > When the queryCommandSupported(command) method on the Document interface is invoked,
          // the user agent must return true if command is supported and available
          // within the current script on the current site, and false otherwise.
-@@ -7328,6 +8411,64 @@
+@@ -7328,6 +8415,64 @@
          SetOnfullscreenchange
      );
  
@@ -20263,7 +20538,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreenenabled>
      fn FullscreenEnabled(&self) -> bool {
          self.get_allow_fullscreen()
-@@ -7469,6 +8610,60 @@
+@@ -7469,6 +8614,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -20324,7 +20599,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  fn update_with_current_instant(marker: &Cell<Option<CrossProcessInstant>>) {
-@@ -7677,3 +8872,15 @@
+@@ -7677,3 +8876,15 @@
          None
      }
  }
@@ -27095,7 +27370,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Determine if there are any listeners for a given event type.
-@@ -595,7 +623,7 @@
+@@ -563,6 +591,10 @@
+ 
+     /// <https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handlers-11>
+     fn set_inline_event_listener(&self, ty: Atom, listener: &mut Option<InlineEventListener>) {
++        #[cfg(feature = "gamepad")]
++        if listener.is_some() {
++            crate::dom::gamepad::pads::listened(self, &ty);
++        }
+         let mut handlers = self.ensure_handlers();
+         let entries = match handlers.entry(ty.clone()) {
+             Occupied(entry) => entry.into_mut(),
+@@ -595,7 +627,7 @@
                          passive: self.default_passive_value(&ty),
                          removed: false,
                      })));
@@ -27104,7 +27390,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
              },
          }
-@@ -982,7 +1010,7 @@
+@@ -952,6 +984,8 @@
+             None => return,
+         };
+         let ty = Atom::from(ty);
++        #[cfg(feature = "gamepad")]
++        crate::dom::gamepad::pads::listened(self, &ty);
+         let mut handlers = self.ensure_handlers();
+         let entries = match handlers.entry(ty.clone()) {
+             Occupied(entry) => entry.into_mut(),
+@@ -982,7 +1016,7 @@
                  passive,
                  removed: false,
              })));
@@ -30729,6 +31024,1029 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 16
          // > Resolve promise with undefined.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gamepad/gamepadhapticactuator.rs b/servo-script/dom/gamepad/gamepadhapticactuator.rs
+--- a/servo-script/dom/gamepad/gamepadhapticactuator.rs
++++ b/servo-script/dom/gamepad/gamepadhapticactuator.rs
+@@ -2,394 +2,37 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-use std::cell::Cell;
+-
+ use dom_struct::dom_struct;
+-use embedder_traits::{DualRumbleEffectParams, EmbedderMsg, GamepadSupportedHapticEffects};
+-use js::context::JSContext;
+ use js::realm::CurrentRealm;
+-use js::rust::MutableHandleValue;
+-use script_bindings::cell::DomRefCell;
+-use script_bindings::reflector::{Reflector, reflect_dom_object};
+-use servo_base::generic_channel::GenericCallback;
++use script_bindings::reflector::Reflector;
+ 
+ use crate::dom::bindings::codegen::Bindings::GamepadHapticActuatorBinding::{
+-    GamepadEffectParameters, GamepadHapticActuatorMethods, GamepadHapticEffectType,
++    GamepadHapticActuatorMethods, GamepadHapticActuatorType,
+ };
+-use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
+-use crate::dom::bindings::error::Error;
+-use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
+-use crate::dom::bindings::reflector::DomGlobal;
+-use crate::dom::bindings::root::DomRoot;
+-use crate::dom::bindings::str::DOMString;
+-use crate::dom::bindings::utils::to_frozen_array;
+-use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
+-use crate::dom::window::Window;
+-use crate::tasks::task_source::SendableTaskSource;
+-
+-struct HapticEffectListener {
+-    task_source: SendableTaskSource,
+-    context: Trusted<GamepadHapticActuator>,
+-}
+-
+-impl HapticEffectListener {
+-    fn handle_stopped(&self, stopped_successfully: bool) {
+-        let context = self.context.clone();
+-        self.task_source
+-            .queue(task!(handle_haptic_effect_stopped: move |cx| {
+-                let actuator = context.root();
+-                actuator.handle_haptic_effect_stopped(cx, stopped_successfully);
+-            }));
+-    }
+-
+-    fn handle_completed(&self, completed_successfully: bool) {
+-        let context = self.context.clone();
+-        self.task_source
+-            .queue(task!(handle_haptic_effect_completed: move |cx| {
+-                let actuator = context.root();
+-                actuator.handle_haptic_effect_completed(cx, completed_successfully);
+-            }));
+-    }
+-}
++use crate::dom::bindings::num::Finite;
++use crate::dom::promise::{Promise, RootedPromise};
+ 
+-/// <https://www.w3.org/TR/gamepad/#gamepadhapticactuator-interface>
++/// (kweb) <https://w3c.github.io/gamepad/extensions.html#gamepadhapticactuator-interface>, as
++/// Firefox has it: a name that scripts look for. No controller has one here
++/// (`Gamepad::HapticActuators`). Servo had the later draft, which is Chromium's.
+ #[dom_struct]
+ pub(crate) struct GamepadHapticActuator {
+     reflector_: Reflector,
+-    gamepad_index: u32,
+-    /// <https://www.w3.org/TR/gamepad/#dfn-effects>
+-    effects: Vec<GamepadHapticEffectType>,
+-    /// <https://www.w3.org/TR/gamepad/#dfn-playingeffectpromise>
+-    playing_effect_promise: DomRefCell<Option<TracedPromise>>,
+-    /// The current sequence ID for playing effects,
+-    /// incremented on every call to playEffect() or reset().
+-    /// Used to ensure that promises are resolved correctly.
+-    /// Based on this pending PR <https://github.com/w3c/gamepad/pull/201>
+-    sequence_id: Cell<u32>,
+-    /// The sequence ID during the last playEffect() call
+-    effect_sequence_id: Cell<u32>,
+-    /// The sequence ID during the last reset() call
+-    reset_sequence_id: Cell<u32>,
+-}
+-
+-impl GamepadHapticActuator {
+-    fn new_inherited(
+-        gamepad_index: u32,
+-        supported_haptic_effects: GamepadSupportedHapticEffects,
+-    ) -> GamepadHapticActuator {
+-        let mut effects = vec![];
+-        if supported_haptic_effects.supports_dual_rumble {
+-            effects.push(GamepadHapticEffectType::Dual_rumble);
+-        }
+-        if supported_haptic_effects.supports_trigger_rumble {
+-            effects.push(GamepadHapticEffectType::Trigger_rumble);
+-        }
+-        Self {
+-            reflector_: Reflector::new(),
+-            gamepad_index,
+-            effects,
+-            playing_effect_promise: DomRefCell::new(None),
+-            sequence_id: Cell::new(0),
+-            effect_sequence_id: Cell::new(0),
+-            reset_sequence_id: Cell::new(0),
+-        }
+-    }
+-
+-    pub(crate) fn new(
+-        cx: &mut JSContext,
+-        window: &Window,
+-        gamepad_index: u32,
+-        supported_haptic_effects: GamepadSupportedHapticEffects,
+-    ) -> DomRoot<GamepadHapticActuator> {
+-        reflect_dom_object(
+-            cx,
+-            Box::new(GamepadHapticActuator::new_inherited(
+-                gamepad_index,
+-                supported_haptic_effects,
+-            )),
+-            window,
+-        )
+-    }
+ }
+ 
+ impl GamepadHapticActuatorMethods<crate::DomTypeHolder> for GamepadHapticActuator {
+-    /// <https://www.w3.org/TR/gamepad/#dom-gamepadhapticactuator-effects>
+-    fn Effects(&self, cx: &mut JSContext, retval: MutableHandleValue) {
+-        to_frozen_array(cx, self.effects.as_slice(), retval)
+-    }
+-
+-    /// <https://www.w3.org/TR/gamepad/#dom-gamepadhapticactuator-playeffect>
+-    fn PlayEffect(
++    fn Pulse(
+         &self,
+         cx: &mut CurrentRealm,
+-        type_: GamepadHapticEffectType,
+-        params: &GamepadEffectParameters,
++        _value: Finite<f64>,
++        _duration: Finite<f64>,
+     ) -> RootedPromise {
+-        let playing_effect_promise = Promise::new_in_realm(cx);
+-
+-        // <https://www.w3.org/TR/gamepad/#dfn-valid-effect>
+-        match type_ {
+-            // <https://www.w3.org/TR/gamepad/#dfn-valid-dual-rumble-effect>
+-            GamepadHapticEffectType::Dual_rumble => {
+-                if *params.strongMagnitude < 0.0 || *params.strongMagnitude > 1.0 {
+-                    playing_effect_promise.reject_error(
+-                        cx,
+-                        Error::Type(
+-                            c"Strong magnitude value is not within range of 0.0 to 1.0.".to_owned(),
+-                        ),
+-                    );
+-                    return playing_effect_promise;
+-                } else if *params.weakMagnitude < 0.0 || *params.weakMagnitude > 1.0 {
+-                    playing_effect_promise.reject_error(
+-                        cx,
+-                        Error::Type(
+-                            c"Weak magnitude value is not within range of 0.0 to 1.0.".to_owned(),
+-                        ),
+-                    );
+-                    return playing_effect_promise;
+-                }
+-            },
+-            // <https://www.w3.org/TR/gamepad/#dfn-valid-trigger-rumble-effect>
+-            GamepadHapticEffectType::Trigger_rumble => {
+-                if *params.strongMagnitude < 0.0 || *params.strongMagnitude > 1.0 {
+-                    playing_effect_promise.reject_error(
+-                        cx,
+-                        Error::Type(
+-                            c"Strong magnitude value is not within range of 0.0 to 1.0.".to_owned(),
+-                        ),
+-                    );
+-                    return playing_effect_promise;
+-                } else if *params.weakMagnitude < 0.0 || *params.weakMagnitude > 1.0 {
+-                    playing_effect_promise.reject_error(
+-                        cx,
+-                        Error::Type(
+-                            c"Weak magnitude value is not within range of 0.0 to 1.0.".to_owned(),
+-                        ),
+-                    );
+-                    return playing_effect_promise;
+-                } else if *params.leftTrigger < 0.0 || *params.leftTrigger > 1.0 {
+-                    playing_effect_promise.reject_error(
+-                        cx,
+-                        Error::Type(
+-                            c"Left trigger value is not within range of 0.0 to 1.0.".to_owned(),
+-                        ),
+-                    );
+-                    return playing_effect_promise;
+-                } else if *params.rightTrigger < 0.0 || *params.rightTrigger > 1.0 {
+-                    playing_effect_promise.reject_error(
+-                        cx,
+-                        Error::Type(
+-                            c"Right trigger value is not within range of 0.0 to 1.0.".to_owned(),
+-                        ),
+-                    );
+-                    return playing_effect_promise;
+-                }
+-            },
+-        }
+-
+-        let document = self.global().as_window().Document();
+-        if !document.is_fully_active() {
+-            playing_effect_promise.reject_error(cx, Error::InvalidState(None));
+-        }
+-
+-        self.sequence_id.set(self.sequence_id.get().wrapping_add(1));
+-
+-        let previous_promise = self
+-            .playing_effect_promise
+-            .borrow_mut()
+-            .take()
+-            .map(|promise| promise.root(cx));
+-        if let Some(promise) = previous_promise {
+-            let trusted_promise = TrustedPromise::from(&promise);
+-            self.global().task_manager().gamepad_task_source().queue(
+-                task!(preempt_promise: move |cx| {
+-                    let promise = trusted_promise.root(cx);
+-                    let message = DOMString::from_static("preempted");
+-                    promise.resolve_native(cx, &message);
+-                }),
+-            );
+-        }
+-
+-        if !self.effects.contains(&type_) {
+-            playing_effect_promise.reject_error(cx, Error::NotSupported(None));
+-            return playing_effect_promise;
+-        }
+-
+-        *self.playing_effect_promise.borrow_mut() = Some(playing_effect_promise.to_traced());
+-        self.effect_sequence_id.set(self.sequence_id.get());
+-
+-        let context = Trusted::new(self);
+-        let listener = HapticEffectListener {
+-            task_source: self.global().task_manager().gamepad_task_source().into(),
+-            context,
+-        };
+-
+-        let callback = GenericCallback::new(move |message| match message {
+-            Ok(msg) => listener.handle_completed(msg),
+-            Err(error) => warn!("Error receiving a GamepadMsg: {error:?}"),
+-        })
+-        .expect("Could not create generic callback");
+-
+-        // Note: The spec says we SHOULD also pass a playEffectTimestamp for more precise playback timing
+-        // when start_delay is non-zero, but this is left more as a footnote without much elaboration.
+-        // <https://www.w3.org/TR/gamepad/#dfn-issue-a-haptic-effect>
+-
+-        let params = DualRumbleEffectParams {
+-            duration: params.duration as f64,
+-            start_delay: params.startDelay as f64,
+-            strong_magnitude: *params.strongMagnitude,
+-            weak_magnitude: *params.weakMagnitude,
+-        };
+-        let event = EmbedderMsg::PlayGamepadHapticEffect(
+-            document.webview_id(),
+-            self.gamepad_index as usize,
+-            embedder_traits::GamepadHapticEffectType::DualRumble(params),
+-            callback,
+-        );
+-        self.global().as_window().send_to_embedder(event);
+-
+-        playing_effect_promise
+-    }
+-
+-    /// <https://www.w3.org/TR/gamepad/#dom-gamepadhapticactuator-reset>
+-    fn Reset(&self, cx: &mut CurrentRealm) -> RootedPromise {
+         let promise = Promise::new_in_realm(cx);
+-
+-        let document = self.global().as_window().Document();
+-        if !document.is_fully_active() {
+-            promise.reject_error(cx, Error::InvalidState(None));
+-            return promise;
+-        }
+-
+-        self.sequence_id.set(self.sequence_id.get().wrapping_add(1));
+-
+-        let previous_promise = self
+-            .playing_effect_promise
+-            .borrow_mut()
+-            .take()
+-            .map(|promise| promise.root(cx));
+-        if let Some(previous_promise) = previous_promise {
+-            let trusted_promise = TrustedPromise::from(&previous_promise);
+-            self.global().task_manager().gamepad_task_source().queue(
+-                task!(preempt_promise: move |cx| {
+-                    let promise = trusted_promise.root(cx);
+-                    let message = DOMString::from_static("preempted");
+-                    promise.resolve_native(cx, &message);
+-                }),
+-            );
+-        }
+-
+-        *self.playing_effect_promise.borrow_mut() = Some(promise.to_traced());
+-
+-        self.reset_sequence_id.set(self.sequence_id.get());
+-
+-        let context = Trusted::new(self);
+-        let listener = HapticEffectListener {
+-            task_source: self.global().task_manager().gamepad_task_source().into(),
+-            context,
+-        };
+-
+-        let callback = GenericCallback::new(move |message| match message {
+-            Ok(success) => listener.handle_stopped(success),
+-            Err(error) => warn!("Error receiving a GamepadMsg: {error:?}"),
+-        })
+-        .expect("Could not create callback");
+-
+-        let event = EmbedderMsg::StopGamepadHapticEffect(
+-            document.webview_id(),
+-            self.gamepad_index as usize,
+-            callback,
+-        );
+-        self.global().as_window().send_to_embedder(event);
+-
++        promise.resolve_native(cx, &false);
+         promise
+     }
+-}
+-
+-impl GamepadHapticActuator {
+-    /// <https://www.w3.org/TR/gamepad/#dom-gamepadhapticactuator-playeffect>
+-    /// We are in the task queued by the "in-parallel" steps.
+-    fn handle_haptic_effect_completed(&self, cx: &mut JSContext, completed_successfully: bool) {
+-        if self.effect_sequence_id.get() != self.sequence_id.get() || !completed_successfully {
+-            return;
+-        }
+-        let playing_effect_promise = self
+-            .playing_effect_promise
+-            .borrow_mut()
+-            .take()
+-            .map(|promise| promise.root(cx));
+-        if let Some(promise) = playing_effect_promise {
+-            let message = DOMString::from_static("complete");
+-            promise.resolve_native(cx, &message);
+-        }
+-    }
+-
+-    /// <https://www.w3.org/TR/gamepad/#dom-gamepadhapticactuator-reset>
+-    /// We are in the task queued by the "in-parallel" steps.
+-    pub(crate) fn handle_haptic_effect_stopped(
+-        &self,
+-        cx: &mut JSContext,
+-        stopped_successfully: bool,
+-    ) {
+-        if !stopped_successfully {
+-            return;
+-        }
+-
+-        let playing_effect_promise = self
+-            .playing_effect_promise
+-            .borrow_mut()
+-            .take()
+-            .map(|promise| promise.root(cx));
+-
+-        if let Some(promise) = playing_effect_promise {
+-            let trusted_promise = TrustedPromise::from(&promise);
+-            let sequence_id = self.sequence_id.get();
+-            let reset_sequence_id = self.reset_sequence_id.get();
+-            self.global().task_manager().gamepad_task_source().queue(
+-                task!(complete_promise: move |cx| {
+-                    if sequence_id != reset_sequence_id {
+-                        warn!("Mismatched sequence/reset sequence ids: {} != {}", sequence_id, reset_sequence_id);
+-                        return;
+-                    }
+-                    let promise = trusted_promise.root(cx);
+-                    let message = DOMString::from_static("complete");
+-                    promise.resolve_native(cx, &message);
+-                })
+-            );
+-        }
+-    }
+-
+-    /// <https://www.w3.org/TR/gamepad/#handling-visibility-change>
+-    pub(crate) fn handle_visibility_change(&self) {
+-        if self.playing_effect_promise.borrow().is_none() {
+-            return;
+-        }
+-
+-        let this = Trusted::new(self);
+-        self.global().task_manager().gamepad_task_source().queue(
+-            task!(stop_playing_effect: move |cx| {
+-                let actuator = this.root();
+-                let playing_effect_promise = actuator
+-                    .playing_effect_promise
+-                    .borrow_mut()
+-                    .take()
+-                    .map(|promise| promise.root(cx));
+-                let Some(promise) = playing_effect_promise else {
+-                    return;
+-                };
+-                let message = DOMString::from_static("preempted");
+-                promise.resolve_native(cx, &message);
+-            }),
+-        );
+-
+-        let callback = GenericCallback::new(|_| ()).expect("Could not create callback");
+ 
+-        let document = self.global().as_window().Document();
+-        let event = EmbedderMsg::StopGamepadHapticEffect(
+-            document.webview_id(),
+-            self.gamepad_index as usize,
+-            callback,
+-        );
+-        self.global().as_window().send_to_embedder(event);
++    fn Type(&self) -> GamepadHapticActuatorType {
++        GamepadHapticActuatorType::Vibration
+     }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gamepad/gamepad.rs b/servo-script/dom/gamepad/gamepad.rs
+--- a/servo-script/dom/gamepad/gamepad.rs
++++ b/servo-script/dom/gamepad/gamepad.rs
+@@ -2,12 +2,13 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-use std::cell::{Cell, RefCell};
++use std::cell::Cell;
++use std::time::Instant;
+ 
+ use dom_struct::dom_struct;
+-use embedder_traits::{GamepadSupportedHapticEffects, GamepadUpdateType};
+ use js::context::JSContext;
+ use js::rust::MutableHandleValue;
++use script_bindings::cell::DomRefCell;
+ use script_bindings::reflector::{Reflector, reflect_dom_object};
+ 
+ use super::gamepadbutton::GamepadButton;
+@@ -27,19 +28,15 @@
+ use crate::dom::gamepadevent::{GamepadEvent, GamepadEventType};
+ use crate::dom::window::Window;
+ 
+-// This value is for determining when to consider a gamepad as having a user gesture
+-// from an axis tilt. This matches the threshold in Chromium.
+-const AXIS_TILT_THRESHOLD: f64 = 0.5;
+-// This value is for determining when to consider a non-digital button "pressed".
+-// Like Gecko and Chromium it derives from the XInput trigger threshold.
+-const BUTTON_PRESS_THRESHOLD: f64 = 30.0 / 255.0;
+-
++/// (kweb) One controller, for as long as it is plugged in. The page may keep it and look at
++/// it in each frame: it is kept as the device is (`pads`), as in Firefox.
+ #[dom_struct]
+ pub(crate) struct Gamepad {
+     reflector_: Reflector,
+-    gamepad_id: u32,
++    /// Which one of kweb-gamepad's it is.
++    serial: u64,
+     id: String,
+-    index: Cell<i32>,
++    index: i32,
+     connected: Cell<bool>,
+     timestamp: Cell<f64>,
+     mapping_type: GamepadMappingType,
+@@ -48,102 +45,92 @@
+     buttons: Vec<Dom<GamepadButton>>,
+     #[ignore_malloc_size_of = "mozjs"]
+     frozen_axes: CachedFrozenArray,
+-    axes: RefCell<Vec<f64>>,
+-    pose: Option<Dom<GamepadPose>>,
+-    #[ignore_malloc_size_of = "Defined in rust-webvr"]
+-    hand: GamepadHand,
+-    axis_bounds: (f64, f64),
+-    button_bounds: (f64, f64),
++    axes: DomRefCell<Vec<f64>>,
++    #[ignore_malloc_size_of = "mozjs"]
++    frozen_actuators: CachedFrozenArray,
++    /// Of when what is here is.
++    changed: Cell<Option<Instant>>,
++    /// <https://www.w3.org/TR/gamepad/#dfn-exposed>
+     exposed: Cell<bool>,
+-    vibration_actuator: Dom<GamepadHapticActuator>,
+ }
+ 
+ impl Gamepad {
+-    #[allow(clippy::too_many_arguments)]
+-    fn new_inherited(
+-        gamepad_id: u32,
+-        id: String,
++    /// <https://www.w3.org/TR/gamepad/#dfn-a-new-gamepad>
++    pub(crate) fn new(
++        cx: &mut JSContext,
++        window: &Window,
+         index: i32,
+-        connected: bool,
+-        timestamp: f64,
+-        mapping_type: GamepadMappingType,
+-        buttons: &[&GamepadButton],
+-        pose: Option<&GamepadPose>,
+-        hand: GamepadHand,
+-        axis_bounds: (f64, f64),
+-        button_bounds: (f64, f64),
+-        vibration_actuator: &GamepadHapticActuator,
+-    ) -> Gamepad {
+-        Self {
++        pad: &kweb_gamepad::Pad,
++        time: f64,
++    ) -> DomRoot<Gamepad> {
++        let buttons: Vec<_> =
++            pad.buttons.iter().map(|_| GamepadButton::new(cx, window, false, false)).collect();
++        rooted_vec!(let buttons <- buttons.iter().map(DomRoot::as_traced));
++        let gamepad = Gamepad {
+             reflector_: Reflector::new(),
+-            gamepad_id,
+-            id,
+-            index: Cell::new(index),
+-            connected: Cell::new(connected),
+-            timestamp: Cell::new(timestamp),
+-            mapping_type,
++            serial: pad.serial,
++            id: pad.id.clone(),
++            index,
++            connected: Cell::new(true),
++            timestamp: Cell::new(time),
++            mapping_type: if pad.standard {
++                GamepadMappingType::Standard
++            } else {
++                GamepadMappingType::_empty
++            },
+             frozen_buttons: CachedFrozenArray::new(),
+-            buttons: buttons
+-                .iter()
+-                .map(|button| Dom::from_ref(*button))
+-                .collect(),
++            buttons: buttons.r().iter().map(|button| Dom::from_ref(*button)).collect(),
+             frozen_axes: CachedFrozenArray::new(),
+-            axes: RefCell::new(Vec::new()),
+-            pose: pose.map(Dom::from_ref),
+-            hand,
+-            axis_bounds,
+-            button_bounds,
++            axes: DomRefCell::new(vec![]),
++            frozen_actuators: CachedFrozenArray::new(),
++            changed: Cell::new(None),
+             exposed: Cell::new(false),
+-            vibration_actuator: Dom::from_ref(vibration_actuator),
++        };
++        let gamepad = reflect_dom_object(cx, Box::new(gamepad), window);
++        gamepad.update(pad, time);
++        gamepad
++    }
++
++    pub(crate) fn serial(&self) -> u64 {
++        self.serial
++    }
++
++    /// <https://www.w3.org/TR/gamepad/#dfn-map-and-normalize-axes>, and -buttons, which
++    /// kweb-gamepad has done.
++    pub(crate) fn update(&self, pad: &kweb_gamepad::Pad, time: f64) {
++        if self.changed.replace(Some(pad.changed)) == Some(pad.changed) {
++            return;
++        }
++        self.timestamp.set(time);
++        for (button, value) in self.buttons.iter().zip(&pad.buttons) {
++            // (No controller tells of a finger on a button in a way all of them do.)
++            let pressed = *value >= kweb_gamepad::PRESSED;
++            button.update(pressed, pressed, *value);
+         }
++        self.axes.borrow_mut().clone_from(&pad.axes);
++        self.frozen_buttons.clear();
++        self.frozen_axes.clear();
+     }
+ 
+-    /// From: <https://www.w3.org/TR/gamepad/#fingerprinting-mitigation>
+-    /// The user agent MAY alter the device information exposed through the API to reduce the
+-    /// fingerprinting surface. As an example, an implementation can require that a Gamepad
+-    /// object have exactly the number of buttons and axes defined in the Standard Gamepad layout
+-    /// even if more or fewer inputs are present on the connected device.
+-    ///
+-    /// So, we initialize the number of buttons and axes corresponding to the "standard" gamepad
+-    /// mapping and happens to simplify implementation.
+-    /// <https://www.w3.org/TR/gamepad/#dfn-a-new-gamepad>
+-    #[allow(clippy::too_many_arguments)]
+-    pub(crate) fn new(
+-        cx: &mut JSContext,
+-        window: &Window,
+-        gamepad_id: u32,
+-        id: String,
+-        mapping_type: GamepadMappingType,
+-        axis_bounds: (f64, f64),
+-        button_bounds: (f64, f64),
+-        supported_haptic_effects: GamepadSupportedHapticEffects,
+-        xr: bool,
+-    ) -> DomRoot<Gamepad> {
+-        let buttons = Gamepad::init_buttons(cx, window);
+-        rooted_vec!(let buttons <- buttons.iter().map(DomRoot::as_traced));
+-        let vibration_actuator =
+-            GamepadHapticActuator::new(cx, window, gamepad_id, supported_haptic_effects);
+-        let index = if xr { -1 } else { 0 };
+-        let gamepad = reflect_dom_object(
+-            cx,
+-            Box::new(Gamepad::new_inherited(
+-                gamepad_id,
+-                id,
+-                index,
+-                true,
+-                0.,
+-                mapping_type,
+-                buttons.r(),
+-                None,
+-                GamepadHand::_empty,
+-                axis_bounds,
+-                button_bounds,
+-                &vibration_actuator,
+-            )),
+-            window,
+-        );
+-        gamepad.init_axes();
+-        gamepad
++    pub(crate) fn disconnect(&self) {
++        self.connected.set(false);
++    }
++
++    pub(crate) fn exposed(&self) -> bool {
++        self.exposed.get()
++    }
++
++    pub(crate) fn set_exposed(&self) {
++        self.exposed.set(true);
++    }
++
++    pub(crate) fn notify_event(&self, cx: &mut JSContext, event_type: GamepadEventType) {
++        let global = self.global();
++        let window = global.as_window();
++        let event = GamepadEvent::new_with_type(cx, window, event_type, self);
++        event
++            .upcast::<Event>()
++            .fire(cx, window.upcast::<EventTarget>());
+     }
+ }
+ 
+@@ -155,7 +142,7 @@
+ 
+     /// <https://w3c.github.io/gamepad/#dom-gamepad-index>
+     fn Index(&self) -> i32 {
+-        self.index.get()
++        self.index
+     }
+ 
+     /// <https://w3c.github.io/gamepad/#dom-gamepad-connected>
+@@ -193,153 +180,21 @@
+         );
+     }
+ 
+-    /// <https://w3c.github.io/gamepad/#dom-gamepad-vibrationactuator>
+-    fn VibrationActuator(&self) -> DomRoot<GamepadHapticActuator> {
+-        DomRoot::from_ref(&*self.vibration_actuator)
+-    }
+-
+     /// <https://w3c.github.io/gamepad/extensions.html#gamepadhand-enum>
+     fn Hand(&self) -> GamepadHand {
+-        self.hand
++        GamepadHand::_empty
+     }
+ 
+-    /// <https://w3c.github.io/gamepad/extensions.html#dom-gamepad-pose>
++    /// <https://w3c.github.io/gamepad/extensions.html#dom-gamepad-pose>: for a controller held
++    /// in the air, of which there are none here.
+     fn GetPose(&self) -> Option<DomRoot<GamepadPose>> {
+-        self.pose.as_ref().map(|p| DomRoot::from_ref(&**p))
+-    }
+-}
+-
+-#[expect(dead_code)]
+-impl Gamepad {
+-    pub(crate) fn gamepad_id(&self) -> u32 {
+-        self.gamepad_id
+-    }
+-
+-    /// Initialize the standard buttons for a gamepad.
+-    /// <https://www.w3.org/TR/gamepad/#dfn-initializing-buttons>
+-    fn init_buttons(cx: &mut JSContext, window: &Window) -> Vec<DomRoot<GamepadButton>> {
+-        vec![
+-            GamepadButton::new(cx, window, false, false), // Bottom button in right cluster
+-            GamepadButton::new(cx, window, false, false), // Right button in right cluster
+-            GamepadButton::new(cx, window, false, false), // Left button in right cluster
+-            GamepadButton::new(cx, window, false, false), // Top button in right cluster
+-            GamepadButton::new(cx, window, false, false), // Top left front button
+-            GamepadButton::new(cx, window, false, false), // Top right front button
+-            GamepadButton::new(cx, window, false, false), // Bottom left front button
+-            GamepadButton::new(cx, window, false, false), // Bottom right front button
+-            GamepadButton::new(cx, window, false, false), // Left button in center cluster
+-            GamepadButton::new(cx, window, false, false), // Right button in center cluster
+-            GamepadButton::new(cx, window, false, false), // Left stick pressed button
+-            GamepadButton::new(cx, window, false, false), // Right stick pressed button
+-            GamepadButton::new(cx, window, false, false), // Top button in left cluster
+-            GamepadButton::new(cx, window, false, false), // Bottom button in left cluster
+-            GamepadButton::new(cx, window, false, false), // Left button in left cluster
+-            GamepadButton::new(cx, window, false, false), // Right button in left cluster
+-            GamepadButton::new(cx, window, false, false), // Center button in center cluster
+-        ]
+-    }
+-
+-    pub(crate) fn update_connected(&self, connected: bool) {
+-        self.connected.set(connected);
+-    }
+-
+-    pub(crate) fn index(&self) -> i32 {
+-        self.index.get()
+-    }
+-
+-    pub(crate) fn update_index(&self, index: i32) {
+-        self.index.set(index);
+-    }
+-
+-    pub(crate) fn update_timestamp(&self, timestamp: f64) {
+-        self.timestamp.set(timestamp);
+-    }
+-
+-    pub(crate) fn notify_event(
+-        &self,
+-        cx: &mut js::context::JSContext,
+-        event_type: GamepadEventType,
+-    ) {
+-        let event = GamepadEvent::new_with_type(cx, self.global().as_window(), event_type, self);
+-        event
+-            .upcast::<Event>()
+-            .fire(cx, self.global().as_window().upcast::<EventTarget>());
+-    }
+-
+-    /// Initialize the number of axes in the "standard" gamepad mapping.
+-    /// <https://www.w3.org/TR/gamepad/#dfn-initializing-axes>
+-    fn init_axes(&self) {
+-        *self.axes.borrow_mut() = vec![
+-            0., // Horizontal axis for left stick (negative left/positive right)
+-            0., // Vertical axis for left stick (negative up/positive down)
+-            0., // Horizontal axis for right stick (negative left/positive right)
+-            0., // Vertical axis for right stick (negative up/positive down)
+-        ];
+-    }
+-
+-    /// <https://www.w3.org/TR/gamepad/#dfn-map-and-normalize-axes>
+-    pub(crate) fn map_and_normalize_axes(&self, axis_index: usize, value: f64) {
+-        // Let normalizedValue be 2 (logicalValue − logicalMinimum) / (logicalMaximum − logicalMinimum) − 1.
+-        let numerator = value - self.axis_bounds.0;
+-        let denominator = self.axis_bounds.1 - self.axis_bounds.0;
+-        if denominator != 0.0 && denominator.is_finite() {
+-            let normalized_value: f64 = 2.0 * numerator / denominator - 1.0;
+-            if normalized_value.is_finite() {
+-                self.axes.borrow_mut()[axis_index] = normalized_value;
+-                self.frozen_axes.clear();
+-            } else {
+-                warn!("Axis value is not finite!");
+-            }
+-        } else {
+-            warn!("Axis bounds difference is either 0 or non-finite!");
+-        }
+-    }
+-
+-    /// <https://www.w3.org/TR/gamepad/#dfn-map-and-normalize-buttons>
+-    pub(crate) fn map_and_normalize_buttons(&self, button_index: usize, value: f64) {
+-        // Let normalizedValue be (logicalValue − logicalMinimum) / (logicalMaximum − logicalMinimum).
+-        let numerator = value - self.button_bounds.0;
+-        let denominator = self.button_bounds.1 - self.button_bounds.0;
+-        if denominator != 0.0 && denominator.is_finite() {
+-            let normalized_value: f64 = numerator / denominator;
+-            if normalized_value.is_finite() {
+-                let pressed = normalized_value >= BUTTON_PRESS_THRESHOLD;
+-                // TODO: Determine a way of getting touch capability for button
+-                if let Some(button) = self.buttons.get(button_index) {
+-                    button.update(pressed, /*touched*/ pressed, normalized_value);
+-                    self.frozen_buttons.clear();
+-                }
+-            } else {
+-                warn!("Button value is not finite!");
+-            }
+-        } else {
+-            warn!("Button bounds difference is either 0 or non-finite!");
+-        }
++        None
+     }
+ 
+-    pub(crate) fn connected(&self) -> bool {
+-        self.connected.get()
+-    }
+-
+-    /// <https://www.w3.org/TR/gamepad/#dfn-exposed>
+-    pub(crate) fn exposed(&self) -> bool {
+-        self.exposed.get()
+-    }
+-
+-    /// <https://www.w3.org/TR/gamepad/#dfn-exposed>
+-    pub(crate) fn set_exposed(&self, exposed: bool) {
+-        self.exposed.set(exposed);
+-    }
+-
+-    pub(crate) fn vibration_actuator(&self) -> &GamepadHapticActuator {
+-        &self.vibration_actuator
+-    }
+-}
+-
+-/// <https://www.w3.org/TR/gamepad/#dfn-gamepad-user-gesture>
+-pub(crate) fn contains_user_gesture(update_type: GamepadUpdateType) -> bool {
+-    match update_type {
+-        GamepadUpdateType::Axis(_, value) => value.abs() > AXIS_TILT_THRESHOLD,
+-        GamepadUpdateType::Button(_, value) => value > BUTTON_PRESS_THRESHOLD,
++    /// <https://w3c.github.io/gamepad/extensions.html#dom-gamepad-hapticactuators>: none, as in
++    /// Firefox on Linux.
++    fn HapticActuators(&self, cx: &mut JSContext, retval: MutableHandleValue) {
++        self.frozen_actuators
++            .get_or_init(cx, Vec::<DomRoot<GamepadHapticActuator>>::new, retval);
+     }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gamepad/mod.rs b/servo-script/dom/gamepad/mod.rs
+--- a/servo-script/dom/gamepad/mod.rs
++++ b/servo-script/dom/gamepad/mod.rs
+@@ -9,3 +9,4 @@
+ pub(crate) mod gamepadevent;
+ pub(crate) mod gamepadhapticactuator;
+ pub(crate) mod gamepadpose;
++pub(crate) mod pads;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gamepad/pads.rs b/servo-script/dom/gamepad/pads.rs
+--- a/servo-script/dom/gamepad/pads.rs
++++ b/servo-script/dom/gamepad/pads.rs
+@@ -0,0 +1,207 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) A window's side of the game controllers. The devices are read by kweb-gamepad, on
++//! a thread that runs while a window wants them: one that has asked for the controllers or
++//! listens for one. The window is told that something changed, once until it has looked, and
++//! takes what it needs; Servo had each move of each stick as a message by way of the
++//! constellation to the page that had the focus, and one that came later never heard of a
++//! controller that was there before it.
++//!
++//! What Firefox does: a page learns of controllers only when the user has pressed a button
++//! while it was to be seen, then of all; a page that is hidden hears nothing.
++
++use std::cell::Cell;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Arc, Mutex};
++use std::time::Instant;
++
++use js::context::JSContext;
++use script_bindings::cell::DomRefCell;
++use script_bindings::codegen::GenericBindings::PerformanceBinding::PerformanceMethods;
++use servo_config::pref;
++use stylo_atoms::Atom;
++
++use super::gamepad::Gamepad;
++use super::gamepadevent::GamepadEventType;
++use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
++use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
++use crate::dom::bindings::inheritance::Castable;
++use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::bindings::root::{DomRoot, MutNullableDom};
++use crate::dom::eventtarget::EventTarget;
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::window::Window;
++
++#[derive(Default, JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++pub(crate) struct Pads {
++    /// Whether the page has asked: it is so again when the user comes back to it.
++    wanted: Cell<bool>,
++    #[no_trace]
++    #[ignore_malloc_size_of = "a number"]
++    watch: DomRefCell<Option<kweb_gamepad::Watch>>,
++    /// Whether the page is hidden: nothing is to be said to it.
++    #[no_trace]
++    #[ignore_malloc_size_of = "a bit"]
++    hidden: Arc<AtomicBool>,
++    /// <https://www.w3.org/TR/gamepad/#dfn-gamepads>
++    list: DomRefCell<Vec<MutNullableDom<Gamepad>>>,
++    /// <https://www.w3.org/TR/gamepad/#dfn-hasgamepadgesture>
++    has_gesture: Cell<bool>,
++    /// A button that was pressed before this was not pressed for this page.
++    seen_since: Cell<Option<Instant>>,
++}
++
++/// A listener was added: whether that is one for controllers is seen here.
++pub(crate) fn listened(target: &EventTarget, event: &Atom) {
++    if &**event == "gamepadconnected" || &**event == "gamepaddisconnected" {
++        if let Some(window) = target.downcast::<Window>() {
++            want(window);
++        }
++    }
++}
++
++fn want(window: &Window) {
++    window.gamepads().wanted.set(true);
++    if window.Document().is_fully_active() {
++        start(window);
++    }
++}
++
++fn start(window: &Window) {
++    let pads = window.gamepads();
++    if !pref!(dom_gamepad_enabled) || pads.watch.borrow().is_some() {
++        return;
++    }
++    pads.hidden.store(window.Document().Hidden(), Ordering::Relaxed);
++    pads.seen_since.set(Some(Instant::now()));
++
++    let source = window
++        .upcast::<GlobalScope>()
++        .task_manager()
++        .gamepad_task_source()
++        .to_sendable();
++    // (The window is held by this until its document goes: `gone`.)
++    let to = Mutex::new((source, Trusted::new(window)));
++    let (hidden, told) = (pads.hidden.clone(), Arc::new(AtomicBool::new(false)));
++    let changed = move || {
++        if hidden.load(Ordering::Relaxed) || told.swap(true, Ordering::AcqRel) {
++            return;
++        }
++        let Ok(to) = to.lock() else { return };
++        let (window, told) = (to.1.clone(), told.clone());
++        to.0.queue(task!(gamepads_changed: move |cx| {
++            told.store(false, Ordering::Release);
++            look(cx, &window.root());
++        }));
++    };
++    // (Those that another page watches already are not news to the thread.)
++    changed();
++    *pads.watch.borrow_mut() = Some(kweb_gamepad::watch(changed));
++}
++
++/// The document is unloading or put aside: the devices are let go. (What the page has of
++/// them stays: if the user comes back, they are the same ones.)
++pub(crate) fn gone(window: &Window) {
++    let watch = window.gamepads().watch.borrow_mut().take();
++    drop(watch);
++}
++
++/// The document is to be seen, or no longer.
++pub(crate) fn visibility_changed(cx: &mut JSContext, window: &Window, visible: bool) {
++    let pads = window.gamepads();
++    pads.hidden.store(!visible, Ordering::Relaxed);
++    if !visible || !pads.wanted.get() {
++        return;
++    }
++    if pads.watch.borrow().is_some() {
++        pads.seen_since.set(Some(Instant::now()));
++        look(cx, window);
++    } else {
++        start(window);
++    }
++}
++
++/// <https://www.w3.org/TR/gamepad/#dom-navigator-getgamepads>
++pub(crate) fn list(cx: &mut JSContext, window: &Window) -> Vec<Option<DomRoot<Gamepad>>> {
++    want(window);
++    let pads = window.gamepads();
++    if !pads.has_gesture.get() {
++        return vec![];
++    }
++    let now = kweb_gamepad::pads();
++    let list: Vec<_> = pads.list.borrow().iter().map(|place| place.get()).collect();
++    for (known, pad) in list.iter().zip(&now) {
++        if let (Some(known), Some(pad)) = (known, pad) {
++            if known.serial() == pad.serial {
++                known.update(pad, since_start(cx, window, pad.changed));
++            }
++        }
++    }
++    list
++}
++
++/// An instant as pages count time.
++fn since_start(cx: &mut JSContext, window: &Window, at: Instant) -> f64 {
++    let now = *window.Performance(cx).Now();
++    (now - at.elapsed().as_secs_f64() * 1000.0).max(0.0)
++}
++
++/// Looks at the controllers there are, and tells the page.
++fn look(cx: &mut JSContext, window: &Window) {
++    let document = window.Document();
++    let pads = window.gamepads();
++    if !document.is_fully_active() || document.Hidden() || pads.watch.borrow().is_none() {
++        return;
++    }
++    let now = kweb_gamepad::pads();
++    let mut news = vec![];
++    let known = |number: usize| pads.list.borrow().get(number).and_then(|place| place.get());
++
++    // <https://www.w3.org/TR/gamepad/#dfn-gamepaddisconnected>
++    let count = pads.list.borrow().len();
++    for number in 0..count {
++        let there = now.get(number).and_then(Option::as_ref);
++        let Some(gamepad) = known(number) else { continue };
++        if there.is_none_or(|pad| pad.serial != gamepad.serial()) {
++            gamepad.disconnect();
++            pads.list.borrow()[number].set(None);
++            if gamepad.exposed() {
++                news.push((gamepad, GamepadEventType::Disconnected));
++            }
++        }
++    }
++    pads.list.borrow_mut().resize_with(now.len(), Default::default);
++
++    // <https://www.w3.org/TR/gamepad/#dfn-gamepadconnected>, and
++    // <https://w3c.github.io/gamepad/#dfn-update-gamepad-state>
++    for (number, pad) in now.iter().enumerate() {
++        let Some(pad) = pad else { continue };
++        let time = since_start(cx, window, pad.changed);
++        match known(number) {
++            Some(gamepad) => gamepad.update(pad, time),
++            None => {
++                let gamepad = Gamepad::new(cx, window, number as i32, pad, time);
++                pads.list.borrow()[number].set(Some(&gamepad));
++            },
++        }
++        if pad.used.is_some_and(|used| pads.seen_since.get().is_some_and(|since| used >= since)) {
++            pads.has_gesture.set(true);
++        }
++    }
++    if pads.has_gesture.get() {
++        for number in 0..now.len() {
++            if let Some(gamepad) = known(number) {
++                if !gamepad.exposed() {
++                    gamepad.set_exposed();
++                    news.push((gamepad, GamepadEventType::Connected));
++                }
++            }
++        }
++    }
++    for (gamepad, what) in news {
++        gamepad.notify_event(cx, what);
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/gecko/cssmozdocumentrule.rs b/servo-script/dom/gecko/cssmozdocumentrule.rs
 --- a/servo-script/dom/gecko/cssmozdocumentrule.rs
 +++ b/servo-script/dom/gecko/cssmozdocumentrule.rs
@@ -32596,6 +33914,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
                  window.webview_id(),
                  LoadStatus::HeadParsed,
+@@ -160,6 +174,20 @@
+                 // https://html.spec.whatwg.org/multipage/
+                 // #event-handlers-on-elements,-document-objects,-and-window-objects:event-handlers-6
+                 match name {
++                    // (kweb)
++                    name if matches!(&**name, "ongamepadconnected" | "ongamepaddisconnected") => {
++                        if document.has_browsing_context() {
++                            let window = document.window();
++                            window.upcast::<EventTarget>().set_event_handler_uncompiled(
++                                cx,
++                                window.get_url(),
++                                1,
++                                &name[2..],
++                                &**attr.value(),
++                            );
++                        }
++                        false
++                    },
+                     &local_name!("onafterprint") |
+                     &local_name!("onbeforeprint") |
+                     &local_name!("onbeforeunload") |
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/document_structure/htmldocument.rs b/servo-script/dom/html/document_structure/htmldocument.rs
 --- a/servo-script/dom/html/document_structure/htmldocument.rs
 +++ b/servo-script/dom/html/document_structure/htmldocument.rs
@@ -48370,7 +49709,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigator/navigator.rs b/servo-script/dom/navigator/navigator.rs
 --- a/servo-script/dom/navigator/navigator.rs
 +++ b/servo-script/dom/navigator/navigator.rs
-@@ -49,8 +49,10 @@
+@@ -2,8 +2,6 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-#[cfg(feature = "gamepad")]
+-use std::cell::Cell;
+ use std::convert::TryInto;
+ use std::ops::Deref;
+ use std::sync::LazyLock;
+@@ -22,8 +20,6 @@
+ };
+ use net_traits::{FetchMetadata, NetworkError, ResourceFetchTiming};
+ use regex::Regex;
+-#[cfg(feature = "gamepad")]
+-use script_bindings::cell::DomRefCell;
+ use script_bindings::reflector::{Reflector, reflect_dom_object};
+ use servo_base::generic_channel;
+ use servo_config::pref;
+@@ -49,8 +45,10 @@
  use crate::dom::gamepad::Gamepad;
  use crate::dom::geolocation::Geolocation;
  use crate::dom::globalscope::GlobalScope;
@@ -48381,15 +49738,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::mimetypearray::MimeTypeArray;
  use crate::dom::navigatorinfo;
  use crate::dom::performance::performanceresourcetiming::InitiatorType;
-@@ -132,6 +134,7 @@
-     gamepads: DomRefCell<Vec<MutNullableDom<Gamepad>>>,
+@@ -127,24 +125,28 @@
+     xr: MutNullableDom<XRSystem>,
+     mediadevices: MutNullableDom<MediaDevices>,
+     geolocation: MutNullableDom<Geolocation>,
+-    /// <https://www.w3.org/TR/gamepad/#dfn-gamepads>
+-    #[cfg(feature = "gamepad")]
+-    gamepads: DomRefCell<Vec<MutNullableDom<Gamepad>>>,
      permissions: MutNullableDom<Permissions>,
      mediasession: MutNullableDom<MediaSession>,
 +    media_capabilities: MutNullableDom<MediaCapabilities>,
      clipboard: MutNullableDom<Clipboard>,
      storage: MutNullableDom<StorageManager>,
      #[cfg(feature = "webgpu")]
-@@ -142,9 +145,18 @@
+     gpu: MutNullableDom<GPU>,
+-    /// <https://www.w3.org/TR/gamepad/#dfn-hasgamepadgesture>
+-    #[cfg(feature = "gamepad")]
+-    has_gamepad_gesture: Cell<bool>,
      servo_internals: MutNullableDom<ServoInternals>,
      user_activation: MutNullableDom<UserActivation>,
      wake_lock: MutNullableDom<WakeLock>,
@@ -48408,15 +49773,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn new_inherited() -> Navigator {
          Navigator {
              reflector_: Reflector::new(),
-@@ -162,6 +174,7 @@
-             gamepads: Default::default(),
+@@ -158,19 +160,18 @@
+             xr: Default::default(),
+             mediadevices: Default::default(),
+             geolocation: Default::default(),
+-            #[cfg(feature = "gamepad")]
+-            gamepads: Default::default(),
              permissions: Default::default(),
              mediasession: Default::default(),
 +            media_capabilities: Default::default(),
              clipboard: Default::default(),
              storage: Default::default(),
              #[cfg(feature = "webgpu")]
-@@ -171,6 +184,8 @@
+             gpu: Default::default(),
+-            #[cfg(feature = "gamepad")]
+-            has_gamepad_gesture: Cell::new(false),
              servo_internals: Default::default(),
              user_activation: Default::default(),
              wake_lock: Default::default(),
@@ -48425,7 +49796,72 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -305,6 +320,57 @@
+@@ -188,64 +189,6 @@
+         self.geolocation.get()
+     }
+ 
+-    #[cfg(feature = "gamepad")]
+-    pub(crate) fn get_gamepad(&self, index: usize) -> Option<DomRoot<Gamepad>> {
+-        self.gamepads.borrow().get(index).and_then(|g| g.get())
+-    }
+-
+-    #[cfg(feature = "gamepad")]
+-    pub(crate) fn set_gamepad(&self, index: usize, gamepad: Option<&Gamepad>) {
+-        if let Some(gamepad_to_set) = self.gamepads.borrow().get(index) {
+-            gamepad_to_set.set(gamepad);
+-        }
+-    }
+-
+-    /// <https://www.w3.org/TR/gamepad/#dfn-selecting-an-unused-gamepad-index>
+-    #[cfg(feature = "gamepad")]
+-    pub(crate) fn select_gamepad_index(&self) -> u32 {
+-        let mut gamepad_list = self.gamepads.borrow_mut();
+-        if let Some(index) = gamepad_list.iter().position(|g| g.get().is_none()) {
+-            index as u32
+-        } else {
+-            let len = gamepad_list.len();
+-            gamepad_list.resize_with(len + 1, Default::default);
+-            len as u32
+-        }
+-    }
+-
+-    /// Step 2.6 of <https://www.w3.org/TR/gamepad/#dfn-gamepaddisconnected>
+-    #[cfg(feature = "gamepad")]
+-    pub(crate) fn shrink_gamepads_list(&self) {
+-        let mut gamepad_list = self.gamepads.borrow_mut();
+-        for i in (0..gamepad_list.len()).rev() {
+-            if gamepad_list.get(i).is_none() {
+-                gamepad_list.remove(i);
+-            } else {
+-                break;
+-            }
+-        }
+-    }
+-
+-    #[cfg(feature = "gamepad")]
+-    pub(crate) fn get_connected_gamepad(&self) -> Vec<DomRoot<Gamepad>> {
+-        self.gamepads
+-            .borrow()
+-            .iter()
+-            .filter_map(|gamepad| gamepad.get())
+-            .filter(|gamepad| gamepad.connected())
+-            .collect()
+-    }
+-
+-    #[cfg(feature = "gamepad")]
+-    pub(crate) fn has_gamepad_gesture(&self) -> bool {
+-        self.has_gamepad_gesture.get()
+-    }
+-
+-    #[cfg(feature = "gamepad")]
+-    pub(crate) fn set_has_gamepad_gesture(&self, has_gamepad_gesture: bool) {
+-        self.has_gamepad_gesture.set(has_gamepad_gesture);
+-    }
+-
+     /// <https://html.spec.whatwg.org/multipage/#normalize-protocol-handler-parameters>
+     fn normalize_protocol_handler_parameters(
+         &self,
+@@ -305,6 +248,57 @@
      }
  }
  
@@ -48483,7 +49919,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl NavigatorMethods<crate::DomTypeHolder> for Navigator {
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-product>
      fn Product(&self) -> DOMString {
-@@ -313,12 +379,12 @@
+@@ -313,12 +307,12 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-productsub>
      fn ProductSub(&self) -> DOMString {
@@ -48498,7 +49934,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-vendorsub>
-@@ -348,12 +414,12 @@
+@@ -348,12 +342,12 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-useragent>
      fn UserAgent(&self) -> DOMString {
@@ -48513,7 +49949,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      // https://webbluetoothcg.github.io/web-bluetooth/#dom-navigator-bluetooth
-@@ -382,7 +448,7 @@
+@@ -382,7 +376,7 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-languages>
      fn Languages(&self, cx: &mut js::context::JSContext, retval: MutableHandleValue) {
@@ -48522,7 +49958,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-online>
-@@ -392,14 +458,14 @@
+@@ -392,14 +386,14 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-plugins>
      fn Plugins(&self, cx: &mut JSContext) -> DomRoot<PluginArray> {
@@ -48541,7 +49977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-javaenabled>
-@@ -409,7 +475,8 @@
+@@ -409,7 +403,8 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-pdfviewerenabled>
      fn PdfViewerEnabled(&self) -> bool {
@@ -48551,7 +49987,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://w3c.github.io/ServiceWorker/#navigator-service-worker-attribute>
-@@ -493,6 +560,12 @@
+@@ -426,8 +421,6 @@
+     /// <https://www.w3.org/TR/gamepad/#dom-navigator-getgamepads>
+     #[cfg(feature = "gamepad")]
+     fn GetGamepads(&self, cx: &mut JSContext) -> Fallible<Vec<Option<DomRoot<Gamepad>>>> {
+-        use script_bindings::codegen::GenericBindings::PerformanceBinding::PerformanceMethods;
+-
+         // Step 1. Let doc be the current global object's associated Document.
+         let global = self.global();
+         let window = global.as_window();
+@@ -446,33 +439,8 @@
+             )));
+         }
+ 
+-        // Step 4. If this.[[hasGamepadGesture]] is false, then return an empty list.
+-        if !self.has_gamepad_gesture.get() {
+-            return Ok(Vec::new());
+-        }
+-
+-        // Step 5. Let now be the current high resolution time given the current global object.
+-        let now = *window.Performance(cx).Now();
+-
+-        // Step 6. Let gamepads be an empty list.
+-        // Step 7. For each gamepad of this.[[gamepads]]:
+-        Ok(self
+-            .gamepads
+-            .borrow()
+-            .iter()
+-            .map(|slot| {
+-                slot.get().inspect(|gamepad| {
+-                    // Step 7.1. If gamepad is not null and gamepad.[[exposed]] is false:
+-                    if !gamepad.exposed() {
+-                        // Step 7.1.1. Set gamepad.[[exposed]] to true.
+-                        gamepad.set_exposed(true);
+-                        // Step 7.1.2. Set gamepad.[[timestamp]] to now.
+-                        gamepad.update_timestamp(now);
+-                    }
+-                })
+-            })
+-            .collect()) // Step 7.2. Append gamepad to gamepads.
+-        // Step 8. Return gamepads.
++        // Steps 4 to 8. (kweb: the window's, `dom::gamepad::pads`.)
++        Ok(crate::dom::gamepad::pads::list(cx, window))
+     }
+     /// <https://w3c.github.io/permissions/#navigator-and-workernavigator-extension>
+     fn Permissions(&self, cx: &mut JSContext) -> DomRoot<Permissions> {
+@@ -493,6 +461,12 @@
              .or_init(|| MediaDevices::new(cx, &self.global()))
      }
  
@@ -48564,7 +50045,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/mediasession/#dom-navigator-mediasession>
      fn MediaSession(&self, cx: &mut JSContext) -> DomRoot<MediaSession> {
          self.mediasession.or_init(|| {
-@@ -517,9 +590,46 @@
+@@ -517,9 +491,46 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-hardwareconcurrency>
      fn HardwareConcurrency(&self) -> u64 {
@@ -48611,7 +50092,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/clipboard-apis/#h-navigator-clipboard>
      fn Clipboard(&self, cx: &mut js::context::JSContext) -> DomRoot<Clipboard> {
          self.clipboard
-@@ -604,6 +714,7 @@
+@@ -604,6 +615,7 @@
          )
          .mode(cors_mode)
          .destination(Destination::None)
@@ -48619,7 +50100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          .with_global_scope(&global)
          .method(http::Method::POST)
          .body(request_body)
-@@ -627,6 +738,30 @@
+@@ -627,6 +639,30 @@
              .or_init(|| ServoInternals::new(cx, &self.global()))
      }
  
@@ -48650,7 +50131,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-registerprotocolhandler>
      fn RegisterProtocolHandler(&self, scheme: DOMString, url: USVString) -> Fallible<()> {
          // Step 1. Let (normalizedScheme, normalizedURLString) be the result of
-@@ -651,20 +786,6 @@
+@@ -651,20 +687,6 @@
          Ok(())
      }
  
@@ -48671,7 +50152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-navigator-useractivation>
      fn UserActivation(&self, cx: &mut js::context::JSContext) -> DomRoot<UserActivation> {
          self.user_activation
-@@ -675,6 +796,11 @@
+@@ -675,6 +697,11 @@
      fn WakeLock(&self, cx: &mut js::context::JSContext) -> DomRoot<WakeLock> {
          self.wake_lock.or_init(|| WakeLock::new(cx, &self.global()))
      }
@@ -52413,10 +53894,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                          // (Query) Step 7.
                          p.resolve_native(cx, &status);
-@@ -316,6 +327,11 @@
+@@ -223,7 +234,20 @@
+         property: js::gc::HandleValue,
+     ) -> Result<PermissionDescriptor, Error> {
+         match PermissionDescriptor::new(cx, property) {
+-            Ok(ConversionResult::Success(descriptor)) => Ok(descriptor),
++            // (kweb) Names from old drafts, which no browser knows and nobody is asked for: a
++            // page could tell by them that this is not the browser it says it is.
++            Ok(ConversionResult::Success(descriptor)) => match descriptor.name {
++                PermissionName::Speaker |
++                PermissionName::Device_info |
++                PermissionName::Background_sync |
++                PermissionName::Bluetooth |
++                PermissionName::Gamepad => Err(Error::Type(cformat!(
++                    "'{}' (value of 'name' member of PermissionDescriptor) is not a valid value \
++                     for enumeration PermissionName.",
++                    descriptor.name.as_str()
++                ))),
++                _ => Ok(descriptor),
++            },
+             Ok(ConversionResult::Failure(error)) => Err(Error::Type(error.into_owned())),
+             Err(_) => Err(Error::JSFailed),
+         }
+@@ -316,6 +340,17 @@
          return PermissionState::Denied;
      }
  
++    // (kweb) Nobody is asked for this one: every page that is to be seen has it, as in
++    // Firefox and Chromium.
++    if feature == PermissionName::Screen_wake_lock {
++        return PermissionState::Granted;
++    }
++
 +    // (kweb) What the user has answered the site, which the embedder keeps.
 +    if let Some(state) = crate::site_permissions::known(feature, &global_scope) {
 +        return state;
@@ -52425,7 +53934,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // Step 5. Let key be the result of generating a permission key for descriptor with settings.
      // Step 6. Let entry be the result of getting a permission store entry with descriptor and key.
      // Step 7. If entry is not null, return a PermissionState enum value from entry's state.
-@@ -430,7 +446,11 @@
+@@ -430,7 +465,11 @@
          .permission_state_invocation_results()
          .borrow_mut()
          .insert(name, state);
@@ -80126,7 +81635,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A handle for communicating messages to the bluetooth thread.
      #[no_trace]
      #[cfg(feature = "bluetooth")]
-@@ -382,6 +461,26 @@
+@@ -382,6 +461,29 @@
      #[no_trace]
      layout_blocker: Cell<LayoutBlocker>,
  
@@ -80138,6 +81647,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    #[no_trace]
 +    #[ignore_malloc_size_of = "Small"]
 +    kweb_features_allowed: DomRefCell<[Option<Vec<ImmutableOrigin>>; 4]>,
++    /// (kweb) The game controllers, if the page wants them (`dom::gamepad::pads`).
++    #[cfg(feature = "gamepad")]
++    kweb_gamepads: crate::dom::gamepad::pads::Pads,
 +    /// (kweb) For a frame, the origin of the page it is in (`LoadData::kweb_page_origin`).
 +    #[no_trace]
 +    kweb_page_origin: DomRefCell<Option<ImmutableOrigin>>,
@@ -80153,7 +81665,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A channel to notify webdriver if there is a navigation
      #[no_trace]
      webdriver_load_status_sender: RefCell<Option<GenericSender<WebDriverLoadStatus>>>,
-@@ -412,6 +511,88 @@
+@@ -412,6 +514,88 @@
      /// layout, they also add an etry to [`Self::pending_layout_images`].
      #[no_trace]
      pending_image_callbacks: DomRefCell<FxHashMap<PendingImageId, Vec<PendingImageCallback>>>,
@@ -80242,7 +81754,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      /// All of the elements that have an outstanding image request that was
      /// initiated by layout during a reflow. They are stored in the [`ScriptThread`]
-@@ -428,6 +609,19 @@
+@@ -428,6 +612,19 @@
          HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
      >,
  
@@ -80262,7 +81774,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -440,6 +634,22 @@
+@@ -440,6 +637,22 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -80285,7 +81797,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -453,6 +663,16 @@
+@@ -453,6 +666,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -80302,7 +81814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -462,6 +682,11 @@
+@@ -462,6 +685,11 @@
      /// no longer active or when the `WebView` that contains them is hidden.
      throttled: Cell<bool>,
  
@@ -80314,7 +81826,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A shared marker for the validity of any cached layout values. A value of true
      /// indicates that any such values remain valid; any new layout that invalidates
      /// those values will cause the marker to be set to false.
-@@ -492,6 +717,29 @@
+@@ -492,6 +720,29 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -80344,7 +81856,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +772,11 @@
+@@ -524,6 +775,11 @@
  }
  
  impl Window {
@@ -80356,7 +81868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -533,6 +786,11 @@
+@@ -533,6 +789,11 @@
          self.webview_state.id
      }
  
@@ -80368,7 +81880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -571,6 +829,10 @@
+@@ -571,6 +832,10 @@
          self.stop_geolocation_watches();
          self.as_global_scope()
              .remove_web_messaging_and_dedicated_workers_infra();
@@ -80379,7 +81891,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.current_state.set(WindowState::Zombie);
          self.as_global_scope()
              .task_manager()
-@@ -594,6 +856,34 @@
+@@ -594,6 +859,34 @@
          }
      }
  
@@ -80414,7 +81926,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The `Geolocation` object of this `Window`'s `Navigator`.
      pub(crate) fn maybe_geolocation(&self) -> Option<DomRoot<Geolocation>> {
          self.navigator.get()?.maybe_geolocation()
-@@ -818,6 +1108,14 @@
+@@ -818,6 +1111,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -80429,7 +81941,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +1128,30 @@
+@@ -830,6 +1131,30 @@
          nodes.remove();
      }
  
@@ -80460,7 +81972,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1185,23 @@
+@@ -863,6 +1188,23 @@
          &self.paint_api
      }
  
@@ -80484,7 +81996,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -904,6 +1243,11 @@
+@@ -904,6 +1246,11 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#nav-stop>
@@ -80496,7 +82008,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn stop_loading(&self, cx: &mut JSContext) {
          // 1. Let document be navigable's active document.
          let document = self.Document();
-@@ -981,19 +1325,34 @@
+@@ -981,19 +1328,34 @@
          // Step 2: If window's relevant settings object's origin and window's relevant settings
          // object's top-level origin are not same origin-domain, then return true.
          //
@@ -80537,7 +82049,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5: Return false.
          false
-@@ -1018,6 +1377,33 @@
+@@ -1018,6 +1380,33 @@
          &self.close_watcher_manager
      }
  
@@ -80571,10 +82083,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn perform_a_microtask_checkpoint(&self, cx: &mut JSContext) {
          self.script_thread().perform_a_microtask_checkpoint(cx);
      }
-@@ -1041,6 +1427,11 @@
+@@ -1041,6 +1430,16 @@
      }
  
      /// Part of <https://fetch.spec.whatwg.org/#populate-request-from-client>
++    #[cfg(feature = "gamepad")]
++    pub(crate) fn gamepads(&self) -> &crate::dom::gamepad::pads::Pads {
++        &self.kweb_gamepads
++    }
++
 +    /// (kweb) The navigator, for Web MIDI (`dom::midi`): there once a page has asked for MIDI.
 +    pub(crate) fn midi_navigator(&self) -> Option<DomRoot<Navigator>> {
 +        self.navigator.get()
@@ -80583,7 +82100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn request_client(&self, no_gc: Option<&NoGC>) -> RequestClient {
          // Step 1.2.2. If global is a Window object and global’s navigable is not null,
          // then set request’s traversable for user prompts to global’s navigable’s traversable navigable.
-@@ -1274,23 +1665,14 @@
+@@ -1274,23 +1673,14 @@
          // Step 6: If userPromptHandler is "none", then:
          //  1. Show message to the user, treating U+000A LF as a line break.
          //  2. Optionally, pause while waiting for the user to acknowledge the message.
@@ -80610,7 +82127,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1330,6 +1712,7 @@
+@@ -1330,6 +1720,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Confirm {
              id: self.Document().embedder_controls().next_control_id(),
@@ -80618,7 +82135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1381,6 +1764,7 @@
+@@ -1381,6 +1772,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Prompt {
              id: self.Document().embedder_controls().next_control_id(),
@@ -80626,7 +82143,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              default: String::from(default),
              response_sender: sender,
-@@ -1536,6 +1920,10 @@
+@@ -1536,6 +1928,10 @@
          if window_proxy.is_closing() {
              return;
          }
@@ -80637,7 +82154,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Note: check the length of the "session history", as opposed to the joint session history?
          // see https://github.com/whatwg/html/issues/3734
          if let Ok(history_length) = self.History(cx).GetLength() {
-@@ -1579,6 +1967,11 @@
+@@ -1579,6 +1975,11 @@
          self.Document().history(cx)
      }
  
@@ -80649,7 +82166,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1633,11 +2026,15 @@
+@@ -1633,11 +2034,15 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-localstorage>
@@ -80667,7 +82184,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2. Let map be the result of running obtain a local storage bottle map
-@@ -1656,7 +2053,7 @@
+@@ -1656,7 +2061,7 @@
          self.local_storage.set(Some(&storage));
  
          // Step 6. Return storage.
@@ -80676,7 +82193,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://cookiestore.spec.whatwg.org/#Window>
-@@ -1692,7 +2089,15 @@
+@@ -1692,7 +2097,15 @@
              return None;
          }
          // Step 7.
@@ -80693,7 +82210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1880,6 +2285,11 @@
+@@ -1880,6 +2293,11 @@
      // https://html.spec.whatwg.org/multipage/#windoweventhandlers
      window_event_handlers!();
  
@@ -80705,7 +82222,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://developer.mozilla.org/en-US/docs/Web/API/Window/screen>
      fn Screen(&self, cx: &mut JSContext) -> DomRoot<Screen> {
          self.screen.or_init(|| Screen::new(cx, self))
-@@ -1897,6 +2307,188 @@
+@@ -1897,6 +2315,188 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -80894,7 +82411,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2625,61 @@
+@@ -2033,10 +2633,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -80956,7 +82473,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2687,14 @@
+@@ -2044,6 +2695,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -80971,7 +82488,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2832,10 @@
+@@ -2181,7 +2840,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -80983,7 +82500,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2250,6 +2904,15 @@
+@@ -2250,6 +2912,15 @@
          self.client_window().min.x
      }
  
@@ -80999,7 +82516,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +3030,19 @@
+@@ -2367,6 +3038,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -81019,7 +82536,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2534,6 +3210,37 @@
+@@ -2534,6 +3218,37 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -81057,7 +82574,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +3338,498 @@
+@@ -2631,11 +3346,498 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -81558,7 +83075,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3855,8 @@
+@@ -2661,6 +3863,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -81567,7 +83084,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2740,9 +3936,7 @@
+@@ -2740,9 +3944,7 @@
          // layouts (for queries and scrolling) are not blocked, as they do not display
          // anything and script expects the layout to be up-to-date after they run.
          let pipeline_id = self.pipeline_id();
@@ -81578,7 +83095,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              debug!("Suppressing pre-load-event reflow pipeline {pipeline_id}");
              return Default::default();
          }
-@@ -2778,7 +3972,8 @@
+@@ -2778,7 +3980,8 @@
                  document.dirty_all_nodes(cx.no_gc());
              }
  
@@ -81588,7 +83105,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let pending_restyles = document.drain_pending_restyles(cx.no_gc());
              let dirty_root = document
                  .take_dirty_root()
-@@ -2790,6 +3985,7 @@
+@@ -2790,6 +3993,7 @@
                  reason: restyle_reason,
                  dirty_root,
                  stylesheets_changed,
@@ -81596,7 +83113,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  pending_restyles,
              })
          } else {
-@@ -2800,7 +3996,7 @@
+@@ -2800,7 +4004,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -81605,7 +83122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +4023,7 @@
+@@ -2827,6 +4031,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -81613,7 +83130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2835,11 +4032,21 @@
+@@ -2835,11 +4040,21 @@
              origin: self.origin().immutable().clone(),
              reflow_goal,
              animation_timeline_value: document.current_animation_timeline_value(),
@@ -81636,7 +83153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2848,7 +4055,28 @@
+@@ -2848,7 +4063,28 @@
              accessibility,
          };
  
@@ -81666,7 +83183,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +4091,35 @@
+@@ -2863,11 +4099,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -81704,7 +83221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2880,7 +4132,17 @@
+@@ -2880,7 +4140,17 @@
              );
          }
  
@@ -81723,7 +83240,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              document
                  .iframes()
                  .handle_new_iframe_sizes_after_layout(cx, self, iframe_sizes);
-@@ -2888,6 +4150,51 @@
+@@ -2888,6 +4158,51 @@
  
          document.update_animations_post_reflow();
  
@@ -81775,7 +83292,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3013,7 +4320,8 @@
+@@ -3013,7 +4328,8 @@
      }
  
      pub(crate) fn layout_blocked(&self) -> bool {
@@ -81785,7 +83302,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn flush_ancestor_layouts_if_necessary(&self, cx: &mut JSContext) {
-@@ -3067,6 +4375,28 @@
+@@ -3067,6 +4383,28 @@
          );
      }
  
@@ -81814,7 +83331,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4454,26 @@
+@@ -3124,14 +4462,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -81842,7 +83359,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4504,41 @@
+@@ -3162,6 +4512,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -81884,7 +83401,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4629,9 @@
+@@ -3252,6 +4637,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -81894,7 +83411,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3389,6 +4769,12 @@
+@@ -3389,6 +4777,12 @@
          self.layout().hit_test(flags, point)
      }
  
@@ -81907,7 +83424,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn query_effective_overflow(&self, node: &Node) -> Option<AxesOverflow> {
          self.layout_reflow_deprecated(QueryMsg::EffectiveOverflow);
          self.query_effective_overflow_without_reflow(node)
-@@ -3505,6 +4891,13 @@
+@@ -3505,6 +4899,13 @@
      /// Handle a potential change to the [`ViewportDetails`] of this [`Window`],
      /// triggering a reflow if any change occurred.
      pub(crate) fn set_viewport_details(&self, viewport_details: ViewportDetails) {
@@ -81921,7 +83438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.viewport_details.set(viewport_details);
          if !self.layout_mut().set_viewport_details(viewport_details) {
              return;
-@@ -3517,6 +4910,66 @@
+@@ -3517,6 +4918,66 @@
          self.viewport_details.get()
      }
  
@@ -81988,7 +83505,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn get_or_init_visual_viewport(
          &self,
          cx: &mut JSContext,
-@@ -3663,6 +5116,96 @@
+@@ -3663,6 +5124,96 @@
          self.parent_info.is_none()
      }
  
@@ -82085,7 +83602,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +5321,28 @@
+@@ -3778,6 +5329,28 @@
          self.throttled.get()
      }
  
@@ -82114,7 +83631,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3794,6 +5359,11 @@
+@@ -3794,6 +5367,11 @@
          self.navigation_start.get()
      }
  
@@ -82126,7 +83643,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3859,14 +5429,26 @@
+@@ -3859,14 +5437,26 @@
  
          if !changed_web_fonts.added_font_faces.is_empty() {
              fonts.switch_to_loading(cx);
@@ -82158,7 +83675,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
-@@ -3924,10 +5506,8 @@
+@@ -3924,10 +5514,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -82169,7 +83686,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,12 +5569,112 @@
+@@ -3989,12 +5577,112 @@
              }
          }
  
@@ -82287,7 +83804,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[expect(unsafe_code)]
-@@ -4150,8 +5830,14 @@
+@@ -4150,8 +5838,14 @@
              script_chan: control_chan,
          };
  
@@ -82302,7 +83819,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5872,7 @@
+@@ -4186,6 +5880,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -82310,12 +83827,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4195,7 +5882,12 @@
+@@ -4195,7 +5890,14 @@
              unhandled_resize_event: Default::default(),
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
 +            printing: Default::default(),
              layout_blocker: Cell::new(LayoutBlocker::WaitingForParse),
++            #[cfg(feature = "gamepad")]
++            kweb_gamepads: Default::default(),
 +            kweb_fullscreen_allowed: Cell::new(true),
 +            kweb_features_allowed: Default::default(),
 +            kweb_page_origin: Default::default(),
@@ -82323,7 +83842,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4211,8 +5903,33 @@
+@@ -4211,8 +5913,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -82357,7 +83876,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +5938,22 @@
+@@ -4221,11 +5948,22 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -82380,7 +83899,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +5963,13 @@
+@@ -4235,6 +5973,13 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -82394,7 +83913,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +6242,43 @@
+@@ -4507,6 +6252,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -82438,7 +83957,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HasOrigin for Window {
-@@ -4514,3 +6286,70 @@
+@@ -4514,3 +6296,70 @@
          Window::origin(self)
      }
  }

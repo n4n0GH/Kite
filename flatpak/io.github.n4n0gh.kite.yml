@@ -66,7 +66,8 @@ finish-args:
   - --system-talk-name=org.freedesktop.GeoClue2
   # Not granted, and so not available inside the sandbox: native messaging hosts
   # (KeePassXC's, say), importing from other browsers' profiles, Web MIDI
-  # (ALSA's sequencer: --device=all), and placing the picture-in-picture window
+  # (ALSA's sequencer: --device=all), game controllers in kweb (--device=input,
+  # Flatpak 1.16), and placing the picture-in-picture window
   # on Wayland (--talk-name=org.kde.KWin, which would let a compromised browser
   # script the window manager). Flatseal or `flatpak override` can add any of them.
 

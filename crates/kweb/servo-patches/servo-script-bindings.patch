@@ -292,7 +292,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Event': {
      'cx': ['TimeStamp'],
      'additionalTraits': ["crate::traits::DomEventTrait<Self>"],
-@@ -509,6 +640,10 @@
+@@ -509,17 +640,20 @@
      'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
  },
  
@@ -303,7 +303,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'FormData': {
      'cx': ['Append', 'Append_', 'Set', 'Set_'],
  },
-@@ -666,8 +801,33 @@
+ 
+ 'Gamepad': {
+-    'cx': ['Axes', 'Buttons']
++    'cx': ['Axes', 'Buttons', 'HapticActuators']
+ },
+ 
+ 'GamepadHapticActuator': {
+-    'cx': ['Effects'],
+-    'realm': ['PlayEffect', 'Reset'],
++    'realm': ['Pulse'],
+ },
+ 
+ 'GlobalScope': {
+@@ -666,8 +800,33 @@
      'weakReferenceable': True,
  },
  
@@ -338,7 +351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['WillValidate'],
  },
  
-@@ -694,6 +854,7 @@
+@@ -694,6 +853,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -346,7 +359,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -708,6 +869,9 @@
+@@ -708,6 +868,9 @@
          'GetOuterText',
          'InnerText',
          'Style',
@@ -356,7 +369,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
  },
  
-@@ -730,11 +894,12 @@
+@@ -730,11 +893,12 @@
  },
  
  'HTMLImageElement': {
@@ -370,7 +383,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'CheckValidity',
          'GetLabels',
          'GetValueAsDate',
-@@ -745,6 +910,7 @@
+@@ -745,6 +909,7 @@
          'SetCustomValidity',
          'SetRangeText',
          'SetRangeText_',
@@ -378,7 +391,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'StepDown',
          'StepUp',
          'ValidationMessage',
-@@ -767,7 +933,7 @@
+@@ -767,7 +932,7 @@
  },
  
  'HTMLMediaElement': {
@@ -387,7 +400,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'weakReferenceable': True,
      'cx': ['AddTextTrack', 'AudioTracks', 'Buffered', 'Played', 'Seekable', 'TextTracks', 'Load', 'Pause', 'VideoTracks'],
  },
-@@ -897,7 +1063,29 @@
+@@ -897,7 +1062,29 @@
  },
  
  'KeyframeEffect': {
@@ -418,7 +431,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -915,11 +1103,11 @@
+@@ -915,11 +1102,11 @@
  },
  
  'MathMLElement': {
@@ -432,7 +445,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['EnumerateDevices'],
  },
  
-@@ -931,12 +1119,40 @@
+@@ -931,12 +1118,40 @@
      'weakReferenceable': True,
  },
  
@@ -474,7 +487,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaStream': {
-@@ -976,20 +1192,100 @@
+@@ -976,20 +1191,100 @@
  },
  
  'Navigator': {
@@ -576,7 +589,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,12 +1344,36 @@
+@@ -1048,12 +1343,36 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -614,7 +627,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Permissions': {
-@@ -1071,6 +1391,10 @@
+@@ -1071,6 +1390,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -625,7 +638,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1100,14 +1424,38 @@
+@@ -1100,14 +1423,38 @@
      'cx': ['CreateFromJson', 'Clone', 'Error', 'Redirect', 'Text', 'Blob', 'FormData', 'Json', 'ArrayBuffer', 'Bytes', 'Headers', 'TextStream'],
  },
  
@@ -667,7 +680,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Sanitizer': {
-@@ -1128,6 +1476,7 @@
+@@ -1128,6 +1475,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -675,7 +688,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1187,7 +1536,32 @@
+@@ -1187,7 +1535,32 @@
  },
  
  'StorageManager': {
@@ -709,7 +722,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'StyleSheet': {
-@@ -1204,8 +1578,12 @@
+@@ -1204,8 +1577,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -723,7 +736,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1370,7 +1748,18 @@
+@@ -1370,7 +1747,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -742,7 +755,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1458,6 +1847,8 @@
+@@ -1458,6 +1846,8 @@
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -751,7 +764,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1863,7 @@
+@@ -1472,6 +1862,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -759,7 +772,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1498,6 +1890,18 @@
+@@ -1498,6 +1889,18 @@
          'TrustedTypes',
          'WebdriverException',
          'IndexedDB',
@@ -778,7 +791,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1521,7 +1925,7 @@
+@@ -1521,7 +1924,7 @@
  },
  
  'WorkerNavigator': {
@@ -787,7 +800,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
-@@ -1607,7 +2011,11 @@
+@@ -1607,7 +2010,11 @@
  
  'ReadableStream': {
      'realm': ['PipeTo', 'PipeThrough'],
@@ -800,7 +813,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  "ReadableStreamDefaultController": {
-@@ -1681,6 +2089,38 @@
+@@ -1681,6 +2088,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -839,7 +852,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CSPViolationReportBody': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -1807,6 +2247,26 @@
+@@ -1807,6 +2246,26 @@
  }
  
  Unions = {
@@ -945,11 +958,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  allowTreatNonObjectAsNull: bool = False,
 -                                sourceDescription: str = "value") -> JSToNativeConversionInfo:
 +                                sourceDescription: str = "value",
-+                                enumErrorContext: tuple[str, int] | None = None) -> JSToNativeConversionInfo:
++                                enumErrorContext: tuple[str, int] | tuple[str, str] | None = None) -> JSToNativeConversionInfo:
      """
      Get a template for converting a JS value to a native object based on the
      given type and descriptor.  If failureCode is given, then we're actually
-@@ -1236,7 +1273,18 @@
+@@ -1236,7 +1273,25 @@
                              "yet")
          # pyrefly: ignore  # missing-attribute
          enum = type.inner.identifier.name
@@ -960,16 +973,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            # OrientationLockType." (Servo said "'bogus' is not a valid enum value for
 +            # enumeration 'OrientationLockType'.")
 +            context, position = enumErrorContext
++            # A dictionary's member: "'bogus' (value of 'name' member of
++            # PermissionDescriptor) is not …". (Firefox puts the method first here too, if
++            # the dictionary is an argument; which one it is is not known here.)
++            if isinstance(position, str):
++                place = f"{{}} (value of '{position}' member of {context})"
++            else:
++                place = f"{context}: {{}} (value of argument {position})"
 +            handleInvalidEnumValueCode = (
 +                "{ let message = error.to_string_lossy(); "
 +                "let value = message.split(\" is not a valid value for enumeration \").next().unwrap_or(\"\"); "
-+                f"throw_type_error(cx, &crate::cformat!(\"{context}: {{}} (value of argument {position}) "
++                f"throw_type_error(cx, &crate::cformat!(\"{place} "
 +                f"is not a valid value for enumeration {enum}.\", value)); }} {exceptionCode}")
 +        elif invalidEnumValueFatal:
              handleInvalidEnumValueCode = failureCode or f"throw_type_error(cx, error.as_ref()); {exceptionCode}"
          else:
              handleInvalidEnumValueCode = "return true;"
-@@ -1486,7 +1534,7 @@
+@@ -1486,7 +1541,7 @@
      """
      converter: CGThing
      def __init__(self, argument: IDLArgument | FakeArgument, index: int, args: str, argc: str, descriptorProvider: DescriptorProvider,
@@ -978,7 +998,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          CGThing.__init__(self)
          assert not argument.defaultValue or argument.optional
  
-@@ -1501,7 +1549,14 @@
+@@ -1501,7 +1556,14 @@
              defaultValue=argument.defaultValue,
              isMember="Variadic" if argument.variadic else False,
              isAutoRooted=type_needs_auto_root(argument.type),
@@ -994,7 +1014,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          template = info.template
          default = info.default
          declType = info.declType
-@@ -1529,6 +1584,19 @@
+@@ -1529,6 +1591,19 @@
              self.converter = instantiateJSToNativeConversionTemplate(
                  template, replacementVariables, declType, arg,
                  needsAutoRoot=type_needs_auto_root(argument.type))
@@ -1014,7 +1034,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          else:
              assert argument.optional
-@@ -3079,6 +3147,9 @@
+@@ -3079,6 +3154,9 @@
                  valuetype = fixupInterfaceTypeReferences(
                      getRetvalDeclarationForType(iterableDecl.valueType, descriptor).define()
                  )
@@ -1024,7 +1044,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  traits += [f"crate::like::Maplike<Key={keytype}, Value={valuetype}>"]
              if iterableDecl.isSetlike():
                  keytype = fixupInterfaceTypeReferences(
-@@ -3353,6 +3424,13 @@
+@@ -3353,6 +3431,13 @@
              assert isinstance(func, list) and len(func) == 1
              conditions.append(f"D::{func[0]}(cx, aObj)")
  
@@ -1038,7 +1058,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          secure = iface.getExtendedAttribute("SecureContext")
          if secure:
              conditions.append("""
-@@ -3828,17 +3906,34 @@
+@@ -3828,17 +3913,34 @@
                """
          interface = self.descriptor.interface
          for m in interface.members:
@@ -1074,7 +1094,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                             global.handle()));
                      if is_satisfied {
                        rooted!(&in(cx) let mut temp = UndefinedValue());
-@@ -3850,7 +3945,8 @@
+@@ -3850,7 +3952,8 @@
                        }
                      }
                      """,
@@ -1084,7 +1104,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ret += 'true\n'
          return CGGeneric(ret)
  
-@@ -3927,6 +4023,8 @@
+@@ -3927,6 +4030,8 @@
                  protoGetter = "InitType::RealmErrorPrototype"
              elif self.descriptor.interface.isIteratorInterface():
                  protoGetter = "InitType::RealmIteratorPrototype"
@@ -1093,7 +1113,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              else:
                  protoGetter = "InitType::RealmObjectPrototype"
          else:
-@@ -3981,6 +4079,18 @@
+@@ -3981,6 +4086,18 @@
                      rooted!(&in(cx) let mut prototype = ptr::null_mut::<JSObject>());
                      prototype.set(create_interface::<D>(cx, init, global, cache));
                      """)]
@@ -1112,7 +1132,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.descriptor.hasNamedPropertiesObject():
                   assert not self.haveUnscopables
  
-@@ -4035,8 +4145,16 @@
+@@ -4035,8 +4152,16 @@
                      defineFn = "JS_DefinePropertyById2"
                      prop = "iteratorId.handle()"
                      enumFlags = "0 as u32"  # Not enumerable, per spec.
@@ -1130,7 +1150,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  else:
                      getSymbolJSID = None
                      defineFn = "JS_DefineProperty"
-@@ -4478,9 +4596,13 @@
+@@ -4478,9 +4603,13 @@
          self.arguments = arguments
          self.argCount = len(arguments)
          cgThings: list[CGThing] = []
@@ -1145,7 +1165,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                           i in range(argConversionStartsAt, self.argCount)])
  
          errorResult = None
-@@ -4519,7 +4641,7 @@
+@@ -4519,7 +4648,7 @@
          return "argc"
  
      def getArguments(self) -> list[tuple[IDLArgument | FakeArgument, str]]:
@@ -1154,7 +1174,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      def isFallible(self) -> bool:
          return 'infallible' not in self.extendedAttributes
-@@ -4743,7 +4865,8 @@
+@@ -4743,7 +4872,8 @@
              let cx = &mut cx;
              return exception_to_promise(cx, (*args).rval());
              """,
@@ -1164,7 +1184,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              args=", ".join(arg.name for arg in self.args),
          ))
  
-@@ -5784,7 +5907,7 @@
+@@ -5784,7 +5914,7 @@
              Err(_) => Err(()),
              Ok((None, search)) => {{
                  Ok(ConversionResult::Failure(
@@ -1173,7 +1193,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ))
              }}
              Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
-@@ -9525,6 +9648,22 @@
+@@ -8030,7 +8160,9 @@
+                                          descriptorProvider,
+                                          isMember="Dictionary",
+                                          defaultValue=member.defaultValue,
+-                                         exceptionCode="return Err(());\n"))
++                                         exceptionCode="return Err(());\n",
++                                         # (kweb)
++                                         enumErrorContext=(dictionary.identifier.name, member.identifier.name)))
+             for member in dictionary.members]
+ 
+     def define(self) -> str:
+@@ -9525,6 +9657,22 @@
      return "_".join(m.group(0).upper() for m in re.finditer("[A-Z][a-z]*", s))
  
  
@@ -1196,7 +1227,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  def process_arg(expr: str, arg: IDLArgument | FakeArgument) -> str:
      if arg.type.isGeckoInterface() and not arg.type.unroll().inner.isCallback():
          if arg.variadic or arg.type.isSequence():
-@@ -9779,12 +9918,12 @@
+@@ -9779,12 +9927,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
@@ -4377,6 +4408,94 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [SetterThrows]
    attribute CSSOMString featureSettings;
    [SetterThrows]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/GamepadHapticActuator.webidl b/servo-script-bindings/webidls/GamepadHapticActuator.webidl
+--- a/servo-script-bindings/webidls/GamepadHapticActuator.webidl
++++ b/servo-script-bindings/webidls/GamepadHapticActuator.webidl
+@@ -4,37 +4,15 @@
+ 
+ // skip-unless CARGO_FEATURE_GAMEPAD
+ 
+-// https://w3c.github.io/gamepad/#gamepadhapticactuator-interface
++// https://w3c.github.io/gamepad/extensions.html#gamepadhapticactuator-interface
++// (kweb) As in Firefox.
++enum GamepadHapticActuatorType {
++  "vibration"
++};
++
+ [Exposed=Window, Pref="dom_gamepad_enabled"]
+ interface GamepadHapticActuator {
+-  /* [SameObject] */ readonly attribute /* FrozenArray<GamepadHapticEffectType> */ any effects;
+-  [NewObject]
+-  Promise<GamepadHapticsResult> playEffect(
+-    GamepadHapticEffectType type,
+-    optional GamepadEffectParameters params = {}
+-  );
++  readonly attribute GamepadHapticActuatorType type;
+   [NewObject]
+-  Promise<GamepadHapticsResult> reset();
+-};
+-
+-// https://w3c.github.io/gamepad/#gamepadhapticsresult-enum
+-enum GamepadHapticsResult {
+-  "complete",
+-  "preempted"
+-};
+-
+-// https://w3c.github.io/gamepad/#dom-gamepadhapticeffecttype
+-enum GamepadHapticEffectType {
+-  "dual-rumble",
+-  "trigger-rumble"
+-};
+-
+-// https://w3c.github.io/gamepad/#dom-gamepadeffectparameters
+-dictionary GamepadEffectParameters {
+-  unsigned long long duration = 0;
+-  unsigned long long startDelay = 0;
+-  double strongMagnitude = 0.0;
+-  double weakMagnitude = 0.0;
+-  double leftTrigger = 0.0;
+-  double rightTrigger = 0.0;
++  Promise<boolean> pulse(double value, double duration);
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Gamepad.webidl b/servo-script-bindings/webidls/Gamepad.webidl
+--- a/servo-script-bindings/webidls/Gamepad.webidl
++++ b/servo-script-bindings/webidls/Gamepad.webidl
+@@ -7,14 +7,17 @@
+ // https://w3c.github.io/gamepad/#gamepad-interface
+ [Exposed=Window, Pref="dom_gamepad_enabled"]
+ interface Gamepad {
++    // (kweb) In Firefox's order, with what it has.
+     readonly attribute DOMString id;
+     readonly attribute long index;
+-    readonly attribute boolean connected;
+-    readonly attribute DOMHighResTimeStamp timestamp;
+     readonly attribute GamepadMappingType mapping;
+-    readonly attribute /* FrozenArray<double> */ any axes;
++    readonly attribute GamepadHand hand;
++    readonly attribute boolean connected;
+     readonly attribute /* FrozenArray<GamepadButton> */ any buttons;
+-    [SameObject] readonly attribute GamepadHapticActuator vibrationActuator;
++    readonly attribute /* FrozenArray<double> */ any axes;
++    readonly attribute DOMHighResTimeStamp timestamp;
++    readonly attribute GamepadPose? pose;
++    readonly attribute /* FrozenArray<GamepadHapticActuator> */ any hapticActuators;
+ };
+ 
+ // https://w3c.github.io/gamepad/#dom-gamepadmappingtype
+@@ -24,13 +27,6 @@
+   "xr-standard",
+ };
+ 
+-// https://w3c.github.io/gamepad/extensions.html#partial-gamepad-interface
+-partial interface Gamepad {
+-  readonly attribute GamepadHand hand;
+-  // readonly attribute FrozenArray<GamepadHapticActuator> hapticActuators;
+-  readonly attribute GamepadPose? pose;
+-};
+-
+ // https://w3c.github.io/gamepad/extensions.html#gamepadhand-enum
+ enum GamepadHand {
+   "",  /* unknown, both hands, or not applicable */
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Highlight.webidl b/servo-script-bindings/webidls/Highlight.webidl
 --- a/servo-script-bindings/webidls/Highlight.webidl
 +++ b/servo-script-bindings/webidls/Highlight.webidl

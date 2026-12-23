@@ -25,7 +25,7 @@ mime_guess = "2.0.5"
 # up at once without it.)
 # ("webgl": WebGL 1 and 2, which every browser has; without it `WebGLRenderingContext`
 # was missing, one of the names bot checks hold against a Firefox user agent.)
-servo = { version = "0.8.0", default-features = false, features = ["bundled", "js_jit", "subtlecrypto", "webgl"] }
+servo = { version = "0.8.0", default-features = false, features = ["bundled", "gamepad", "js_jit", "subtlecrypto", "webgl"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 # (For the record of visited links, which Servo's own interface has no way to yet.)
 servo-script = { version = "0.8.0", default-features = false }

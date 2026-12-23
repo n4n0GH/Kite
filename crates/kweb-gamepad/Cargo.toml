@@ -1,0 +1,12 @@
+[package]
+name = "kweb-gamepad"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+description = "Game controllers for kweb's pages, from the kernel's input devices"
+
+[dependencies]
+libc = "0.2"
