@@ -2395,7 +2395,8 @@ off ("Widevine EME disabled").
   Firefox give it a process of its own),
   and kweb does not prove to it what kweb is (no "verified media path", which Firefox on
   Linux has neither): services that ask for that, or for hardware security, may refuse it or
-  give lower resolutions. Not tried with any streaming service yet.
+  give lower resolutions. Prime Video plays, with subtitles, in the Flatpak too (the user,
+  with their account, 2026-12-23, Kite 1.1.10); no other streaming service was tried yet.
 - **Getting Widevine** (2026-12-22, work.txt; the Flatpak sees no other browser's folders, and
   a computer may have no other browser): where there is none, Kite offers to download it from
   Google, as Firefox and Chromium do for themselves, but never without being told to. A page
