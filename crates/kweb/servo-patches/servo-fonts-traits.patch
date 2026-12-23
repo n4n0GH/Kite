@@ -91,6 +91,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
          }
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts-traits/font_template.rs b/servo-fonts-traits/font_template.rs
+--- a/servo-fonts-traits/font_template.rs
++++ b/servo-fonts-traits/font_template.rs
+@@ -76,7 +76,7 @@
+     /// The smaller the score, the better the fonts match. 0 indicates an exact match. This must
+     /// be commutative (distance(A, B) == distance(B, A)).
+     #[inline]
+-    fn distance_from(&self, target: &FontDescriptor) -> f32 {
++    pub fn distance_from(&self, target: &FontDescriptor) -> f32 {
+         let width_distance = target.width.match_distance(&self.width);
+         let style_distance = target.style.match_distance(&self.style);
+         let weight_distance = target.weight.match_distance(&self.weight);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts-traits/lib.rs b/servo-fonts-traits/lib.rs
 --- a/servo-fonts-traits/lib.rs
 +++ b/servo-fonts-traits/lib.rs

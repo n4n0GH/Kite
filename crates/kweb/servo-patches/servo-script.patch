@@ -6219,6 +6219,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/canvas/2d/canvas_state.rs b/servo-script/dom/canvas/2d/canvas_state.rs
 --- a/servo-script/dom/canvas/2d/canvas_state.rs
 +++ b/servo-script/dom/canvas/2d/canvas_state.rs
+@@ -42,7 +42,7 @@
+ use style::properties::style_structs::Font;
+ use style::stylesheets::CssRuleType;
+ use style::values::computed::color::Color as ComputedColor;
+-use style::values::computed::font::FontStyle;
++use style::values::computed::font::{FontStyle, FontWeight, FontWidth};
+ use style::values::computed::{
+     FontFeatureSettings, FontVariantEastAsian, FontVariantLigatures, FontVariantNumeric,
+ };
 @@ -113,6 +113,8 @@
      #[no_trace]
      global_composition: CompositionOrBlending,
@@ -6350,7 +6359,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-filltext>
      #[expect(clippy::too_many_arguments)]
      pub(super) fn fill_text(
-@@ -1638,8 +1734,9 @@
+@@ -1552,6 +1648,7 @@
+         ) else {
+             return;
+         };
++        global_scope.load_wanted_font_faces(cx);
+         self.send_canvas_command(CanvasCommand::FillText(
+             bounds,
+             text_run,
+@@ -1598,6 +1695,7 @@
+         ) else {
+             return;
+         };
++        global_scope.load_wanted_font_faces(cx);
+         self.send_canvas_command(CanvasCommand::StrokeText(
+             bounds,
+             text_run,
+@@ -1638,9 +1736,11 @@
              warn!("Could not measure canvas text, because there was no first font.");
              return TextMetrics::new(global, cx, 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0., 0.);
          };
@@ -6360,9 +6385,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let ascent = font.metrics().ascent.to_f64_px().round();
 +        let descent = font.metrics().descent.to_f64_px().round();
          let runs = self.build_unshaped_text_runs(font_context, &text, &font_group);
++        global.load_wanted_font_faces(cx);
  
          let mut total_advance = 0.0;
-@@ -1683,16 +1780,21 @@
+         let shaped_runs: Vec<_> = runs
+@@ -1683,16 +1783,21 @@
              CanvasTextBaseline::Bottom => -descent,
          };
  
@@ -6386,43 +6413,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ascent - anchor_y,
              descent + anchor_y,
              hanging_baseline - anchor_y,
-@@ -1708,12 +1810,30 @@
+@@ -1708,16 +1813,19 @@
          canvas: Option<&HTMLCanvasElement>,
          value: DOMString,
      ) {
 -        let canvas = match canvas {
 -            Some(element) => element,
 -            None => return, // offscreen canvas doesn't have a placeholder canvas
-+        // (kweb) An offscreen canvas has no element to resolve its font against: in a
-+        // window, the document's root element stands in (relative sizes are then the
-+        // root's, which is what they are on the page). Its `font` was left as it was:
-+        // measures and text came out at the default 10px. In a worker there is no
-+        // document to ask, and it still is.
-+        let root;
-+        let node = match canvas {
-+            Some(element) => element.upcast::<Node>(),
-+            None => {
-+                let Some(window) = crate::dom::globalscope::GlobalScope::current()
-+                    .and_then(|global| DomRoot::downcast::<crate::dom::window::Window>(global))
-+                else {
-+                    return;
-+                };
-+                use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
-+                use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
-+                let Some(element) = window.Document().GetDocumentElement() else {
-+                    return;
-+                };
-+                root = element;
-+                root.upcast::<Node>()
-+            },
-         };
+-        };
 -        let node = canvas.upcast::<Node>();
 -        let window = canvas.owner_window();
-+        let window = node.owner_window();
- 
-         let Some(resolved_font_style) =
-             window.resolved_font_style_query(cx, node, String::from(value))
-@@ -1923,10 +2043,8 @@
+-
+-        let Some(resolved_font_style) =
+-            window.resolved_font_style_query(cx, node, String::from(value))
+-        else {
++        // (kweb) An offscreen canvas has no element to resolve its font against, and in a
++        // worker there is no document either. Sizes relative to one's are then relative to
++        // the default font: `GlobalScope::resolve_font_without_element`.
++        let resolved_font_style = match canvas {
++            Some(element) => {
++                let node = element.upcast::<Node>();
++                node.owner_window()
++                    .resolved_font_style_query(cx, node, String::from(value))
++            },
++            None => GlobalScope::current()
++                .and_then(|global| global.resolve_font_without_element(&value.str())),
++        };
++        let Some(resolved_font_style) = resolved_font_style else {
+             // This will happen when there is a syntax error.
+             return;
+         };
+@@ -1923,10 +2031,8 @@
          sw: i32,
          sh: i32,
      ) -> Fallible<DomRoot<ImageData>> {
@@ -6435,7 +6456,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Err(Error::IndexSize(None));
          }
  
-@@ -1943,7 +2061,12 @@
+@@ -1943,7 +2049,12 @@
              },
          };
  
@@ -6449,7 +6470,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let (sender, receiver) = generic_channel::channel().unwrap();
              self.send_canvas_command_immediate(CanvasCommand::GetImageData(
                  Some(read_rect),
-@@ -1957,7 +2080,29 @@
+@@ -1957,7 +2068,29 @@
                  },
                  SnapshotPixelFormat::RGBA,
              );
@@ -6480,7 +6501,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else {
              None
          };
-@@ -1973,7 +2118,7 @@
+@@ -1973,7 +2106,7 @@
          imagedata: &ImageData,
          dx: i32,
          dy: i32,
@@ -6489,7 +6510,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.put_image_data_(
              no_gc,
              canvas_size,
-@@ -1988,6 +2133,9 @@
+@@ -1988,6 +2121,9 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-putimagedata>
@@ -6499,7 +6520,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(clippy::too_many_arguments)]
      pub(super) fn put_image_data_(
          &self,
-@@ -2000,53 +2148,54 @@
+@@ -2000,53 +2136,54 @@
          dirty_y: i32,
          dirty_width: i32,
          dirty_height: i32,
@@ -6592,7 +6613,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-drawimage>
-@@ -2516,56 +2665,11 @@
+@@ -2516,56 +2653,11 @@
          text: &'text str,
          font_group: &FontGroup,
      ) -> Vec<UnshapedTextRun<'text>> {
@@ -6650,7 +6671,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Find the *anchor_point* for the given parameters of a line of text.
-@@ -2621,6 +2725,87 @@
+@@ -2621,6 +2713,87 @@
      }
  }
  
@@ -6738,7 +6759,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  struct UnshapedTextRun<'a> {
      font: Option<FontRef>,
      script: Script,
-@@ -2681,9 +2866,15 @@
+@@ -2681,9 +2854,15 @@
                      point: Point2D::new(previous_advance + advance, glyph_offset.y.to_f32_px()),
                  };
  
@@ -6757,7 +6778,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  bounds = Some(bounds.get_or_insert(glyph_bounds).union(&glyph_bounds));
  
                  advance += glyph.advance().to_f32_px();
-@@ -2700,9 +2891,13 @@
+@@ -2700,9 +2879,13 @@
              },
          }
          .cloned();
@@ -6771,7 +6792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
  
          Some(TextRun {
-@@ -2721,6 +2916,21 @@
+@@ -2721,6 +2904,21 @@
      string: &DOMString,
  ) -> Result<AbsoluteColor, ()> {
      let string = string.str();
@@ -6793,7 +6814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      let mut parser = Parser::new(&string);
      let context = parser_context_for_anonymous_content(
          CssRuleType::Style,
-@@ -2738,6 +2948,13 @@
+@@ -2738,6 +2936,13 @@
          //
          // Fast path: if the parsed color is already absolute we can return immediately.
          if let ComputedColor::Absolute(color) = color {
@@ -6807,7 +6828,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return color;
          }
  
-@@ -2807,12 +3024,13 @@
+@@ -2807,12 +3012,13 @@
      mut origin: Point2D<i32>,
      mut size: Size2D<i32>,
  ) -> (Point2D<i32>, Size2D<u32>) {
@@ -6823,6 +6844,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          origin.y = origin.y.saturating_sub(size.height);
      }
      (origin, size.to_u32())
+@@ -2822,12 +3028,21 @@
+ where
+     W: fmt::Write,
+ {
+-    if style.font_style == FontStyle::ITALIC {
++    // (kweb) All of it, in Firefox's order and words. Servo left out `oblique`, weights that
++    // aren't bold, and the width.
++    if style.font_style != FontStyle::NORMAL {
+         write!(dest, "{} ", style.font_style.to_css_string())?;
+     }
+-    if style.font_weight.is_bold() {
++    if style.font_weight != FontWeight::NORMAL {
+         write!(dest, "{} ", style.font_weight.to_css_string())?;
+     }
++    if style.font_width != FontWidth::NORMAL {
++        // (Only the keywords can be given here; the computed value is a percentage.)
++        match style.font_width.as_keyword() {
++            Some(keyword) => write!(dest, "{} ", keyword.to_css_string())?,
++            None => write!(dest, "{} ", style.font_width.to_css_string())?,
++        }
++    }
+     if style.font_variant_caps == FontVariantCaps::SmallCaps {
+         write!(dest, "{} ", style.font_variant_caps.to_css_string())?;
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/canvas/2d/mod.rs b/servo-script/dom/canvas/2d/mod.rs
 --- a/servo-script/dom/canvas/2d/mod.rs
 +++ b/servo-script/dom/canvas/2d/mod.rs
@@ -14147,19 +14192,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
  use std::cell::{Cell, Ref, RefCell};
-+use std::sync::atomic::Ordering;
++use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
  
  use cssparser::Parser;
  use dom_struct::dom_struct;
-@@ -14,6 +15,7 @@
+@@ -14,14 +15,22 @@
  use script_bindings::cell::DomRefCell;
  use script_bindings::domstring::TracedDOMString;
  use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
-+use fonts_traits::{WEB_FONT_FAILED, WEB_FONT_LOADED, WEB_FONT_LOADING};
++use fonts_traits::{
++    CSSFontFaceDescriptors, WEB_FONT_FAILED, WEB_FONT_LOADED, WEB_FONT_LOADING, WEB_FONT_UNLOADED,
++};
++use script_bindings::inheritance::Castable;
  use servo_arc::Arc as ServoArc;
  use style::error_reporting::ParseErrorReporter;
- use style::font_face::SourceList;
-@@ -50,6 +52,11 @@
+-use style::font_face::SourceList;
++use style::context::QuirksMode;
++use style::font_face::{FamilyName, SourceList};
++use style::parser::{Parse, ParserContext};
++use style::shared_lock::SharedRwLock;
++use style::values::computed::font::FontFamilyNameSyntax;
+ use style::properties::font_face::Descriptors;
+-use style::stylesheets::{CssRuleType, FontFaceRule, UrlExtraData};
++use style::stylesheets::{CssRuleType, FontFaceRule, Origin, UrlExtraData};
+ use style_traits::{ParsingMode, ToCss};
+ 
+-use crate::css::css::parser_context_for_document_with_reporter;
++use crate::css::css::{ANONYMOUS_CONTENT_URL_DATA, parser_context_for_anonymous_content};
+ use crate::dom::bindings::buffer_source::get_buffer_source_copy;
+ use crate::dom::bindings::codegen::Bindings::FontFaceBinding::{
+     FontFaceDescriptors as FontFaceInputDescriptors, FontFaceLoadStatus, FontFaceMethods,
+@@ -36,7 +45,6 @@
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::css::fontfaceset::FontFaceSet;
+ use crate::dom::globalscope::GlobalScope;
+-use crate::dom::node::NodeTraits;
+ use crate::dom::promise::{Promise, RootedPromise, TracedPromise};
+ use crate::dom::window::Window;
+ 
+@@ -50,6 +58,11 @@
      #[no_trace = "Does not contain managed objects"]
      descriptors: DomRefCell<FontFaceDescriptors>,
  
@@ -14171,7 +14242,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A reference to the [`FontFaceSet`] that this `FontFace` is a member of, if it has been
      /// added to one. `None` otherwise. The spec suggests that a `FontFace` can be a member of
      /// multiple `FontFaceSet`s, but this doesn't seem to be the case in practice, as the
-@@ -77,6 +84,10 @@
+@@ -62,7 +75,24 @@
+     // TODO: This could potentially share the `FontTemplateRef` created by `FontContext`, rather
+     // than having its own copy of the template.
+     #[no_trace = "Does not contain managed objects"]
+-    template: RefCell<Option<(LowercaseFontFamilyName, FontTemplate)>>,
++    template: RefCell<Option<FontTemplate>>,
++
++    /// (kweb) What a `@font-face` rule for this face would say: the font system takes it
++    /// for one, so `sizeAdjust`, `ascentOverride` and the like work, and the face's font
++    /// can be told from others when it goes. None for the face of a real rule.
++    #[no_trace = "Does not contain managed objects"]
++    #[ignore_malloc_size_of = "a few descriptors"]
++    script_rule: RefCell<Option<ServoArc<FontFaceRuleInfo>>>,
++
++    /// (kweb) What the [`FontContext`] holds of this face.
++    #[no_trace = "Does not contain managed objects"]
++    #[ignore_malloc_size_of = "shared with the font context"]
++    in_font_context: RefCell<InFontContext>,
++
++    /// (kweb) The data of its font, while the font context doesn't hold it.
++    #[no_trace = "Does not contain managed objects"]
++    #[ignore_malloc_size_of = "shared with the font context"]
++    kept_data: RefCell<Option<fonts::FontData>>,
+ 
+     #[no_trace = "Does not contain managed objects"]
+     /// <https://drafts.csswg.org/css-font-loading/#m-fontface-urls-slot>
+@@ -77,6 +107,46 @@
      #[no_trace]
      #[conditional_malloc_size_of]
      css_font_face_rule: DomRefCell<Option<ServoArc<FontFaceRuleInfo>>>,
@@ -14179,10 +14276,112 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) The face failed because its font could not be fetched, not because what
 +    /// came was no font.
 +    failed_to_fetch: Cell<bool>,
++}
++
++/// (kweb) See [`FontFace::update_in_font_context`].
++#[derive(Default)]
++enum InFontContext {
++    #[default]
++    Nothing,
++    /// Its font, that text is drawn with.
++    Font(ServoArc<FontFaceRuleInfo>),
++    /// That there is a font to be fetched when text is to be drawn with it.
++    Unloaded(ServoArc<FontFaceRuleInfo>),
++    /// That it failed, and stands before the system's fonts of this name.
++    Failed(LowercaseFontFamilyName),
++}
++
++/// (kweb) The family that a script names: a `<family-name>`, else the string itself is the
++/// name (`1x`, `sans-serif`), as in Firefox and Chromium. Servo refused those.
++fn family_of(given: &str) -> FamilyName {
++    let context = parser_context_for_anonymous_content(
++        CssRuleType::FontFace,
++        ParsingMode::DEFAULT,
++        &ANONYMOUS_CONTENT_URL_DATA,
++    );
++    let parsed = |text: &str| {
++        Parser::new(text)
++            .parse_entirely(|input| FamilyName::parse(&context, input))
++            .ok()
++    };
++    let family = parsed(given).unwrap_or_else(|| FamilyName {
++        name: given.into(),
++        syntax: FontFamilyNameSyntax::Quoted,
++    });
++    // (Quotes that aren't needed are left out: `"A B"` reads `A B`.)
++    parsed(&family.name)
++        .filter(|bare| bare.name == family.name)
++        .unwrap_or(family)
  }
  
  /// Given the various font face descriptors, construct the equivalent `@font-face` css rule as a
-@@ -202,17 +213,22 @@
+@@ -90,19 +160,25 @@
+     sources: Option<&DOMString>,
+     input_descriptors: &FontFaceDescriptors,
+ ) -> Fallible<FontFaceRule> {
+-    let window = global.as_window(); // TODO: Support calling FontFace APIs from Worker
+-    let document = window.Document();
+-    let url_data = UrlExtraData(document.owner_global().api_base_url().get_arc());
++    let url_data = UrlExtraData(global.api_base_url().get_arc());
+     let error_reporter = FontFaceErrorReporter {
+         not_encountered_error: Cell::new(true),
+     };
+-    let parser_context = parser_context_for_document_with_reporter(
+-        &document,
+-        CssRuleType::FontFace,
+-        ParsingMode::DEFAULT,
++    let quirks_mode = global
++        .downcast::<Window>()
++        .map_or(QuirksMode::NoQuirks, |window| window.Document().quirks_mode());
++    let parser_context = ParserContext::new(
++        Origin::Author,
+         &url_data,
+-        &error_reporter,
++        Some(CssRuleType::FontFace),
++        ParsingMode::DEFAULT,
++        quirks_mode,
++        /* namespaces = */ Default::default(),
++        Some(&error_reporter),
++        None,
++        /* attr_taint = */ Default::default(),
+     );
++    let family_name = family_of(&family_name.to_string()).to_css_string();
+ 
+     let FontFaceDescriptors {
+         ascent_override,
+@@ -115,6 +191,7 @@
+         unicode_range,
+         variation_settings,
+         weight,
++        size_adjust,
+     } = input_descriptors;
+ 
+     let maybe_sources = sources.map_or_else(String::new, |sources| format!("src: {sources};"));
+@@ -130,6 +207,7 @@
+         font-weight: {weight};
+         font-width: {width};
+         line-gap-override: {line_gap_override};
++        size-adjust: {size_adjust};
+         unicode-range: {unicode_range};
+         {maybe_sources}
+     "
+@@ -177,6 +255,7 @@
+     variation_settings: DOMString,
+     weight: DOMString,
+     width: DOMString,
++    size_adjust: DOMString,
+ }
+ 
+ impl From<&FontFaceInputDescriptors> for FontFaceDescriptors {
+@@ -187,6 +266,7 @@
+             display: descriptors.display.clone(),
+             feature_settings: descriptors.featureSettings.clone(),
+             line_gap_override: descriptors.lineGapOverride.clone(),
++            size_adjust: descriptors.sizeAdjust.clone(),
+             style: descriptors.style.clone(),
+             unicode_range: descriptors.unicodeRange.clone(),
+             variation_settings: descriptors.variationSettings.clone(),
+@@ -202,17 +282,23 @@
  /// Converts the descriptors of a `@font-face` rule (as defined by stylo) to
  /// the the IDL `FontFaceDescriptors` dictionary used by the JS interface.
  fn serialize_parsed_descriptors(descriptors: &Descriptors) -> FontFaceDescriptors {
@@ -14212,10 +14411,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        variation_settings: or(descriptors.font_variation_settings.to_css_string(), "normal"),
 +        weight: or(descriptors.font_weight.to_css_string(), "normal"),
 +        width: or(descriptors.font_width.to_css_string(), "normal"),
++        size_adjust: or(descriptors.size_adjust.to_css_string(), "100%"),
      }
  }
  
-@@ -231,6 +247,18 @@
+@@ -231,6 +317,76 @@
      }
  }
  
@@ -14227,6 +14427,64 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    ))
 +}
 +
++/// (kweb) The same for a value that an attribute of a face doesn't take: the attribute, its
++/// descriptor, the value.
++fn invalid_descriptor_error((attribute, descriptor, value): (&str, &str, &DOMString)) -> Error {
++    Error::Syntax(Some(if crate::firefox_identity() {
++        format!("FontFace.{attribute} setter: Invalid font descriptor {descriptor}: {value}")
++    } else {
++        format!(
++            "Failed to set the '{attribute}' property on 'FontFace': Failed to set '{value}' as a property value."
++        )
++    }))
++}
++
++/// (kweb) The same for a source that is none.
++fn invalid_source_error(source: &DOMString) -> Error {
++    Error::Syntax(Some(if crate::firefox_identity() {
++        format!("Invalid source url {source}")
++    } else {
++        format!("The source provided ('{source}') could not be parsed as a value list.")
++    }))
++}
++
++/// (kweb) The same for the first of the descriptors given to `new FontFace()` that is none.
++fn invalid_given_descriptor_error(
++    global: &GlobalScope,
++    family: &DOMString,
++    given: &FontFaceDescriptors,
++) -> Error {
++    let initial = serialize_parsed_descriptors(&Descriptors::default());
++    type Member = fn(&mut FontFaceDescriptors) -> &mut DOMString;
++    let members: [(&str, Member); 11] = [
++        ("font-style", |all| &mut all.style),
++        ("font-weight", |all| &mut all.weight),
++        ("font-stretch", |all| &mut all.width),
++        ("unicode-range", |all| &mut all.unicode_range),
++        ("font-feature-settings", |all| &mut all.feature_settings),
++        ("font-variation-settings", |all| &mut all.variation_settings),
++        ("font-display", |all| &mut all.display),
++        ("ascent-override", |all| &mut all.ascent_override),
++        ("descent-override", |all| &mut all.descent_override),
++        ("line-gap-override", |all| &mut all.line_gap_override),
++        ("size-adjust", |all| &mut all.size_adjust),
++    ];
++    let mut given = given.clone();
++    for (descriptor, member) in members {
++        let value = member(&mut given).clone();
++        let mut alone = initial.clone();
++        *member(&mut alone) = value.clone();
++        if parse_font_face_descriptors(global, family, None, &alone).is_err() {
++            return Error::Syntax(Some(if crate::firefox_identity() {
++                format!("Invalid font descriptor {descriptor}: {value}")
++            } else {
++                format!("Failed to set '{value}' as a property value.")
++            }));
++        }
++    }
++    Error::Syntax(Some("Failed to parse font face".into()))
++}
++
 +fn network_error() -> Error {
 +    Error::Network(Some("A network error occurred.".into()))
 +}
@@ -14234,8 +14492,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl FontFace {
      /// Construct a [`FontFace`] to be used in the case of failure in parsing the
      /// font face descriptors.
-@@ -240,6 +268,11 @@
+@@ -238,38 +394,40 @@
+         cx: &mut JSContext,
+         global: &GlobalScope,
          proto: Option<HandleObject>,
++        family_name: DOMString,
++        descriptors: FontFaceDescriptors,
++        error: Error,
      ) -> DomRoot<Self> {
          let font_status_promise = Promise::new(cx, global);
 +        // (kweb) Marked handled, as Firefox and Chromium do: a face that can't be had
@@ -14245,20 +14508,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        font_status_promise.set_promise_is_handled(cx);
          // If any of them fail to parse correctly, reject font face’s [[FontStatusPromise]] with a
          // DOMException named "SyntaxError"
-         font_status_promise
-@@ -267,9 +300,11 @@
-                     weight: DOMString::new(),
-                     width: DOMString::new(),
-                 }),
+-        font_status_promise
+-            .reject_error(cx, Error::Syntax(Some("Failed to parse font face".into())));
++        font_status_promise.reject_error(cx, error);
+ 
+         // set font face’s corresponding attributes to the empty string, and set font face’s status
+         // attribute to "error"
++        // (kweb) No browser empties them: they read as given, or as their initial values.
+         reflect_dom_object_with_proto(
+             cx,
+             Box::new(Self {
+                 reflector: Reflector::new(),
+                 font_face_set: MutNullableDom::default(),
+                 font_status_promise: font_status_promise.to_traced(),
+-                family_name: DomRefCell::default(),
++                family_name: DomRefCell::new(family_name.traced()),
+                 urls: Default::default(),
+-                descriptors: DomRefCell::new(FontFaceDescriptors {
+-                    ascent_override: DOMString::new(),
+-                    descent_override: DOMString::new(),
+-                    display: DOMString::new(),
+-                    feature_settings: DOMString::new(),
+-                    line_gap_override: DOMString::new(),
+-                    style: DOMString::new(),
+-                    unicode_range: DOMString::new(),
+-                    variation_settings: DOMString::new(),
+-                    weight: DOMString::new(),
+-                    width: DOMString::new(),
+-                }),
++                descriptors: DomRefCell::new(descriptors),
 +                variant: DomRefCell::new("normal".to_owned()),
                  status: Cell::new(FontFaceLoadStatus::Error),
                  template: RefCell::default(),
++                script_rule: RefCell::default(),
++                in_font_context: RefCell::default(),
++                kept_data: RefCell::default(),
                  css_font_face_rule: Default::default(),
 +                failed_to_fetch: Cell::new(false),
              }),
              global,
              proto,
-@@ -291,6 +326,7 @@
+@@ -291,13 +449,18 @@
  
              // Set font face’s corresponding attributes to the serialization of the parsed values.
              descriptors: DomRefCell::new(serialize_parsed_descriptors(descriptors)),
@@ -14266,15 +14556,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              font_face_set: MutNullableDom::default(),
              family_name: DomRefCell::new(family_name.traced()),
-@@ -298,6 +334,7 @@
+             urls: DomRefCell::new(urls),
              template: RefCell::default(),
++            script_rule: RefCell::default(),
++            in_font_context: RefCell::default(),
++            kept_data: RefCell::default(),
              font_status_promise: font_status_promise.to_traced(),
              css_font_face_rule: Default::default(),
 +            failed_to_fetch: Cell::new(false),
          }
      }
  
-@@ -334,14 +371,17 @@
+@@ -334,14 +497,20 @@
      ) -> Self {
          Self {
              reflector: Reflector::new(),
@@ -14287,13 +14580,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              family_name: DomRefCell::new(family_name.traced()),
              urls: DomRefCell::new(src),
              template: RefCell::default(),
++            script_rule: RefCell::default(),
++            in_font_context: RefCell::default(),
++            kept_data: RefCell::default(),
              font_status_promise: font_status_promise.to_traced(),
              css_font_face_rule: DomRefCell::new(Some(font_face_rule)),
 +            failed_to_fetch: Cell::new(false),
          }
      }
  
-@@ -368,6 +408,11 @@
+@@ -368,6 +537,11 @@
          let descriptors = serialize_parsed_descriptors(&font_face_rule.descriptors);
  
          let font_status_promise = Promise::new(cx, global);
@@ -14305,7 +14601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          Some(reflect_dom_object_with_proto(
              cx,
              Box::new(Self::new_inherited_for_web_font(
-@@ -398,6 +443,47 @@
+@@ -398,6 +572,47 @@
          self.css_font_face_rule.borrow()
      }
  
@@ -14353,7 +14649,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Return true if the `FontFace` is [css-connected] *and* was created by the provided
      /// `@font-face` rule.
      ///
-@@ -452,8 +538,7 @@
+@@ -424,22 +639,18 @@
+         // Asynchronously, attempt to parse the data in it as a font. When this is completed,
+         // successfully or not, queue a task to run the following steps synchronously:
+         // FIXME: This is not asynchronous.
+-        let parsed_font_face_rule = self.font_face_rule(global);
+-        let result = parsed_font_face_rule
+-            .ok()
+-            .and_then(|parsed_font_face_rule| {
+-                global
+-                    .as_window()
+-                    .font_context()
+-                    .construct_web_font_from_data(&data, (&parsed_font_face_rule).into())
+-            });
++        let result = self.script_rule().and_then(|rule| {
++            global
++                .font_context()
++                .construct_web_font_from_data(&data, (&rule.descriptors).into())
++        });
+ 
+-        if let Some(template) = result {
++        if let Some((_, template)) = result {
+             // Step 1. If the load was successful, font face now represents the parsed font; fulfill font face’s
+             // [[FontStatusPromise]] with font face, and set its status attribute to "loaded".
+             self.font_status_promise.resolve_native(cx, &self);
+             self.status.set(FontFaceLoadStatus::Loaded);
+-            *self.template.borrow_mut() = Some(template);
++            self.set_template(global, template);
+ 
+             // For each FontFaceSet font face is in:
+             if let Some(font_face_set) = self.font_face_set.get() {
+@@ -452,8 +663,7 @@
          } else {
              // Step 2. Otherwise, reject font face’s [[FontStatusPromise]] with a DOMException named "SyntaxError"
              // and set font face’s status attribute to "error".
@@ -14363,28 +14689,237 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.status.set(FontFaceLoadStatus::Error);
  
              // For each FontFaceSet font face is in:
-@@ -471,6 +556,17 @@
+@@ -471,8 +681,94 @@
          self.font_face_set.set(Some(font_face_set));
      }
  
+-    pub(super) fn template(&self) -> Option<(LowercaseFontFamilyName, FontTemplate)> {
+-        self.template.borrow().clone()
 +    /// (kweb) The family as the font system names it.
 +    pub(super) fn lowercase_family_name(&self) -> LowercaseFontFamilyName {
-+        let family = self.family_name.borrow().to_string();
-+        LowercaseFontFamilyName::from(family.trim().trim_matches(|c| c == '"' || c == '\''))
++        family_of(&self.family_name.borrow().to_string()).name.into()
++    }
++
++    /// (kweb) See [`Self::script_rule`].
++    fn script_rule(&self) -> Option<ServoArc<FontFaceRuleInfo>> {
++        self.script_rule.borrow().clone()
++    }
++
++    /// (kweb) The descriptors of the face, of its own or of its `@font-face` rule.
++    pub(super) fn rule(&self) -> Option<ServoArc<FontFaceRuleInfo>> {
++        self.css_font_face_rule().clone().or_else(|| self.script_rule())
++    }
++
++    /// (kweb) See [`Self::script_rule`]: made from what the script gives.
++    fn set_script_rule(&self, rule: FontFaceRule) {
++        let descriptors = rule.descriptors.clone();
++        *self.script_rule.borrow_mut() = Some(ServoArc::new(FontFaceRuleInfo {
++            // (Faces that scripts add come after the ones of rules.)
++            cascade_index: AtomicUsize::new(usize::MAX),
++            descriptors,
++            rule: ServoArc::new(SharedRwLock::new().wrap(rule)),
++            load_state: AtomicU8::new(WEB_FONT_UNLOADED),
++        }));
++    }
++
++    /// (kweb) The font of the face is here. Its data is kept with it, as the font context
++    /// forgets data it has no face for.
++    fn set_template(&self, global: &GlobalScope, template: FontTemplate) {
++        *self.kept_data.borrow_mut() = global.font_context().web_font_data(template.identifier());
++        *self.template.borrow_mut() = Some(template);
++    }
++
++    /// (kweb) The font context is told what the face is now, if it is in a `FontFaceSet`
++    /// (`member`); what it was told before is taken back. Returns whether text may look
++    /// different for it.
++    pub(super) fn update_in_font_context(&self, fonts: &FontContext, member: bool) -> bool {
++        let mut changed = true;
++        match std::mem::take(&mut *self.in_font_context.borrow_mut()) {
++            InFontContext::Nothing => changed = false,
++            InFontContext::Font(rule) => fonts.remove_script_font_face(&rule),
++            InFontContext::Unloaded(rule) => {
++                fonts.remove_unloaded_font_face(&rule);
++                changed = false;
++            },
++            InFontContext::Failed(name) => fonts.show_system_family(name),
++        }
++        if !member || self.is_css_connected() {
++            return changed;
++        }
++        let Some(rule) = self.script_rule() else {
++            return changed;
++        };
++        let now = match self.status.get() {
++            FontFaceLoadStatus::Unloaded => {
++                fonts.add_unloaded_font_face(rule.clone());
++                InFontContext::Unloaded(rule)
++            },
++            FontFaceLoadStatus::Loading => return changed,
++            FontFaceLoadStatus::Loaded => {
++                let Some(mut template) = self.template.borrow().clone() else {
++                    return changed;
++                };
++                if let Some(data) = &*self.kept_data.borrow() {
++                    fonts.restore_web_font_data(template.identifier(), data);
++                }
++                let descriptors = CSSFontFaceDescriptors::from(&rule.descriptors);
++                template
++                    .descriptor
++                    .override_values_with_css_font_template_descriptors(&descriptors);
++                template.font_face_rule = Some(rule.clone());
++                fonts.add_template_to_font_context(descriptors.family_name, template);
++                InFontContext::Font(rule)
++            },
++            FontFaceLoadStatus::Error => {
++                let name = self.lowercase_family_name();
++                fonts.hide_system_family(name.clone());
++                InFontContext::Failed(name)
++            },
++        };
++        *self.in_font_context.borrow_mut() = now;
++        true
 +    }
 +
 +    /// (kweb) Why the face is in its "error" state, as its promise was told.
 +    pub(super) fn failure(&self) -> Error {
 +        if self.failed_to_fetch.get() { network_error() } else { invalid_data_error() }
-+    }
-+
-     pub(super) fn template(&self) -> Option<(LowercaseFontFamilyName, FontTemplate)> {
-         self.template.borrow().clone()
-     }
-@@ -570,6 +666,44 @@
-         self.validate_and_set_descriptors(new_descriptors)
      }
  
+     /// Implements the body of the setter for the descriptor attributes of the [`FontFace`] interface.
+@@ -481,29 +777,43 @@
+     /// On setting, parse the string according to the grammar for the corresponding @font-face
+     /// descriptor. If it does not match the grammar, throw a SyntaxError; otherwise, set the attribute
+     /// to the serialization of the parsed value.
+-    fn validate_and_set_descriptors(&self, new_descriptors: FontFaceDescriptors) -> ErrorResult {
++    ///
++    /// (kweb) `named` is the attribute, its descriptor and the value, for the message.
++    fn validate_and_set_descriptors(
++        &self,
++        cx: &mut JSContext,
++        new_descriptors: FontFaceDescriptors,
++        named: (&str, &str, &DOMString),
++    ) -> ErrorResult {
+         let global = self.global();
+-        let parsed_font_face_rule = parse_font_face_descriptors(
++        let rule = parse_font_face_descriptors(
+             &global,
+             &self.family_name.borrow(),
+             None,
+             &new_descriptors,
+-        )?;
++        )
++        .map_err(|_| invalid_descriptor_error(named))?;
+ 
+-        *self.descriptors.borrow_mut() =
+-            serialize_parsed_descriptors(&parsed_font_face_rule.descriptors);
++        *self.descriptors.borrow_mut() = serialize_parsed_descriptors(&rule.descriptors);
++        self.descriptors_changed(cx, rule);
+         Ok(())
+     }
+ 
+-    fn font_face_rule(&self, global: &GlobalScope) -> Fallible<FontFaceRule> {
+-        // TODO: We should not have to parse the descriptors over and over again here.
+-        // We can probably store them on the `FontFace` instead.
+-        parse_font_face_descriptors(
+-            global,
+-            &self.family_name.borrow(),
+-            None,
+-            &self.descriptors.borrow(),
+-        )
++    /// (kweb) Text is drawn by what the face says of itself from now on.
++    fn descriptors_changed(&self, cx: &mut JSContext, mut rule: FontFaceRule) {
++        if self.is_css_connected() {
++            return;
++        }
++        // (A font that is loaded keeps its scale, in Firefox and Chromium alike.)
++        if self.status.get() == FontFaceLoadStatus::Loaded &&
++            let Some(before) = self.script_rule()
++        {
++            rule.descriptors.size_adjust = before.descriptors.size_adjust.clone();
++        }
++        self.set_script_rule(rule);
++        if let Some(font_face_set) = self.font_face_set.get() {
++            font_face_set.face_changed(cx, self);
++        }
+     }
+ }
+ 
+@@ -514,11 +824,16 @@
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-family>
+-    fn SetFamily(&self, family_name: DOMString) -> ErrorResult {
+-        let descriptors = self.descriptors.borrow();
+-        let global = self.global();
+-        let _ = parse_font_face_descriptors(&global, &family_name, None, &descriptors)?;
++    fn SetFamily(&self, cx: &mut JSContext, family_name: DOMString) -> ErrorResult {
++        let family_name = DOMString::from(family_of(&family_name.str()).to_css_string());
++        let rule = parse_font_face_descriptors(
++            &self.global(),
++            &family_name,
++            None,
++            &self.descriptors.borrow(),
++        )?;
+         *self.family_name.borrow_mut() = family_name.traced();
++        self.descriptors_changed(cx, rule);
+         Ok(())
+     }
+ 
+@@ -528,10 +843,10 @@
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-style>
+-    fn SetStyle(&self, value: DOMString) -> ErrorResult {
++    fn SetStyle(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
+         let mut new_descriptors = self.descriptors.borrow().clone();
+-        new_descriptors.style = value;
+-        self.validate_and_set_descriptors(new_descriptors)
++        new_descriptors.style = value.clone();
++        self.validate_and_set_descriptors(cx, new_descriptors, ("style", "font-style", &value))
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-weight>
+@@ -540,10 +855,10 @@
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-weight>
+-    fn SetWeight(&self, value: DOMString) -> ErrorResult {
++    fn SetWeight(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
+         let mut new_descriptors = self.descriptors.borrow().clone();
+-        new_descriptors.weight = value;
+-        self.validate_and_set_descriptors(new_descriptors)
++        new_descriptors.weight = value.clone();
++        self.validate_and_set_descriptors(cx, new_descriptors, ("weight", "font-weight", &value))
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-width>
+@@ -552,10 +867,10 @@
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-width>
+-    fn SetWidth(&self, value: DOMString) -> ErrorResult {
++    fn SetWidth(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
+         let mut new_descriptors = self.descriptors.borrow().clone();
+-        new_descriptors.width = value;
+-        self.validate_and_set_descriptors(new_descriptors)
++        new_descriptors.width = value.clone();
++        self.validate_and_set_descriptors(cx, new_descriptors, ("width", "font-width", &value))
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-unicoderange>
+@@ -564,10 +879,41 @@
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-unicoderange>
+-    fn SetUnicodeRange(&self, value: DOMString) -> ErrorResult {
++    fn SetUnicodeRange(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
+         let mut new_descriptors = self.descriptors.borrow().clone();
+-        new_descriptors.unicode_range = value;
+-        self.validate_and_set_descriptors(new_descriptors)
++        new_descriptors.unicode_range = value.clone();
++        self.validate_and_set_descriptors(cx, new_descriptors, ("unicodeRange", "unicode-range", &value))
++    }
++
 +    /// <https://www.w3.org/TR/css-font-loading-3/#dom-fontface-variant>
 +    fn Variant(&self) -> DOMString {
 +        self.variant.borrow().clone().into()
@@ -14392,17 +14927,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// <https://www.w3.org/TR/css-font-loading-3/#dom-fontface-variant>
 +    fn SetVariant(&self, value: DOMString) -> ErrorResult {
-+        let global = self.global();
-+        let Some(window) = DomRoot::downcast::<Window>(global) else {
-+            return Err(Error::Syntax(None));
-+        };
-+        let document = window.Document();
-+        let url_data = document.url().into_url().into();
-+        let parser_context = crate::css::css::parser_context_for_document(
-+            &document,
++        let parser_context = parser_context_for_anonymous_content(
 +            CssRuleType::Style,
 +            ParsingMode::DEFAULT,
-+            &url_data,
++            &ANONYMOUS_CONTENT_URL_DATA,
 +        );
 +        let text = value.str().trim().to_owned();
 +        let is_a_font_variant = {
@@ -14417,16 +14945,119 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                .is_ok()
 +        };
 +        if !is_a_font_variant {
-+            return Err(Error::Syntax(None));
++            return Err(invalid_descriptor_error(("variant", "font-variant", &value)));
 +        }
 +        *self.variant.borrow_mut() = text;
 +        Ok(())
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-featuresettings>
+@@ -576,10 +922,10 @@
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-featuresettings>
+-    fn SetFeatureSettings(&self, value: DOMString) -> ErrorResult {
++    fn SetFeatureSettings(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
+         let mut new_descriptors = self.descriptors.borrow().clone();
+-        new_descriptors.feature_settings = value;
+-        self.validate_and_set_descriptors(new_descriptors)
++        new_descriptors.feature_settings = value.clone();
++        self.validate_and_set_descriptors(cx, new_descriptors, ("featureSettings", "font-feature-settings", &value))
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-variationsettings>
+@@ -588,10 +934,10 @@
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-variationsettings>
+-    fn SetVariationSettings(&self, value: DOMString) -> ErrorResult {
++    fn SetVariationSettings(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
+         let mut new_descriptors = self.descriptors.borrow().clone();
+-        new_descriptors.variation_settings = value;
+-        self.validate_and_set_descriptors(new_descriptors)
++        new_descriptors.variation_settings = value.clone();
++        self.validate_and_set_descriptors(cx, new_descriptors, ("variationSettings", "font-variation-settings", &value))
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-display>
+@@ -600,10 +946,10 @@
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-display>
+-    fn SetDisplay(&self, value: DOMString) -> ErrorResult {
++    fn SetDisplay(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
+         let mut new_descriptors = self.descriptors.borrow().clone();
+-        new_descriptors.display = value;
+-        self.validate_and_set_descriptors(new_descriptors)
++        new_descriptors.display = value.clone();
++        self.validate_and_set_descriptors(cx, new_descriptors, ("display", "font-display", &value))
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-ascentoverride>
+@@ -612,10 +958,10 @@
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-ascentoverride>
+-    fn SetAscentOverride(&self, value: DOMString) -> ErrorResult {
++    fn SetAscentOverride(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
+         let mut new_descriptors = self.descriptors.borrow().clone();
+-        new_descriptors.ascent_override = value;
+-        self.validate_and_set_descriptors(new_descriptors)
++        new_descriptors.ascent_override = value.clone();
++        self.validate_and_set_descriptors(cx, new_descriptors, ("ascentOverride", "ascent-override", &value))
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-descentoverride>
+@@ -624,10 +970,10 @@
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-descentoverride>
+-    fn SetDescentOverride(&self, value: DOMString) -> ErrorResult {
++    fn SetDescentOverride(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
+         let mut new_descriptors = self.descriptors.borrow().clone();
+-        new_descriptors.descent_override = value;
+-        self.validate_and_set_descriptors(new_descriptors)
++        new_descriptors.descent_override = value.clone();
++        self.validate_and_set_descriptors(cx, new_descriptors, ("descentOverride", "descent-override", &value))
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-linegapoverride>
+@@ -636,10 +982,22 @@
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-linegapoverride>
+-    fn SetLineGapOverride(&self, value: DOMString) -> ErrorResult {
++    fn SetLineGapOverride(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
+         let mut new_descriptors = self.descriptors.borrow().clone();
+-        new_descriptors.line_gap_override = value;
+-        self.validate_and_set_descriptors(new_descriptors)
++        new_descriptors.line_gap_override = value.clone();
++        self.validate_and_set_descriptors(cx, new_descriptors, ("lineGapOverride", "line-gap-override", &value))
 +    }
 +
-     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-featuresettings>
-     fn FeatureSettings(&self) -> DOMString {
-         self.descriptors.borrow().feature_settings.clone()
-@@ -684,7 +818,8 @@
++    /// (kweb) <https://drafts.csswg.org/css-fonts-5/#dom-fontface-sizeadjust>
++    fn SizeAdjust(&self) -> DOMString {
++        self.descriptors.borrow().size_adjust.clone()
++    }
++
++    /// (kweb) <https://drafts.csswg.org/css-fonts-5/#dom-fontface-sizeadjust>
++    fn SetSizeAdjust(&self, cx: &mut JSContext, value: DOMString) -> ErrorResult {
++        let mut new_descriptors = self.descriptors.borrow().clone();
++        new_descriptors.size_adjust = value.clone();
++        self.validate_and_set_descriptors(cx, new_descriptors, ("sizeAdjust", "size-adjust", &value))
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontface-status>
+@@ -670,7 +1028,7 @@
+             .to_sendable();
+ 
+         let finished_callback = Box::new(
+-            move |family_name: LowercaseFontFamilyName, load_result: Option<_>| {
++            move |_: LowercaseFontFamilyName, load_result: Option<FontTemplate>| {
+                 let trusted = trusted.clone();
+ 
+                 // Step 5. When the load operation completes, successfully or not, queue a task to
+@@ -684,15 +1042,19 @@
                              // [[FontStatusPromise]] with a DOMException whose name is "NetworkError"
                              // and set font face’s status attribute to "error".
                              font_face.status.set(FontFaceLoadStatus::Error);
@@ -14436,7 +15067,108 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          }
                          Some(template) => {
                              // Step 5.2. Otherwise, font face now represents the loaded font;
-@@ -784,6 +919,11 @@
+                             // fulfill font face’s [[FontStatusPromise]] with font face and set
+                             // font face’s status attribute to "loaded".
+                             font_face.status.set(FontFaceLoadStatus::Loaded);
+-                            let old_template = font_face.template.borrow_mut().replace((family_name, template));
+-                            debug_assert!(old_template.is_none(), "FontFace's template must be intialized only once");
++                            debug_assert!(
++                                font_face.template.borrow().is_none(),
++                                "FontFace's template must be intialized only once"
++                            );
++                            font_face.set_template(&font_face.global(), template);
+                             font_face.font_status_promise.resolve_native(cx, &font_face);
+                         }
+                     }
+@@ -709,25 +1071,19 @@
+             },
+         );
+ 
+-        // We parse the descriptors again because they are stored as `DOMString`s in this `FontFace`
+-        // but the `load_web_font_for_script` API needs parsed values.
+-        let parsed_font_face_rule = self
+-            .font_face_rule(&global)
+-            .expect("Parsing shouldn't fail as descriptors are valid by construction");
+-
+-        // Construct a WebFontDocumentContext object for the current document.
+-        let document_context = global.as_window().web_font_context(cx.no_gc());
+-
+         // Step 4. Using the value of font face’s [[Urls]] slot, attempt to load a font as defined
+         // in [CSS-FONTS-3], as if it was the value of a @font-face rule’s src descriptor.
+-        // TODO: FontFaceSet is not supported on Workers yet. The `as_window` call below should be
+-        // replaced when we do support it.
+-        global.as_window().font_context().load_web_font_for_script(
++        let descriptors = self
++            .script_rule()
++            .map(|rule| CSSFontFaceDescriptors::from(&rule.descriptors))
++            .unwrap_or_default();
++        let load_context = global.web_font_context(cx.no_gc());
++        global.font_context().load_web_font_for_script(
+             global.webview_id(),
+             sources,
+-            (&parsed_font_face_rule).into(),
++            descriptors,
+             finished_callback,
+-            &document_context,
++            &load_context,
+         );
+ 
+         // Step 3. Set font face’s status attribute to "loading", return font face’s
+@@ -752,7 +1108,7 @@
+     /// <https://drafts.csswg.org/css-font-loading/#font-face-constructor>
+     fn Constructor(
+         cx: &mut JSContext,
+-        window: &Window,
++        global: &GlobalScope,
+         proto: Option<HandleObject>,
+         family: DOMString,
+         source: UnionTypes::StringOrArrayBufferViewOrArrayBuffer,
+@@ -770,20 +1126,45 @@
+         // according to the grammars of the corresponding descriptors of the CSS @font-face rule If
+         // the source argument is a CSSOMString, parse it according to the grammar of the CSS src
+         // descriptor of the @font-face rule.
+-        let global = window.as_global_scope();
+-        let parse_result =
+-            parse_font_face_descriptors(global, &family, url_source, &descriptors.into());
+-
+-        let Ok(ref parsed_font_face_rule) = parse_result else {
+-            // If any of them fail to parse correctly, reject font face’s
+-            // [[FontStatusPromise]] with a DOMException named "SyntaxError", set font face’s
+-            // corresponding attributes to the empty string, and set font face’s status attribute
+-            // to "error".
+-            return Self::new_failed_font_face(cx, global, proto);
+-        };
++        let family = DOMString::from(family_of(&family.str()).to_css_string());
++        let given: FontFaceDescriptors = descriptors.into();
++        let parsed_font_face_rule =
++            match parse_font_face_descriptors(global, &family, url_source, &given) {
++                Ok(rule) => rule,
++                // If any of them fail to parse correctly, reject font face’s
++                // [[FontStatusPromise]] with a DOMException named "SyntaxError", set font face’s
++                // corresponding attributes to the empty string, and set font face’s status attribute
++                // to "error".
++                Err(_) => {
++                    // (kweb) With a source that is none, the rest is still as given.
++                    let rest = parse_font_face_descriptors(global, &family, None, &given).ok();
++                    let error = match (&rest, url_source) {
++                        (Some(_), Some(source)) => invalid_source_error(source),
++                        _ => invalid_given_descriptor_error(global, &family, &given),
++                    };
++                    let (family, descriptors) = match &rest {
++                        Some(rule) => (family, serialize_parsed_descriptors(&rule.descriptors)),
++                        None => (
++                            if crate::firefox_identity() { DOMString::new() } else { family },
++                            serialize_parsed_descriptors(&Descriptors::default()),
++                        ),
++                    };
++                    let face =
++                        Self::new_failed_font_face(cx, global, proto, family, descriptors, error);
++                    if let Some(rule) = rest {
++                        face.set_script_rule(rule);
++                    }
++                    return face;
++                },
++            };
  
          // Set its internal [[FontStatusPromise]] slot to a fresh pending Promise object.
          let font_status_promise = Promise::new(cx, global);
@@ -14448,7 +15180,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let sources = parsed_font_face_rule.descriptors.src.clone();
          // Let font face be a fresh FontFace object.
-@@ -803,6 +943,9 @@
+@@ -796,6 +1177,7 @@
+             &parsed_font_face_rule.descriptors,
+             &font_status_promise,
+         );
++        font_face.set_script_rule(parsed_font_face_rule);
+ 
+         // If font face’s status is "error", terminate this algorithm;
+         // otherwise, complete the rest of these steps asynchronously.
+@@ -803,6 +1185,9 @@
              return font_face;
          }
  
@@ -14458,7 +15198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 2. If the source argument was a BufferSource, set font face’s internal
          // [[Data]] slot to the passed argument.
          // Step 3. If font face’s [[Data]] slot is not null, queue a task to run the following steps
-@@ -819,19 +962,12 @@
+@@ -819,19 +1204,12 @@
                  get_buffer_source_copy(buffer.into())
              },
          };
@@ -14512,7 +15252,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use crate::dom::bindings::str::DOMString;
 +use crate::dom::event::Event;
 +use crate::dom::fontface::FontFace;
-+use crate::dom::types::Window;
++use crate::dom::globalscope::GlobalScope;
 +
 +#[dom_struct]
 +pub(crate) struct FontFaceSetLoadEvent {
@@ -14539,7 +15279,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// `FontFaceSet` are.
 +    pub(crate) fn new(
 +        cx: &mut JSContext,
-+        window: &Window,
++        global: &GlobalScope,
 +        proto: Option<HandleObject>,
 +        type_: Atom,
 +        bubbles: bool,
@@ -14549,7 +15289,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let event = reflect_dom_object_with_proto(
 +            cx,
 +            Box::new(Self::new_inherited(font_faces)),
-+            window,
++            global,
 +            proto,
 +        );
 +        event
@@ -14563,14 +15303,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// <https://drafts.csswg.org/css-font-loading/#dom-fontfacesetloadevent-fontfacesetloadevent>
 +    fn Constructor(
 +        cx: &mut JSContext,
-+        window: &Window,
++        global: &GlobalScope,
 +        proto: Option<HandleObject>,
 +        type_: DOMString,
 +        init: &FontFaceSetLoadEventInit,
 +    ) -> DomRoot<Self> {
 +        Self::new(
 +            cx,
-+            window,
++            global,
 +            proto,
 +            Atom::from(type_),
 +            init.parent.bubbles,
@@ -14601,13 +15341,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/fontfaceset.rs b/servo-script/dom/css/fontfaceset.rs
 --- a/servo-script/dom/css/fontfaceset.rs
 +++ b/servo-script/dom/css/fontfaceset.rs
-@@ -26,7 +26,16 @@
- use style_traits::ParsingMode;
+@@ -2,9 +2,12 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
- use crate::css::css::parser_context_for_document;
--use crate::dom::bindings::codegen::Bindings::FontFaceSetBinding::FontFaceSetMethods;
-+use std::cell::Cell;
+-use cssparser::{Parser, UnicodeRange};
++use cssparser::UnicodeRange;
+ use dom_struct::dom_struct;
+-use fonts::FontFaceRuleInfo;
++use fonts::{
++    CSSFontFaceDescriptors, FontDescriptor, FontFaceRuleInfo, FontTemplateDescriptor,
++    LowercaseFontFamilyName,
++};
+ use js::context::JSContext;
+ use js::gc::Handle;
+ use js::jsapi::Value;
+@@ -18,22 +21,24 @@
+ use script_bindings::like::Setlike;
+ use script_bindings::reflector::reflect_dom_object_with_proto;
+ use servo_arc::Arc as ServoArc;
+-use style::font_face::FamilyName;
+-use style::properties::shorthands::font;
+-use style::stylesheets::CssRuleType;
+-use style::values::computed::font::{FontFamilyList, SingleFontFamily};
+-use style::values::specified::font as specified_font;
+-use style_traits::ParsingMode;
++use style::values::computed::font::{FamilyName, SingleFontFamily};
 +
++use std::cell::Cell;
+ 
+-use crate::css::css::parser_context_for_document;
+-use crate::dom::bindings::codegen::Bindings::FontFaceSetBinding::FontFaceSetMethods;
 +use script_bindings::inheritance::Castable;
 +use stylo_atoms::Atom;
 +
@@ -14619,7 +15383,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
  use crate::dom::bindings::error::{Error, Fallible};
  use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
-@@ -52,6 +61,24 @@
+ use crate::dom::bindings::reflector::DomGlobal;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::bindings::str::DOMString;
+-use crate::dom::document::Document;
+ use crate::dom::eventtarget::EventTarget;
+ use crate::dom::fontface::FontFace;
+ use crate::dom::globalscope::GlobalScope;
+@@ -41,6 +46,7 @@
+ use crate::dom::promisenativehandler::Callback;
+ use crate::dom::types::PromiseNativeHandler;
+ use crate::dom::window::Window;
++use crate::dom::workerglobalscope::WorkerGlobalScope;
+ use crate::realms::enter_auto_realm;
+ 
+ /// <https://drafts.csswg.org/css-font-loading/#FontFaceSet-interface>
+@@ -52,6 +58,16 @@
      promise: DomRefCell<TracedPromise>,
  
      set_entries: DomRefCell<Vec<Dom<FontFace>>>,
@@ -14633,60 +15412,118 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// (kweb) <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-failedfonts-slot>
 +    failed_fonts: DomRefCell<Vec<Dom<FontFace>>>,
-+
-+    /// (kweb) The failed faces of the page's script that stand before the system's fonts
-+    /// of their families (`FontContext::hide_system_family`), and those families, one
-+    /// for each face.
-+    hidden_faces: DomRefCell<Vec<Dom<FontFace>>>,
-+    #[no_trace]
-+    #[ignore_malloc_size_of = "a few names"]
-+    hidden_names: std::cell::RefCell<Vec<fonts::LowercaseFontFamilyName>>,
  }
  
  impl FontFaceSet {
-@@ -60,6 +87,11 @@
+@@ -60,6 +76,9 @@
              target: EventTarget::new_inherited(),
              promise: DomRefCell::new(promise.to_traced()),
              set_entries: Default::default(),
 +            status: Cell::new(FontFaceSetLoadStatus::Loaded),
 +            loaded_fonts: Default::default(),
 +            failed_fonts: Default::default(),
-+            hidden_faces: Default::default(),
-+            hidden_names: Default::default(),
          }
      }
  
-@@ -82,7 +114,26 @@
+@@ -77,38 +96,189 @@
+         )
+     }
+ 
++    /// (kweb) The set of a worker: `ready` is fulfilled from the start, as there is no
++    /// document whose fonts and layout it would wait for (see `finish_in_worker`).
++    pub(crate) fn new_for_worker(cx: &mut JSContext, global: &GlobalScope) -> DomRoot<Self> {
++        let set = Self::new(cx, global, None);
++        set.finish_in_worker(cx);
++        set
++    }
++
++    /// (kweb) In a worker, `ready` is fulfilled as soon as no face of the set loads. In a
++    /// page, `Document::maybe_fulfill_font_ready_promise` sees to it.
++    fn finish_in_worker(&self, cx: &mut JSContext) {
++        if self.global().is::<WorkerGlobalScope>() && !self.has_loading_script_face() {
++            self.fulfill_ready_promise_if_needed(cx);
++        }
++    }
++
++    /// (kweb) Whether a face that a script added is loading. The font context may be done
++    /// with its font already: the face hears of it in a task.
++    pub(crate) fn has_loading_script_face(&self) -> bool {
++        self.set_entries.borrow().iter().any(|face| {
++            face.Status() == FontFaceLoadStatus::Loading && !face.is_css_connected()
++        })
++    }
++
+     pub(super) fn handle_font_face_status_changed(&self, cx: &mut JSContext, font_face: &FontFace) {
+-        match font_face.Status() {
++        let status = font_face.Status();
++        match status {
              FontFaceLoadStatus::Loading => {
                  self.switch_to_loading(cx);
              },
-+            FontFaceLoadStatus::Error => {
+-            FontFaceLoadStatus::Loaded => {
+-                let Some(window) = DomRoot::downcast::<Window>(self.global()) else {
+-                    return;
+-                };
+-
+-                let (family_name, template) = font_face
+-                    .template()
+-                    .expect("A loaded web font should have a template");
+-                window
+-                    .font_context()
+-                    .add_template_to_font_context(family_name, template);
+-                window.Document().dirty_all_nodes(cx.no_gc());
++            // (kweb) A face that was loaded or had failed before it came into the set is
++            // none that `loadingdone` tells of.
++            FontFaceLoadStatus::Error if self.is_loading() => {
 +                self.failed_fonts.borrow_mut().push(Dom::from_ref(font_face));
-+                // (kweb) A failed face of the page's stands before the system's font
-+                // of its name: see `FontContext::hide_system_family`.
-+                if !font_face.is_css_connected() &&
-+                    self.contains_face(font_face) &&
-+                    let Some(window) = DomRoot::downcast::<Window>(self.global())
-+                {
-+                    self.hidden_faces.borrow_mut().push(Dom::from_ref(font_face));
-+                    self.hidden_names
-+                        .borrow_mut()
-+                        .push(font_face.lowercase_family_name());
-+                    window
-+                        .font_context()
-+                        .hide_system_family(font_face.lowercase_family_name());
-+                    window.Document().dirty_all_nodes(cx.no_gc());
-+                }
 +            },
-             FontFaceLoadStatus::Loaded => {
++            FontFaceLoadStatus::Loaded if self.is_loading() => {
 +                self.loaded_fonts.borrow_mut().push(Dom::from_ref(font_face));
-                 let Some(window) = DomRoot::downcast::<Window>(self.global()) else {
-                     return;
-                 };
-@@ -99,16 +150,110 @@
+             },
+             _ => {},
          }
-     }
- 
++        self.face_changed(cx, font_face);
++        self.finish_in_worker(cx);
++    }
++
++    fn is_loading(&self) -> bool {
++        self.status.get() == FontFaceSetLoadStatus::Loading
++    }
++
++    /// (kweb) The font context is told of a face that came, went or changed
++    /// (`FontFace::update_in_font_context`), and the page's text is laid out anew if it
++    /// may look different for it.
++    pub(super) fn face_changed(&self, cx: &mut JSContext, font_face: &FontFace) {
++        let global = self.global();
++        let member = self.contains_face(font_face);
++        if font_face.update_in_font_context(&global.font_context(), member) &&
++            let Some(window) = global.downcast::<Window>()
++        {
++            window.Document().dirty_all_nodes(cx.no_gc());
++        }
++    }
++
++    /// (kweb) Text was drawn that these faces are meant for: they are loaded now.
++    pub(crate) fn load_wanted_faces(
++        &self,
++        cx: &mut JSContext,
++        wanted: Vec<ServoArc<FontFaceRuleInfo>>,
++    ) {
++        let faces: Vec<DomRoot<FontFace>> = self
++            .set_entries
++            .borrow()
++            .iter()
++            .filter(|face| {
++                face.rule()
++                    .is_some_and(|rule| wanted.iter().any(|wanted| ServoArc::ptr_eq(wanted, &rule)))
++            })
++            .map(|face| face.as_rooted())
++            .collect();
++        for face in faces {
++            face.Load(cx);
++        }
++    }
++
 +    /// (kweb) The faces of `@font-face` rules take the status of their rules' fonts
 +    /// (`FontFace::sync_with_css_rule`), and go into the set's lists of loaded and failed
 +    /// fonts (for `loadingdone` and `loadingerror`) as they finish.
@@ -14721,8 +15558,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .borrow()
 +            .iter()
 +            .any(|face| face.is_connected_to_font_face_rule(rule))
-+    }
-+
+     }
+ 
      /// Fulfill the font ready promise, returning true if it was not already fulfilled beforehand.
      pub(crate) fn fulfill_ready_promise_if_needed(&self, cx: &mut JSContext) -> bool {
 +        // (kweb) The faces of `@font-face` rules as their fonts are now, first.
@@ -14752,13 +15589,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .font_loading_task_source()
 +            .queue(task!(fire_font_load_event: move |cx| {
 +                let this = this.root();
-+                let Some(window) = DomRoot::downcast::<Window>(this.global()) else {
-+                    return;
-+                };
 +                let font_faces: Vec<_> = font_faces.iter().map(|font_face| font_face.root()).collect();
 +                let event = FontFaceSetLoadEvent::new(
 +                    cx,
-+                    &window,
++                    &this.global(),
 +                    None,
 +                    Atom::from(name),
 +                    false,
@@ -14794,43 +15628,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn waiting_to_fullfill_promise(&self) -> bool {
          !self.promise.borrow().is_fulfilled()
      }
-@@ -127,16 +272,50 @@
+@@ -121,22 +291,47 @@
+     }
+ 
+     /// Removes a face from the set's set entries.
+-    fn delete_face(&self, target: &FontFace) -> bool {
+-        let mut set_entries = self.set_entries.borrow_mut();
+-        let Some(index) = set_entries.iter().position(|face| &**face == target) else {
++    fn delete_face(&self, cx: &mut JSContext, target: &FontFace) -> bool {
++        let index = self
++            .set_entries
++            .borrow()
++            .iter()
++            .position(|face| &**face == target);
++        let Some(index) = index else {
              return false;
          };
-         set_entries.remove(index);
-+        drop(set_entries);
-+        self.show_families_of(Some(target));
+-        set_entries.remove(index);
++        self.set_entries.borrow_mut().remove(index);
++        for list in [&self.loaded_fonts, &self.failed_fonts] {
++            list.borrow_mut().retain(|face| &**face != target);
++        }
++        self.face_changed(cx, target);
++        self.finish_in_worker(cx);
          true
      }
  
-+    /// (kweb) The system's fonts of the families that failed faces stood before are
-+    /// seen again: of this face, or of all that are in the set.
-+    fn show_families_of(&self, target: Option<&FontFace>) {
-+        let Some(window) = DomRoot::downcast::<Window>(self.global()) else {
-+            return;
-+        };
-+        let mut faces = self.hidden_faces.borrow_mut();
-+        let mut names = self.hidden_names.borrow_mut();
-+        let mut any = false;
-+        let mut index = 0;
-+        while index < faces.len() {
-+            if target.is_some_and(|target| &*faces[index] != target) {
-+                index += 1;
-+                continue;
-+            }
-+            faces.remove(index);
-+            window.font_context().show_system_family(names.remove(index));
-+            any = true;
-+        }
-+        if any {
-+            // The text is laid out anew, in a task: there is no context here to do it in.
-+            let trusted_window = Trusted::new(&*window);
-+            self.global()
-+                .task_manager()
-+                .font_loading_task_source()
-+                .queue(task!(lay_out_after_face_removed: move |cx| {
-+                    trusted_window.root().Document().dirty_all_nodes(cx.no_gc());
-+                }));
++    /// (kweb) Removes the faces that scripts added; the ones of `@font-face` rules stay.
++    fn clear_faces(&self, cx: &mut JSContext) {
++        self.flush_author_font_set(cx);
++        let faces: Vec<DomRoot<FontFace>> = self
++            .set_entries
++            .borrow()
++            .iter()
++            .filter(|face| !face.is_css_connected())
++            .map(|face| face.as_rooted())
++            .collect();
++        for face in faces {
++            self.delete_face(cx, &face);
 +        }
 +    }
 +
@@ -14846,7 +15681,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 3. If font face set’s [[ReadyPromise]] slot currently holds a fulfilled
          // promise, replace it with a fresh pending promise.
-@@ -146,7 +325,9 @@
+@@ -146,7 +341,9 @@
          }
  
          // Step 4. Queue a task to fire a font load event named loading at font face set.
@@ -14857,35 +15692,133 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Runs the CSS cascade to ensure that new `@font-face` rules have
-@@ -201,10 +382,26 @@
+@@ -155,7 +352,7 @@
+         // FIXME: Use a new sort of ReflowGoal that only runs the CSS cascade without
+         //        building a new box tree or running any sort of layout really.
+         //        We query for the box area here, but we're not interested in the result.
+-        // FIXME: Figure out what to do for worker scopes.
++        // (A worker has no `@font-face` rules.)
+         if let Some(window) = DomRoot::downcast::<Window>(self.global()) {
+             let document = window.Document();
+             if document.stylesheets_changed_since_last_reflow() {
+@@ -196,37 +393,55 @@
+     ///
+     /// This is used to implement Step 6 of
+     /// <https://drafts.csswg.org/css-font-loading/#find-the-matching-font-faces>.
+-    fn query_fonts(&self, target_family: &FamilyName, sample_text: &str) -> Vec<DomRoot<FontFace>> {
++    ///
++    /// (kweb) Of a family's faces, the ones whose width, style and weight suit best, as when
++    /// text is drawn. Servo took all, and of the faces of scripts not one.
++    fn query_fonts(
++        &self,
++        target_family: &FamilyName,
++        wanted: &FontDescriptor,
++        sample_text: &str,
++    ) -> Vec<DomRoot<FontFace>> {
++        let target_family = LowercaseFontFamilyName::from(&*target_family.name);
++        let mut nearest = f32::MAX;
+         let mut matching_fonts = Vec::default();
          for font in self.set_entries.borrow().iter() {
-             let font_face_rule = font.css_font_face_rule();
-             let Some(font_face_rule) = font_face_rule.as_ref() else {
+-            let font_face_rule = font.css_font_face_rule();
+-            let Some(font_face_rule) = font_face_rule.as_ref() else {
 -                // FIXME: Don't ignore font faces that are not css-connected here.
-+                // (kweb) A face that script made and added, by its family; Servo left
-+                // these out, so `load()` and `check()` knew nothing of them.
-+                if font.lowercase_family_name() ==
-+                    fonts::LowercaseFontFamilyName::from(&*target_family.name)
-+                {
-+                    matching_fonts.push(font.as_rooted());
-+                }
++            let Some(rule) = font.rule() else {
                  continue;
              };
- 
+-
+-            if font_face_rule
+-                .descriptors
+-                .font_family
+-                .as_ref()
+-                .is_none_or(|family| family != target_family)
 +            // (kweb) A rule on standby, which one with higher priority overrides
 +            // (`WebFontSetDifference::standby_font_faces`), is not one whose font would be used.
-+            if font_face_rule
-+                .load_state
-+                .load(std::sync::atomic::Ordering::SeqCst) ==
-+                fonts_traits::WEB_FONT_UNLOADED
-+            {
++            if font.is_css_connected() &&
++                rule.load_state.load(std::sync::atomic::Ordering::SeqCst) ==
++                    fonts_traits::WEB_FONT_UNLOADED
+             {
+                 continue;
+             }
+-
+-            if font_face_rule
++            if rule.descriptors.font_family.is_none() {
 +                continue;
 +            }
-+
-             if font_face_rule
++            let descriptors = CSSFontFaceDescriptors::from(&rule.descriptors);
++            if descriptors.family_name != target_family {
++                continue;
++            }
++            let mut face = FontTemplateDescriptor::default();
++            face.override_values_with_css_font_template_descriptors(&descriptors);
++            let distance = face.distance_from(wanted);
++            if distance > nearest {
++                continue;
++            }
++            if distance < nearest {
++                nearest = distance;
++                matching_fonts.clear();
++            }
++            let has_a_character = rule
                  .descriptors
-                 .font_family
-@@ -275,6 +472,18 @@
+                 .unicode_range
+                 .as_ref()
+-                .is_some_and(|ranges| !any_character_in_any_unicode_range(sample_text, ranges))
+-            {
+-                continue;
++                .is_none_or(|ranges| any_character_in_any_unicode_range(sample_text, ranges));
++            if has_a_character {
++                matching_fonts.push(font.as_rooted());
+             }
+-
+-            // FIXME: Check other fields (weight, style, ...) here too. We need to investigate what other
+-            // browsers are doing, because at this point the font isn't actually loaded yet,
+-            // so the full descriptor is not available.
+-            matching_fonts.push(font.as_rooted());
+         }
+ 
+         matching_fonts
+@@ -235,13 +450,20 @@
+     /// <https://drafts.csswg.org/css-font-loading/#find-the-matching-font-faces>
+     fn find_the_matching_font_faces(
+         &self,
+-        document: &Document,
+         font: &str,
+         sample_text: &str,
+     ) -> Result<Vec<DomRoot<FontFace>>, FontQuerySyntaxError> {
+-        // Step 1. (Parse "font") and Step 2. (Unpack font shorthand) are implemented
+-        // in FontQueryParameters::parse.
+-        let parameters = FontQueryParameters::parse(document, font)?;
++        // Step 1. Parse font using the CSS value syntax of the font property. If a syntax error
++        // occurs, return a syntax error. If the parsed value is a CSS-wide keyword, return a
++        // syntax error. Absolutize all relative lengths against the initial values of the
++        // corresponding properties.
++        // Step 3. Let font family list be the list of font families parsed from font, and font
++        // style be the other font style attributes parsed from font.
++        let font = self
++            .global()
++            .resolve_font_without_element(font)
++            .ok_or(FontQuerySyntaxError)?;
++        let wanted = FontDescriptor::from(&*font);
+ 
+         // Step 2. If text was not explicitly provided, let it be a string containing a
+         // single space character (U+0020 SPACE).
+@@ -260,12 +482,12 @@
+         // Note We don't need this yet.
+         // Step 8. For each font face in matched font faces, if its defined unicode-range does not include the
+         // codepoint of at least one character in text, remove it from the list.
+-        for family in parameters.families.list.iter() {
+-            let SingleFontFamily::FamilyName(target_family) = family else {
++        for family in font.font_family.families.iter() {
++            let SingleFontFamily::FamilyName(ref target_family) = *family else {
+                 continue; // Skip generic font faces
+             };
+ 
+-            matched_faces.extend_from_slice(&self.query_fonts(target_family, sample_text));
++            matched_faces.extend_from_slice(&self.query_fonts(target_family, &wanted, sample_text));
+         }
+ 
+         // Step 9. Return matched font faces and the found faces flag.
+@@ -275,6 +497,18 @@
  
  impl FontFaceSetMethods<crate::DomTypeHolder> for FontFaceSet {
      /// <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-ready>
@@ -14904,15 +15837,76 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn Ready(&self, cx: &mut JSContext) -> RootedPromise {
          if self.promise.borrow().is_fulfilled() {
              // There may be pending style changes that cause new web fonts to start loading,
-@@ -335,6 +544,7 @@
+@@ -314,30 +548,27 @@
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-delete>
+-    fn Delete(&self, to_delete: &FontFace) -> bool {
++    fn Delete(&self, cx: &mut JSContext, to_delete: &FontFace) -> bool {
+         // Step 1. If font is CSS-connected, return false and exit this algorithm immediately.
+         if to_delete.is_css_connected() {
+             return false;
+         }
+ 
+         // Step 2. Let deleted be the result of removing font from the FontFaceSet’s set entries.
+-        // TODO: Step 3. If font is present in the FontFaceSet’s [[LoadedFonts]], or [[FailedFonts]] lists, remove it.
++        // Step 3. If font is present in the FontFaceSet’s [[LoadedFonts]], or [[FailedFonts]] lists, remove it.
+         // TODO: Step 4. If font is present in the FontFaceSet’s [[LoadingFonts]] list, remove it. If font was the last
+         // item in that list (and so the list is now empty), switch the FontFaceSet to loaded.
+         // Step 5. Return deleted.
+-        self.delete_face(to_delete)
++        self.delete_face(cx, to_delete)
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-clear>
+     fn Clear(&self, cx: &mut JSContext) {
+-        self.flush_author_font_set(cx);
+-
          // Step 1. Remove all non-CSS-connected items from the FontFaceSet’s set entries,
          // its [[LoadedFonts]] list, and its [[FailedFonts]] list.
-         self.set_entries.borrow_mut().clear();
-+        self.show_families_of(None);
- 
-         // TODO Step 2. If the FontFaceSet’s [[LoadingFonts]] list is non-empty, remove all items from it,
+-        self.set_entries.borrow_mut().clear();
+-
+-        // TODO Step 2. If the FontFaceSet’s [[LoadingFonts]] list is non-empty, remove all items from it,
++        // Step 2. If the FontFaceSet’s [[LoadingFonts]] list is non-empty, remove all items from it,
          // then switch the FontFaceSet to loaded.
-@@ -396,6 +606,16 @@
++        self.clear_faces(cx);
+     }
+ 
+     /// <https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-load>
+@@ -364,6 +595,14 @@
+                     .iter()
+                     .map(|font_face| font_face.as_rooted())
+                     .collect();
++                // (kweb) One that failed fails the whole.
++                if let Some(failed) = font_face_objects
++                    .iter()
++                    .find(|face| face.Status() == FontFaceLoadStatus::Error)
++                {
++                    self.load_promise.reject_error(cx, failed.failure());
++                    return;
++                }
+                 self.load_promise.resolve_native(cx, &font_face_objects);
+             }
+         }
+@@ -380,28 +619,37 @@
+                 let load_promise = trusted_load_promise.root(cx);
+                 let this = trusted_this.root();
+ 
+-                // This will need adjustments once FontFaceSet is exposed to workers.
+-                let Some(window) = DomRoot::downcast::<Window>(this.global()) else {
+-                    log::error!("FontFaceSet should not be exposed to non-window globals");
+-                    return;
+-                };
+-                let document = window.Document();
+-
+                 // Step 3. Find the matching font faces from font face set using the font and text
+                 // arguments passed to the function, and let font face list be the return value (ignoring
+                 // the found faces flag). If a syntax error was returned, reject promise with a SyntaxError
+                 // exception and terminate these steps.
+-                let Ok(font_face_objects) = this.find_the_matching_font_faces(&document, &font, &text) else {
+-                    load_promise.reject_error(cx, Error::Syntax(Some("Failed to parse font query".into())));
++                let Ok(font_face_objects) = this.find_the_matching_font_faces(&font, &text) else {
++                    load_promise.reject_error(cx, font_query_error("load", &font));
                      return;
                  };
  
@@ -14927,9 +15921,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                }
 +
                  // Step 4.1. For all of the font faces in the font face list, call their load()
-                 // method.
+-                // method.
++                // method. (kweb: Servo waited, and loaded none.)
++                for face in &font_face_objects {
++                    if face.Status() == FontFaceLoadStatus::Unloaded && !face.is_css_connected() {
++                        face.Load(cx);
++                    }
++                }
++
                  // Step 4.2. Resolve promise with the result of waiting for all of the
-@@ -427,6 +647,21 @@
+                 // [[FontStatusPromise]]s of each font face in the font face list, in order.
+                 //
+-                // TODO: These steps are not implemented. Instead we wait until all fonts
++                // TODO: This step is not implemented. Instead we wait until all fonts
+                 // are loaded by resolving the returned promise when
+                 // `document.fonts.ready` is resolved. The return list of fonts will not
+                 // be correct, but any code that waits on the promise will have
+@@ -427,6 +675,19 @@
          load_promise
      }
  
@@ -14937,12 +15945,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// text in this font could be shown now without a font still to come: true unless
 +    /// one of the page's faces that the font names is not loaded. Servo had no `check`.
 +    fn Check(&self, font: DOMString, text: DOMString) -> Fallible<bool> {
-+        let Some(window) = DomRoot::downcast::<Window>(self.global()) else {
-+            return Ok(true);
-+        };
++        let font = font.to_string();
 +        let faces = self
-+            .find_the_matching_font_faces(&window.Document(), &font.to_string(), &text.to_string())
-+            .map_err(|_| Error::Syntax(Some("Failed to parse font query".into())))?;
++            .find_the_matching_font_faces(&font, &text.to_string())
++            .map_err(|_| font_query_error("check", &font))?;
 +        Ok(faces
 +            .iter()
 +            .all(|face| face.Status() == FontFaceLoadStatus::Loaded))
@@ -14951,6 +15957,81 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#customstateset>
      fn Size(&self, cx: &mut JSContext) -> u32 {
          self.size(cx)
+@@ -464,65 +725,26 @@
+ 
+     #[inline(always)]
+     fn clear(&self, cx: &mut JSContext) {
+-        self.flush_author_font_set(cx);
+-        self.set_entries.borrow_mut().clear();
++        self.clear_faces(cx);
+     }
+ 
+     #[inline(always)]
+     fn delete(&self, cx: &mut JSContext, to_delete: Self::Key) -> bool {
+         self.flush_author_font_set(cx);
+-        self.delete_face(&to_delete)
++        self.delete_face(cx, &to_delete)
+     }
+ }
+ 
+-/// Represents a parsed query for [`FontFaceSet::load`] and [`FontFaceSet::check`].
+-///
+-/// [`FontFaceSet::load`]: https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-load
+-/// [`FontFaceSet::check`]: https://drafts.csswg.org/css-font-loading/#dom-fontfaceset-check
+-struct FontQueryParameters {
+-    families: FontFamilyList,
+-    // TODO: Store a font descriptor here once we actually use that for matching.
+-}
+-
+ /// Returned from <https://drafts.csswg.org/css-font-loading/#find-the-matching-font-faces> to indicate failure.
+ struct FontQuerySyntaxError;
+ 
+-impl FontQueryParameters {
+-    /// Implements Steps 1 and 3 of <https://drafts.csswg.org/css-font-loading/#find-the-matching-font-faces>.
+-    fn parse(document: &Document, font: &str) -> Result<Self, FontQuerySyntaxError> {
+-        // Step 1. Parse font using the CSS value syntax of the font property.
+-        // If a syntax error occurs, return a syntax error.
+-        // If the parsed value is a CSS-wide keyword, return a syntax error.
+-        // Absolutize all relative lengths against the initial values of the corresponding properties.
+-        // (For example, a relative font weight like bolder is evaluated against the initial value normal.)
+-        // Step 3. Let font family list be the list of font families parsed from font,
+-        // and font style be the other font style attributes parsed from font.
+-        let font_family;
+-
+-        let urlextradata = document.url().into_url().into();
+-        let parser_context = parser_context_for_document(
+-            document,
+-            CssRuleType::FontFace,
+-            ParsingMode::DEFAULT,
+-            &urlextradata,
+-        );
+-
+-        let mut parser = Parser::new(font);
+-        let Ok(font_shorthand) =
+-            parser.parse_entirely(|parser| font::parse_value(&parser_context, parser))
+-        else {
+-            return Err(FontQuerySyntaxError);
+-        };
+-
+-        match font_shorthand.font_family {
+-            specified_font::FontFamily::Values(family_list) => font_family = family_list,
+-            specified_font::FontFamily::System(_) => return Err(FontQuerySyntaxError),
+-        }
+-
+-        Ok(Self {
+-            families: font_family,
+-        })
+-    }
++/// (kweb) In the words of the browser kweb goes by.
++fn font_query_error(method: &str, font: &str) -> Error {
++    Error::Syntax(Some(if crate::firefox_identity() {
++        format!("FontFaceSet.{method}: Invalid font shorthand")
++    } else {
++        format!("Could not resolve '{font}' as a font.")
++    }))
+ }
+ 
+ fn any_character_in_any_unicode_range(text: &str, unicode_ranges: &[UnicodeRange]) -> bool {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/css/mod.rs b/servo-script/dom/css/mod.rs
 --- a/servo-script/dom/css/mod.rs
 +++ b/servo-script/dom/css/mod.rs
@@ -20759,7 +21840,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -3517,6 +4081,12 @@
+@@ -3466,7 +4030,11 @@
+         if !fonts.waiting_to_fullfill_promise() {
+             return false;
+         }
+-        if self.window().font_context().web_fonts_still_loading() != 0 {
++        // (kweb) The second: `ready` was fulfilled, and `loadingdone` fired without the face,
++        // while the face still said "loading".
++        if self.window().font_context().web_fonts_still_loading() != 0 ||
++            fonts.has_loading_script_face()
++        {
+             return false;
+         }
+         if self.ReadyState() != DocumentReadyState::Complete {
+@@ -3517,6 +4085,12 @@
          cx: &mut JSContext,
          depth: &ResizeObservationDepth,
      ) -> bool {
@@ -20772,7 +21866,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // As the interior of the loop can trigger garbage collection, we must clone the resize observers
          // before iterating them.
          let mut has_active_resize_observations = false;
-@@ -3605,7 +4175,7 @@
+@@ -3605,7 +4179,7 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#allowed-to-use>
@@ -20781,7 +21875,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. If document's browsing context is null, then return false.
          if !self.has_browsing_context {
              return false;
-@@ -3619,9 +4189,24 @@
+@@ -3619,9 +4193,24 @@
          // Step 3. If the result of running is feature enabled in document for origin on
          // feature, document, and document's origin is "Enabled", then return true.
          // Step 4. Return false.
@@ -20808,7 +21902,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Add an [`IntersectionObserver`] to the [`Document`], to be processed in the [`Document`]'s event loop.
-@@ -3657,12 +4242,77 @@
+@@ -3657,12 +4246,77 @@
          self.window()
              .reflow_for_non_flushing_update_the_rendering_queries(cx);
  
@@ -20886,7 +21980,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Step 2.1-2.2 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
      fn update_single_intersection_observer_steps(
          &self,
-@@ -4087,6 +4737,16 @@
+@@ -4087,6 +4741,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -20903,7 +21997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4252,6 +4912,7 @@
+@@ -4252,6 +4916,7 @@
              document_or_shadow_root: DocumentOrShadowRoot::new(window),
              window: Dom::from_ref(window),
              has_browsing_context,
@@ -20911,7 +22005,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              implementation: Default::default(),
              content_type,
              last_modified,
-@@ -4266,6 +4927,7 @@
+@@ -4266,6 +4931,7 @@
              // https://dom.spec.whatwg.org/#concept-document-encoding
              encoding: Cell::new(encoding),
              is_html_document: is_html_document == IsHTMLDocument::HTMLDocument,
@@ -20919,7 +22013,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              activity: Cell::new(activity),
              tag_map: DomRefCell::new(HashMapTracedValues::new_fx()),
              tagns_map: DomRefCell::new(HashMapTracedValues::new_fx()),
-@@ -4275,11 +4937,13 @@
+@@ -4275,11 +4941,13 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -20933,7 +22027,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              stylesheet_list: MutNullableDom::new(None),
              // https://html.spec.whatwg.org/multipage/#current-document-readiness
              // > Each Document has a current document readiness, a string, initially "complete".
-@@ -4313,22 +4977,35 @@
+@@ -4313,22 +4981,35 @@
              ignore_opens_during_unload_counter: Default::default(),
              spurious_animation_frames: Cell::new(0),
              fullscreen_element: MutNullableDom::new(None),
@@ -20969,7 +22063,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              media_controls: DomRefCell::new(HashMap::new()),
              dirty_canvases: DomRefCell::new(Default::default()),
              has_pending_animated_image_update: Cell::new(false),
-@@ -4350,6 +5027,7 @@
+@@ -4350,6 +5031,7 @@
              has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
              intersection_observer_task_queued: Cell::new(false),
              intersection_observers: Default::default(),
@@ -20977,7 +22071,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              highlighted_dom_node: Default::default(),
              lcp_candidates: DomRefCell::new(Default::default()),
              paint_timing_info: Cell::new(PaintTimingInfo::now()),
-@@ -4357,6 +5035,7 @@
+@@ -4357,6 +5039,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -20985,7 +22079,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +5045,8 @@
+@@ -4366,6 +5049,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -20994,7 +22088,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +5067,9 @@
+@@ -4386,6 +5071,9 @@
              )),
              image_cache,
              history: Default::default(),
@@ -21004,7 +22098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4530,9 +5214,24 @@
+@@ -4530,9 +5218,24 @@
          pipeline_id: PipelineId,
          image_cache: StdArc<dyn ImageCache>,
      ) -> DomRoot<Document> {
@@ -21029,7 +22123,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              None,
              has_browsing_context,
              url,
-@@ -4560,6 +5259,7 @@
+@@ -4560,6 +5263,7 @@
      fn new_with_proto(
          cx: &mut JSContext,
          window: &Window,
@@ -21037,7 +22131,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          proto: Option<HandleObject>,
          has_browsing_context: HasBrowsingContext,
          url: Option<ServoUrl>,
-@@ -4582,34 +5282,46 @@
+@@ -4582,34 +5286,46 @@
          image_cache: StdArc<dyn ImageCache>,
      ) -> DomRoot<Document> {
          let timeline = DocumentTimeline::new(cx, window);
@@ -21110,7 +22204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          {
              let node = document.upcast::<Node>();
              node.set_owner_doc(&document);
-@@ -4633,6 +5345,16 @@
+@@ -4633,6 +5349,16 @@
          self.resource_fetch_timing.borrow()
      }
  
@@ -21127,7 +22221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn navigation_timing(&self) -> Rc<NavigationTiming> {
          self.navigation_timing.clone()
      }
-@@ -4665,6 +5387,43 @@
+@@ -4665,6 +5391,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -21171,7 +22265,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4733,17 +5492,19 @@
+@@ -4733,17 +5496,19 @@
      }
  
      /// Flushes the stylesheet list, and returns whether any stylesheet changed.
@@ -21197,7 +22291,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn salvageable(&self) -> bool {
-@@ -4807,6 +5568,25 @@
+@@ -4807,6 +5572,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -21223,7 +22317,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5605,13 @@
+@@ -4825,6 +5609,13 @@
              return;
          }
  
@@ -21237,7 +22331,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -4950,6 +5737,15 @@
+@@ -4950,6 +5741,15 @@
          shadow_roots.remove(&Dom::from_ref(shadow_root));
      }
  
@@ -21253,7 +22347,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn invalidate_shadow_roots_stylesheets(&self) {
          self.shadow_roots_styles_changed.set(true);
      }
-@@ -5046,15 +5842,10 @@
+@@ -5046,15 +5846,10 @@
          debug_assert!(cssom_stylesheet.is_constructed());
  
          let sheet = cssom_stylesheet.style_stylesheet().clone();
@@ -21273,7 +22367,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.has_browsing_context() {
              self.add_stylesheet_to_stylist(
-@@ -5152,6 +5943,14 @@
+@@ -5152,6 +5947,14 @@
              .current_time_in_seconds()
      }
  
@@ -21288,7 +22382,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +6014,9 @@
+@@ -5215,6 +6018,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -21298,7 +22392,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5326,6 +6128,26 @@
+@@ -5326,6 +6132,26 @@
          *self.declarative_refresh.borrow_mut() = Some(refresh);
      }
  
@@ -21325,7 +22419,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#visibility-state>
      fn update_visibility_state(
          &self,
-@@ -5365,19 +6187,19 @@
+@@ -5365,19 +6191,19 @@
              geolocation.handle_visibility_change(visibility_state);
          }
  
@@ -21356,7 +22450,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 7 Fire an event named visibilitychange at document, with its bubbles attribute initialized to true.
-@@ -5399,9 +6221,13 @@
+@@ -5399,9 +6225,13 @@
          self.has_trustworthy_ancestor_origin.get()
      }
  
@@ -21372,7 +22466,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://fetch.spec.whatwg.org/#determine-the-network-partition-key>
-@@ -5490,6 +6316,149 @@
+@@ -5490,6 +6320,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -21522,7 +22616,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -5505,6 +6474,51 @@
+@@ -5505,6 +6478,51 @@
          self.favicon.borrow().clone()
      }
  
@@ -21574,7 +22668,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fullscreen_element(&self) -> Option<DomRoot<Element>> {
          self.fullscreen_element.get()
      }
-@@ -5579,6 +6593,14 @@
+@@ -5579,6 +6597,14 @@
          self.theme.get()
      }
  
@@ -21589,7 +22683,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_theme(&self, new_theme: Option<Theme>) {
          self.theme.set(new_theme);
          self.window.refresh_theme();
-@@ -5649,6 +6671,7 @@
+@@ -5649,6 +6675,7 @@
          Ok(Document::new_with_proto(
              cx,
              window,
@@ -21597,7 +22691,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              proto,
              HasBrowsingContext::No,
              None,
-@@ -6045,9 +7068,11 @@
+@@ -6045,9 +7072,11 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -21611,7 +22705,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )));
          }
  
-@@ -6682,6 +7707,12 @@
+@@ -6682,6 +7711,12 @@
          })
      }
  
@@ -21624,7 +22718,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -6791,6 +7822,10 @@
+@@ -6791,6 +7826,10 @@
          }
  
          let url = self.url();
@@ -21635,7 +22729,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (tx, rx) =
              profile_generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let _ = self
-@@ -6815,6 +7850,9 @@
+@@ -6815,6 +7854,9 @@
          if !cookie.is_valid_for_cookie() {
              return Ok(());
          }
@@ -21645,7 +22739,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let cookies = if let Some(cookie) = Cookie::parse(cookie.to_string()).ok().map(Serde) {
              vec![cookie]
-@@ -6840,6 +7878,33 @@
+@@ -6840,6 +7882,33 @@
          self.set_body_attribute(cx, &local_name!("bgcolor"), value)
      }
  
@@ -21679,7 +22773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-fgcolor>
      fn FgColor(&self) -> DOMString {
          self.get_body_attribute(&local_name!("text"))
-@@ -7009,8 +8074,9 @@
+@@ -7009,8 +8078,9 @@
      );
  
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementfrompoint>
@@ -21690,7 +22784,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.upcast(),
              x,
              y,
-@@ -7019,9 +8085,44 @@
+@@ -7019,9 +8089,44 @@
          )
      }
  
@@ -21736,7 +22830,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.upcast(),
              x,
              y,
-@@ -7270,6 +8371,20 @@
+@@ -7270,6 +8375,20 @@
          _show_ui: bool,
          value: TrustedHTMLOrString,
      ) -> Fallible<bool> {
@@ -21757,7 +22851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if command_id == "insertHTML" {
              TrustedHTML::get_trusted_type_compliant_string(
                  cx,
-@@ -7286,17 +8401,25 @@
+@@ -7286,17 +8405,25 @@
              }
          };
  
@@ -21784,7 +22878,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // > When the queryCommandSupported(command) method on the Document interface is invoked,
          // the user agent must return true if command is supported and available
          // within the current script on the current site, and false otherwise.
-@@ -7328,6 +8451,77 @@
+@@ -7328,6 +8455,77 @@
          SetOnfullscreenchange
      );
  
@@ -21862,7 +22956,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreenenabled>
      fn FullscreenEnabled(&self) -> bool {
          self.get_allow_fullscreen()
-@@ -7469,6 +8663,60 @@
+@@ -7469,6 +8667,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -21923,7 +23017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  fn update_with_current_instant(marker: &Cell<Option<CrossProcessInstant>>) {
-@@ -7677,3 +8925,15 @@
+@@ -7677,3 +8929,15 @@
          None
      }
  }
@@ -34336,16 +35430,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/globalscope/globalscope.rs b/servo-script/dom/globalscope/globalscope.rs
 --- a/servo-script/dom/globalscope/globalscope.rs
 +++ b/servo-script/dom/globalscope/globalscope.rs
-@@ -88,7 +88,7 @@
+@@ -23,7 +23,7 @@
+ use embedder_traits::{
+     ConsoleLogLevel, EmbedderMsg, JavaScriptEvaluationError, ScriptToEmbedderChan,
+ };
+-use fonts::FontContext;
++use fonts::{CanvasFonts, FontContext, WebFontDocumentContext};
+ use js::context::{JSContext, NoGC};
+ use js::jsapi::{GetNonCCWObjectGlobal, HandleObject, Heap, JSObject};
+ use js::jsval::UndefinedValue;
+@@ -75,6 +75,9 @@
+ #[cfg(feature = "webgpu")]
+ use webgpu_traits::{DeviceLostReason, WebGPUDevice};
+ 
++use servo_arc::Arc as ServoArc;
++use style::properties::style_structs::Font;
++
+ use crate::DomTypeHolder;
+ use crate::dom::bindings::codegen::Bindings::BroadcastChannelBinding::BroadcastChannelMethods;
+ use crate::dom::bindings::codegen::Bindings::EventSourceBinding::EventSource_Binding::EventSourceMethods;
+@@ -87,8 +90,9 @@
+ #[cfg(feature = "webgpu")]
  use crate::dom::bindings::codegen::Bindings::WebGPUBinding::GPUDeviceLostReason;
  use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
++use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
  use crate::dom::bindings::codegen::Bindings::WorkerGlobalScopeBinding::WorkerGlobalScopeMethods;
 -use crate::dom::bindings::conversions::{root_from_object, root_from_object_static};
 +use crate::dom::bindings::conversions::{root_from_handleobject, root_from_object, root_from_object_static};
  #[cfg(feature = "js_backtrace")]
  use crate::dom::bindings::error::LAST_EXCEPTION_BACKTRACE;
  use crate::dom::bindings::error::{
-@@ -307,6 +307,9 @@
+@@ -113,6 +117,7 @@
+ use crate::dom::eventsource::EventSource;
+ use crate::dom::eventtarget::EventTarget;
+ use crate::dom::file::File;
++use crate::layout_dom::ServoDangerousStyleElement;
+ use crate::dom::globalscope::auto_close_worker::AutoCloseWorker;
+ use crate::dom::globalscope::broadcastchannel::BroadcastChannel;
+ use crate::dom::globalscope::listeners::{
+@@ -307,6 +312,9 @@
      /// Is considered in a secure context
      inherited_secure_context: Option<bool>,
  
@@ -34355,7 +35478,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified scripts for this window if unminify-js
      /// opt is enabled.
      unminified_js_dir: Option<String>,
-@@ -441,6 +444,7 @@
+@@ -441,6 +449,7 @@
              console_group_stack: DomRefCell::new(Vec::new()),
              console_count_map: Default::default(),
              inherited_secure_context,
@@ -34363,7 +35486,62 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_js_dir: unminify_js.then(|| unminified_path("unminified-js")),
              byte_length_queuing_strategy_size_function: OnceCell::new(),
              count_queuing_strategy_size_function: OnceCell::new(),
-@@ -1148,7 +1152,16 @@
+@@ -490,6 +499,54 @@
+         }
+     }
+ 
++    /// (kweb) The font that a script names (`font` of an offscreen canvas, `load()` of a
++    /// `FontFaceSet`), where no element is there to resolve it against: `fonts::CanvasFonts`.
++    pub(crate) fn resolve_font_without_element(&self, font: &str) -> Option<ServoArc<Font>> {
++        let (known, viewport) = if let Some(worker) = self.downcast::<WorkerGlobalScope>() {
++            (worker.canvas_fonts(), Default::default())
++        } else if let Some(window) = self.downcast::<Window>() {
++            (window.canvas_fonts(), window.viewport_details().size.to_untyped())
++        } else {
++            return None;
++        };
++        let mut known = known.borrow_mut();
++        if known.as_ref().is_none_or(|fonts| fonts.viewport() != viewport) {
++            *known = Some(CanvasFonts::new(self.font_context(), viewport));
++        }
++        known.as_mut()?.resolve::<ServoDangerousStyleElement>(font)
++    }
++
++    /// (kweb) Text was laid out or drawn: the faces of scripts that it is meant for and
++    /// that no one has loaded yet are loaded now (`FontContext::want_unloaded_faces`).
++    pub(crate) fn load_wanted_font_faces(&self, cx: &mut JSContext) {
++        let fonts = self.font_context();
++        if !fonts.has_wanted_font_faces() {
++            return;
++        }
++        let set = if let Some(worker) = self.downcast::<WorkerGlobalScope>() {
++            worker.Fonts(cx)
++        } else if let Some(window) = self.downcast::<Window>() {
++            window.Document().Fonts(cx)
++        } else {
++            return;
++        };
++        set.load_wanted_faces(cx, fonts.take_wanted_font_faces());
++    }
++
++    /// (kweb) What fetching a font for this global goes by: a page's, or a worker's own
++    /// address and policies.
++    pub(crate) fn web_font_context(&self, no_gc: &NoGC) -> WebFontDocumentContext {
++        if let Some(window) = self.downcast::<Window>() {
++            return window.web_font_context(no_gc);
++        }
++        crate::dom::window::font_load_context(
++            self,
++            self.policy_container(),
++            self.request_client(Some(no_gc)),
++            self.api_base_url(),
++        )
++    }
++
+     /// <https://w3c.github.io/ServiceWorker/#get-the-service-worker-registration-object>
+     #[allow(clippy::too_many_arguments)]
+     pub(crate) fn get_serviceworker_registration(
+@@ -1148,7 +1205,16 @@
          // Note: we are in the task, and running the relevant steps.
  
          // Let finalTargetPort be the MessagePort in whose port message queue the task now finds itself.
@@ -34381,7 +35559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Let messageEventTarget be finalTargetPort's message event target.
              let message_event_target = dom_port.upcast();
  
-@@ -1202,7 +1215,8 @@
+@@ -1202,7 +1268,8 @@
                              message_event_target,
                              self,
                              message_clone.handle(),
@@ -34391,7 +35569,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              None,
                              ports,
                          );
-@@ -1840,6 +1854,23 @@
+@@ -1840,6 +1907,23 @@
          id
      }
  
@@ -34415,7 +35593,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn send_to_file_manager(&self, msg: FileManagerThreadMsg) {
          let resource_threads = self.resource_threads();
          let _ = resource_threads.send(CoreResourceMsg::ToFileManager(msg));
-@@ -1856,12 +1887,34 @@
+@@ -1856,12 +1940,34 @@
          GlobalScope::read_msg(recv)
      }
  
@@ -34450,7 +35628,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (file_id, size) = match self.get_blob_bytes_or_file_id(blob_id) {
              BlobResult::Bytes(bytes) => {
                  // If we have all the bytes in memory, queue them and close the stream.
-@@ -2421,7 +2474,20 @@
+@@ -2421,7 +2527,20 @@
              Referrer::Client(url)
          } else {
              // Substep 3."client".3. Otherwise, let referrerSource be environment’s creation URL.
@@ -34472,7 +35650,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2475,12 +2541,41 @@
+@@ -2475,12 +2594,41 @@
          error_info: ErrorInfo,
          value: HandleValue,
      ) {
@@ -34517,7 +35695,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ),
          ));
  
-@@ -2494,6 +2589,9 @@
+@@ -2494,6 +2642,9 @@
              }
          });
  
@@ -34527,7 +35705,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. Let notHandled be true.
          let mut not_handled = true;
  
-@@ -2816,6 +2914,15 @@
+@@ -2816,6 +2967,15 @@
          }
      }
  
@@ -34543,7 +35721,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Returns the ["current"] global object.
      ///
      /// ["current"]: https://html.spec.whatwg.org/multipage/#current
-@@ -2867,6 +2974,7 @@
+@@ -2867,6 +3027,7 @@
              || {
                  EntryType::VARIANTS
                      .iter()
@@ -34551,7 +35729,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .map(|t| DOMString::from(t.as_str()))
                      .collect()
              },
-@@ -2878,6 +2986,75 @@
+@@ -2878,6 +3039,75 @@
          self.inherited_secure_context
      }
  
@@ -34627,7 +35805,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#secure-context>
      pub(crate) fn is_secure_context(&self) -> bool {
          // This differs from the specification, but it seems that
-@@ -3043,7 +3220,7 @@
+@@ -3043,7 +3273,7 @@
                  .map(|js| js.get())
                  .collect::<Vec<_>>());
  
@@ -34636,7 +35814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          structuredclone::read(cx, self, data, retval)?;
  
-@@ -3233,6 +3410,8 @@
+@@ -3233,6 +3463,8 @@
  ) -> DomRoot<GlobalScope> {
      unsafe {
          assert!(!global.is_null());
@@ -34645,7 +35823,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let clasp = get_object_class(global);
          assert_ne!(
              ((*clasp).flags & (JSCLASS_IS_DOMJSCLASS | JSCLASS_IS_GLOBAL)),
-@@ -3246,6 +3425,8 @@
+@@ -3246,6 +3478,8 @@
  #[expect(unsafe_code)]
  unsafe fn global_scope_from_global_static(global: *mut JSObject) -> DomRoot<GlobalScope> {
      assert!(!global.is_null());
@@ -89647,7 +90825,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use std::ptr::NonNull;
  use std::rc::{Rc, Weak};
  use std::sync::Arc;
-@@ -25,8 +24,9 @@
+@@ -25,12 +24,13 @@
  use dom_struct::dom_struct;
  use embedder_traits::user_contents::UserScript;
  use embedder_traits::{
@@ -89658,6 +90836,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use euclid::{Point2D, Rect, Scale, Size2D, Vector2D};
  use fonts::{
+-    CspViolationHandler, FontContext, NetworkTimingHandler, WebFontDocumentContext,
++    CanvasFonts, CspViolationHandler, FontContext, NetworkTimingHandler, WebFontDocumentContext,
+     WebFontSetDifference,
+ };
+ use html5ever::LocalName;
 @@ -48,7 +48,7 @@
  };
  use layout_api::{
@@ -89994,7 +91177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A shared marker for the validity of any cached layout values. A value of true
      /// indicates that any such values remain valid; any new layout that invalidates
      /// those values will cause the marker to be set to false.
-@@ -492,6 +723,29 @@
+@@ -492,6 +723,34 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -90018,13 +91201,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) The last idle callback handle given out.
 +    idle_callback_handle: Cell<u32>,
 +
++    /// (kweb) See `GlobalScope::resolve_font_without_element`.
++    #[no_trace = "Does not contain managed objects"]
++    #[ignore_malloc_size_of = "a few fonts' styles"]
++    canvas_fonts: RefCell<Option<CanvasFonts>>,
++
 +    /// (kweb) Whether a timer to run the idle callbacks is set.
 +    idle_callbacks_timer: Cell<bool>,
 +
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -524,6 +778,11 @@
+@@ -524,6 +783,11 @@
  }
  
  impl Window {
@@ -90036,7 +91224,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -533,6 +792,11 @@
+@@ -533,6 +797,11 @@
          self.webview_state.id
      }
  
@@ -90048,7 +91236,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -571,6 +835,12 @@
+@@ -571,6 +840,12 @@
          self.stop_geolocation_watches();
          self.as_global_scope()
              .remove_web_messaging_and_dedicated_workers_infra();
@@ -90061,7 +91249,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.current_state.set(WindowState::Zombie);
          self.as_global_scope()
              .task_manager()
-@@ -594,6 +864,34 @@
+@@ -594,6 +869,34 @@
          }
      }
  
@@ -90096,7 +91284,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The `Geolocation` object of this `Window`'s `Navigator`.
      pub(crate) fn maybe_geolocation(&self) -> Option<DomRoot<Geolocation>> {
          self.navigator.get()?.maybe_geolocation()
-@@ -761,7 +1059,7 @@
+@@ -761,7 +1064,7 @@
              cx,
              self,
              WorkletGlobalScopeType::Paint,
@@ -90105,7 +91293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          )
      }
  
-@@ -818,6 +1116,14 @@
+@@ -818,6 +1121,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -90120,7 +91308,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -830,6 +1136,30 @@
+@@ -830,6 +1141,30 @@
          nodes.remove();
      }
  
@@ -90151,7 +91339,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -863,6 +1193,23 @@
+@@ -863,6 +1198,23 @@
          &self.paint_api
      }
  
@@ -90175,7 +91363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -904,6 +1251,11 @@
+@@ -904,6 +1256,11 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#nav-stop>
@@ -90187,7 +91375,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn stop_loading(&self, cx: &mut JSContext) {
          // 1. Let document be navigable's active document.
          let document = self.Document();
-@@ -981,19 +1333,34 @@
+@@ -981,19 +1338,34 @@
          // Step 2: If window's relevant settings object's origin and window's relevant settings
          // object's top-level origin are not same origin-domain, then return true.
          //
@@ -90228,7 +91416,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5: Return false.
          false
-@@ -1018,6 +1385,33 @@
+@@ -1018,29 +1390,70 @@
          &self.close_watcher_manager
      }
  
@@ -90262,7 +91450,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn perform_a_microtask_checkpoint(&self, cx: &mut JSContext) {
          self.script_thread().perform_a_microtask_checkpoint(cx);
      }
-@@ -1041,6 +1435,23 @@
+ 
+     pub(crate) fn web_font_context(&self, no_gc: &NoGC) -> WebFontDocumentContext {
+-        let global = self.as_global_scope();
+-        let task_source = global
+-            .task_manager()
+-            .dom_manipulation_task_source()
+-            .to_sendable();
+         let document = self.document_unrooted(no_gc);
+-        WebFontDocumentContext {
+-            policy_container: document.policy_container().clone(),
+-            request_client: self.request_client(Some(no_gc)),
+-            document_url: document.base_url(),
+-            csp_handler: Box::new(FontCspHandler {
+-                task_source: task_source.clone(),
+-            }),
+-            network_timing_handler: Box::new(FontNetworkTimingHandler { task_source }),
+-        }
++        font_load_context(
++            self.as_global_scope(),
++            document.policy_container().clone(),
++            self.request_client(Some(no_gc)),
++            document.base_url(),
++        )
++    }
++
++    /// (kweb) See `GlobalScope::resolve_font_without_element`.
++    pub(crate) fn canvas_fonts(&self) -> &RefCell<Option<CanvasFonts>> {
++        &self.canvas_fonts
      }
  
      /// Part of <https://fetch.spec.whatwg.org/#populate-request-from-client>
@@ -90286,7 +91501,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn request_client(&self, no_gc: Option<&NoGC>) -> RequestClient {
          // Step 1.2.2. If global is a Window object and global’s navigable is not null,
          // then set request’s traversable for user prompts to global’s navigable’s traversable navigable.
-@@ -1274,23 +1685,14 @@
+@@ -1099,6 +1512,28 @@
+     }
+ }
+ 
++/// (kweb) See `GlobalScope::web_font_context`.
++pub(crate) fn font_load_context(
++    global: &GlobalScope,
++    policy_container: Arc<net_traits::policy_container::PolicyContainer>,
++    request_client: RequestClient,
++    document_url: ServoUrl,
++) -> WebFontDocumentContext {
++    let task_source = global
++        .task_manager()
++        .dom_manipulation_task_source()
++        .to_sendable();
++    WebFontDocumentContext {
++        policy_container,
++        request_client,
++        document_url,
++        csp_handler: Box::new(FontCspHandler {
++            task_source: task_source.clone(),
++        }),
++        network_timing_handler: Box::new(FontNetworkTimingHandler { task_source }),
++    }
++}
++
+ #[derive(Debug, MallocSizeOf)]
+ struct FontCspHandler {
+     task_source: SendableTaskSource,
+@@ -1274,23 +1709,14 @@
          // Step 6: If userPromptHandler is "none", then:
          //  1. Show message to the user, treating U+000A LF as a line break.
          //  2. Optionally, pause while waiting for the user to acknowledge the message.
@@ -90313,7 +91557,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1330,6 +1732,7 @@
+@@ -1330,6 +1756,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Confirm {
              id: self.Document().embedder_controls().next_control_id(),
@@ -90321,7 +91565,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1381,6 +1784,7 @@
+@@ -1381,6 +1808,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Prompt {
              id: self.Document().embedder_controls().next_control_id(),
@@ -90329,7 +91573,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              default: String::from(default),
              response_sender: sender,
-@@ -1536,6 +1940,10 @@
+@@ -1536,6 +1964,10 @@
          if window_proxy.is_closing() {
              return;
          }
@@ -90340,7 +91584,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Note: check the length of the "session history", as opposed to the joint session history?
          // see https://github.com/whatwg/html/issues/3734
          if let Ok(history_length) = self.History(cx).GetLength() {
-@@ -1579,6 +1987,16 @@
+@@ -1579,6 +2011,16 @@
          self.Document().history(cx)
      }
  
@@ -90357,7 +91601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1633,11 +2051,15 @@
+@@ -1633,11 +2075,15 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-localstorage>
@@ -90375,7 +91619,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2. Let map be the result of running obtain a local storage bottle map
-@@ -1656,7 +2078,7 @@
+@@ -1656,7 +2102,7 @@
          self.local_storage.set(Some(&storage));
  
          // Step 6. Return storage.
@@ -90384,7 +91628,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://cookiestore.spec.whatwg.org/#Window>
-@@ -1692,7 +2114,15 @@
+@@ -1692,7 +2138,15 @@
              return None;
          }
          // Step 7.
@@ -90401,7 +91645,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1880,6 +2310,11 @@
+@@ -1880,6 +2334,11 @@
      // https://html.spec.whatwg.org/multipage/#windoweventhandlers
      window_event_handlers!();
  
@@ -90413,7 +91657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://developer.mozilla.org/en-US/docs/Web/API/Window/screen>
      fn Screen(&self, cx: &mut JSContext) -> DomRoot<Screen> {
          self.screen.or_init(|| Screen::new(cx, self))
-@@ -1897,6 +2332,188 @@
+@@ -1897,6 +2356,188 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -90602,7 +91846,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2033,10 +2650,61 @@
+@@ -2033,10 +2674,61 @@
          // TODO(#43095): This is quite hacky and it would be better to have a parsing function that
          // is integrated with stylo `PseudoElement` itself. Comparing with stylo, we are now currently
          // missing `::backdrop`, `::color-swatch`, and `::details-content`.
@@ -90664,7 +91908,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = match pseudo {
              Some(ref pseudo) if pseudo == ":before" || pseudo == "::before" => {
                  Some(PseudoElement::Before)
-@@ -2044,6 +2712,14 @@
+@@ -2044,6 +2736,14 @@
              Some(ref pseudo) if pseudo == ":after" || pseudo == "::after" => {
                  Some(PseudoElement::After)
              },
@@ -90679,7 +91923,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(ref pseudo) if pseudo == "::selection" => Some(PseudoElement::Selection),
              Some(ref pseudo) if pseudo == "::marker" => Some(PseudoElement::Marker),
              Some(ref pseudo) if pseudo == "::placeholder" => Some(PseudoElement::Placeholder),
-@@ -2181,7 +2857,10 @@
+@@ -2181,7 +2881,10 @@
          options.top.replace(y + self.ScrollY() as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -90691,7 +91935,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2250,6 +2929,15 @@
+@@ -2250,6 +2953,15 @@
          self.client_window().min.x
      }
  
@@ -90707,7 +91951,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2367,6 +3055,19 @@
+@@ -2367,6 +3079,19 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -90727,7 +91971,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2516,7 +3217,7 @@
+@@ -2516,7 +3241,7 @@
          transfer: CustomAutoRooterGuard<Vec<*mut JSObject>>,
      ) -> ErrorResult {
          // Step 1-2, 6-8.
@@ -90736,7 +91980,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 3-5.
          let target_origin = match target_origin.0[..].as_ref() {
-@@ -2534,6 +3235,37 @@
+@@ -2534,6 +3259,37 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -90774,7 +92018,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2631,11 +3363,498 @@
+@@ -2631,11 +3387,498 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -91275,7 +92519,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2661,6 +3880,8 @@
+@@ -2661,6 +3904,8 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -91284,7 +92528,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if reflow_phases_run.needs_frame() {
              self.paint_api()
                  .generate_frame(vec![self.webview_id().into()]);
-@@ -2740,9 +3961,7 @@
+@@ -2740,9 +3985,7 @@
          // layouts (for queries and scrolling) are not blocked, as they do not display
          // anything and script expects the layout to be up-to-date after they run.
          let pipeline_id = self.pipeline_id();
@@ -91295,7 +92539,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              debug!("Suppressing pre-load-event reflow pipeline {pipeline_id}");
              return Default::default();
          }
-@@ -2778,7 +3997,8 @@
+@@ -2778,7 +4021,8 @@
                  document.dirty_all_nodes(cx.no_gc());
              }
  
@@ -91305,7 +92549,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let pending_restyles = document.drain_pending_restyles(cx.no_gc());
              let dirty_root = document
                  .take_dirty_root()
-@@ -2790,6 +4010,7 @@
+@@ -2790,6 +4034,7 @@
                  reason: restyle_reason,
                  dirty_root,
                  stylesheets_changed,
@@ -91313,7 +92557,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  pending_restyles,
              })
          } else {
-@@ -2800,7 +4021,7 @@
+@@ -2800,7 +4045,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -91322,7 +92566,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2827,6 +4048,7 @@
+@@ -2827,6 +4072,7 @@
              };
  
          // Send new document and relevant styles to layout.
@@ -91330,7 +92574,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2835,11 +4057,21 @@
+@@ -2835,11 +4081,21 @@
              origin: self.origin().immutable().clone(),
              reflow_goal,
              animation_timeline_value: document.current_animation_timeline_value(),
@@ -91353,7 +92597,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2848,7 +4080,28 @@
+@@ -2848,7 +4104,28 @@
              accessibility,
          };
  
@@ -91383,7 +92627,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2863,11 +4116,35 @@
+@@ -2863,11 +4140,35 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -91421,7 +92665,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2880,7 +4157,17 @@
+@@ -2880,7 +4181,17 @@
              );
          }
  
@@ -91440,7 +92684,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              document
                  .iframes()
                  .handle_new_iframe_sizes_after_layout(cx, self, iframe_sizes);
-@@ -2888,6 +4175,51 @@
+@@ -2888,6 +4199,51 @@
  
          document.update_animations_post_reflow();
  
@@ -91492,7 +92736,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3013,7 +4345,8 @@
+@@ -3013,7 +4369,8 @@
      }
  
      pub(crate) fn layout_blocked(&self) -> bool {
@@ -91502,7 +92746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn flush_ancestor_layouts_if_necessary(&self, cx: &mut JSContext) {
-@@ -3067,6 +4400,28 @@
+@@ -3067,6 +4424,28 @@
          );
      }
  
@@ -91531,7 +92775,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3124,14 +4479,26 @@
+@@ -3124,14 +4503,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -91559,7 +92803,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3162,6 +4529,41 @@
+@@ -3162,6 +4553,41 @@
              .query_box_areas(node.to_trusted_node_address(), area)
      }
  
@@ -91601,7 +92845,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn client_rect_query(&self, node: &Node) -> Rect<i32, CSSPixel> {
          self.layout_reflow_deprecated(QueryMsg::ClientRectQuery);
          self.layout
-@@ -3252,6 +4654,9 @@
+@@ -3252,6 +4678,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -91611,7 +92855,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3389,6 +4794,41 @@
+@@ -3389,6 +4818,41 @@
          self.layout().hit_test(flags, point)
      }
  
@@ -91653,7 +92897,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn query_effective_overflow(&self, node: &Node) -> Option<AxesOverflow> {
          self.layout_reflow_deprecated(QueryMsg::EffectiveOverflow);
          self.query_effective_overflow_without_reflow(node)
-@@ -3405,10 +4845,12 @@
+@@ -3405,10 +4869,12 @@
  
      pub(crate) fn hit_test_from_input_event(
          &self,
@@ -91666,7 +92910,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              flags,
              input_event.hit_test_result.as_ref()?.point_in_viewport,
          )
-@@ -3417,11 +4859,15 @@
+@@ -3417,11 +4883,15 @@
      #[expect(unsafe_code)]
      pub(crate) fn hit_test_from_point_in_viewport(
          &self,
@@ -91683,7 +92927,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let point_relative_to_initial_containing_block =
              point_in_frame + self.scroll_offset().cast_unit();
-@@ -3433,11 +4879,11 @@
+@@ -3433,11 +4903,11 @@
              unsafe { from_untrusted_node_address(address) }
          };
          Some(HitTestResult {
@@ -91697,7 +92941,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              point_in_node: item.point_in_target,
              point_in_frame,
              point_relative_to_initial_containing_block,
-@@ -3505,6 +4951,13 @@
+@@ -3505,6 +4975,13 @@
      /// Handle a potential change to the [`ViewportDetails`] of this [`Window`],
      /// triggering a reflow if any change occurred.
      pub(crate) fn set_viewport_details(&self, viewport_details: ViewportDetails) {
@@ -91711,7 +92955,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.viewport_details.set(viewport_details);
          if !self.layout_mut().set_viewport_details(viewport_details) {
              return;
-@@ -3517,6 +4970,66 @@
+@@ -3517,6 +4994,66 @@
          self.viewport_details.get()
      }
  
@@ -91778,7 +93022,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn get_or_init_visual_viewport(
          &self,
          cx: &mut JSContext,
-@@ -3663,6 +5176,96 @@
+@@ -3663,6 +5200,96 @@
          self.parent_info.is_none()
      }
  
@@ -91875,7 +93119,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3778,6 +5381,28 @@
+@@ -3778,6 +5405,28 @@
          self.throttled.get()
      }
  
@@ -91904,7 +93148,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3794,6 +5419,11 @@
+@@ -3794,6 +5443,11 @@
          self.navigation_start.get()
      }
  
@@ -91916,7 +93160,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3859,14 +5489,26 @@
+@@ -3839,6 +5493,7 @@
+         cx: &mut JSContext,
+         changed_web_fonts: WebFontSetDifference,
+     ) {
++        self.upcast::<GlobalScope>().load_wanted_font_faces(cx);
+         if changed_web_fonts.is_empty() {
+             return;
+         }
+@@ -3859,14 +5514,30 @@
  
          if !changed_web_fonts.added_font_faces.is_empty() {
              fonts.switch_to_loading(cx);
@@ -91930,11 +93182,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // (kweb) Also the rules on standby (overridden, loaded only if the rule that
 +        // overrides them can't be): "unloaded" faces, as in Firefox and Chromium. A rule
 +        // that comes off standby has its face already.
-+        for new_web_font in changed_web_fonts
-+            .added_font_faces
-+            .into_iter()
-+            .chain(changed_web_fonts.standby_font_faces)
-+        {
++        //
++        // (kweb) In the order of the style sheets, as they are to be listed; the cascade
++        // counts from the last rule to the first.
++        let mut new_web_fonts = changed_web_fonts.added_font_faces;
++        new_web_fonts.extend(changed_web_fonts.standby_font_faces);
++        new_web_fonts.sort_by_key(|rule| {
++            std::cmp::Reverse(rule.cascade_index.load(std::sync::atomic::Ordering::SeqCst))
++        });
++        for new_web_font in new_web_fonts {
 +            if fonts.has_face_for_font_face_rule(&new_web_font) {
 +                continue;
 +            }
@@ -91948,7 +93204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
-@@ -3924,10 +5566,8 @@
+@@ -3924,10 +5595,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -91959,7 +93215,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -3989,12 +5629,112 @@
+@@ -3989,12 +5658,112 @@
              }
          }
  
@@ -92068,16 +93324,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let mut watched = self.svgs_missing_references.borrow_mut();
 +        if watched.iter().any(|other| **other == *svg) {
 +            return;
-         }
++        }
 +        // (A page that refers to ids it never has does not grow this without end.)
 +        if watched.len() >= 1024 {
 +            watched.remove(0);
-+        }
+         }
 +        watched.push(Dom::from_ref(svg));
      }
  
      #[expect(unsafe_code)]
-@@ -4150,8 +5890,14 @@
+@@ -4150,8 +5919,14 @@
              script_chan: control_chan,
          };
  
@@ -92092,7 +93348,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4186,6 +5932,7 @@
+@@ -4186,6 +5961,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -92100,7 +93356,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4195,7 +5942,15 @@
+@@ -4195,7 +5971,15 @@
              unhandled_resize_event: Default::default(),
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
@@ -92116,7 +93372,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4211,8 +5966,33 @@
+@@ -4211,8 +5995,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -92150,7 +93406,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4221,11 +6001,22 @@
+@@ -4221,11 +6030,22 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -92173,7 +93429,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4235,6 +6026,13 @@
+@@ -4235,6 +6055,14 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -92183,11 +93439,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            install_trigger: Default::default(),
 +            idle_callbacks: Default::default(),
 +            idle_callback_handle: Cell::new(0),
++            canvas_fonts: RefCell::default(),
 +            idle_callbacks_timer: Cell::new(false),
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4507,6 +6305,43 @@
+@@ -4507,6 +6335,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -92231,7 +93488,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HasOrigin for Window {
-@@ -4514,3 +6349,70 @@
+@@ -4514,3 +6379,70 @@
          Window::origin(self)
      }
  }
@@ -92627,10 +93884,73 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return Ok(worker);
              },
              SharedWorkerClaimResult::Failed => {
+@@ -655,7 +816,8 @@
+             outside_storage_key,
+             global.insecure_requests_policy(),
+             global.policy_container(),
+-            global.font_context(),
++            // (kweb) The fonts of a page are not those of its workers.
++            Arc::new(global.font_context().new_for_worker()),
+         ) {
+             Ok(join_handle) => join_handle,
+             Err(error) => {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/workers/workerglobalscope.rs b/servo-script/dom/workers/workerglobalscope.rs
 --- a/servo-script/dom/workers/workerglobalscope.rs
 +++ b/servo-script/dom/workers/workerglobalscope.rs
-@@ -520,6 +520,15 @@
+@@ -18,7 +18,7 @@
+ use devtools_traits::DevtoolScriptControlMsg;
+ use dom_struct::dom_struct;
+ use encoding_rs::UTF_8;
+-use fonts::FontContext;
++use fonts::{CanvasFonts, FontContext};
+ use headers::{HeaderMapExt, ReferrerPolicy as ReferrerPolicyHeader};
+ use js::context::JSContext;
+ use js::conversions::ToJSValConvertible;
+@@ -69,6 +69,7 @@
+ use crate::dom::bindings::inheritance::Castable;
+ use crate::dom::bindings::refcounted::Trusted;
+ use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
++use crate::dom::css::fontfaceset::FontFaceSet;
+ use crate::dom::bindings::str::{DOMString, USVString};
+ use crate::dom::bindings::trace::HashMapTracedValues;
+ use crate::dom::bindings::utils::define_all_exposed_interfaces;
+@@ -393,6 +394,14 @@
+     #[no_trace]
+     font_context: Arc<FontContext>,
+ 
++    /// (kweb) See `GlobalScope::resolve_font_without_element`.
++    #[no_trace = "Does not contain managed objects"]
++    #[ignore_malloc_size_of = "a few fonts' styles"]
++    canvas_fonts: RefCell<Option<CanvasFonts>>,
++
++    /// (kweb) <https://drafts.csswg.org/css-font-loading/#font-source>
++    fonts: MutNullableDom<FontFaceSet>,
++
+     /// module map is used when importing JavaScript modules
+     /// <https://html.spec.whatwg.org/multipage/#concept-settings-object-module-map>
+     #[ignore_malloc_size_of = "mozjs"]
+@@ -474,6 +483,8 @@
+             )),
+             origin: MutableOrigin::new(init.origin),
+             font_context,
++            canvas_fonts: RefCell::default(),
++            fonts: Default::default(),
+             module_map: Default::default(),
+             online: init.online.into(),
+         }
+@@ -493,6 +504,11 @@
+         self.font_context.clone()
+     }
+ 
++    /// (kweb) See `GlobalScope::resolve_font_without_element`.
++    pub(crate) fn canvas_fonts(&self) -> &RefCell<Option<CanvasFonts>> {
++        &self.canvas_fonts
++    }
++
+     pub(crate) fn timers(&self) -> &OneshotTimers {
+         self.timers
+             .get_or_init(|| OneshotTimers::new(self.upcast()))
+@@ -520,6 +536,15 @@
          self.upcast::<GlobalScope>()
              .remove_web_messaging_and_dedicated_workers_infra();
  
@@ -92646,7 +93966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Drop the runtime.
          let runtime = self.runtime.borrow_mut().take();
          drop(runtime);
-@@ -709,6 +718,25 @@
+@@ -709,6 +734,25 @@
              define_all_exposed_interfaces(cx, self.upcast());
              // Step 9. Set inside settings's execution ready flag.
              self.execution_ready.store(true, Ordering::Relaxed);
@@ -92672,7 +93992,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              match script {
                  Script::Classic(script) => {
                      _ = self.globalscope.run_a_classic_script(
-@@ -1115,6 +1143,11 @@
+@@ -779,6 +823,12 @@
+ }
+ 
+ impl WorkerGlobalScopeMethods<crate::DomTypeHolder> for WorkerGlobalScope {
++    /// (kweb) <https://drafts.csswg.org/css-font-loading/#font-source>
++    fn Fonts(&self, cx: &mut JSContext) -> DomRoot<FontFaceSet> {
++        self.fonts
++            .or_init(|| FontFaceSet::new_for_worker(cx, self.upcast()))
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#dom-workerglobalscope-self>
+     fn Self_(&self) -> DomRoot<WorkerGlobalScope> {
+         DomRoot::from_ref(self)
+@@ -1115,6 +1165,11 @@
          self.upcast::<GlobalScope>().is_secure_context()
      }
  
@@ -92800,7 +94133,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let address = Trusted::new(self);
  
          // NOTE: step 9 of https://html.spec.whatwg.org/multipage/#dom-messageport-postmessage
-@@ -350,6 +352,11 @@
+@@ -291,7 +293,8 @@
+             context_sender,
+             global.insecure_requests_policy(),
+             global.policy_container(),
+-            global.font_context(),
++            // (kweb) The fonts of a page are not those of its workers.
++            Arc::new(global.font_context().new_for_worker()),
+         );
+ 
+         let context = context_receiver
+@@ -350,6 +353,11 @@
          if let Some(cx) = self.context_for_interrupt.borrow().as_ref() {
              cx.request_interrupt_callback()
          }

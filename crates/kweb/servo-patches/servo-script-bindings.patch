@@ -295,16 +295,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Event': {
      'cx': ['TimeStamp'],
      'additionalTraits': ["crate::traits::DomEventTrait<Self>"],
-@@ -509,17 +651,20 @@
-     'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
+@@ -501,12 +643,16 @@
  },
  
-+'FontFaceSetLoadEvent': {
-+    'cx': ['Fontfaces'],
+ 'FontFace': {
+-    'cx': ['Load'],
++    'cx': ['Load', 'SetFamily', 'SetStyle', 'SetWeight', 'SetWidth', 'SetUnicodeRange', 'SetFeatureSettings', 'SetVariationSettings', 'SetDisplay', 'SetAscentOverride', 'SetDescentOverride', 'SetLineGapOverride', 'SetSizeAdjust'],
+     'cx_no_gc': ['Loaded'],
+ },
+ 
+ 'FontFaceSet': {
+-    'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
++    'cx': ['Add', 'Delete', 'Load', 'Ready', 'Clear', 'Size'],
 +},
 +
++'FontFaceSetLoadEvent': {
++    'cx': ['Fontfaces'],
+ },
+ 
  'FormData': {
-     'cx': ['Append', 'Append_', 'Set', 'Set_'],
+@@ -514,12 +660,11 @@
  },
  
  'Gamepad': {
@@ -1102,7 +1112,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1521,7 +2219,7 @@
+@@ -1516,12 +2214,12 @@
+ },
+ 
+ 'WorkerGlobalScope': {
+-    'cx': ['Caches', 'Crypto', 'ImportScripts', 'ReportError', 'SetInterval', 'SetTimeout', 'TrustedTypes', 'StructuredClone', 'IndexedDB', 'QueueMicrotask', 'Location', 'Navigator', 'Performance'],
++    'cx': ['Caches', 'Crypto', 'Fonts', 'ImportScripts', 'ReportError', 'SetInterval', 'SetTimeout', 'TrustedTypes', 'StructuredClone', 'IndexedDB', 'QueueMicrotask', 'Location', 'Navigator', 'Performance'],
+     'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'Fetch'],
  },
  
  'WorkerNavigator': {
@@ -4861,7 +4877,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FontFaceSet.webidl b/servo-script-bindings/webidls/FontFaceSet.webidl
 --- a/servo-script-bindings/webidls/FontFaceSet.webidl
 +++ b/servo-script-bindings/webidls/FontFaceSet.webidl
-@@ -2,21 +2,18 @@
+@@ -2,24 +2,21 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
@@ -4872,7 +4888,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
 -[Exposed=(Window,Worker)]
-+[Exposed=Window, Pref="dom_fontface_enabled"]
++[Exposed=(Window,Worker), Pref="dom_fontface_enabled"]
  interface FontFaceSetLoadEvent : Event {
    constructor(DOMString type, optional FontFaceSetLoadEventInit eventInitDict = {});
 -  // WebIDL needs to support FrozenArray & SameObject
@@ -4885,7 +4901,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -*/
  
  // https://drafts.csswg.org/css-font-loading/#FontFaceSet-interface
- [Exposed=(Window /*, Worker */)]
+-[Exposed=(Window /*, Worker */)]
++[Exposed=(Window,Worker)]
+ interface FontFaceSet : EventTarget {
+   // constructor(sequence<FontFace> initialFaces);
+ 
 @@ -33,9 +30,9 @@
    undefined clear();
  
@@ -4914,10 +4934,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -  // readonly attribute FontFaceSetLoadStatus status;
 +  readonly attribute FontFaceSetLoadStatus status;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FontFaceSource.webidl b/servo-script-bindings/webidls/FontFaceSource.webidl
+--- a/servo-script-bindings/webidls/FontFaceSource.webidl
++++ b/servo-script-bindings/webidls/FontFaceSource.webidl
+@@ -8,4 +8,4 @@
+ };
+ 
+ Document includes FontFaceSource;
+-// WorkerGlobalScope includes FontFaceSource;
++WorkerGlobalScope includes FontFaceSource;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FontFace.webidl b/servo-script-bindings/webidls/FontFace.webidl
 --- a/servo-script-bindings/webidls/FontFace.webidl
 +++ b/servo-script-bindings/webidls/FontFace.webidl
-@@ -10,6 +10,7 @@
+@@ -10,18 +10,21 @@
    CSSOMString width;
    CSSOMString stretch = "normal";  // alias for width, sets the same attribute
    CSSOMString unicodeRange = "U+0-10FFFF";
@@ -4925,7 +4954,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    CSSOMString featureSettings = "normal";
    CSSOMString variationSettings = "normal";
    CSSOMString display = "auto";
-@@ -35,6 +36,10 @@
+   CSSOMString ascentOverride = "normal";
+   CSSOMString descentOverride = "normal";
+   CSSOMString lineGapOverride = "normal";
++  // (kweb) https://drafts.csswg.org/css-fonts-5/#size-adjust-desc
++  CSSOMString sizeAdjust = "100%";
+ };
+ 
+ enum FontFaceLoadStatus { "unloaded", "loading", "loaded", "error" };
+ 
+ // https://drafts.csswg.org/css-font-loading/#fontface-interface
+-[Exposed=(Window /*, Worker */), Pref="dom_fontface_enabled"] // TODO: Add support for FontFace in Workers.
++[Exposed=(Window,Worker), Pref="dom_fontface_enabled"]
+ interface FontFace {
+   constructor(CSSOMString family, (CSSOMString or BufferSource) source,
+                 optional FontFaceDescriptors descriptors = {});
+@@ -35,6 +38,10 @@
    attribute CSSOMString width;
    [SetterThrows]
    attribute CSSOMString unicodeRange;
@@ -4936,6 +4980,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [SetterThrows]
    attribute CSSOMString featureSettings;
    [SetterThrows]
+@@ -47,6 +54,9 @@
+   attribute CSSOMString descentOverride;
+   [SetterThrows]
+   attribute CSSOMString lineGapOverride;
++  // (kweb)
++  [SetterThrows]
++  attribute CSSOMString sizeAdjust;
+ 
+   readonly attribute FontFaceLoadStatus status;
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/GamepadHapticActuator.webidl b/servo-script-bindings/webidls/GamepadHapticActuator.webidl
 --- a/servo-script-bindings/webidls/GamepadHapticActuator.webidl
 +++ b/servo-script-bindings/webidls/GamepadHapticActuator.webidl
