@@ -67,7 +67,8 @@ finish-args:
   # Not granted, and so not available inside the sandbox: native messaging hosts
   # (KeePassXC's, say), importing from other browsers' profiles, Web MIDI
   # (ALSA's sequencer: --device=all), game controllers in kweb (--device=input,
-  # Flatpak 1.16), and placing the picture-in-picture window
+  # Flatpak 1.16), text to speech in kweb (--filesystem=xdg-run/speech-dispatcher:ro),
+  # and placing the picture-in-picture window
   # on Wayland (--talk-name=org.kde.KWin, which would let a compromised browser
   # script the window manager). Flatseal or `flatpak override` can add any of them.
 

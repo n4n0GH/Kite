@@ -4868,6 +4868,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "kweb-speech"
+version = "1.1.9"
+
+[[package]]
 name = "kweb-spelling"
 version = "1.1.9"
 dependencies = [
@@ -8572,6 +8576,7 @@ dependencies = [
  "kweb-gamepad",
  "kweb-print",
  "kweb-rtc",
+ "kweb-speech",
  "kweb-spelling",
  "libc",
  "log",

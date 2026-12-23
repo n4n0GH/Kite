@@ -755,7 +755,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1458,6 +1846,8 @@
+@@ -1454,10 +1842,16 @@
+     'cx': ['Focus', 'Navigate'],
+ },
+ 
++'SpeechSynthesis': {
++    'cx': ['Speak', 'Resume', 'GetVoices'],
++},
++
+ 'Window': {
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
@@ -764,7 +772,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1862,7 @@
+@@ -1472,6 +1866,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -772,7 +780,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1498,6 +1889,18 @@
+@@ -1492,12 +1887,25 @@
+         'SetInterval',
+         'SetOpener',
+         'SetTimeout',
++        'SpeechSynthesis',
+         'Stop',
+         'StructuredClone',
+         'TestRunner',
          'TrustedTypes',
          'WebdriverException',
          'IndexedDB',
@@ -791,7 +806,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1521,7 +1924,7 @@
+@@ -1521,7 +1929,7 @@
  },
  
  'WorkerNavigator': {
@@ -800,7 +815,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
-@@ -1607,7 +2010,11 @@
+@@ -1607,7 +2015,11 @@
  
  'ReadableStream': {
      'realm': ['PipeTo', 'PipeThrough'],
@@ -813,7 +828,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  "ReadableStreamDefaultController": {
-@@ -1681,6 +2088,38 @@
+@@ -1681,6 +2093,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -852,7 +867,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CSPViolationReportBody': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -1807,6 +2246,26 @@
+@@ -1807,6 +2251,26 @@
  }
  
  Unions = {
@@ -7677,6 +7692,104 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] undefined abort();
 +  [Throws] undefined changeType(DOMString type);
 +  [Throws] undefined remove(double start, unrestricted double end);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SpeechSynthesis.webidl b/servo-script-bindings/webidls/SpeechSynthesis.webidl
+--- a/servo-script-bindings/webidls/SpeechSynthesis.webidl
++++ b/servo-script-bindings/webidls/SpeechSynthesis.webidl
+@@ -0,0 +1,94 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://webaudio.github.io/web-speech-api/#tts-section
++// (kweb) Text to speech, as Firefox has it, by kweb-speech (speech-dispatcher).
++
++[Exposed=Window]
++interface SpeechSynthesis : EventTarget {
++  undefined speak(SpeechSynthesisUtterance utterance);
++  undefined cancel();
++  undefined pause();
++  undefined resume();
++  sequence<SpeechSynthesisVoice> getVoices();
++  readonly attribute boolean pending;
++  readonly attribute boolean speaking;
++  readonly attribute boolean paused;
++  attribute EventHandler onvoiceschanged;
++};
++
++partial interface Window {
++  [SameObject] readonly attribute SpeechSynthesis speechSynthesis;
++};
++
++[Exposed=Window]
++interface SpeechSynthesisUtterance : EventTarget {
++  constructor();
++  constructor(DOMString text);
++  attribute DOMString text;
++  attribute DOMString lang;
++  attribute SpeechSynthesisVoice? voice;
++  attribute float volume;
++  attribute float rate;
++  attribute float pitch;
++  attribute EventHandler onstart;
++  attribute EventHandler onend;
++  attribute EventHandler onerror;
++  attribute EventHandler onpause;
++  attribute EventHandler onresume;
++  attribute EventHandler onmark;
++  attribute EventHandler onboundary;
++};
++
++[Exposed=Window]
++interface SpeechSynthesisVoice {
++  readonly attribute DOMString voiceURI;
++  readonly attribute DOMString name;
++  readonly attribute DOMString lang;
++  readonly attribute boolean localService;
++  readonly attribute boolean default;
++};
++
++[Exposed=Window]
++interface SpeechSynthesisEvent : Event {
++  constructor(DOMString type, SpeechSynthesisEventInit eventInitDict);
++  readonly attribute SpeechSynthesisUtterance utterance;
++  readonly attribute unsigned long charIndex;
++  readonly attribute unsigned long? charLength;
++  readonly attribute float elapsedTime;
++  readonly attribute DOMString? name;
++};
++
++dictionary SpeechSynthesisEventInit : EventInit {
++  required SpeechSynthesisUtterance utterance;
++  unsigned long charIndex = 0;
++  unsigned long? charLength = null;
++  float elapsedTime = 0;
++  DOMString name = "";
++};
++
++enum SpeechSynthesisErrorCode {
++  "canceled",
++  "interrupted",
++  "audio-busy",
++  "audio-hardware",
++  "network",
++  "synthesis-unavailable",
++  "synthesis-failed",
++  "language-unavailable",
++  "voice-unavailable",
++  "text-too-long",
++  "invalid-argument",
++  "not-allowed",
++};
++
++[Exposed=Window]
++interface SpeechSynthesisErrorEvent : SpeechSynthesisEvent {
++  constructor(DOMString type, SpeechSynthesisErrorEventInit eventInitDict);
++  readonly attribute SpeechSynthesisErrorCode error;
++};
++
++dictionary SpeechSynthesisErrorEventInit : SpeechSynthesisEventInit {
++  required SpeechSynthesisErrorCode error;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/StorageManager.webidl b/servo-script-bindings/webidls/StorageManager.webidl
 --- a/servo-script-bindings/webidls/StorageManager.webidl

@@ -1,0 +1,9 @@
+[package]
+name = "kweb-speech"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+description = "Text to speech for kweb's pages, by speech-dispatcher"
