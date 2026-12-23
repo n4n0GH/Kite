@@ -2326,8 +2326,24 @@ ManagerWindow {
     // Leaving a page closes its submenus (a site, a start page file, a plugin).
     property string settledPage: ""
     Component.onCompleted: settledPage = page
+    // A page opens at its top: all of them are shown in one scrolling page (sp), which
+    // would stay where the page before was scrolled to.
+    property real settledScroll: 0
+    function scrollPageTo(y) {
+        const flick = sp.flickable
+        if (!flick) return
+        flick.cancelFlick()
+        const top = flick.originY - flick.topMargin
+        flick.contentY = Math.max(top, Math.min(y, flick.originY + flick.contentHeight + flick.bottomMargin - flick.height))
+    }
     onPageChanged: {
-        if (page === settledPage) return
+        if (page === settledPage) {
+            // (Not left after all: Cancel, with changes not applied.)
+            Qt.callLater(scrollPageTo, settledScroll)
+            return
+        }
+        if (sp.flickable && waitingToLeave.length === 0) settledScroll = sp.flickable.contentY
+        scrollPageTo(-Infinity)
         leavePage(() => {
             settledPage = page
             if (pageStack.depth > 1) pageStack.pop(pageStack.initialPage)
@@ -2361,7 +2377,10 @@ ManagerWindow {
         id: unsavedDialog
         property string answer
         title: "Apply Changes?"
-        subtitle: "The settings of " + (w.pageStack.currentItem ? w.pageStack.currentItem.title : "this site") + " have changed. Apply them or discard them?"
+        // (The page being left: the window shows the next one already.)
+        readonly property string leaving: w.pageStack.currentItem === sp ? (w.pages.find(p => p.key === w.settledPage) || {}).title || ""
+            : w.pageStack.currentItem ? w.pageStack.currentItem.title : ""
+        subtitle: "The settings of " + (leaving || "this site") + " have changed. Apply them or discard them?"
         standardButtons: Kirigami.Dialog.NoButton
         customFooterActions: [
             Kirigami.Action { text: "Apply"; icon.name: "dialog-ok-apply"; onTriggered: { unsavedDialog.answer = "apply"; unsavedDialog.close() } },
