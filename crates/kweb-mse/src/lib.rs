@@ -28,6 +28,7 @@ use glib::translate::*;
 use gstreamer as gst;
 use pieces::Pieces;
 
+mod cdm_video;
 pub mod decryptor;
 mod pieces;
 

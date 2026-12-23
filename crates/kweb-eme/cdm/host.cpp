@@ -20,6 +20,8 @@ void kweb_cdm_on_keys(void* owner, const char* id, uint32_t id_size, const uint8
 void kweb_cdm_on_expiration(void* owner, const char* id, uint32_t id_size, double time);
 void kweb_cdm_on_closed(void* owner, const char* id, uint32_t id_size);
 void kweb_cdm_set_timer(void* owner, int64_t delay_ms, void* context);
+// The video decoder is ready after all, or not (`status` as InitializeVideoDecoder's).
+void kweb_cdm_on_video_ready(void* owner, uint32_t status);
 // Tasks for later (a file's answer, output protection's): done after the call that asked.
 void kweb_cdm_later(void* owner, void (*task)(void*), void* data);
 // The CDM's files: one read (its bytes in `data`, to be given back with kweb_cdm_free; false:
@@ -47,6 +49,27 @@ struct Block : cdm::DecryptedBlock {
   int64_t timestamp = 0;
   void SetDecryptedBuffer(cdm::Buffer* b) override { buffer = b; }
   cdm::Buffer* DecryptedBuffer() override { return buffer; }
+  void SetTimestamp(int64_t t) override { timestamp = t; }
+  int64_t Timestamp() const override { return timestamp; }
+};
+
+struct Frame : cdm::VideoFrame {
+  cdm::VideoFormat format = cdm::kUnknownVideoFormat;
+  cdm::Size size{0, 0};
+  cdm::Buffer* buffer = nullptr;
+  uint32_t offsets[cdm::kMaxPlanes] = {};
+  uint32_t strides[cdm::kMaxPlanes] = {};
+  int64_t timestamp = 0;
+  void SetFormat(cdm::VideoFormat f) override { format = f; }
+  cdm::VideoFormat Format() const override { return format; }
+  void SetSize(cdm::Size s) override { size = s; }
+  cdm::Size Size() const override { return size; }
+  void SetFrameBuffer(cdm::Buffer* b) override { buffer = b; }
+  cdm::Buffer* FrameBuffer() override { return buffer; }
+  void SetPlaneOffset(cdm::VideoPlane plane, uint32_t offset) override { if (plane < cdm::kMaxPlanes) offsets[plane] = offset; }
+  uint32_t PlaneOffset(cdm::VideoPlane plane) override { return plane < cdm::kMaxPlanes ? offsets[plane] : 0; }
+  void SetStride(cdm::VideoPlane plane, uint32_t stride) override { if (plane < cdm::kMaxPlanes) strides[plane] = stride; }
+  uint32_t Stride(cdm::VideoPlane plane) override { return plane < cdm::kMaxPlanes ? strides[plane] : 0; }
   void SetTimestamp(int64_t t) override { timestamp = t; }
   int64_t Timestamp() const override { return timestamp; }
 };
@@ -108,7 +131,9 @@ struct Host : cdm::Host_10 {
   void QueryOutputProtectionStatus() override {
     kweb_cdm_later(owner, [](void* h) { static_cast<Host*>(h)->cdm->OnQueryOutputProtectionStatus(cdm::kQuerySucceeded, 0, 0); }, this);
   }
-  void OnDeferredInitializationDone(cdm::StreamType, cdm::Status) override {}
+  void OnDeferredInitializationDone(cdm::StreamType stream, cdm::Status status) override {
+    if (stream == cdm::kStreamTypeVideo) kweb_cdm_on_video_ready(owner, status);
+  }
   cdm::FileIO* CreateFileIO(cdm::FileIOClient* client) override { return new File(this, client); }
   void RequestStorageId(uint32_t version) override {
     struct Ask { Host* host; uint32_t version; };
@@ -152,6 +177,30 @@ void File::Write(const uint8_t* data, uint32_t size) {
 void* host_for(int version, void* host) {
   return version == cdm::Host_10::kVersion ? static_cast<cdm::Host_10*>(static_cast<Host*>(host)) : nullptr;
 }
+
+// What of a sample is encrypted, and how, as the CDM takes it.
+struct Input {
+  std::vector<cdm::SubsampleEntry> entries;
+  cdm::InputBuffer_2 buffer{};
+  // (scheme: 0 not encrypted, 1 cenc, 2 cbcs)
+  Input(const uint8_t* data, uint32_t size, uint32_t scheme, const uint8_t* key_id, const uint8_t* iv, uint32_t iv_size,
+        const uint32_t* subsamples, uint32_t subsample_count, uint32_t crypt, uint32_t skip, int64_t timestamp)
+      : entries(subsample_count) {
+    for (uint32_t i = 0; i < subsample_count; i++) entries[i] = {subsamples[2 * i], subsamples[2 * i + 1]};
+    buffer.data = data;
+    buffer.data_size = size;
+    buffer.timestamp = timestamp;
+    buffer.encryption_scheme = static_cast<cdm::EncryptionScheme>(scheme);
+    if (scheme == 0) return;
+    buffer.key_id = key_id;
+    buffer.key_id_size = 16;
+    buffer.iv = iv;
+    buffer.iv_size = iv_size;
+    buffer.subsamples = entries.data();
+    buffer.num_subsamples = subsample_count;
+    buffer.pattern = {crypt, skip};
+  }
+};
 
 }  // namespace
 
@@ -216,22 +265,9 @@ void kweb_cdm_run_later(void (*task)(void*), void* data) { task(data); }
 uint32_t kweb_cdm_decrypt(void* h, const uint8_t* data, uint32_t size, uint32_t scheme, const uint8_t* key_id, const uint8_t* iv,
                           uint32_t iv_size, const uint32_t* subsamples, uint32_t subsample_count, uint32_t crypt, uint32_t skip,
                           int64_t timestamp, uint8_t* out, uint32_t out_size, uint32_t* written) {
-  std::vector<cdm::SubsampleEntry> entries(subsample_count);
-  for (uint32_t i = 0; i < subsample_count; i++) entries[i] = {subsamples[2 * i], subsamples[2 * i + 1]};
-  cdm::InputBuffer_2 input{};
-  input.data = data;
-  input.data_size = size;
-  input.encryption_scheme = static_cast<cdm::EncryptionScheme>(scheme);
-  input.key_id = key_id;
-  input.key_id_size = 16;
-  input.iv = iv;
-  input.iv_size = iv_size;
-  input.subsamples = entries.data();
-  input.num_subsamples = subsample_count;
-  input.pattern = {crypt, skip};
-  input.timestamp = timestamp;
+  Input input(data, size, scheme, key_id, iv, iv_size, subsamples, subsample_count, crypt, skip, timestamp);
   Block block;
-  cdm::Status status = static_cast<Host*>(h)->cdm->Decrypt(input, &block);
+  cdm::Status status = static_cast<Host*>(h)->cdm->Decrypt(input.buffer, &block);
   *written = 0;
   if (status == cdm::kSuccess && block.buffer != nullptr) {
     uint32_t n = block.buffer->Size() < out_size ? block.buffer->Size() : out_size;
@@ -241,5 +277,56 @@ uint32_t kweb_cdm_decrypt(void* h, const uint8_t* data, uint32_t size, uint32_t 
   if (block.buffer != nullptr) block.buffer->Destroy();
   return status;
 }
+
+// The CDM's own video decoder, for a stream (codec and profile as the CDM numbers them; ten_bits:
+// how its points are kept). The CDM's status: 0 ready, 6 told later (kweb_cdm_on_video_ready).
+uint32_t kweb_cdm_video_start(void* h, uint32_t codec, uint32_t profile, bool ten_bits, int32_t width, int32_t height, uint32_t scheme) {
+  cdm::VideoDecoderConfig_2 config{};
+  config.codec = static_cast<cdm::VideoCodec>(codec);
+  config.profile = static_cast<cdm::VideoCodecProfile>(profile);
+  config.format = ten_bits ? cdm::kYUV420P10 : cdm::kI420;
+  config.coded_size = {width, height};
+  config.encryption_scheme = static_cast<cdm::EncryptionScheme>(scheme);
+  return static_cast<Host*>(h)->cdm->InitializeVideoDecoder(config);
+}
+
+void kweb_cdm_video_stop(void* h) { static_cast<Host*>(h)->cdm->DeinitializeDecoder(cdm::kStreamTypeVideo); }
+
+void kweb_cdm_video_reset(void* h) { static_cast<Host*>(h)->cdm->ResetDecoder(cdm::kStreamTypeVideo); }
+
+// A picture of the CDM's decoder's: `buffer` is given back with kweb_cdm_picture_free.
+struct Picture {
+  void* buffer;
+  const uint8_t* data;
+  uint32_t size;
+  uint32_t format;
+  int32_t width;
+  int32_t height;
+  uint32_t offsets[3];
+  uint32_t strides[3];
+  int64_t timestamp;
+};
+
+// A sample decrypted and decoded (no data: the stream's end, asked again until there are no more
+// pictures). The CDM's status: 0 a picture, 1 none yet, 2 no key, 4 or 5 failed.
+uint32_t kweb_cdm_video_decode(void* h, const uint8_t* data, uint32_t size, uint32_t scheme, const uint8_t* key_id, const uint8_t* iv,
+                               uint32_t iv_size, const uint32_t* subsamples, uint32_t subsample_count, uint32_t crypt, uint32_t skip,
+                               int64_t timestamp, Picture* picture) {
+  Input input(data, size, scheme, key_id, iv, iv_size, subsamples, subsample_count, crypt, skip, timestamp);
+  Frame frame;
+  cdm::Status status = static_cast<Host*>(h)->cdm->DecryptAndDecodeFrame(input.buffer, &frame);
+  if (status != cdm::kSuccess || frame.buffer == nullptr) {
+    if (frame.buffer != nullptr) frame.buffer->Destroy();
+    return status == cdm::kSuccess ? cdm::kDecodeError : status;
+  }
+  *picture = {frame.buffer, frame.buffer->Data(), frame.buffer->Size(), frame.format, frame.size.width, frame.size.height, {}, {}, frame.timestamp};
+  for (uint32_t i = 0; i < cdm::kMaxPlanes; i++) {
+    picture->offsets[i] = frame.offsets[i];
+    picture->strides[i] = frame.strides[i];
+  }
+  return status;
+}
+
+void kweb_cdm_picture_free(void* buffer) { static_cast<cdm::Buffer*>(buffer)->Destroy(); }
 
 }  // extern "C"

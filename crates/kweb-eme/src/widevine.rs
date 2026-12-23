@@ -1,9 +1,11 @@
 //! Widevine: the Content Decryption Module that Chrome, Chromium and Firefox download from
 //! Google (`libwidevinecdm.so`), which kweb does not have and cannot bring along. One that is
 //! there is used, from where QtWebEngine looks for one, or that the embedder has downloaded
-//! for its user (`library`, `set_folder`). It decrypts samples for
-//! kweb's decoders ("decrypt only", as Chromium has it on desktops); its licence requests and
-//! answers go between the page and the page's licence server.
+//! for its user (`library`, `set_folder`). Video it decrypts and decodes itself, as Chromium and
+//! Firefox have it do on desktops (`start_video`, `decode`): a licence may ask for that
+//! ("SW_SECURE_DECODE"), and the CDM then hands no decrypted sample out, but calls the key an
+//! "internal-error" (Prime Video, 2026-12-23). Sound it decrypts for kweb's decoders (`decrypt`).
+//! Its licence requests and answers go between the page and the page's licence server.
 //!
 //! The CDM is not to be called from two threads: a thread of its own has it (`Command`), with
 //! its instances (one a `MediaKeys`) and their timers. `cdm/host.cpp` is the host the CDM
@@ -45,6 +47,39 @@ unsafe extern "C" {
         out_size: u32,
         written: *mut u32,
     ) -> u32;
+    fn kweb_cdm_video_start(host: *mut c_void, codec: u32, profile: u32, ten_bits: bool, width: i32, height: i32, scheme: u32) -> u32;
+    fn kweb_cdm_video_stop(host: *mut c_void);
+    fn kweb_cdm_video_reset(host: *mut c_void);
+    fn kweb_cdm_video_decode(
+        host: *mut c_void,
+        data: *const u8,
+        size: u32,
+        scheme: u32,
+        key_id: *const u8,
+        iv: *const u8,
+        iv_size: u32,
+        subsamples: *const u32,
+        subsample_count: u32,
+        crypt: u32,
+        skip: u32,
+        timestamp: i64,
+        picture: *mut RawPicture,
+    ) -> u32;
+    fn kweb_cdm_picture_free(buffer: *mut c_void);
+}
+
+/// `host.cpp`'s `Picture`.
+#[repr(C)]
+struct RawPicture {
+    buffer: *mut c_void,
+    data: *const u8,
+    size: u32,
+    format: u32,
+    width: i32,
+    height: i32,
+    offsets: [u32; 3],
+    strides: [u32; 3],
+    timestamp: i64,
 }
 
 /// The embedder's own folder of CDMs, a folder in it for each version.
@@ -131,13 +166,130 @@ pub enum Event {
 }
 
 /// A sample to decrypt: as `decrypt::decrypt` takes it, with its key's id.
+#[derive(Default)]
 pub struct Sample {
+    /// Not encrypted at all (a stream that is may have such samples): only its data counts.
+    pub clear: bool,
     pub data: Vec<u8>,
     pub cbcs: Option<(u32, u32)>,
     pub key_id: KeyId,
     pub iv: Vec<u8>,
     pub subsamples: Vec<(u32, u32)>,
     pub timestamp: i64,
+}
+
+/// The video codecs that a CDM decodes, as it numbers them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoCodec {
+    Vp8 = 1,
+    H264 = 2,
+    Vp9 = 3,
+    Av1 = 4,
+}
+
+/// A stream for the CDM's video decoder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Video {
+    pub codec: VideoCodec,
+    /// As the codec's own headers number it (H.264's `profile_idc`, VP9's and AV1's 0, 1, 2 …).
+    pub profile: u8,
+    pub ten_bits: bool,
+    pub width: i32,
+    pub height: i32,
+    /// Encrypted by "cbcs", not "cenc".
+    pub cbcs: bool,
+}
+
+impl Video {
+    /// The profile as the CDM numbers it (`cdm::VideoCodecProfile`).
+    fn cdm_profile(&self) -> u32 {
+        match (self.codec, self.profile) {
+            (VideoCodec::Vp8, _) => 1,
+            (VideoCodec::H264, 66) => 2,
+            (VideoCodec::H264, 77) => 3,
+            (VideoCodec::H264, 88) => 4,
+            (VideoCodec::H264, 100) => 5,
+            (VideoCodec::H264, 110) => 6,
+            (VideoCodec::H264, 122) => 7,
+            (VideoCodec::H264, 244) => 8,
+            (VideoCodec::Vp9, profile @ 0..=3) => 9 + u32::from(profile),
+            (VideoCodec::Av1, profile @ 0..=2) => 13 + u32::from(profile),
+            _ => 0,
+        }
+    }
+}
+
+/// How a picture's points are kept: three planes, brightness, blue and red, the colours' at half
+/// the width and height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureFormat {
+    /// 8 bits.
+    I420,
+    /// 10 bits in 16 each.
+    I42010,
+}
+
+/// A picture of the CDM's decoder's.
+pub struct Picture {
+    raw: RawPicture,
+    pub format: PictureFormat,
+    pub width: u32,
+    pub height: u32,
+    /// The sample's it was decoded from.
+    pub timestamp: i64,
+}
+
+// SAFETY: its bytes are the host's own (`Buffer` in host.cpp), which nobody else has any more.
+unsafe impl Send for Picture {}
+
+impl Picture {
+    /// `None`: a kind of picture kweb does not know, or one whose planes are not all in its bytes.
+    fn take(raw: RawPicture) -> Option<Self> {
+        let format = match raw.format {
+            // (1: the other order in memory, of planes that are named all the same.)
+            1 | 2 => Some(PictureFormat::I420),
+            17 => Some(PictureFormat::I42010),
+            _ => None,
+        };
+        // (Made first, so that its bytes are given back whatever is wrong with it.)
+        let picture = Self {
+            format: format.unwrap_or(PictureFormat::I420),
+            width: u32::try_from(raw.width).unwrap_or(0),
+            height: u32::try_from(raw.height).unwrap_or(0),
+            timestamp: raw.timestamp,
+            raw,
+        };
+        let whole = (0..3).all(|plane| {
+            let (width, height) = picture.plane_size(plane);
+            let (offset, stride) = (u64::from(picture.raw.offsets[plane]), u64::from(picture.raw.strides[plane]));
+            width != 0 && height != 0 && stride >= width as u64 && offset + stride * (height as u64 - 1) + width as u64 <= u64::from(picture.raw.size)
+        });
+        (format.is_some() && whole).then_some(picture)
+    }
+
+    /// The bytes of a plane's row, and how many rows it has.
+    fn plane_size(&self, plane: usize) -> (usize, usize) {
+        let (width, height) = (self.width as usize, self.height as usize);
+        let (width, height) = if plane == 0 { (width, height) } else { (width.div_ceil(2), height.div_ceil(2)) };
+        (if self.format == PictureFormat::I42010 { 2 * width } else { width }, height)
+    }
+
+    /// A plane's rows (0 brightness, 1 blue, 2 red).
+    pub fn rows(&self, plane: usize) -> impl Iterator<Item = &[u8]> {
+        let (width, height) = self.plane_size(plane);
+        let (offset, stride) = (self.raw.offsets[plane] as usize, self.raw.strides[plane] as usize);
+        // SAFETY: the host's bytes, of that size, kept until this is dropped; `take` has seen
+        // that every row is in them.
+        let data = unsafe { std::slice::from_raw_parts(self.raw.data, self.raw.size as usize) };
+        (0..height).map(move |row| &data[offset + row * stride..][..width])
+    }
+}
+
+impl Drop for Picture {
+    fn drop(&mut self) {
+        // SAFETY: the host's buffer, given back once.
+        unsafe { kweb_cdm_picture_free(self.raw.buffer) };
+    }
 }
 
 type Reply<T> = Box<dyn FnOnce(Result<T, Refusal>) + Send>;
@@ -159,6 +311,10 @@ enum Command {
     SetServerCertificate { instance: u64, certificate: Vec<u8>, reply: Reply<()> },
     StatusForPolicy { instance: u64, hdcp: u32, reply: Reply<u32> },
     Decrypt { instance: u64, sample: Sample, reply: mpsc::SyncSender<Result<Vec<u8>, u32>> },
+    StartVideo { instance: u64, decoder: u64, video: Video, reply: mpsc::SyncSender<Result<(), u32>> },
+    Decode { instance: u64, decoder: u64, sample: Option<Sample>, reply: mpsc::SyncSender<Result<Option<Picture>, u32>> },
+    ResetVideo { instance: u64, decoder: u64 },
+    StopVideo { instance: u64, decoder: u64 },
     Destroy { instance: u64 },
 }
 
@@ -180,6 +336,10 @@ struct Instance {
     id: u64,
     pending: HashMap<u32, Pending>,
     next_promise: u32,
+    /// Whose stream the CDM's video decoder is set up for (it has one), and who is to be told
+    /// when it is ready.
+    decoder: Option<u64>,
+    video_ready: Option<mpsc::SyncSender<Result<(), u32>>>,
 }
 
 /// What the CDM's thread does after the call it is in: timers by when they are due, and tasks.
@@ -317,6 +477,45 @@ pub fn decrypt(instance: u64, sample: Sample) -> Result<Vec<u8>, u32> {
     answer.recv().unwrap_or(Err(4))
 }
 
+/// A number for whoever uses a CDM's video decoder.
+pub fn new_decoder() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What a decoder is told that is not the CDM's any more: another has it.
+pub const TAKEN: u32 = u32::MAX;
+
+/// The instance's video decoder set up for a stream; it has one, which is `decoder`'s from now on.
+/// The CDM's status if it will not have it (a codec it does not know).
+pub fn start_video(instance: u64, decoder: u64, video: Video) -> Result<(), u32> {
+    let (reply, answer) = mpsc::sync_channel(1);
+    if !send(Command::StartVideo { instance, decoder, video, reply }) {
+        return Err(3);
+    }
+    answer.recv().unwrap_or(Err(3))
+}
+
+/// A sample decrypted and decoded by the instance: a picture, often of an earlier sample, or none
+/// yet. No sample: the stream has ended; asked again until there are no more pictures. Else the
+/// CDM's status (2: no key for it yet).
+pub fn decode(instance: u64, decoder: u64, sample: Option<Sample>) -> Result<Option<Picture>, u32> {
+    let (reply, answer) = mpsc::sync_channel(1);
+    if !send(Command::Decode { instance, decoder, sample, reply }) {
+        return Err(4);
+    }
+    answer.recv().unwrap_or(Err(4))
+}
+
+/// The pictures the decoder still has are not wanted; the next sample is a key frame.
+pub fn reset_video(instance: u64, decoder: u64) {
+    send(Command::ResetVideo { instance, decoder });
+}
+
+pub fn stop_video(instance: u64, decoder: u64) {
+    send(Command::StopVideo { instance, decoder });
+}
+
 fn run(path: &Path, commands: Receiver<Command>, ready: Sender<bool>) {
     // SAFETY: the CDM's library, loaded once and kept to the end of the process, as browsers do;
     // its module is initialized once before anything else of it is called.
@@ -360,6 +559,8 @@ fn run(path: &Path, commands: Receiver<Command>, ready: Sender<bool>) {
                         id: next,
                         pending: HashMap::new(),
                         next_promise: 1,
+                        decoder: None,
+                        video_ready: None,
                     });
                     let owner = &mut *instance as *mut Instance as *mut c_void;
                     // SAFETY: the library's CreateCdmInstance; the instance stays where it is (boxed)
@@ -437,8 +638,55 @@ fn run(path: &Path, commands: Receiver<Command>, ready: Sender<bool>) {
                     };
                     let _ = reply.send(decrypt_now(instance.host, sample));
                 }
+                Command::StartVideo { instance, decoder, video, reply } => {
+                    let Some(instance) = instances.get_mut(&instance) else {
+                        let _ = reply.send(Err(3));
+                        continue;
+                    };
+                    instance.stop_video();
+                    // (Kept before the call, in which the CDM may already say that it is ready.)
+                    instance.video_ready = Some(reply);
+                    // SAFETY: the host of a live instance.
+                    let status = unsafe {
+                        kweb_cdm_video_start(
+                            instance.host,
+                            video.codec as u32,
+                            video.cdm_profile(),
+                            video.ten_bits,
+                            video.width,
+                            video.height,
+                            if video.cbcs { 2 } else { 1 },
+                        )
+                    };
+                    instance.decoder = matches!(status, 0 | 6).then_some(decoder);
+                    // (6: told later.)
+                    if status != 6 {
+                        if let Some(reply) = instance.video_ready.take() {
+                            let _ = reply.send(if status == 0 { Ok(()) } else { Err(status) });
+                        }
+                    }
+                }
+                Command::Decode { instance, decoder, sample, reply } => {
+                    let _ = reply.send(match instances.get(&instance) {
+                        Some(instance) if instance.decoder == Some(decoder) => decode_now(instance.host, sample),
+                        Some(_) => Err(TAKEN),
+                        None => Err(4),
+                    });
+                }
+                Command::ResetVideo { instance, decoder } => {
+                    if let Some(instance) = instances.get(&instance).filter(|instance| instance.decoder == Some(decoder)) {
+                        // SAFETY: as above, with its decoder set up.
+                        unsafe { kweb_cdm_video_reset(instance.host) };
+                    }
+                }
+                Command::StopVideo { instance, decoder } => {
+                    if let Some(instance) = instances.get_mut(&instance).filter(|instance| instance.decoder == Some(decoder)) {
+                        instance.stop_video();
+                    }
+                }
                 Command::Destroy { instance } => {
                     if let Some(instance) = instances.remove(&instance) {
+                        // (Its video decoder goes with it; one that waits for it is told.)
                         crate::keys::forget(instance.media_keys);
                         LATER.with(|later| later.borrow_mut().timers.retain(|(_, host, _)| *host != instance.host));
                         // SAFETY: a live host, not called again.
@@ -480,15 +728,54 @@ fn gone() -> Refusal {
     Refusal { exception: 2, code: 0, message: "The CDM is gone".into() }
 }
 
-fn decrypt_now(host: *mut c_void, sample: Sample) -> Result<Vec<u8>, u32> {
-    // (An IV of 8 bytes is the first half of the counter block: the CDM takes 16.)
+/// What the CDM takes of a sample besides its data: the IV (one of 8 bytes is the first half of
+/// the counter block: the CDM takes 16), the subsamples, the scheme, the pattern.
+fn encryption(sample: &Sample) -> (Vec<u8>, Vec<u32>, u32, (u32, u32)) {
     let mut iv = sample.iv.clone();
     iv.resize(16, 0);
-    let subsamples: Vec<u32> = sample.subsamples.iter().flat_map(|(clear, encrypted)| [*clear, *encrypted]).collect();
-    let (scheme, (crypt, skip)) = match sample.cbcs {
+    let subsamples = sample.subsamples.iter().flat_map(|(clear, encrypted)| [*clear, *encrypted]).collect();
+    let (scheme, pattern) = match sample.cbcs {
+        _ if sample.clear => (0, (0, 0)),
         Some(pattern) => (2, pattern),
         None => (1, (0, 0)),
     };
+    (iv, subsamples, scheme, pattern)
+}
+
+fn decode_now(host: *mut c_void, sample: Option<Sample>) -> Result<Option<Picture>, u32> {
+    let ends = sample.is_none();
+    let sample = sample.unwrap_or_else(|| Sample { clear: true, ..Default::default() });
+    let (iv, subsamples, scheme, (crypt, skip)) = encryption(&sample);
+    let mut picture = std::mem::MaybeUninit::<RawPicture>::uninit();
+    // SAFETY: the host of a live instance whose video decoder is set up; every pointer is valid
+    // for the call; the picture is written if the status is 0.
+    let (status, picture) = unsafe {
+        let status = kweb_cdm_video_decode(
+            host,
+            if ends { std::ptr::null() } else { sample.data.as_ptr() },
+            sample.data.len() as u32,
+            scheme,
+            sample.key_id.as_ptr(),
+            iv.as_ptr(),
+            16,
+            subsamples.as_ptr(),
+            sample.subsamples.len() as u32,
+            crypt,
+            skip,
+            sample.timestamp,
+            picture.as_mut_ptr(),
+        );
+        (status, (status == 0).then(|| picture.assume_init()))
+    };
+    match status {
+        0 => picture.and_then(Picture::take).map(Some).ok_or(5),
+        1 => Ok(None),
+        _ => Err(status),
+    }
+}
+
+fn decrypt_now(host: *mut c_void, sample: Sample) -> Result<Vec<u8>, u32> {
+    let (iv, subsamples, scheme, (crypt, skip)) = encryption(&sample);
     let mut out = vec![0u8; sample.data.len()];
     let mut written = 0u32;
     // SAFETY: the host of a live instance; every pointer is valid for the call, `out` as long as
@@ -526,6 +813,16 @@ impl Instance {
         self.pending.insert(promise, pending);
         promise
     }
+
+    fn stop_video(&mut self) {
+        if let Some(waiting) = self.video_ready.take() {
+            let _ = waiting.send(Err(TAKEN));
+        }
+        if self.decoder.take().is_some() {
+            // SAFETY: a live host, its decoder set up.
+            unsafe { kweb_cdm_video_stop(self.host) };
+        }
+    }
 }
 
 /// The instance a host's call is of.
@@ -556,7 +853,21 @@ fn bytes(data: *const c_char, size: u32) -> Vec<u8> {
 unsafe extern "C" fn kweb_cdm_on_initialized(owner: *mut c_void, success: bool) {
     let instance = unsafe { instance(owner) };
     if let Some(reply) = instance.initialized.take() {
+        if success {
+            crate::keys::set_instance(instance.media_keys, instance.id);
+        }
         reply(success.then_some(instance.id));
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn kweb_cdm_on_video_ready(owner: *mut c_void, status: u32) {
+    let instance = unsafe { instance(owner) };
+    if let Some(reply) = instance.video_ready.take() {
+        if status != 0 {
+            instance.decoder = None;
+        }
+        let _ = reply.send(if status == 0 { Ok(()) } else { Err(status) });
     }
 }
 

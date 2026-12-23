@@ -91,6 +91,8 @@ the page's key and hold the append up; encrypted streams are taken as they are i
 (`autoplug-select` says "expose" for elements of the "Decryptor" kind, `gstappendpipeline.c`),
 and decrypted as they are played: `src/decryptor.rs`, kweb's decryptor element
 (`kwebdecrypt`, registered with the AV1 parser), with the keys of `kweb-eme`.
+Video that a CDM can decode goes to `kwebvideodecrypt` (`src/cdm_video.rs`, 2026-12-23), which
+hands out the CDM's pictures, or decrypts as the other does where the page's keys are not a CDM's.
 `examples/decrypt.rs` plays a file through it.
 
 

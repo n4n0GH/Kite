@@ -52,7 +52,7 @@ fn main() {
         println!("event {event}");
     }
     // An unknown key: no key.
-    let sample = kweb_eme::widevine::Sample { data: vec![0; 32], cbcs: None, key_id: [9; 16], iv: vec![0; 8], subsamples: vec![], timestamp: 0 };
+    let sample = kweb_eme::widevine::Sample { clear: false, data: vec![0; 32], cbcs: None, key_id: [9; 16], iv: vec![0; 8], subsamples: vec![], timestamp: 0 };
     println!("decrypt without its key: {:?}", kweb_eme::widevine::decrypt(instance, sample).map(|bytes| bytes.len()));
     kweb_eme::widevine::destroy(instance);
 }

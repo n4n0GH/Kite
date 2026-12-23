@@ -1823,6 +1823,8 @@ impl WebViewDelegate for Delegate {
                     "text/html"
                 };
                 response.headers.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static(kind));
+                // (Also for a page of another site that fetches it.)
+                response.headers.insert(http::header::ACCESS_CONTROL_ALLOW_ORIGIN, http::HeaderValue::from_static("*"));
                 let mut intercepted = load.intercept(response);
                 intercepted.send_body_data(body);
                 intercepted.finish();
@@ -2069,6 +2071,7 @@ impl WebViewDelegate for Delegate {
             ConsoleLogLevel::Table => "table",
             _ => "log",
         };
+        console_log(level, &url, &message);
         self.shared.push(Event::Console { level, message, url, line, column, time });
     }
 }
@@ -2160,6 +2163,20 @@ fn cursor_name(cursor: Cursor) -> &'static str {
         Cursor::AllScroll => "all-scroll",
         Cursor::ZoomIn => "zoom-in",
         Cursor::ZoomOut => "zoom-out",
+    }
+}
+
+/// `KWEB_CONSOLE_LOG=<file>`: what scripts write to the console, also written to a file, for
+/// tests; with `KWEB_CONSOLE_LOG_OF="part of an address;…"`, only what those scripts say.
+fn console_log(level: &str, url: &str, message: &str) {
+    use std::io::Write;
+    static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    let file = FILE.get_or_init(|| std::fs::File::create(std::env::var_os("KWEB_CONSOLE_LOG")?).ok().map(std::sync::Mutex::new));
+    if let Some(mut file) = file.as_ref().and_then(|file| file.lock().ok()) {
+        if std::env::var("KWEB_CONSOLE_LOG_OF").is_ok_and(|parts| !parts.split(';').any(|part| url.contains(part))) {
+            return;
+        }
+        let _ = writeln!(file, "{level}: {message}");
     }
 }
 

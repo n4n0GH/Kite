@@ -8,6 +8,7 @@
 pub mod clearkey;
 pub mod config;
 pub mod decrypt;
+pub mod h264;
 pub mod header;
 pub mod initdata;
 pub mod keys;

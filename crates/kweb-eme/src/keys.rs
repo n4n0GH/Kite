@@ -18,6 +18,8 @@ pub enum Found {
 struct Store {
     /// By `MediaKeys`: the usable keys of CDM sessions (instance, session, key id).
     cdm_keys: HashMap<u64, Vec<(u64, String, KeyId)>>,
+    /// The `MediaKeys` that are a CDM's, and its instance for each.
+    instances: HashMap<u64, u64>,
     next: u64,
     /// By `MediaKeys`: each key with the session that gave it.
     keys: HashMap<u64, Vec<(String, KeyId, Key)>>,
@@ -75,9 +77,30 @@ pub fn set_cdm_keys(media_keys: u64, instance: u64, session: &str, keys: &[(KeyI
     STORE.1.notify_all();
 }
 
+/// The `MediaKeys` are a CDM's: this instance of it has them.
+pub fn set_instance(media_keys: u64, instance: u64) {
+    store().instances.insert(media_keys, instance);
+}
+
+/// Whose keys a player plays with, once it has any: a CDM's (its instance), or none's
+/// (`Some(None)`: Clear Key). Waits for them while `go_on` says so.
+pub fn wait_for_owner(player: u64, go_on: impl Fn() -> bool) -> Option<Option<u64>> {
+    let mut store = store();
+    loop {
+        if let Some(media_keys) = store.players.get(&player) {
+            return Some(store.instances.get(media_keys).copied());
+        }
+        if !go_on() {
+            return None;
+        }
+        store = STORE.1.wait_timeout(store, Duration::from_millis(100)).map(|(store, _)| store).unwrap_or_else(|poisoned| poisoned.into_inner().0);
+    }
+}
+
 /// The `MediaKeys` are gone.
 pub fn forget(media_keys: u64) {
     let mut store = store();
+    store.instances.remove(&media_keys);
     store.keys.remove(&media_keys);
     store.cdm_keys.remove(&media_keys);
     store.players.retain(|_, keys| *keys != media_keys);
@@ -171,7 +194,12 @@ mod tests {
         assert_eq!(wait_for(900, &[8; 16], || false), Some(Found::Cdm(3)));
         assert_eq!(wait_for(900, &[9; 16], || false), None);
         assert_eq!(wait_for(900, &[7; 16], || false), None);
+        assert_eq!(wait_for_owner(900, || false), Some(None));
+        set_instance(media_keys, 3);
+        assert_eq!(wait_for_owner(900, || false), Some(Some(3)));
+        assert_eq!(wait_for_owner(901, || false), None);
         forget(media_keys);
+        assert_eq!(wait_for_owner(900, || false), None);
         assert_eq!(player_keys(900), None);
     }
 }
