@@ -2281,7 +2281,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/hit_test.rs b/servo-layout/display_list/hit_test.rs
 --- a/servo-layout/display_list/hit_test.rs
 +++ b/servo-layout/display_list/hit_test.rs
-@@ -75,7 +75,11 @@
+@@ -8,7 +8,7 @@
+ use embedder_traits::Cursor;
+ use euclid::{Box2D, Point2D, Vector2D};
+ use kurbo::{Ellipse, Shape};
+-use layout_api::{HitTestFlags, HitTestResult, HitTestResultItem};
++use layout_api::{HitTestFlags, HitTestResult, HitTestResultItem, HitTestSvg, cursor};
+ use rustc_hash::FxHashMap;
+ use servo_base::id::ScrollTreeNodeId;
+ use servo_base::text::{Utf32CodeUnits, Utf32CodeUnitsOrNodeOffset};
+@@ -18,8 +18,7 @@
+ use style::computed_values::visibility::T as Visibility;
+ use style::dom::OpaqueNode;
+ use style::properties::ComputedValues;
+-use style::values::computed::ui::CursorKind;
+-use style::values::computed::{Inert, Interactivity};
++use style::values::computed::{Inert, Interactivity, Overflow};
+ use style_traits::CSSPixel;
+ use webrender_api::BorderRadius;
+ use webrender_api::units::{LayoutPoint, LayoutRect, LayoutSize, RectExt};
+@@ -75,7 +74,11 @@
              collected_reference_frame_clips: Default::default(),
          };
  
@@ -2294,7 +2313,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // PaintTraversal::traverse walks forward through all fragments via the stacking
          // context tree, so results will be in back-to-front order. We want results to be
-@@ -205,6 +209,53 @@
+@@ -205,6 +208,53 @@
          }
      }
  
@@ -2348,7 +2367,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn visit_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
          Fragment::Box(fragment.box_fragment.clone()).hit_test(state, self);
      }
-@@ -221,10 +272,38 @@
+@@ -221,8 +271,36 @@
  
  impl Clip {
      fn contains(&self, point: LayoutPoint) -> bool {
@@ -2357,9 +2376,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            return polygon_contains_point(&polygon.corners, polygon.evenodd, point);
 +        }
 +        rounded_rect_contains_point(self.rect, &self.radii, point) != self.clip_out
-     }
- }
- 
++    }
++}
++
 +/// (kweb) Whether a polygon that is not convex holds the point (a clip path's polygon,
 +/// see `Clip::polygon`): by crossings of a ray to the right.
 +fn polygon_contains_point(corners: &[(f32, f32)], evenodd: bool, point: LayoutPoint) -> bool {
@@ -2373,7 +2392,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                winding += if y1 > y0 { 1 } else { -1 };
 +            }
 +        }
-+    }
+     }
 +    if evenodd { winding % 2 != 0 } else { winding != 0 }
 +}
 +
@@ -2383,12 +2402,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    inherited_ui.pointer_events != PointerEvents::None &&
 +        inherited_ui._moz_inert != Inert::Inert &&
 +        inherited_ui.interactivity != Interactivity::Inert
-+}
-+
+ }
+ 
  impl Fragment {
-     pub(crate) fn hit_test(&self, state: &TraversalState, hit_test: &mut HitTest) -> bool {
-         let Some(tag) = self.tag() else {
-@@ -245,11 +324,7 @@
+@@ -239,20 +317,19 @@
+              fragment_rect: PhysicalRect<Au>,
+              border_radius: BorderRadius,
+              fragment_flags: FragmentFlags,
+-             auto_cursor: Cursor| {
++             auto_cursor: Cursor,
++             svg_content: Option<PhysicalRect<Au>>,
++             svg_drawn: Option<PhysicalRect<Au>>| {
+                 let is_root_element = fragment_flags.contains(FragmentFlags::IS_ROOT_ELEMENT);
+ 
                  if !is_root_element {
                      // <https://drafts.csswg.org/css-ui-4/#inertness>
                      // > Hit-testing must act as if the pointer-events property were set to none.
@@ -2397,10 +2423,160 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 -                        inherited_ui._moz_inert == Inert::Inert ||
 -                        inherited_ui.interactivity == Interactivity::Inert
 -                    {
-+                    if !takes_pointer_events(style) {
+-                        return false;
+-                    }
+-                    if style.get_inherited_box().visibility != Visibility::Visible {
++                    let hit =
++                        takes_pointer_events(style) &&
++                        style.get_inherited_box().visibility == Visibility::Visible;
++                    // (kweb) What is in an `<svg>` may be hit where the `<svg>` itself is not.
++                    if !hit && svg_content.is_none() {
                          return false;
                      }
-                     if style.get_inherited_box().visibility != Visibility::Visible {
+                 }
+@@ -271,6 +348,7 @@
+                 }
+ 
+                 let fragment_rect = fragment_rect.translate(state.origin.to_vector());
++                let mut is_in_box = true;
+                 if is_root_element {
+                     let viewport_size = hit_test
+                         .stacking_context_tree
+@@ -289,7 +367,18 @@
+                     &border_radius,
+                     point_in_spatial_node,
+                 ) {
+-                    return false;
++                    // (kweb) An `<svg>` with `overflow: visible` draws outside its box too.
++                    let is_drawn_there = svg_drawn.is_some_and(|drawn| {
++                        style.get_box().overflow_x == Overflow::Visible &&
++                            drawn
++                                .translate(state.origin.to_vector())
++                                .to_webrender()
++                                .contains(point_in_spatial_node)
++                    });
++                    if !is_drawn_there {
++                        return false;
++                    }
++                    is_in_box = false;
+                 }
+ 
+                 let point_in_target = point_in_spatial_node.cast_unit() -
+@@ -298,11 +387,32 @@
+                         fragment_rect.origin.y.to_f32_px(),
+                     );
+ 
++                let svg = svg_content.map(|content| {
++                    let corner = content.origin - fragment_rect.origin + state.origin.to_vector();
++                    HitTestSvg {
++                        content: euclid::Rect::new(
++                            Point2D::new(corner.x.to_f32_px(), corner.y.to_f32_px()),
++                            euclid::Size2D::new(
++                                content.size.width.to_f32_px(),
++                                content.size.height.to_f32_px(),
++                            ),
++                        ),
++                        is_hit_itself: is_root_element ||
++                            (is_in_box &&
++                                takes_pointer_events(style) &&
++                                style.get_inherited_box().visibility == Visibility::Visible),
++                    }
++                });
++                let is_hit_itself = svg.as_ref().is_none_or(|svg| svg.is_hit_itself);
+                 hit_test.items.push(HitTestResultItem {
+                     node: tag.node,
+                     point_in_target,
+                     cursor: cursor(style.get_inherited_ui().cursor.keyword, auto_cursor),
++                    svg,
+                 });
++                if !is_hit_itself {
++                    return false;
++                }
+ 
+                 // Selection boundaries cannot intersect generated content, which is what
+                 // the pseudo_element_chain check does here.
+@@ -328,19 +438,26 @@
+             Fragment::LayoutRoot(layout_root_fragment) => {
+                 layout_root_fragment.inner().hit_test(state, hit_test)
+             },
+-            Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => hit_test_fragment_inner(
+-                &box_fragment.style(),
+-                box_fragment.border_rect(),
+-                box_fragment.border_radius(),
+-                box_fragment.base.flags,
+-                Cursor::Default,
+-            ),
++            Fragment::Box(box_fragment) | Fragment::Float(box_fragment) => {
++                let is_svg = box_fragment.base.flags.contains(FragmentFlags::IS_SVG);
++                hit_test_fragment_inner(
++                    &box_fragment.style(),
++                    box_fragment.border_rect(),
++                    box_fragment.border_radius(),
++                    box_fragment.base.flags,
++                    Cursor::Default,
++                    is_svg.then(|| box_fragment.base.rect()),
++                    is_svg.then(|| box_fragment.bounds_for_hit_test()),
++                )
++            },
+             Fragment::Text(text) => hit_test_fragment_inner(
+                 &text.style(),
+                 text.base.rect(),
+                 BorderRadius::zero(),
+                 FragmentFlags::empty(),
+                 Cursor::Text,
++                None,
++                None,
+             ),
+             _ => false,
+         }
+@@ -393,47 +510,6 @@
+         check_corner(rect.bottom_left(), &border_radius.bottom_left, false, true)
+ }
+ 
+-fn cursor(kind: CursorKind, auto_cursor: Cursor) -> Cursor {
+-    match kind {
+-        CursorKind::Auto => auto_cursor,
+-        CursorKind::None => Cursor::None,
+-        CursorKind::Default => Cursor::Default,
+-        CursorKind::Pointer => Cursor::Pointer,
+-        CursorKind::ContextMenu => Cursor::ContextMenu,
+-        CursorKind::Help => Cursor::Help,
+-        CursorKind::Progress => Cursor::Progress,
+-        CursorKind::Wait => Cursor::Wait,
+-        CursorKind::Cell => Cursor::Cell,
+-        CursorKind::Crosshair => Cursor::Crosshair,
+-        CursorKind::Text => Cursor::Text,
+-        CursorKind::VerticalText => Cursor::VerticalText,
+-        CursorKind::Alias => Cursor::Alias,
+-        CursorKind::Copy => Cursor::Copy,
+-        CursorKind::Move => Cursor::Move,
+-        CursorKind::NoDrop => Cursor::NoDrop,
+-        CursorKind::NotAllowed => Cursor::NotAllowed,
+-        CursorKind::Grab => Cursor::Grab,
+-        CursorKind::Grabbing => Cursor::Grabbing,
+-        CursorKind::EResize => Cursor::EResize,
+-        CursorKind::NResize => Cursor::NResize,
+-        CursorKind::NeResize => Cursor::NeResize,
+-        CursorKind::NwResize => Cursor::NwResize,
+-        CursorKind::SResize => Cursor::SResize,
+-        CursorKind::SeResize => Cursor::SeResize,
+-        CursorKind::SwResize => Cursor::SwResize,
+-        CursorKind::WResize => Cursor::WResize,
+-        CursorKind::EwResize => Cursor::EwResize,
+-        CursorKind::NsResize => Cursor::NsResize,
+-        CursorKind::NeswResize => Cursor::NeswResize,
+-        CursorKind::NwseResize => Cursor::NwseResize,
+-        CursorKind::ColResize => Cursor::ColResize,
+-        CursorKind::RowResize => Cursor::RowResize,
+-        CursorKind::AllScroll => Cursor::AllScroll,
+-        CursorKind::ZoomIn => Cursor::ZoomIn,
+-        CursorKind::ZoomOut => Cursor::ZoomOut,
+-    }
+-}
+-
+ pub(crate) struct ClosestFragment {
+     fragment: Arc<TextFragment>,
+     node: OpaqueNode,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/mask.rs b/servo-layout/display_list/mask.rs
 --- a/servo-layout/display_list/mask.rs
 +++ b/servo-layout/display_list/mask.rs
@@ -14594,7 +14770,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/base_fragment.rs b/servo-layout/fragment_tree/base_fragment.rs
 --- a/servo-layout/fragment_tree/base_fragment.rs
 +++ b/servo-layout/fragment_tree/base_fragment.rs
-@@ -208,16 +208,19 @@
+@@ -194,6 +194,13 @@
+         if node.as_element().is_some_and(|element| element.is_root()) {
+             flags.insert(FragmentFlags::IS_ROOT_ELEMENT);
+         }
++        if node
++            .as_element()
++            .is_some_and(|element| element.local_name() == &local_name!("svg")) &&
++            node.as_svg().is_some()
++        {
++            flags.insert(FragmentFlags::IS_SVG);
++        }
+ 
+         if let Some(element) = node.as_html_element() {
+             if element.is_body_element_of_html_element_root() {
+@@ -208,16 +215,19 @@
                  },
                  &local_name!("input") => {
                      flags.insert(FragmentFlags::IS_INPUT_ELEMENT);
@@ -14624,7 +14814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      }
                  },
                  &local_name!("button") => {
-@@ -250,7 +253,7 @@
+@@ -250,7 +260,7 @@
  bitflags! {
      /// Flags used to track various information about a DOM node during layout.
      #[derive(Clone, Copy, Debug)]
@@ -14633,16 +14823,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          /// Whether or not the node that created this fragment is a `<body>` element on an HTML document.
          const IS_BODY_ELEMENT_OF_HTML_ELEMENT_ROOT = 1 << 0;
          /// Whether or not the node that created this Fragment is a `<br>` element, or a `::before`
-@@ -299,6 +302,8 @@
+@@ -299,6 +309,10 @@
          /// `containertimingignore` attribute, so that it and its descendants do not
          /// contribute to any enclosing container root.
          const IS_CONTAINER_TIMING_IGNORE = 1 << 15;
 +        /// (kweb) Whether this is an `<input>` for a date or a time.
 +        const IS_DATE_OR_TIME_FIELD = 1 << 16;
++        /// (kweb) Whether the node that created this fragment is an `<svg>`.
++        const IS_SVG = 1 << 17;
      }
  }
  
-@@ -309,7 +314,16 @@
+@@ -309,7 +323,16 @@
      /// TODO: `<marquee>` should also be compressible replaced.
      pub(crate) fn is_compressible_replaced(self) -> bool {
          self.contains(Self::IS_REPLACED) ||
@@ -15169,7 +15361,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.cumulative_parent_content_rect.set(*content_rect);
      }
  
-@@ -371,6 +752,53 @@
+@@ -371,6 +752,57 @@
          self.content_rect().outer_rect(self.padding)
      }
  
@@ -15200,7 +15392,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                    Some(inside.fold(rect, |all, bounds| all.union(&bounds)))
 +                },
 +                Fragment::Text(fragment) => Some(fragment.base.rect()),
-+                Fragment::Image(fragment) => Some(fragment.base.rect()),
++                Fragment::Image(fragment) => {
++                    // (What of an `<svg>` is drawn outside its box is there to be hit.)
++                    let beyond = fragment.drawn_beyond;
++                    Some(fragment.base.rect().inflate(beyond.width, beyond.height))
++                },
 +                Fragment::IFrame(fragment) => Some(fragment.base.rect()),
 +                Fragment::LayoutRoot(_) | Fragment::AbsoluteOrFixedPositionedPlaceholder(_) => None,
 +            }
@@ -15223,7 +15419,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn border_rect(&self) -> PhysicalRect<Au> {
          self.padding_rect().outer_rect(self.border)
      }
-@@ -450,7 +878,17 @@
+@@ -450,7 +882,17 @@
          )
      }
  
@@ -15242,7 +15438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.spatial_tree_node.get()
      }
  
-@@ -631,6 +1069,10 @@
+@@ -631,6 +1073,10 @@
          let physical_padding_rect = self.padding_rect();
          let content_origin = self.base.rect().origin.to_vector();
  
@@ -19039,7 +19235,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          FontMetrics {
              x_height,
              zero_advance_measure,
-             cap_height: None,
+-            cap_height: None,
++            cap_height: first_font_metrics.cap_height.map(CSSPixelLength::from),
              ic_width,
              ascent: first_font_metrics.ascent.into(),
 -            script_percent_scale_down: None,
@@ -28121,7 +28318,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
    height: 6px;
    border-radius: 3px;
    border: 1px solid rgba(0, 0, 0, 0.5);
-@@ -564,3 +677,96 @@
+@@ -564,3 +677,103 @@
  *::selection {
    background: rgba(176, 214, 255, 1.0);
  }
@@ -28217,6 +28414,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +@keyframes -ua-mix-blend-mode-plus-lighter {
 +  from { mix-blend-mode: plus-lighter; }
 +  to { mix-blend-mode: plus-lighter; }
++}
++
++/* (kweb) A link in an <svg>. (As in Firefox: not underlined, and its text is only blue
++ * where it is filled with currentColor.) */
++svg|a:any-link {
++  color: LinkText;
++  cursor: pointer;
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/stylesheets/user-agent.css b/servo-layout/stylesheets/user-agent.css
 --- a/servo-layout/stylesheets/user-agent.css

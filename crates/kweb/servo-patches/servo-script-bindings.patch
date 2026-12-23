@@ -216,7 +216,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'Anchors',
          'Append',
          'Applets',
-@@ -321,13 +436,16 @@
+@@ -321,13 +436,17 @@
          'SetBody',
          'SetDir',
          'SetFgColor',
@@ -231,19 +231,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx_no_gc': ['GetElementById'],
 -    'realm': ['ExitFullscreen'],
 +    'realm': ['ExitFullscreen', 'MozCancelFullScreen', 'HasStorageAccess', 'RequestStorageAccess'],
++    'no_gc': ['ElementFromPoint', 'ElementsFromPoint'],
  },
  
  'DissimilarOriginWindow': {
-@@ -380,7 +498,7 @@
-     'cx': ['FromRect', 'FromQuad', 'GetBounds'],
- },
- 'DOMRect': {
--    'cx': ['FromRect'],
-+    'cx': ['FromRect', 'SetX', 'SetY', 'SetWidth', 'SetHeight'],
- },
- 'DOMRectReadOnly': {
-     'cx': ['FromRect'],
-@@ -396,6 +514,9 @@
+@@ -396,6 +515,9 @@
  
  'Element': {
      'cx': [
@@ -253,7 +245,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'After',
          'Animate',
          'Append',
-@@ -405,6 +526,13 @@
+@@ -405,6 +527,13 @@
          'Children',
          'ClassList',
          'CurrentCSSZoom',
@@ -267,7 +259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'GetAttribute',
          'GetAttributeNS',
          'GetAttributeNode',
-@@ -448,13 +576,14 @@
+@@ -448,13 +577,14 @@
          'SetHTMLUnsafe',
          'ToggleAttribute',
      ],
@@ -284,7 +276,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'ElementInternals': {
-@@ -462,6 +591,18 @@
+@@ -462,6 +592,18 @@
      'no_gc': ['GetWillValidate'],
  },
  
@@ -303,7 +295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Event': {
      'cx': ['TimeStamp'],
      'additionalTraits': ["crate::traits::DomEventTrait<Self>"],
-@@ -509,17 +650,20 @@
+@@ -509,17 +651,20 @@
      'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
  },
  
@@ -327,7 +319,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'GlobalScope': {
-@@ -666,8 +810,33 @@
+@@ -666,8 +811,33 @@
      'weakReferenceable': True,
  },
  
@@ -362,7 +354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['WillValidate'],
  },
  
-@@ -694,6 +863,7 @@
+@@ -694,6 +864,7 @@
  
  'HTMLElement': {
      'cx': [
@@ -370,7 +362,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -708,6 +878,9 @@
+@@ -708,6 +879,9 @@
          'GetOuterText',
          'InnerText',
          'Style',
@@ -380,7 +372,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
  },
  
-@@ -730,11 +903,12 @@
+@@ -730,11 +904,12 @@
  },
  
  'HTMLImageElement': {
@@ -394,7 +386,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'CheckValidity',
          'GetLabels',
          'GetValueAsDate',
-@@ -745,6 +919,7 @@
+@@ -745,6 +920,7 @@
          'SetCustomValidity',
          'SetRangeText',
          'SetRangeText_',
@@ -402,7 +394,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'StepDown',
          'StepUp',
          'ValidationMessage',
-@@ -767,7 +942,7 @@
+@@ -767,7 +943,7 @@
  },
  
  'HTMLMediaElement': {
@@ -411,7 +403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'weakReferenceable': True,
      'cx': ['AddTextTrack', 'AudioTracks', 'Buffered', 'Played', 'Seekable', 'TextTracks', 'Load', 'Pause', 'VideoTracks'],
  },
-@@ -897,7 +1072,29 @@
+@@ -897,7 +1073,29 @@
  },
  
  'KeyframeEffect': {
@@ -442,7 +434,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -915,11 +1112,11 @@
+@@ -915,11 +1113,11 @@
  },
  
  'MathMLElement': {
@@ -456,7 +448,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['EnumerateDevices'],
  },
  
-@@ -931,12 +1128,40 @@
+@@ -931,12 +1129,40 @@
      'weakReferenceable': True,
  },
  
@@ -498,7 +490,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaStream': {
-@@ -976,20 +1201,104 @@
+@@ -976,20 +1202,377 @@
  },
  
  'Navigator': {
@@ -551,7 +543,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['CompareDocumentPosition'],
  },
  
++'SVGStyleElement': {
++    'cx': ['GetSheet', 'Disabled'],
++},
++
++'SVGAngle': {
++    'cx': ['ConvertToSpecifiedUnits', 'NewValueSpecifiedUnits', 'SetValue', 'SetValueAsString', 'SetValueInSpecifiedUnits'],
++},
++
++'SVGAnimatedAngle': {
++    'cx': ['BaseVal', 'AnimVal'],
++},
++
 +'SVGAnimatedLength': {
++    'cx': ['BaseVal', 'AnimVal'],
++},
++
++'SVGAnimatedLengthList': {
++    'cx': ['BaseVal', 'AnimVal'],
++},
++
++'SVGAnimatedNumberList': {
++    'cx': ['BaseVal', 'AnimVal'],
++},
++
++'SVGAnimatedPreserveAspectRatio': {
 +    'cx': ['BaseVal', 'AnimVal'],
 +},
 +
@@ -559,44 +575,293 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    'cx': ['BaseVal', 'AnimVal'],
 +},
 +
++'SVGAnimatedTransformList': {
++    'cx': ['BaseVal', 'AnimVal'],
++},
++
++'SVGCircleElement': {
++    'cx': ['Cx', 'Cy', 'R'],
++},
++
++'SVGClipPathElement': {
++    'cx': ['ClipPathUnits', 'Transform'],
++},
++
++'SVGComponentTransferFunctionElement': {
++    'cx': ['Type', 'TableValues', 'Slope', 'Intercept', 'Amplitude', 'Exponent', 'Offset'],
++},
++
++'SVGEllipseElement': {
++    'cx': ['Cx', 'Cy', 'Rx', 'Ry'],
++},
++
++'SVGFEBlendElement': {
++    'cx': ['In1', 'In2', 'Mode', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFEColorMatrixElement': {
++    'cx': ['In1', 'Type', 'Values', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFEComponentTransferElement': {
++    'cx': ['In1', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFECompositeElement': {
++    'cx': ['In1', 'In2', 'Operator', 'K1', 'K2', 'K3', 'K4', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFEConvolveMatrixElement': {
++    'cx': ['In1', 'OrderX', 'OrderY', 'KernelMatrix', 'Divisor', 'Bias', 'TargetX', 'TargetY', 'EdgeMode', 'KernelUnitLengthX', 'KernelUnitLengthY', 'PreserveAlpha', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFEDiffuseLightingElement': {
++    'cx': ['In1', 'SurfaceScale', 'DiffuseConstant', 'KernelUnitLengthX', 'KernelUnitLengthY', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFEDisplacementMapElement': {
++    'cx': ['In1', 'In2', 'Scale', 'XChannelSelector', 'YChannelSelector', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFEDistantLightElement': {
++    'cx': ['Azimuth', 'Elevation'],
++},
++
++'SVGFEDropShadowElement': {
++    'cx': ['SetStdDeviation', 'In1', 'Dx', 'Dy', 'StdDeviationX', 'StdDeviationY', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFEFloodElement': {
++    'cx': ['X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFEGaussianBlurElement': {
++    'cx': ['SetStdDeviation', 'In1', 'StdDeviationX', 'StdDeviationY', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFEImageElement': {
++    'cx': ['PreserveAspectRatio', 'X', 'Y', 'Width', 'Height', 'Result', 'Href'],
++},
++
++'SVGFEMergeElement': {
++    'cx': ['X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFEMergeNodeElement': {
++    'cx': ['In1'],
++},
++
++'SVGFEMorphologyElement': {
++    'cx': ['In1', 'Operator', 'RadiusX', 'RadiusY', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFEOffsetElement': {
++    'cx': ['In1', 'Dx', 'Dy', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFEPointLightElement': {
++    'cx': ['X', 'Y', 'Z'],
++},
++
++'SVGFESpecularLightingElement': {
++    'cx': ['In1', 'SurfaceScale', 'SpecularConstant', 'SpecularExponent', 'KernelUnitLengthX', 'KernelUnitLengthY', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFESpotLightElement': {
++    'cx': ['X', 'Y', 'Z', 'PointsAtX', 'PointsAtY', 'PointsAtZ', 'SpecularExponent', 'LimitingConeAngle'],
++},
++
++'SVGFETileElement': {
++    'cx': ['In1', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFETurbulenceElement': {
++    'cx': ['BaseFrequencyX', 'BaseFrequencyY', 'NumOctaves', 'Seed', 'StitchTiles', 'Type', 'X', 'Y', 'Width', 'Height', 'Result'],
++},
++
++'SVGFilterElement': {
++    'cx': ['FilterUnits', 'PrimitiveUnits', 'X', 'Y', 'Width', 'Height', 'Href'],
++},
++
++'SVGForeignObjectElement': {
++    'cx': ['X', 'Y', 'Width', 'Height'],
++},
++
++'SVGGeometryElement': {
++    'cx': ['IsPointInFill', 'IsPointInStroke', 'GetTotalLength', 'GetPointAtLength', 'PathLength'],
++},
++
++'SVGGradientElement': {
++    'cx': ['GradientUnits', 'GradientTransform', 'SpreadMethod', 'Href'],
++},
++
++'SVGGraphicsElement': {
++    'cx': ['GetBBox', 'GetCTM', 'GetScreenCTM', 'Transform', 'RequiredExtensions', 'SystemLanguage'],
++},
++
++'SVGAElement': {
++    'cx': ['Href', 'RelList', 'Target'],
++    'no_gc': ['Origin', 'Protocol', 'Password', 'Hash', 'Host', 'Hostname', 'Port', 'Pathname', 'Search', 'Username'],
++},
++
++'SVGAnimationElement': {
++    'cx': ['RequiredExtensions', 'SystemLanguage'],
++},
++
++'SVGImageElement': {
++    'cx': ['Decode', 'X', 'Y', 'Width', 'Height', 'PreserveAspectRatio', 'Href'],
++},
++
++'SVGLength': {
++    'cx': ['ConvertToSpecifiedUnits', 'GetValue', 'NewValueSpecifiedUnits', 'SetValue', 'SetValueAsString', 'SetValueInSpecifiedUnits'],
++},
++
++'SVGLengthList': {
++    'cx': ['Clear', 'Initialize', 'GetItem', 'IndexedGetter', 'IndexedSetter', 'InsertItemBefore', 'ReplaceItem', 'RemoveItem', 'AppendItem'],
++},
++
++'SVGLineElement': {
++    'cx': ['X1', 'Y1', 'X2', 'Y2'],
++},
++
++'SVGLinearGradientElement': {
++    'cx': ['X1', 'Y1', 'X2', 'Y2'],
++},
++
++'SVGMPathElement': {
++    'cx': ['Href'],
++},
++
++'SVGMarkerElement': {
++    'cx': ['SetOrientToAuto', 'SetOrientToAngle', 'RefX', 'RefY', 'MarkerUnits', 'MarkerWidth', 'MarkerHeight', 'OrientType', 'OrientAngle', 'ViewBox', 'PreserveAspectRatio'],
++},
++
++'SVGMaskElement': {
++    'cx': ['MaskUnits', 'MaskContentUnits', 'X', 'Y', 'Width', 'Height'],
++},
++
++'SVGMatrix': {
++    'cx': ['FlipX', 'FlipY', 'Inverse', 'Multiply', 'Rotate', 'RotateFromVector', 'Scale', 'ScaleNonUniform', 'SetA', 'SetB', 'SetC', 'SetD', 'SetE', 'SetF', 'SkewX', 'SkewY', 'Translate'],
++},
++
++'SVGNumberList': {
++    'cx': ['Clear', 'Initialize', 'GetItem', 'IndexedGetter', 'IndexedSetter', 'InsertItemBefore', 'ReplaceItem', 'RemoveItem', 'AppendItem'],
++},
++
++'SVGAnimatedBoolean': {
++    'cx': ['SetBaseVal'],
++},
++
++'SVGAnimatedEnumeration': {
++    'cx': ['SetBaseVal'],
++},
++
 +'SVGAnimatedString': {
 +    'cx': ['SetBaseVal'],
 +},
 +
++'SVGAnimatedNumber': {
++    'cx': ['SetBaseVal'],
++},
++
++'SVGAnimatedInteger': {
++    'cx': ['SetBaseVal'],
++},
++
++'SVGNumber': {
++    'cx': ['SetValue'],
++},
++
++'SVGPreserveAspectRatio': {
++    'cx': ['SetAlign', 'SetMeetOrSlice'],
++},
++
++'SVGRect': {
++    'cx': ['SetHeight', 'SetWidth', 'SetX', 'SetY'],
++},
++
++'SVGPathElement': {
++    'cx': ['GetPathSegmentAtLength', 'GetPathData', 'SetPathData'],
++},
++
++'SVGPathSegment': {
++    'cx': ['GetValues', 'SetType', 'SetValues'],
++},
++
 +'SVGPatternElement': {
-+    'cx': ['ViewBox'],
++    'cx': ['PatternUnits', 'PatternContentUnits', 'PatternTransform', 'X', 'Y', 'Width', 'Height', 'ViewBox', 'PreserveAspectRatio', 'Href'],
 +},
 +
-+'SVGSVGElement': {
-+    'cx': ['ViewBox'],
++'SVGPoint': {
++    'cx': ['MatrixTransform', 'SetX', 'SetY'],
 +},
 +
-+'SVGStyleElement': {
-+    'cx': ['GetSheet', 'Disabled'],
++'SVGPointList': {
++    'cx': ['Clear', 'Initialize', 'GetItem', 'IndexedGetter', 'IndexedSetter', 'InsertItemBefore', 'ReplaceItem', 'RemoveItem', 'AppendItem'],
 +},
 +
-+'SVGSymbolElement': {
-+    'cx': ['ViewBox'],
++'SVGPolygonElement': {
++    'cx': ['Points', 'AnimatedPoints'],
 +},
 +
-+'SVGGraphicsElement': {
-+    'cx': ['GetBBox', 'GetCTM', 'GetScreenCTM'],
++'SVGPolylineElement': {
++    'cx': ['Points', 'AnimatedPoints'],
 +},
 +
-+'SVGGeometryElement': {
-+    'cx': ['GetTotalLength', 'GetPointAtLength'],
-+},
-+
-+'SVGTextContentElement': {
-+    'cx': ['GetComputedTextLength', 'GetSubStringLength', 'GetStartPositionOfChar', 'GetEndPositionOfChar', 'GetExtentOfChar', 'GetRotationOfChar', 'GetCharNumAtPosition', 'SelectSubString'],
-+},
-+
-+'SVGLength': {
-+    'cx': ['SetValue', 'SetValueInSpecifiedUnits', 'SetValueAsString', 'NewValueSpecifiedUnits', 'ConvertToSpecifiedUnits'],
++'SVGRadialGradientElement': {
++    'cx': ['Cx', 'Cy', 'R', 'Fx', 'Fy', 'Fr'],
 +},
 +
 +'SVGRectElement': {
 +    'cx': ['X', 'Y', 'Width', 'Height', 'Rx', 'Ry'],
++},
++
++'SVGSVGElement': {
++    'cx': ['SuspendRedraw', 'UnsuspendRedraw', 'UnsuspendRedrawAll', 'ForceRedraw', 'PauseAnimations', 'UnpauseAnimations', 'AnimationsPaused', 'GetCurrentTime', 'SetCurrentTime', 'DeselectAll', 'CreateSVGNumber', 'CreateSVGLength', 'CreateSVGAngle', 'CreateSVGPoint', 'CreateSVGMatrix', 'CreateSVGRect', 'CreateSVGTransform', 'CreateSVGTransformFromMatrix', 'GetElementById', 'X', 'Y', 'Width', 'Height', 'CurrentTranslate', 'ViewBox', 'PreserveAspectRatio'],
++},
++
++'SVGScriptElement': {
++    'cx': ['Href'],
++},
++
++'SVGStopElement': {
++    'cx': ['Offset'],
++},
++
++'SVGStringList': {
++    'cx': ['Clear', 'Initialize', 'IndexedSetter', 'InsertItemBefore', 'ReplaceItem', 'RemoveItem', 'AppendItem'],
++},
++
++'SVGSymbolElement': {
++    'cx': ['ViewBox', 'PreserveAspectRatio', 'RequiredExtensions', 'SystemLanguage'],
++},
++
++'SVGTextContentElement': {
++    'cx': ['GetComputedTextLength', 'GetSubStringLength', 'GetStartPositionOfChar', 'GetEndPositionOfChar', 'GetExtentOfChar', 'GetRotationOfChar', 'GetCharNumAtPosition', 'SelectSubString', 'TextLength', 'LengthAdjust'],
++},
++
++'SVGTextPathElement': {
++    'cx': ['StartOffset', 'Method', 'Spacing', 'Side', 'Href'],
++},
++
++'SVGTextPositioningElement': {
++    'cx': ['X', 'Y', 'Dx', 'Dy', 'Rotate'],
++},
++
++'SVGTransform': {
++    'cx': ['Matrix', 'SetMatrix', 'SetTranslate', 'SetScale', 'SetRotate', 'SetSkewX', 'SetSkewY'],
++},
++
++'SVGTransformList': {
++    'cx': ['Clear', 'Initialize', 'GetItem', 'IndexedGetter', 'IndexedSetter', 'InsertItemBefore', 'ReplaceItem', 'RemoveItem', 'AppendItem', 'CreateSVGTransformFromMatrix', 'Consolidate'],
++},
++
++'SVGUseElement': {
++    'cx': ['X', 'Y', 'Width', 'Height', 'Href'],
++},
++
++'SVGViewElement': {
++    'cx': ['ViewBox', 'PreserveAspectRatio'],
 +},
 +
  'NodeIterator': {
@@ -604,7 +869,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,12 +1357,36 @@
+@@ -1048,12 +1631,36 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -642,7 +907,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Permissions': {
-@@ -1071,6 +1404,10 @@
+@@ -1071,6 +1678,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -653,7 +918,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1100,14 +1437,38 @@
+@@ -1100,14 +1711,38 @@
      'cx': ['CreateFromJson', 'Clone', 'Error', 'Redirect', 'Text', 'Blob', 'FormData', 'Json', 'ArrayBuffer', 'Bytes', 'Headers', 'TextStream'],
  },
  
@@ -695,7 +960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Sanitizer': {
-@@ -1128,6 +1489,7 @@
+@@ -1128,6 +1763,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -703,7 +968,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1187,7 +1549,32 @@
+@@ -1180,6 +1816,7 @@
+         'SetInnerHTML',
+         'StyleSheets',
+     ],
++    'no_gc': ['ElementFromPoint', 'ElementsFromPoint'],
+ },
+ 
+ 'StaticRange': {
+@@ -1187,7 +1824,32 @@
  },
  
  'StorageManager': {
@@ -737,7 +1010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'StyleSheet': {
-@@ -1204,8 +1591,12 @@
+@@ -1204,8 +1866,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -751,7 +1024,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1370,7 +1761,18 @@
+@@ -1370,7 +2036,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -770,7 +1043,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1454,10 +1856,16 @@
+@@ -1454,10 +2131,16 @@
      'cx': ['Focus', 'Navigate'],
  },
  
@@ -787,7 +1060,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1880,7 @@
+@@ -1472,6 +2155,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -795,7 +1068,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1492,12 +1901,25 @@
+@@ -1492,12 +2176,25 @@
          'SetInterval',
          'SetOpener',
          'SetTimeout',
@@ -821,7 +1094,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1521,7 +1943,7 @@
+@@ -1521,7 +2218,7 @@
  },
  
  'WorkerNavigator': {
@@ -830,7 +1103,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
-@@ -1607,7 +2029,11 @@
+@@ -1607,7 +2304,11 @@
  
  'ReadableStream': {
      'realm': ['PipeTo', 'PipeThrough'],
@@ -843,7 +1116,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  "ReadableStreamDefaultController": {
-@@ -1681,6 +2107,38 @@
+@@ -1681,6 +2382,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -882,7 +1155,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CSPViolationReportBody': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -1807,6 +2265,26 @@
+@@ -1807,6 +2540,26 @@
  }
  
  Unions = {
@@ -1019,7 +1292,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              handleInvalidEnumValueCode = failureCode or f"throw_type_error(cx, error.as_ref()); {exceptionCode}"
          else:
              handleInvalidEnumValueCode = "return true;"
-@@ -1486,7 +1541,7 @@
+@@ -1399,6 +1454,13 @@
+     if type.nullable():
+         declType = CGWrapper(declType, pre="Option<", post=">")
+ 
++    # (kweb) As Firefox says it.
++    if failOrPropagate.startswith("throw_type_error(cx, error.as_ref())") and (
++            type.nullable() and type.inner or type).tag() in (IDLType.Tags.float, IDLType.Tags.double):
++        failOrPropagate = (
++            f'throw_type_error(cx, c"{firstCap(sourceDescription)} is not a finite floating-point value.");\n'
++            f"{exceptionCode}")
++
+     template = fromJSValTemplate(conversionBehavior, failOrPropagate, exceptionCode)
+ 
+     if defaultValue is not None:
+@@ -1486,7 +1548,7 @@
      """
      converter: CGThing
      def __init__(self, argument: IDLArgument | FakeArgument, index: int, args: str, argc: str, descriptorProvider: DescriptorProvider,
@@ -1028,7 +1315,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          CGThing.__init__(self)
          assert not argument.defaultValue or argument.optional
  
-@@ -1501,7 +1556,14 @@
+@@ -1501,7 +1563,14 @@
              defaultValue=argument.defaultValue,
              isMember="Variadic" if argument.variadic else False,
              isAutoRooted=type_needs_auto_root(argument.type),
@@ -1044,7 +1331,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          template = info.template
          default = info.default
          declType = info.declType
-@@ -1529,6 +1591,19 @@
+@@ -1529,6 +1598,19 @@
              self.converter = instantiateJSToNativeConversionTemplate(
                  template, replacementVariables, declType, arg,
                  needsAutoRoot=type_needs_auto_root(argument.type))
@@ -1064,7 +1351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          else:
              assert argument.optional
-@@ -3079,6 +3154,9 @@
+@@ -3079,6 +3161,9 @@
                  valuetype = fixupInterfaceTypeReferences(
                      getRetvalDeclarationForType(iterableDecl.valueType, descriptor).define()
                  )
@@ -1074,7 +1361,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  traits += [f"crate::like::Maplike<Key={keytype}, Value={valuetype}>"]
              if iterableDecl.isSetlike():
                  keytype = fixupInterfaceTypeReferences(
-@@ -3353,6 +3431,13 @@
+@@ -3353,6 +3438,13 @@
              assert isinstance(func, list) and len(func) == 1
              conditions.append(f"D::{func[0]}(cx, aObj)")
  
@@ -1088,7 +1375,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          secure = iface.getExtendedAttribute("SecureContext")
          if secure:
              conditions.append("""
-@@ -3828,17 +3913,34 @@
+@@ -3828,17 +3920,34 @@
                """
          interface = self.descriptor.interface
          for m in interface.members:
@@ -1124,7 +1411,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                             global.handle()));
                      if is_satisfied {
                        rooted!(&in(cx) let mut temp = UndefinedValue());
-@@ -3850,7 +3952,8 @@
+@@ -3850,7 +3959,8 @@
                        }
                      }
                      """,
@@ -1134,7 +1421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ret += 'true\n'
          return CGGeneric(ret)
  
-@@ -3927,6 +4030,8 @@
+@@ -3927,6 +4037,8 @@
                  protoGetter = "InitType::RealmErrorPrototype"
              elif self.descriptor.interface.isIteratorInterface():
                  protoGetter = "InitType::RealmIteratorPrototype"
@@ -1143,7 +1430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              else:
                  protoGetter = "InitType::RealmObjectPrototype"
          else:
-@@ -3981,6 +4086,18 @@
+@@ -3981,6 +4093,18 @@
                      rooted!(&in(cx) let mut prototype = ptr::null_mut::<JSObject>());
                      prototype.set(create_interface::<D>(cx, init, global, cache));
                      """)]
@@ -1162,7 +1449,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.descriptor.hasNamedPropertiesObject():
                   assert not self.haveUnscopables
  
-@@ -4035,8 +4152,16 @@
+@@ -4035,8 +4159,16 @@
                      defineFn = "JS_DefinePropertyById2"
                      prop = "iteratorId.handle()"
                      enumFlags = "0 as u32"  # Not enumerable, per spec.
@@ -1180,7 +1467,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  else:
                      getSymbolJSID = None
                      defineFn = "JS_DefineProperty"
-@@ -4478,9 +4603,13 @@
+@@ -4478,9 +4610,13 @@
          self.arguments = arguments
          self.argCount = len(arguments)
          cgThings: list[CGThing] = []
@@ -1195,7 +1482,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                           i in range(argConversionStartsAt, self.argCount)])
  
          errorResult = None
-@@ -4519,7 +4648,7 @@
+@@ -4519,7 +4655,7 @@
          return "argc"
  
      def getArguments(self) -> list[tuple[IDLArgument | FakeArgument, str]]:
@@ -1204,7 +1491,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      def isFallible(self) -> bool:
          return 'infallible' not in self.extendedAttributes
-@@ -4743,7 +4872,8 @@
+@@ -4743,7 +4879,8 @@
              let cx = &mut cx;
              return exception_to_promise(cx, (*args).rval());
              """,
@@ -1214,7 +1501,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              args=", ".join(arg.name for arg in self.args),
          ))
  
-@@ -5784,7 +5914,7 @@
+@@ -5784,7 +5921,7 @@
              Err(_) => Err(()),
              Ok((None, search)) => {{
                  Ok(ConversionResult::Failure(
@@ -1223,7 +1510,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ))
              }}
              Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
-@@ -8030,7 +8160,9 @@
+@@ -8030,7 +8167,9 @@
                                           descriptorProvider,
                                           isMember="Dictionary",
                                           defaultValue=member.defaultValue,
@@ -1234,7 +1521,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              for member in dictionary.members]
  
      def define(self) -> str:
-@@ -9441,7 +9573,17 @@
+@@ -8266,7 +8405,9 @@
+         assert (member.defaultValue is None) == (default is None)
+         if not member.optional:
+             assert default is None
+-            default = (f'throw_type_error(cx, c"Missing required member \\"{member.identifier.name}\\".");\n'
++            # (kweb) As Firefox says it (which also names the method that was called).
++            default = (f'throw_type_error(cx, c"Missing required \'{member.identifier.name}\' member of '
++                       f'{self.dictionary.identifier.name}.");\n'
+                        "return Err(());")
+         elif not default:
+             default = "None"
+@@ -9441,7 +9582,17 @@
                  """,
                  trt=trait,
                  method=methodName))
@@ -1253,7 +1551,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              CGGeneric.__init__(self, fill(
                  """
                  let result = ${trt}::${method}(this, cx, arg0);
-@@ -9525,6 +9667,22 @@
+@@ -9525,6 +9676,22 @@
      return "_".join(m.group(0).upper() for m in re.finditer("[A-Z][a-z]*", s))
  
  
@@ -1276,7 +1574,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  def process_arg(expr: str, arg: IDLArgument | FakeArgument) -> str:
      if arg.type.isGeckoInterface() and not arg.type.unroll().inner.isCallback():
          if arg.variadic or arg.type.isSequence():
-@@ -9779,12 +9937,12 @@
+@@ -9779,12 +9946,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
@@ -1342,7 +1640,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/conversions.rs b/servo-script-bindings/conversions.rs
 --- a/servo-script-bindings/conversions.rs
 +++ b/servo-script-bindings/conversions.rs
-@@ -536,7 +536,9 @@
+@@ -427,10 +427,11 @@
+         };
+         match Finite::new(result) {
+             Some(v) => Ok(ConversionResult::Success(v)),
+-            None => {
+-                throw_type_error(cx, c"this argument is not a finite floating-point value");
+-                Err(())
+-            },
++            // (kweb) Which value it is the code around knows: "SVGNumber.value setter: Value
++            // being assigned is not …", as in Firefox.
++            None => Ok(ConversionResult::Failure(
++                c"Value is not a finite floating-point value.".into(),
++            )),
+         }
+     }
+ }
+@@ -536,7 +537,9 @@
      };
  
      unsafe {
@@ -3826,6 +4140,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Func="Window::under_firefox_identity"] readonly attribute object? data;
 +  readonly attribute DOMString stack;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DOMMatrix.webidl b/servo-script-bindings/webidls/DOMMatrix.webidl
+--- a/servo-script-bindings/webidls/DOMMatrix.webidl
++++ b/servo-script-bindings/webidls/DOMMatrix.webidl
+@@ -5,7 +5,7 @@
+ // https://drafts.csswg.org/geometry/#dommatrix
+ 
+ [Exposed=(Window,Worker,PaintWorklet),
+- LegacyWindowAlias=(SVGMatrix,WebKitCSSMatrix),
++ LegacyWindowAlias=WebKitCSSMatrix,
+  Serializable]
+ interface DOMMatrix : DOMMatrixReadOnly {
+     [Throws] constructor(optional (DOMString or sequence<unrestricted double>) init);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DOMPoint.webidl b/servo-script-bindings/webidls/DOMPoint.webidl
+--- a/servo-script-bindings/webidls/DOMPoint.webidl
++++ b/servo-script-bindings/webidls/DOMPoint.webidl
+@@ -11,8 +11,7 @@
+ 
+ // http://dev.w3.org/csswg/geometry/Overview.html#dompoint
+ [Exposed=(Window,Worker,PaintWorklet),
+- Serializable,
+- LegacyWindowAlias=SVGPoint]
++ Serializable]
+ interface DOMPoint : DOMPointReadOnly {
+     [Throws] constructor(optional unrestricted double x = 0, optional unrestricted double y = 0,
+                 optional unrestricted double z = 0, optional unrestricted double w = 1);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DOMRect.webidl b/servo-script-bindings/webidls/DOMRect.webidl
+--- a/servo-script-bindings/webidls/DOMRect.webidl
++++ b/servo-script-bindings/webidls/DOMRect.webidl
+@@ -5,8 +5,7 @@
+ // https://drafts.csswg.org/geometry/#domrect
+ 
+ [Exposed=(Window,Worker),
+- Serializable,
+- LegacyWindowAlias=SVGRect]
++ Serializable]
+ interface DOMRect : DOMRectReadOnly {
+     [Throws] constructor(optional unrestricted double x = 0, optional unrestricted double y = 0,
+                 optional unrestricted double width = 0, optional unrestricted double height = 0);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DragEvent.webidl b/servo-script-bindings/webidls/DragEvent.webidl
 --- a/servo-script-bindings/webidls/DragEvent.webidl
 +++ b/servo-script-bindings/webidls/DragEvent.webidl
@@ -8088,19 +8440,211 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      CryptoKey key,
      sequence<KeyUsage> keyUsages
    );
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAElement.webidl b/servo-script-bindings/webidls/SVGAElement.webidl
+--- a/servo-script-bindings/webidls/SVGAElement.webidl
++++ b/servo-script-bindings/webidls/SVGAElement.webidl
+@@ -3,18 +3,30 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://svgwg.org/svg2-draft/linking.html#InterfaceSVGAElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGAElement : SVGGraphicsElement {
+-  //[SameObject] readonly attribute SVGAnimatedString target;
+-  //attribute DOMString download;
+-  //attribute USVString ping;
+-  //attribute DOMString rel;
+-  //[SameObject, PutForwards=value] readonly attribute DOMTokenList relList;
+-  //attribute DOMString hreflang;
+-  //attribute DOMString type;
++  [SameObject] readonly attribute SVGAnimatedString target;
++  attribute DOMString download;
++  attribute DOMString ping;
++  attribute DOMString rel;
++  attribute DOMString referrerPolicy;
++  [SameObject, PutForwards=value] readonly attribute DOMTokenList relList;
+ 
+-  //attribute DOMString referrerPolicy;
+-};
++  // HTMLHyperlinkElementUtils, but for `href`.
++  readonly attribute USVString origin;
++  attribute USVString protocol;
++  attribute USVString username;
++  attribute USVString password;
++  attribute USVString host;
++  attribute USVString hostname;
++  attribute USVString port;
++  attribute USVString pathname;
++  attribute USVString search;
++  attribute USVString hash;
++
++  attribute DOMString hreflang;
++  attribute DOMString type;
+ 
+-// SVGAElement includes SVGURIReference;
+-// SVGAElement includes HTMLHyperlinkElementUtils;
++  [SameObject] readonly attribute SVGAnimatedString href;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAngle.webidl b/servo-script-bindings/webidls/SVGAngle.webidl
+--- a/servo-script-bindings/webidls/SVGAngle.webidl
++++ b/servo-script-bindings/webidls/SVGAngle.webidl
+@@ -0,0 +1,22 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAngle
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGAngle {
++  const unsigned short SVG_ANGLETYPE_UNKNOWN = 0;
++  const unsigned short SVG_ANGLETYPE_UNSPECIFIED = 1;
++  const unsigned short SVG_ANGLETYPE_DEG = 2;
++  const unsigned short SVG_ANGLETYPE_RAD = 3;
++  const unsigned short SVG_ANGLETYPE_GRAD = 4;
++
++  readonly attribute unsigned short unitType;
++  [SetterThrows] attribute float value;
++  [SetterThrows] attribute float valueInSpecifiedUnits;
++  [SetterThrows] attribute DOMString valueAsString;
++
++  [Throws] undefined newValueSpecifiedUnits(unsigned short unitType, float valueInSpecifiedUnits);
++  [Throws] undefined convertToSpecifiedUnits(unsigned short unitType);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedAngle.webidl b/servo-script-bindings/webidls/SVGAnimatedAngle.webidl
+--- a/servo-script-bindings/webidls/SVGAnimatedAngle.webidl
++++ b/servo-script-bindings/webidls/SVGAnimatedAngle.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedAngle
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGAnimatedAngle {
++  [SameObject] readonly attribute SVGAngle baseVal;
++  [SameObject] readonly attribute SVGAngle animVal;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedBoolean.webidl b/servo-script-bindings/webidls/SVGAnimatedBoolean.webidl
+--- a/servo-script-bindings/webidls/SVGAnimatedBoolean.webidl
++++ b/servo-script-bindings/webidls/SVGAnimatedBoolean.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedBoolean
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGAnimatedBoolean {
++  attribute boolean baseVal;
++  readonly attribute boolean animVal;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedEnumeration.webidl b/servo-script-bindings/webidls/SVGAnimatedEnumeration.webidl
+--- a/servo-script-bindings/webidls/SVGAnimatedEnumeration.webidl
++++ b/servo-script-bindings/webidls/SVGAnimatedEnumeration.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedEnumeration
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGAnimatedEnumeration {
++  [SetterThrows] attribute unsigned short baseVal;
++  readonly attribute unsigned short animVal;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedInteger.webidl b/servo-script-bindings/webidls/SVGAnimatedInteger.webidl
+--- a/servo-script-bindings/webidls/SVGAnimatedInteger.webidl
++++ b/servo-script-bindings/webidls/SVGAnimatedInteger.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedInteger
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGAnimatedInteger {
++  attribute long baseVal;
++  readonly attribute long animVal;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedLengthList.webidl b/servo-script-bindings/webidls/SVGAnimatedLengthList.webidl
+--- a/servo-script-bindings/webidls/SVGAnimatedLengthList.webidl
++++ b/servo-script-bindings/webidls/SVGAnimatedLengthList.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedLengthList
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGAnimatedLengthList {
++  [SameObject] readonly attribute SVGLengthList baseVal;
++  [SameObject] readonly attribute SVGLengthList animVal;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedLength.webidl b/servo-script-bindings/webidls/SVGAnimatedLength.webidl
 --- a/servo-script-bindings/webidls/SVGAnimatedLength.webidl
 +++ b/servo-script-bindings/webidls/SVGAnimatedLength.webidl
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,11 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
 +// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedLength
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGAnimatedLength {
 +  [SameObject] readonly attribute SVGLength baseVal;
 +  [SameObject] readonly attribute SVGLength animVal;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedNumberList.webidl b/servo-script-bindings/webidls/SVGAnimatedNumberList.webidl
+--- a/servo-script-bindings/webidls/SVGAnimatedNumberList.webidl
++++ b/servo-script-bindings/webidls/SVGAnimatedNumberList.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedNumberList
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGAnimatedNumberList {
++  [SameObject] readonly attribute SVGNumberList baseVal;
++  [SameObject] readonly attribute SVGNumberList animVal;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedNumber.webidl b/servo-script-bindings/webidls/SVGAnimatedNumber.webidl
+--- a/servo-script-bindings/webidls/SVGAnimatedNumber.webidl
++++ b/servo-script-bindings/webidls/SVGAnimatedNumber.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedNumber
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGAnimatedNumber {
++  attribute float baseVal;
++  readonly attribute float animVal;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedPreserveAspectRatio.webidl b/servo-script-bindings/webidls/SVGAnimatedPreserveAspectRatio.webidl
+--- a/servo-script-bindings/webidls/SVGAnimatedPreserveAspectRatio.webidl
++++ b/servo-script-bindings/webidls/SVGAnimatedPreserveAspectRatio.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedPreserveAspectRatio
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGAnimatedPreserveAspectRatio {
++  [SameObject] readonly attribute SVGPreserveAspectRatio baseVal;
++  [SameObject] readonly attribute SVGPreserveAspectRatio animVal;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedRect.webidl b/servo-script-bindings/webidls/SVGAnimatedRect.webidl
 --- a/servo-script-bindings/webidls/SVGAnimatedRect.webidl
@@ -8111,11 +8655,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
 +// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedRect
-+// (kweb)
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGAnimatedRect {
-+  [SameObject] readonly attribute DOMRect baseVal;
-+  [SameObject] readonly attribute DOMRectReadOnly animVal;
++  [SameObject] readonly attribute SVGRect baseVal;
++  [SameObject] readonly attribute SVGRect animVal;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedString.webidl b/servo-script-bindings/webidls/SVGAnimatedString.webidl
 --- a/servo-script-bindings/webidls/SVGAnimatedString.webidl
@@ -8131,6 +8675,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +interface SVGAnimatedString {
 +  [CEReactions] attribute DOMString baseVal;
 +  readonly attribute DOMString animVal;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedTransformList.webidl b/servo-script-bindings/webidls/SVGAnimatedTransformList.webidl
+--- a/servo-script-bindings/webidls/SVGAnimatedTransformList.webidl
++++ b/servo-script-bindings/webidls/SVGAnimatedTransformList.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedTransformList
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGAnimatedTransformList {
++  [SameObject] readonly attribute SVGTransformList baseVal;
++  [SameObject] readonly attribute SVGTransformList animVal;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimateElement.webidl b/servo-script-bindings/webidls/SVGAnimateElement.webidl
 --- a/servo-script-bindings/webidls/SVGAnimateElement.webidl
@@ -8174,39 +8733,84 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimationElement.webidl b/servo-script-bindings/webidls/SVGAnimationElement.webidl
 --- a/servo-script-bindings/webidls/SVGAnimationElement.webidl
 +++ b/servo-script-bindings/webidls/SVGAnimationElement.webidl
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,19 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window, Abstract]
 +interface SVGAnimationElement : SVGElement {
++  [Throws] float getStartTime();
++  float getCurrentTime();
++  [Throws] float getSimpleDuration();
++  undefined beginElement();
++  undefined beginElementAt(float offset);
++  undefined endElement();
++  undefined endElementAt(float offset);
++  readonly attribute SVGElement? targetElement;
++  [SameObject] readonly attribute SVGStringList requiredExtensions;
++  [SameObject] readonly attribute SVGStringList systemLanguage;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGCircleElement.webidl b/servo-script-bindings/webidls/SVGCircleElement.webidl
+--- a/servo-script-bindings/webidls/SVGCircleElement.webidl
++++ b/servo-script-bindings/webidls/SVGCircleElement.webidl
+@@ -3,9 +3,10 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://svgwg.org/svg2-draft/shapes.html#InterfaceSVGCircleElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGCircleElement : SVGGeometryElement {
+-  //[SameObject] readonly attribute SVGAnimatedLength cx;
+-  //[SameObject] readonly attribute SVGAnimatedLength cy;
+-  //[SameObject] readonly attribute SVGAnimatedLength r;
++  [SameObject] readonly attribute SVGAnimatedLength cx;
++  [SameObject] readonly attribute SVGAnimatedLength cy;
++  [SameObject] readonly attribute SVGAnimatedLength r;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGClipPathElement.webidl b/servo-script-bindings/webidls/SVGClipPathElement.webidl
 --- a/servo-script-bindings/webidls/SVGClipPathElement.webidl
 +++ b/servo-script-bindings/webidls/SVGClipPathElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,11 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGClipPathElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedEnumeration clipPathUnits;
++  [SameObject] readonly attribute SVGAnimatedTransformList transform;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGComponentTransferFunctionElement.webidl b/servo-script-bindings/webidls/SVGComponentTransferFunctionElement.webidl
 --- a/servo-script-bindings/webidls/SVGComponentTransferFunctionElement.webidl
 +++ b/servo-script-bindings/webidls/SVGComponentTransferFunctionElement.webidl
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,23 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window, Abstract]
 +interface SVGComponentTransferFunctionElement : SVGElement {
++  const unsigned short SVG_FECOMPONENTTRANSFER_TYPE_UNKNOWN = 0;
++  const unsigned short SVG_FECOMPONENTTRANSFER_TYPE_IDENTITY = 1;
++  const unsigned short SVG_FECOMPONENTTRANSFER_TYPE_TABLE = 2;
++  const unsigned short SVG_FECOMPONENTTRANSFER_TYPE_DISCRETE = 3;
++  const unsigned short SVG_FECOMPONENTTRANSFER_TYPE_LINEAR = 4;
++  const unsigned short SVG_FECOMPONENTTRANSFER_TYPE_GAMMA = 5;
++
++  [SameObject] readonly attribute SVGAnimatedEnumeration type;
++  [SameObject] readonly attribute SVGAnimatedNumberList tableValues;
++  [SameObject] readonly attribute SVGAnimatedNumber slope;
++  [SameObject] readonly attribute SVGAnimatedNumber intercept;
++  [SameObject] readonly attribute SVGAnimatedNumber amplitude;
++  [SameObject] readonly attribute SVGAnimatedNumber exponent;
++  [SameObject] readonly attribute SVGAnimatedNumber offset;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGDescElement.webidl b/servo-script-bindings/webidls/SVGDescElement.webidl
 --- a/servo-script-bindings/webidls/SVGDescElement.webidl
@@ -8224,12 +8828,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGElement.webidl b/servo-script-bindings/webidls/SVGElement.webidl
 --- a/servo-script-bindings/webidls/SVGElement.webidl
 +++ b/servo-script-bindings/webidls/SVGElement.webidl
-@@ -6,16 +6,10 @@
+@@ -5,20 +5,22 @@
+ // https://svgwg.org/svg2-draft/types.html#InterfaceSVGElement
  [Exposed=Window]
  interface SVGElement : Element {
++  attribute DOMString id; // (kweb) as in Firefox: here too, and not on Element alone
++  [SameObject] readonly attribute SVGAnimatedString className;
  
 -  //[SameObject] readonly attribute SVGAnimatedString className;
-+  [SameObject] readonly attribute SVGAnimatedString className;
++  readonly attribute SVGSVGElement? ownerSVGElement;
++  readonly attribute SVGElement? viewportElement;
  
 -  //[SameObject] readonly attribute DOMStringMap dataset;
 -
@@ -8239,140 +8847,302 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -  //attribute long tabIndex;
 -  //void focus();
 -  //void blur();
-+  readonly attribute SVGSVGElement? ownerSVGElement;
-+  readonly attribute SVGElement? viewportElement;
++  // (kweb) ElementCSSInlineStyle and HTMLOrSVGOrMathMLElement, in Firefox's order.
++  attribute DOMString nonce; // intentionally no [CEReactions]
++  [SameObject, PutForwards=cssText] readonly attribute CSSStyleDeclaration style;
++  [SameObject] readonly attribute StylePropertyMap attributeStyleMap;
++  [SameObject] readonly attribute DOMStringMap dataset;
++  [CEReactions] attribute boolean autofocus;
++  [CEReactions] attribute long tabIndex;
++  undefined focus(optional FocusOptions options = {});
++  undefined blur();
  };
  
  SVGElement includes GlobalEventHandlers;
+ //SVGElement includes SVGElementInstance;
+-SVGElement includes ElementCSSInlineStyle;
+-SVGElement includes HTMLOrSVGOrMathMLElement;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGEllipseElement.webidl b/servo-script-bindings/webidls/SVGEllipseElement.webidl
+--- a/servo-script-bindings/webidls/SVGEllipseElement.webidl
++++ b/servo-script-bindings/webidls/SVGEllipseElement.webidl
+@@ -3,10 +3,11 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://svgwg.org/svg2-draft/shapes.html#InterfaceSVGEllipseElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGEllipseElement : SVGGeometryElement {
+-  //[SameObject] readonly attribute SVGAnimatedLength cx;
+-  //[SameObject] readonly attribute SVGAnimatedLength cy;
+-  //[SameObject] readonly attribute SVGAnimatedLength rx;
+-  //[SameObject] readonly attribute SVGAnimatedLength ry;
++  [SameObject] readonly attribute SVGAnimatedLength cx;
++  [SameObject] readonly attribute SVGAnimatedLength cy;
++  [SameObject] readonly attribute SVGAnimatedLength rx;
++  [SameObject] readonly attribute SVGAnimatedLength ry;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEBlendElement.webidl b/servo-script-bindings/webidls/SVGFEBlendElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEBlendElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEBlendElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,35 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGFEBlendElement : SVGElement {
++  const unsigned short SVG_FEBLEND_MODE_UNKNOWN = 0;
++  const unsigned short SVG_FEBLEND_MODE_NORMAL = 1;
++  const unsigned short SVG_FEBLEND_MODE_MULTIPLY = 2;
++  const unsigned short SVG_FEBLEND_MODE_SCREEN = 3;
++  const unsigned short SVG_FEBLEND_MODE_DARKEN = 4;
++  const unsigned short SVG_FEBLEND_MODE_LIGHTEN = 5;
++  const unsigned short SVG_FEBLEND_MODE_OVERLAY = 6;
++  const unsigned short SVG_FEBLEND_MODE_COLOR_DODGE = 7;
++  const unsigned short SVG_FEBLEND_MODE_COLOR_BURN = 8;
++  const unsigned short SVG_FEBLEND_MODE_HARD_LIGHT = 9;
++  const unsigned short SVG_FEBLEND_MODE_SOFT_LIGHT = 10;
++  const unsigned short SVG_FEBLEND_MODE_DIFFERENCE = 11;
++  const unsigned short SVG_FEBLEND_MODE_EXCLUSION = 12;
++  const unsigned short SVG_FEBLEND_MODE_HUE = 13;
++  const unsigned short SVG_FEBLEND_MODE_SATURATION = 14;
++  const unsigned short SVG_FEBLEND_MODE_COLOR = 15;
++  const unsigned short SVG_FEBLEND_MODE_LUMINOSITY = 16;
++
++  [SameObject] readonly attribute SVGAnimatedString in1;
++  [SameObject] readonly attribute SVGAnimatedString in2;
++  [SameObject] readonly attribute SVGAnimatedEnumeration mode;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEColorMatrixElement.webidl b/servo-script-bindings/webidls/SVGFEColorMatrixElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEColorMatrixElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEColorMatrixElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,23 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGFEColorMatrixElement : SVGElement {
++  const unsigned short SVG_FECOLORMATRIX_TYPE_UNKNOWN = 0;
++  const unsigned short SVG_FECOLORMATRIX_TYPE_MATRIX = 1;
++  const unsigned short SVG_FECOLORMATRIX_TYPE_SATURATE = 2;
++  const unsigned short SVG_FECOLORMATRIX_TYPE_HUEROTATE = 3;
++  const unsigned short SVG_FECOLORMATRIX_TYPE_LUMINANCETOALPHA = 4;
++
++  [SameObject] readonly attribute SVGAnimatedString in1;
++  [SameObject] readonly attribute SVGAnimatedEnumeration type;
++  [SameObject] readonly attribute SVGAnimatedNumberList values;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEComponentTransferElement.webidl b/servo-script-bindings/webidls/SVGFEComponentTransferElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEComponentTransferElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEComponentTransferElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,15 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGFEComponentTransferElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedString in1;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFECompositeElement.webidl b/servo-script-bindings/webidls/SVGFECompositeElement.webidl
 --- a/servo-script-bindings/webidls/SVGFECompositeElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFECompositeElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,30 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGFECompositeElement : SVGElement {
++  const unsigned short SVG_FECOMPOSITE_OPERATOR_UNKNOWN = 0;
++  const unsigned short SVG_FECOMPOSITE_OPERATOR_OVER = 1;
++  const unsigned short SVG_FECOMPOSITE_OPERATOR_IN = 2;
++  const unsigned short SVG_FECOMPOSITE_OPERATOR_OUT = 3;
++  const unsigned short SVG_FECOMPOSITE_OPERATOR_ATOP = 4;
++  const unsigned short SVG_FECOMPOSITE_OPERATOR_XOR = 5;
++  const unsigned short SVG_FECOMPOSITE_OPERATOR_ARITHMETIC = 6;
++  const unsigned short SVG_FECOMPOSITE_OPERATOR_LIGHTER = 7;
++
++  [SameObject] readonly attribute SVGAnimatedString in1;
++  [SameObject] readonly attribute SVGAnimatedString in2;
++  [SameObject] readonly attribute SVGAnimatedEnumeration operator;
++  [SameObject] readonly attribute SVGAnimatedNumber k1;
++  [SameObject] readonly attribute SVGAnimatedNumber k2;
++  [SameObject] readonly attribute SVGAnimatedNumber k3;
++  [SameObject] readonly attribute SVGAnimatedNumber k4;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEConvolveMatrixElement.webidl b/servo-script-bindings/webidls/SVGFEConvolveMatrixElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEConvolveMatrixElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEConvolveMatrixElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,31 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGFEConvolveMatrixElement : SVGElement {
++  const unsigned short SVG_EDGEMODE_UNKNOWN = 0;
++  const unsigned short SVG_EDGEMODE_DUPLICATE = 1;
++  const unsigned short SVG_EDGEMODE_WRAP = 2;
++  const unsigned short SVG_EDGEMODE_NONE = 3;
++
++  [SameObject] readonly attribute SVGAnimatedString in1;
++  [SameObject] readonly attribute SVGAnimatedInteger orderX;
++  [SameObject] readonly attribute SVGAnimatedInteger orderY;
++  [SameObject] readonly attribute SVGAnimatedNumberList kernelMatrix;
++  [SameObject] readonly attribute SVGAnimatedNumber divisor;
++  [SameObject] readonly attribute SVGAnimatedNumber bias;
++  [SameObject] readonly attribute SVGAnimatedInteger targetX;
++  [SameObject] readonly attribute SVGAnimatedInteger targetY;
++  [SameObject] readonly attribute SVGAnimatedEnumeration edgeMode;
++  [SameObject] readonly attribute SVGAnimatedNumber kernelUnitLengthX;
++  [SameObject] readonly attribute SVGAnimatedNumber kernelUnitLengthY;
++  [SameObject] readonly attribute SVGAnimatedBoolean preserveAlpha;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEDiffuseLightingElement.webidl b/servo-script-bindings/webidls/SVGFEDiffuseLightingElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEDiffuseLightingElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEDiffuseLightingElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,19 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGFEDiffuseLightingElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedString in1;
++  [SameObject] readonly attribute SVGAnimatedNumber surfaceScale;
++  [SameObject] readonly attribute SVGAnimatedNumber diffuseConstant;
++  [SameObject] readonly attribute SVGAnimatedNumber kernelUnitLengthX;
++  [SameObject] readonly attribute SVGAnimatedNumber kernelUnitLengthY;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEDisplacementMapElement.webidl b/servo-script-bindings/webidls/SVGFEDisplacementMapElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEDisplacementMapElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEDisplacementMapElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,25 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGFEDisplacementMapElement : SVGElement {
++  const unsigned short SVG_CHANNEL_UNKNOWN = 0;
++  const unsigned short SVG_CHANNEL_R = 1;
++  const unsigned short SVG_CHANNEL_G = 2;
++  const unsigned short SVG_CHANNEL_B = 3;
++  const unsigned short SVG_CHANNEL_A = 4;
++
++  [SameObject] readonly attribute SVGAnimatedString in1;
++  [SameObject] readonly attribute SVGAnimatedString in2;
++  [SameObject] readonly attribute SVGAnimatedNumber scale;
++  [SameObject] readonly attribute SVGAnimatedEnumeration xChannelSelector;
++  [SameObject] readonly attribute SVGAnimatedEnumeration yChannelSelector;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEDistantLightElement.webidl b/servo-script-bindings/webidls/SVGFEDistantLightElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEDistantLightElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEDistantLightElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,11 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGFEDistantLightElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedNumber azimuth;
++  [SameObject] readonly attribute SVGAnimatedNumber elevation;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEDropShadowElement.webidl b/servo-script-bindings/webidls/SVGFEDropShadowElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEDropShadowElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEDropShadowElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,20 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGFEDropShadowElement : SVGElement {
++  undefined setStdDeviation(float stdDeviationX, float stdDeviationY);
++  [SameObject] readonly attribute SVGAnimatedString in1;
++  [SameObject] readonly attribute SVGAnimatedNumber dx;
++  [SameObject] readonly attribute SVGAnimatedNumber dy;
++  [SameObject] readonly attribute SVGAnimatedNumber stdDeviationX;
++  [SameObject] readonly attribute SVGAnimatedNumber stdDeviationY;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEFloodElement.webidl b/servo-script-bindings/webidls/SVGFEFloodElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEFloodElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEFloodElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,14 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGFEFloodElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEFuncAElement.webidl b/servo-script-bindings/webidls/SVGFEFuncAElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEFuncAElement.webidl
@@ -8429,202 +9199,332 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEGaussianBlurElement.webidl b/servo-script-bindings/webidls/SVGFEGaussianBlurElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEGaussianBlurElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEGaussianBlurElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,18 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGFEGaussianBlurElement : SVGElement {
++  undefined setStdDeviation(float stdDeviationX, float stdDeviationY);
++  [SameObject] readonly attribute SVGAnimatedString in1;
++  [SameObject] readonly attribute SVGAnimatedNumber stdDeviationX;
++  [SameObject] readonly attribute SVGAnimatedNumber stdDeviationY;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEImageElement.webidl b/servo-script-bindings/webidls/SVGFEImageElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEImageElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEImageElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,19 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGFEImageElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedPreserveAspectRatio preserveAspectRatio;
++  attribute DOMString? crossOrigin;
++  attribute DOMString fetchPriority;
++  attribute DOMString referrerPolicy;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
++  [SameObject] readonly attribute SVGAnimatedString href;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEMergeElement.webidl b/servo-script-bindings/webidls/SVGFEMergeElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEMergeElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEMergeElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,14 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGFEMergeElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEMergeNodeElement.webidl b/servo-script-bindings/webidls/SVGFEMergeNodeElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEMergeNodeElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEMergeNodeElement.webidl
-@@ -0,0 +1,9 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this
-+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
-+
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
-+[Exposed=Window]
-+interface SVGFEMergeNodeElement : SVGElement {
-+};
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEMorphologyElement.webidl b/servo-script-bindings/webidls/SVGFEMorphologyElement.webidl
---- a/servo-script-bindings/webidls/SVGFEMorphologyElement.webidl
-+++ b/servo-script-bindings/webidls/SVGFEMorphologyElement.webidl
-@@ -0,0 +1,9 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this
-+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
-+
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
-+[Exposed=Window]
-+interface SVGFEMorphologyElement : SVGElement {
-+};
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEOffsetElement.webidl b/servo-script-bindings/webidls/SVGFEOffsetElement.webidl
---- a/servo-script-bindings/webidls/SVGFEOffsetElement.webidl
-+++ b/servo-script-bindings/webidls/SVGFEOffsetElement.webidl
-@@ -0,0 +1,9 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this
-+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
-+
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
-+[Exposed=Window]
-+interface SVGFEOffsetElement : SVGElement {
-+};
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEPointLightElement.webidl b/servo-script-bindings/webidls/SVGFEPointLightElement.webidl
---- a/servo-script-bindings/webidls/SVGFEPointLightElement.webidl
-+++ b/servo-script-bindings/webidls/SVGFEPointLightElement.webidl
-@@ -0,0 +1,9 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this
-+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
-+
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
-+[Exposed=Window]
-+interface SVGFEPointLightElement : SVGElement {
-+};
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFESpecularLightingElement.webidl b/servo-script-bindings/webidls/SVGFESpecularLightingElement.webidl
---- a/servo-script-bindings/webidls/SVGFESpecularLightingElement.webidl
-+++ b/servo-script-bindings/webidls/SVGFESpecularLightingElement.webidl
-@@ -0,0 +1,9 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this
-+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
-+
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
-+[Exposed=Window]
-+interface SVGFESpecularLightingElement : SVGElement {
-+};
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFESpotLightElement.webidl b/servo-script-bindings/webidls/SVGFESpotLightElement.webidl
---- a/servo-script-bindings/webidls/SVGFESpotLightElement.webidl
-+++ b/servo-script-bindings/webidls/SVGFESpotLightElement.webidl
-@@ -0,0 +1,9 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this
-+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
-+
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
-+[Exposed=Window]
-+interface SVGFESpotLightElement : SVGElement {
-+};
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFETileElement.webidl b/servo-script-bindings/webidls/SVGFETileElement.webidl
---- a/servo-script-bindings/webidls/SVGFETileElement.webidl
-+++ b/servo-script-bindings/webidls/SVGFETileElement.webidl
-@@ -0,0 +1,9 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this
-+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
-+
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
-+[Exposed=Window]
-+interface SVGFETileElement : SVGElement {
-+};
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFETurbulenceElement.webidl b/servo-script-bindings/webidls/SVGFETurbulenceElement.webidl
---- a/servo-script-bindings/webidls/SVGFETurbulenceElement.webidl
-+++ b/servo-script-bindings/webidls/SVGFETurbulenceElement.webidl
-@@ -0,0 +1,9 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this
-+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
-+
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
-+[Exposed=Window]
-+interface SVGFETurbulenceElement : SVGElement {
-+};
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFilterElement.webidl b/servo-script-bindings/webidls/SVGFilterElement.webidl
---- a/servo-script-bindings/webidls/SVGFilterElement.webidl
-+++ b/servo-script-bindings/webidls/SVGFilterElement.webidl
-@@ -0,0 +1,9 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this
-+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
-+
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
-+[Exposed=Window]
-+interface SVGFilterElement : SVGElement {
-+};
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFitToViewBox.webidl b/servo-script-bindings/webidls/SVGFitToViewBox.webidl
---- a/servo-script-bindings/webidls/SVGFitToViewBox.webidl
-+++ b/servo-script-bindings/webidls/SVGFitToViewBox.webidl
 @@ -0,0 +1,10 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// https://svgwg.org/svg2-draft/types.html#InterfaceSVGFitToViewBox
-+// (kweb)
-+interface mixin SVGFitToViewBox {
-+  [SameObject] readonly attribute SVGAnimatedRect viewBox;
-+  //[SameObject] readonly attribute SVGAnimatedPreserveAspectRatio preserveAspectRatio;
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGFEMergeNodeElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedString in1;
 +};
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGForeignObjectElement.webidl b/servo-script-bindings/webidls/SVGForeignObjectElement.webidl
---- a/servo-script-bindings/webidls/SVGForeignObjectElement.webidl
-+++ b/servo-script-bindings/webidls/SVGForeignObjectElement.webidl
-@@ -0,0 +1,9 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEMorphologyElement.webidl b/servo-script-bindings/webidls/SVGFEMorphologyElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEMorphologyElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEMorphologyElement.webidl
+@@ -0,0 +1,22 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGFEMorphologyElement : SVGElement {
++  const unsigned short SVG_MORPHOLOGY_OPERATOR_UNKNOWN = 0;
++  const unsigned short SVG_MORPHOLOGY_OPERATOR_ERODE = 1;
++  const unsigned short SVG_MORPHOLOGY_OPERATOR_DILATE = 2;
++
++  [SameObject] readonly attribute SVGAnimatedString in1;
++  [SameObject] readonly attribute SVGAnimatedEnumeration operator;
++  [SameObject] readonly attribute SVGAnimatedNumber radiusX;
++  [SameObject] readonly attribute SVGAnimatedNumber radiusY;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEOffsetElement.webidl b/servo-script-bindings/webidls/SVGFEOffsetElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEOffsetElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEOffsetElement.webidl
+@@ -0,0 +1,17 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGFEOffsetElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedString in1;
++  [SameObject] readonly attribute SVGAnimatedNumber dx;
++  [SameObject] readonly attribute SVGAnimatedNumber dy;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEPointLightElement.webidl b/servo-script-bindings/webidls/SVGFEPointLightElement.webidl
+--- a/servo-script-bindings/webidls/SVGFEPointLightElement.webidl
++++ b/servo-script-bindings/webidls/SVGFEPointLightElement.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGFEPointLightElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedNumber x;
++  [SameObject] readonly attribute SVGAnimatedNumber y;
++  [SameObject] readonly attribute SVGAnimatedNumber z;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFESpecularLightingElement.webidl b/servo-script-bindings/webidls/SVGFESpecularLightingElement.webidl
+--- a/servo-script-bindings/webidls/SVGFESpecularLightingElement.webidl
++++ b/servo-script-bindings/webidls/SVGFESpecularLightingElement.webidl
+@@ -0,0 +1,20 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGFESpecularLightingElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedString in1;
++  [SameObject] readonly attribute SVGAnimatedNumber surfaceScale;
++  [SameObject] readonly attribute SVGAnimatedNumber specularConstant;
++  [SameObject] readonly attribute SVGAnimatedNumber specularExponent;
++  [SameObject] readonly attribute SVGAnimatedNumber kernelUnitLengthX;
++  [SameObject] readonly attribute SVGAnimatedNumber kernelUnitLengthY;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFESpotLightElement.webidl b/servo-script-bindings/webidls/SVGFESpotLightElement.webidl
+--- a/servo-script-bindings/webidls/SVGFESpotLightElement.webidl
++++ b/servo-script-bindings/webidls/SVGFESpotLightElement.webidl
+@@ -0,0 +1,17 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGFESpotLightElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedNumber x;
++  [SameObject] readonly attribute SVGAnimatedNumber y;
++  [SameObject] readonly attribute SVGAnimatedNumber z;
++  [SameObject] readonly attribute SVGAnimatedNumber pointsAtX;
++  [SameObject] readonly attribute SVGAnimatedNumber pointsAtY;
++  [SameObject] readonly attribute SVGAnimatedNumber pointsAtZ;
++  [SameObject] readonly attribute SVGAnimatedNumber specularExponent;
++  [SameObject] readonly attribute SVGAnimatedNumber limitingConeAngle;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFETileElement.webidl b/servo-script-bindings/webidls/SVGFETileElement.webidl
+--- a/servo-script-bindings/webidls/SVGFETileElement.webidl
++++ b/servo-script-bindings/webidls/SVGFETileElement.webidl
+@@ -0,0 +1,15 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGFETileElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedString in1;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFETurbulenceElement.webidl b/servo-script-bindings/webidls/SVGFETurbulenceElement.webidl
+--- a/servo-script-bindings/webidls/SVGFETurbulenceElement.webidl
++++ b/servo-script-bindings/webidls/SVGFETurbulenceElement.webidl
+@@ -0,0 +1,27 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGFETurbulenceElement : SVGElement {
++  const unsigned short SVG_TURBULENCE_TYPE_UNKNOWN = 0;
++  const unsigned short SVG_TURBULENCE_TYPE_FRACTALNOISE = 1;
++  const unsigned short SVG_TURBULENCE_TYPE_TURBULENCE = 2;
++  const unsigned short SVG_STITCHTYPE_UNKNOWN = 0;
++  const unsigned short SVG_STITCHTYPE_STITCH = 1;
++  const unsigned short SVG_STITCHTYPE_NOSTITCH = 2;
++
++  [SameObject] readonly attribute SVGAnimatedNumber baseFrequencyX;
++  [SameObject] readonly attribute SVGAnimatedNumber baseFrequencyY;
++  [SameObject] readonly attribute SVGAnimatedInteger numOctaves;
++  [SameObject] readonly attribute SVGAnimatedNumber seed;
++  [SameObject] readonly attribute SVGAnimatedEnumeration stitchTiles;
++  [SameObject] readonly attribute SVGAnimatedEnumeration type;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString result;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFilterElement.webidl b/servo-script-bindings/webidls/SVGFilterElement.webidl
+--- a/servo-script-bindings/webidls/SVGFilterElement.webidl
++++ b/servo-script-bindings/webidls/SVGFilterElement.webidl
+@@ -0,0 +1,16 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGFilterElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedEnumeration filterUnits;
++  [SameObject] readonly attribute SVGAnimatedEnumeration primitiveUnits;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString href;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGForeignObjectElement.webidl b/servo-script-bindings/webidls/SVGForeignObjectElement.webidl
+--- a/servo-script-bindings/webidls/SVGForeignObjectElement.webidl
++++ b/servo-script-bindings/webidls/SVGForeignObjectElement.webidl
+@@ -0,0 +1,13 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGForeignObjectElement : SVGGraphicsElement {
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGGeometryElement.webidl b/servo-script-bindings/webidls/SVGGeometryElement.webidl
 --- a/servo-script-bindings/webidls/SVGGeometryElement.webidl
 +++ b/servo-script-bindings/webidls/SVGGeometryElement.webidl
-@@ -9,6 +9,6 @@
+@@ -3,12 +3,12 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
-   //boolean isPointInFill(optional DOMPointInit point = {});
-   //boolean isPointInStroke(optional DOMPointInit point = {});
+ // https://svgwg.org/svg2-draft/types.html#InterfaceSVGGeometryElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window, Abstract]
+ interface SVGGeometryElement : SVGGraphicsElement {
+-  //[SameObject] readonly attribute SVGAnimatedNumber pathLength;
+-
+-  //boolean isPointInFill(optional DOMPointInit point = {});
+-  //boolean isPointInStroke(optional DOMPointInit point = {});
 -  //float getTotalLength();
 -  //DOMPoint getPointAtLength(float distance);
++  boolean isPointInFill(optional DOMPointInit point = {});
++  boolean isPointInStroke(optional DOMPointInit point = {});
 +  float getTotalLength();
-+  DOMPoint getPointAtLength(float distance);
++  [Throws] SVGPoint getPointAtLength(float distance);
++  [SameObject] readonly attribute SVGAnimatedNumber pathLength;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGGradientElement.webidl b/servo-script-bindings/webidls/SVGGradientElement.webidl
+--- a/servo-script-bindings/webidls/SVGGradientElement.webidl
++++ b/servo-script-bindings/webidls/SVGGradientElement.webidl
+@@ -3,18 +3,16 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://svgwg.org/svg2-draft/pservers.html#InterfaceSVGGradientElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGGradientElement : SVGElement {
++  const unsigned short SVG_SPREADMETHOD_UNKNOWN = 0;
++  const unsigned short SVG_SPREADMETHOD_PAD = 1;
++  const unsigned short SVG_SPREADMETHOD_REFLECT = 2;
++  const unsigned short SVG_SPREADMETHOD_REPEAT = 3;
+ 
+-  // Spread Method Types
+-  //const unsigned short SVG_SPREADMETHOD_UNKNOWN = 0;
+-  //const unsigned short SVG_SPREADMETHOD_PAD = 1;
+-  //const unsigned short SVG_SPREADMETHOD_REFLECT = 2;
+-  //const unsigned short SVG_SPREADMETHOD_REPEAT = 3;
+-
+-  //[SameObject] readonly attribute SVGAnimatedEnumeration gradientUnits;
+-  //[SameObject] readonly attribute SVGAnimatedTransformList gradientTransform;
+-  //[SameObject] readonly attribute SVGAnimatedEnumeration spreadMethod;
++  [SameObject] readonly attribute SVGAnimatedEnumeration gradientUnits;
++  [SameObject] readonly attribute SVGAnimatedTransformList gradientTransform;
++  [SameObject] readonly attribute SVGAnimatedEnumeration spreadMethod;
++  [SameObject] readonly attribute SVGAnimatedString href;
+ };
+-
+-//SVGGradientElement includes SVGURIReference;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGGraphicsElement.webidl b/servo-script-bindings/webidls/SVGGraphicsElement.webidl
 --- a/servo-script-bindings/webidls/SVGGraphicsElement.webidl
 +++ b/servo-script-bindings/webidls/SVGGraphicsElement.webidl
-@@ -3,20 +3,21 @@
+@@ -3,20 +3,20 @@
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
  // https://svgwg.org/svg2-draft/types.html#InterfaceSVGGraphicsElement
@@ -8641,20 +9541,78 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  boolean clipped = false;
 +};
  
++// (kweb) What Firefox has, in its order.
  [Exposed=Window, Abstract]
  interface SVGGraphicsElement : SVGElement {
-   //[SameObject] readonly attribute SVGAnimatedTransformList transform;
- 
+-  //[SameObject] readonly attribute SVGAnimatedTransformList transform;
+-
 -  //DOMRect getBBox(optional SVGBoundingBoxOptions options);
 -  //DOMMatrix? getCTM();
 -  //DOMMatrix? getScreenCTM();
-+  // (kweb) The fill's box, whatever the options say.
-+  DOMRect getBBox(optional SVGBoundingBoxOptions options = {});
-+  DOMMatrix? getCTM();
-+  DOMMatrix? getScreenCTM();
++  SVGRect getBBox(optional SVGBoundingBoxOptions options = {});
++  SVGMatrix? getCTM();
++  SVGMatrix? getScreenCTM();
++  [SameObject] readonly attribute SVGAnimatedTransformList transform;
++  [SameObject] readonly attribute SVGStringList requiredExtensions;
++  [SameObject] readonly attribute SVGStringList systemLanguage;
  };
+-
+-//SVGGraphicsElement includes SVGTests;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGImageElement.webidl b/servo-script-bindings/webidls/SVGImageElement.webidl
+--- a/servo-script-bindings/webidls/SVGImageElement.webidl
++++ b/servo-script-bindings/webidls/SVGImageElement.webidl
+@@ -3,14 +3,18 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
- //SVGGraphicsElement includes SVGTests;
+ // https://svgwg.org/svg2-draft/embedded.html#InterfaceSVGImageElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGImageElement : SVGGraphicsElement {
+-  //[SameObject] readonly attribute SVGAnimatedLength x;
+-  //[SameObject] readonly attribute SVGAnimatedLength y;
+-  //[SameObject] readonly attribute SVGAnimatedLength width;
+-  //[SameObject] readonly attribute SVGAnimatedLength height;
+-  //[SameObject] readonly attribute SVGAnimatedPreserveAspectRatio preserveAspectRatio;
+-  //attribute DOMString? crossOrigin;
++  [NewObject] Promise<undefined> decode();
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedPreserveAspectRatio preserveAspectRatio;
++  attribute DOMString? crossOrigin;
++  attribute DOMString fetchPriority;
++  attribute DOMString referrerPolicy;
++  attribute DOMString decoding;
++  [SameObject] readonly attribute SVGAnimatedString href;
+ };
+-
+-//SVGImageElement includes SVGURIReference;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGLengthList.webidl b/servo-script-bindings/webidls/SVGLengthList.webidl
+--- a/servo-script-bindings/webidls/SVGLengthList.webidl
++++ b/servo-script-bindings/webidls/SVGLengthList.webidl
+@@ -0,0 +1,21 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGLengthList
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGLengthList {
++  readonly attribute unsigned long length;
++  readonly attribute unsigned long numberOfItems;
++
++  [Throws] undefined clear();
++  [Throws] SVGLength initialize(SVGLength newItem);
++  [Throws] SVGLength getItem(unsigned long index);
++  getter SVGLength (unsigned long index);
++  [Throws] SVGLength insertItemBefore(SVGLength newItem, unsigned long index);
++  [Throws] SVGLength replaceItem(SVGLength newItem, unsigned long index);
++  [Throws] SVGLength removeItem(unsigned long index);
++  [Throws] SVGLength appendItem(SVGLength newItem);
++  [Throws] setter undefined (unsigned long index, SVGLength newItem);
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGLength.webidl b/servo-script-bindings/webidls/SVGLength.webidl
 --- a/servo-script-bindings/webidls/SVGLength.webidl
 +++ b/servo-script-bindings/webidls/SVGLength.webidl
@@ -8687,31 +9645,128 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] undefined newValueSpecifiedUnits(unsigned short unitType, float valueInSpecifiedUnits);
 +  [Throws] undefined convertToSpecifiedUnits(unsigned short unitType);
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGLinearGradientElement.webidl b/servo-script-bindings/webidls/SVGLinearGradientElement.webidl
+--- a/servo-script-bindings/webidls/SVGLinearGradientElement.webidl
++++ b/servo-script-bindings/webidls/SVGLinearGradientElement.webidl
+@@ -3,10 +3,11 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://svgwg.org/svg2-draft/pservers.html#InterfaceSVGLinearGradientElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGLinearGradientElement : SVGGradientElement {
+-  //[SameObject] readonly attribute SVGAnimatedLength x1;
+-  //[SameObject] readonly attribute SVGAnimatedLength y1;
+-  //[SameObject] readonly attribute SVGAnimatedLength x2;
+-  //[SameObject] readonly attribute SVGAnimatedLength y2;
++  [SameObject] readonly attribute SVGAnimatedLength x1;
++  [SameObject] readonly attribute SVGAnimatedLength y1;
++  [SameObject] readonly attribute SVGAnimatedLength x2;
++  [SameObject] readonly attribute SVGAnimatedLength y2;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGLineElement.webidl b/servo-script-bindings/webidls/SVGLineElement.webidl
+--- a/servo-script-bindings/webidls/SVGLineElement.webidl
++++ b/servo-script-bindings/webidls/SVGLineElement.webidl
+@@ -3,10 +3,11 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://svgwg.org/svg2-draft/shapes.html#InterfaceSVGLineElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGLineElement : SVGGeometryElement {
+-  //[SameObject] readonly attribute SVGAnimatedLength x1;
+-  //[SameObject] readonly attribute SVGAnimatedLength y1;
+-  //[SameObject] readonly attribute SVGAnimatedLength x2;
+-  //[SameObject] readonly attribute SVGAnimatedLength y2;
++  [SameObject] readonly attribute SVGAnimatedLength x1;
++  [SameObject] readonly attribute SVGAnimatedLength y1;
++  [SameObject] readonly attribute SVGAnimatedLength x2;
++  [SameObject] readonly attribute SVGAnimatedLength y2;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGMarkerElement.webidl b/servo-script-bindings/webidls/SVGMarkerElement.webidl
 --- a/servo-script-bindings/webidls/SVGMarkerElement.webidl
 +++ b/servo-script-bindings/webidls/SVGMarkerElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,28 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGMarkerElement : SVGElement {
++  const unsigned short SVG_MARKERUNITS_UNKNOWN = 0;
++  const unsigned short SVG_MARKERUNITS_USERSPACEONUSE = 1;
++  const unsigned short SVG_MARKERUNITS_STROKEWIDTH = 2;
++  const unsigned short SVG_MARKER_ORIENT_UNKNOWN = 0;
++  const unsigned short SVG_MARKER_ORIENT_AUTO = 1;
++  const unsigned short SVG_MARKER_ORIENT_ANGLE = 2;
++  const unsigned short SVG_MARKER_ORIENT_AUTO_START_REVERSE = 3;
++
++  undefined setOrientToAuto();
++  undefined setOrientToAngle(SVGAngle angle);
++  [SameObject] readonly attribute SVGAnimatedLength refX;
++  [SameObject] readonly attribute SVGAnimatedLength refY;
++  [SameObject] readonly attribute SVGAnimatedEnumeration markerUnits;
++  [SameObject] readonly attribute SVGAnimatedLength markerWidth;
++  [SameObject] readonly attribute SVGAnimatedLength markerHeight;
++  [SameObject] readonly attribute SVGAnimatedEnumeration orientType;
++  [SameObject] readonly attribute SVGAnimatedAngle orientAngle;
++  [SameObject] readonly attribute SVGAnimatedRect viewBox;
++  [SameObject] readonly attribute SVGAnimatedPreserveAspectRatio preserveAspectRatio;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGMaskElement.webidl b/servo-script-bindings/webidls/SVGMaskElement.webidl
 --- a/servo-script-bindings/webidls/SVGMaskElement.webidl
 +++ b/servo-script-bindings/webidls/SVGMaskElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,18 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGMaskElement : SVGElement {
++  const unsigned short SVG_MASKTYPE_LUMINANCE = 0;
++  const unsigned short SVG_MASKTYPE_ALPHA = 1;
++
++  [SameObject] readonly attribute SVGAnimatedEnumeration maskUnits;
++  [SameObject] readonly attribute SVGAnimatedEnumeration maskContentUnits;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGMatrix.webidl b/servo-script-bindings/webidls/SVGMatrix.webidl
+--- a/servo-script-bindings/webidls/SVGMatrix.webidl
++++ b/servo-script-bindings/webidls/SVGMatrix.webidl
+@@ -0,0 +1,27 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://www.w3.org/TR/SVG11/coords.html#InterfaceSVGMatrix
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGMatrix {
++  [SetterThrows] attribute float a;
++  [SetterThrows] attribute float b;
++  [SetterThrows] attribute float c;
++  [SetterThrows] attribute float d;
++  [SetterThrows] attribute float e;
++  [SetterThrows] attribute float f;
++
++  [NewObject, Throws] SVGMatrix multiply(optional DOMMatrix2DInit secondMatrix = {});
++  [NewObject, Throws] SVGMatrix inverse();
++  [NewObject] SVGMatrix translate(float x, float y);
++  [NewObject] SVGMatrix scale(float scaleFactor);
++  [NewObject] SVGMatrix scaleNonUniform(float scaleFactorX, float scaleFactorY);
++  [NewObject] SVGMatrix rotate(float angle);
++  [NewObject, Throws] SVGMatrix rotateFromVector(float x, float y);
++  [NewObject] SVGMatrix flipX();
++  [NewObject] SVGMatrix flipY();
++  [NewObject] SVGMatrix skewX(float angle);
++  [NewObject] SVGMatrix skewY(float angle);
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGMetadataElement.webidl b/servo-script-bindings/webidls/SVGMetadataElement.webidl
 --- a/servo-script-bindings/webidls/SVGMetadataElement.webidl
@@ -8729,31 +9784,252 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGMPathElement.webidl b/servo-script-bindings/webidls/SVGMPathElement.webidl
 --- a/servo-script-bindings/webidls/SVGMPathElement.webidl
 +++ b/servo-script-bindings/webidls/SVGMPathElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,10 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGMPathElement : SVGElement {
++  [SameObject] readonly attribute SVGAnimatedString href;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGNumberList.webidl b/servo-script-bindings/webidls/SVGNumberList.webidl
+--- a/servo-script-bindings/webidls/SVGNumberList.webidl
++++ b/servo-script-bindings/webidls/SVGNumberList.webidl
+@@ -0,0 +1,21 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGNumberList
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGNumberList {
++  readonly attribute unsigned long length;
++  readonly attribute unsigned long numberOfItems;
++
++  [Throws] undefined clear();
++  [Throws] SVGNumber initialize(SVGNumber newItem);
++  [Throws] SVGNumber getItem(unsigned long index);
++  getter SVGNumber (unsigned long index);
++  [Throws] SVGNumber insertItemBefore(SVGNumber newItem, unsigned long index);
++  [Throws] SVGNumber replaceItem(SVGNumber newItem, unsigned long index);
++  [Throws] SVGNumber removeItem(unsigned long index);
++  [Throws] SVGNumber appendItem(SVGNumber newItem);
++  [Throws] setter undefined (unsigned long index, SVGNumber newItem);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGNumber.webidl b/servo-script-bindings/webidls/SVGNumber.webidl
+--- a/servo-script-bindings/webidls/SVGNumber.webidl
++++ b/servo-script-bindings/webidls/SVGNumber.webidl
+@@ -0,0 +1,10 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGNumber
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGNumber {
++  [SetterThrows] attribute float value;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGPathElement.webidl b/servo-script-bindings/webidls/SVGPathElement.webidl
+--- a/servo-script-bindings/webidls/SVGPathElement.webidl
++++ b/servo-script-bindings/webidls/SVGPathElement.webidl
+@@ -2,7 +2,27 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-// https://svgwg.org/svg2-draft/paths.html#InterfaceSVGPathElement
++// https://w3c.github.io/svgwg/specs/paths/#InterfaceSVGPathData
++dictionary SVGPathDataSettings {
++  boolean normalize = false;
++};
++
++dictionary SVGPathSegmentInit {
++  required DOMString type;
++  required sequence<unrestricted float> values;
++};
++
++// (kweb) `values` is an array a script may write to, as in Firefox.
++[Exposed=Window, LegacyNoInterfaceObject]
++interface SVGPathSegment {
++  attribute DOMString type;
++  [Throws] attribute /* sequence<float> */ any values;
++};
++
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGPathElement : SVGGeometryElement {
++  SVGPathSegment? getPathSegmentAtLength(float distance);
++  sequence<SVGPathSegment> getPathData(optional SVGPathDataSettings settings = {});
++  undefined setPathData(sequence<SVGPathSegmentInit> pathData);
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGPatternElement.webidl b/servo-script-bindings/webidls/SVGPatternElement.webidl
 --- a/servo-script-bindings/webidls/SVGPatternElement.webidl
 +++ b/servo-script-bindings/webidls/SVGPatternElement.webidl
-@@ -14,5 +14,5 @@
-   //[SameObject] readonly attribute SVGAnimatedLength height;
- };
+@@ -3,16 +3,17 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
+ // https://svgwg.org/svg2-draft/pservers.html#InterfaceSVGPatternElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGPatternElement : SVGElement {
+-  //[SameObject] readonly attribute SVGAnimatedEnumeration patternUnits;
+-  //[SameObject] readonly attribute SVGAnimatedEnumeration patternContentUnits;
+-  //[SameObject] readonly attribute SVGAnimatedTransformList patternTransform;
+-  //[SameObject] readonly attribute SVGAnimatedLength x;
+-  //[SameObject] readonly attribute SVGAnimatedLength y;
+-  //[SameObject] readonly attribute SVGAnimatedLength width;
+-  //[SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedEnumeration patternUnits;
++  [SameObject] readonly attribute SVGAnimatedEnumeration patternContentUnits;
++  [SameObject] readonly attribute SVGAnimatedTransformList patternTransform;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedRect viewBox;
++  [SameObject] readonly attribute SVGAnimatedPreserveAspectRatio preserveAspectRatio;
++  [SameObject] readonly attribute SVGAnimatedString href;
+ };
+-
 -// SVGPatternElement includes SVGFitToViewBox;
-+SVGPatternElement includes SVGFitToViewBox; // (kweb: the viewBox of it)
- // SVGPatternElement includes SVGURIReference;
+-// SVGPatternElement includes SVGURIReference;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGPointList.webidl b/servo-script-bindings/webidls/SVGPointList.webidl
+--- a/servo-script-bindings/webidls/SVGPointList.webidl
++++ b/servo-script-bindings/webidls/SVGPointList.webidl
+@@ -0,0 +1,21 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGPointList
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGPointList {
++  readonly attribute unsigned long length;
++  readonly attribute unsigned long numberOfItems;
++
++  [Throws] undefined clear();
++  [Throws] SVGPoint initialize(SVGPoint newItem);
++  [Throws] SVGPoint getItem(unsigned long index);
++  getter SVGPoint (unsigned long index);
++  [Throws] SVGPoint insertItemBefore(SVGPoint newItem, unsigned long index);
++  [Throws] SVGPoint replaceItem(SVGPoint newItem, unsigned long index);
++  [Throws] SVGPoint removeItem(unsigned long index);
++  [Throws] SVGPoint appendItem(SVGPoint newItem);
++  [Throws] setter undefined (unsigned long index, SVGPoint newItem);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGPoint.webidl b/servo-script-bindings/webidls/SVGPoint.webidl
+--- a/servo-script-bindings/webidls/SVGPoint.webidl
++++ b/servo-script-bindings/webidls/SVGPoint.webidl
+@@ -0,0 +1,13 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://www.w3.org/TR/SVG11/coords.html#InterfaceSVGPoint
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGPoint {
++  [SetterThrows] attribute float x;
++  [SetterThrows] attribute float y;
++
++  [NewObject, Throws] SVGPoint matrixTransform(optional DOMMatrix2DInit matrix = {});
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGPolygonElement.webidl b/servo-script-bindings/webidls/SVGPolygonElement.webidl
+--- a/servo-script-bindings/webidls/SVGPolygonElement.webidl
++++ b/servo-script-bindings/webidls/SVGPolygonElement.webidl
+@@ -3,8 +3,9 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://svgwg.org/svg2-draft/shapes.html#InterfaceSVGPolygonElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGPolygonElement : SVGGeometryElement {
++  [SameObject] readonly attribute SVGPointList points;
++  [SameObject] readonly attribute SVGPointList animatedPoints;
+ };
+-
+-// SVGPolygonElement includes SVGAnimatedPoints;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGPolylineElement.webidl b/servo-script-bindings/webidls/SVGPolylineElement.webidl
+--- a/servo-script-bindings/webidls/SVGPolylineElement.webidl
++++ b/servo-script-bindings/webidls/SVGPolylineElement.webidl
+@@ -3,8 +3,9 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://svgwg.org/svg2-draft/shapes.html#InterfaceSVGPolylineElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGPolylineElement : SVGGeometryElement {
++  [SameObject] readonly attribute SVGPointList points;
++  [SameObject] readonly attribute SVGPointList animatedPoints;
+ };
+-
+-// SVGPolylineElement includes SVGAnimatedPoints;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGPreserveAspectRatio.webidl b/servo-script-bindings/webidls/SVGPreserveAspectRatio.webidl
+--- a/servo-script-bindings/webidls/SVGPreserveAspectRatio.webidl
++++ b/servo-script-bindings/webidls/SVGPreserveAspectRatio.webidl
+@@ -0,0 +1,26 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/coords.html#InterfaceSVGPreserveAspectRatio
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGPreserveAspectRatio {
++  const unsigned short SVG_PRESERVEASPECTRATIO_UNKNOWN = 0;
++  const unsigned short SVG_PRESERVEASPECTRATIO_NONE = 1;
++  const unsigned short SVG_PRESERVEASPECTRATIO_XMINYMIN = 2;
++  const unsigned short SVG_PRESERVEASPECTRATIO_XMIDYMIN = 3;
++  const unsigned short SVG_PRESERVEASPECTRATIO_XMAXYMIN = 4;
++  const unsigned short SVG_PRESERVEASPECTRATIO_XMINYMID = 5;
++  const unsigned short SVG_PRESERVEASPECTRATIO_XMIDYMID = 6;
++  const unsigned short SVG_PRESERVEASPECTRATIO_XMAXYMID = 7;
++  const unsigned short SVG_PRESERVEASPECTRATIO_XMINYMAX = 8;
++  const unsigned short SVG_PRESERVEASPECTRATIO_XMIDYMAX = 9;
++  const unsigned short SVG_PRESERVEASPECTRATIO_XMAXYMAX = 10;
++  const unsigned short SVG_MEETORSLICE_UNKNOWN = 0;
++  const unsigned short SVG_MEETORSLICE_MEET = 1;
++  const unsigned short SVG_MEETORSLICE_SLICE = 2;
++
++  [SetterThrows] attribute unsigned short align;
++  [SetterThrows] attribute unsigned short meetOrSlice;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGRadialGradientElement.webidl b/servo-script-bindings/webidls/SVGRadialGradientElement.webidl
+--- a/servo-script-bindings/webidls/SVGRadialGradientElement.webidl
++++ b/servo-script-bindings/webidls/SVGRadialGradientElement.webidl
+@@ -3,12 +3,13 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://svgwg.org/svg2-draft/pservers.html#InterfaceSVGRadialGradientElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGRadialGradientElement : SVGGradientElement {
+-  //[SameObject] readonly attribute SVGAnimatedLength cx;
+-  //[SameObject] readonly attribute SVGAnimatedLength cy;
+-  //[SameObject] readonly attribute SVGAnimatedLength r;
+-  //[SameObject] readonly attribute SVGAnimatedLength fx;
+-  //[SameObject] readonly attribute SVGAnimatedLength fy;
+-  //[SameObject] readonly attribute SVGAnimatedLength fr;
++  [SameObject] readonly attribute SVGAnimatedLength cx;
++  [SameObject] readonly attribute SVGAnimatedLength cy;
++  [SameObject] readonly attribute SVGAnimatedLength r;
++  [SameObject] readonly attribute SVGAnimatedLength fx;
++  [SameObject] readonly attribute SVGAnimatedLength fy;
++  [SameObject] readonly attribute SVGAnimatedLength fr;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGRectElement.webidl b/servo-script-bindings/webidls/SVGRectElement.webidl
 --- a/servo-script-bindings/webidls/SVGRectElement.webidl
 +++ b/servo-script-bindings/webidls/SVGRectElement.webidl
-@@ -5,10 +5,10 @@
+@@ -3,12 +3,13 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
  // https://svgwg.org/svg2-draft/shapes.html#InterfaceSVGRectElement
++// (kweb) What Firefox has, in its order.
  [Exposed=Window]
  interface SVGRectElement : SVGGeometryElement {
 -  //[SameObject] readonly attribute SVGAnimatedLength x;
@@ -8769,18 +10045,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [SameObject] readonly attribute SVGAnimatedLength rx;
 +  [SameObject] readonly attribute SVGAnimatedLength ry;
  };
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGScriptElement.webidl b/servo-script-bindings/webidls/SVGScriptElement.webidl
---- a/servo-script-bindings/webidls/SVGScriptElement.webidl
-+++ b/servo-script-bindings/webidls/SVGScriptElement.webidl
-@@ -0,0 +1,9 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGRect.webidl b/servo-script-bindings/webidls/SVGRect.webidl
+--- a/servo-script-bindings/webidls/SVGRect.webidl
++++ b/servo-script-bindings/webidls/SVGRect.webidl
+@@ -0,0 +1,13 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://www.w3.org/TR/SVG11/types.html#InterfaceSVGRect
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGRect {
++  [SetterThrows] attribute float x;
++  [SetterThrows] attribute float y;
++  [SetterThrows] attribute float width;
++  [SetterThrows] attribute float height;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGScriptElement.webidl b/servo-script-bindings/webidls/SVGScriptElement.webidl
+--- a/servo-script-bindings/webidls/SVGScriptElement.webidl
++++ b/servo-script-bindings/webidls/SVGScriptElement.webidl
+@@ -0,0 +1,16 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGScriptElement : SVGElement {
++  attribute DOMString type;
++  attribute boolean async;
++  attribute boolean defer;
++  attribute DOMString? crossOrigin;
++  attribute DOMString fetchPriority;
++  attribute DOMString referrerPolicy;
++  [SameObject] readonly attribute SVGAnimatedString href;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGSetElement.webidl b/servo-script-bindings/webidls/SVGSetElement.webidl
 --- a/servo-script-bindings/webidls/SVGSetElement.webidl
@@ -8795,6 +10095,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +[Exposed=Window]
 +interface SVGSetElement : SVGAnimationElement {
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGStopElement.webidl b/servo-script-bindings/webidls/SVGStopElement.webidl
+--- a/servo-script-bindings/webidls/SVGStopElement.webidl
++++ b/servo-script-bindings/webidls/SVGStopElement.webidl
+@@ -3,7 +3,8 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://svgwg.org/svg2-draft/pservers.html#InterfaceSVGStopElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGStopElement : SVGElement {
+-  //[SameObject] readonly attribute SVGAnimatedNumber offset;
++  [SameObject] readonly attribute SVGAnimatedNumber offset;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGStringList.webidl b/servo-script-bindings/webidls/SVGStringList.webidl
+--- a/servo-script-bindings/webidls/SVGStringList.webidl
++++ b/servo-script-bindings/webidls/SVGStringList.webidl
+@@ -0,0 +1,21 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGStringList
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGStringList {
++  readonly attribute unsigned long length;
++  readonly attribute unsigned long numberOfItems;
++
++  undefined clear();
++  [Throws] DOMString initialize(DOMString newItem);
++  [Throws] DOMString getItem(unsigned long index);
++  getter DOMString (unsigned long index);
++  [Throws] DOMString insertItemBefore(DOMString newItem, unsigned long index);
++  [Throws] DOMString replaceItem(DOMString newItem, unsigned long index);
++  [Throws] DOMString removeItem(unsigned long index);
++  [Throws] DOMString appendItem(DOMString newItem);
++  [Throws] setter undefined (unsigned long index, DOMString newItem);
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGStyleElement.webidl b/servo-script-bindings/webidls/SVGStyleElement.webidl
 --- a/servo-script-bindings/webidls/SVGStyleElement.webidl
 +++ b/servo-script-bindings/webidls/SVGStyleElement.webidl
@@ -8807,24 +10145,93 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// (kweb)
 +[Exposed=Window]
 +interface SVGStyleElement : SVGElement {
++  attribute boolean disabled;
 +  attribute DOMString type;
 +  attribute DOMString media;
 +  attribute DOMString title;
-+  attribute boolean disabled;
 +};
 +
 +SVGStyleElement includes LinkStyle;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGSVGElement.webidl b/servo-script-bindings/webidls/SVGSVGElement.webidl
 --- a/servo-script-bindings/webidls/SVGSVGElement.webidl
 +++ b/servo-script-bindings/webidls/SVGSVGElement.webidl
-@@ -40,6 +40,6 @@
-   //void forceRedraw();
- };
+@@ -3,43 +3,39 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
+ // https://svgwg.org/svg2-draft/struct.html#InterfaceSVGSVGElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGSVGElement : SVGGraphicsElement {
+-
+-  //[SameObject] readonly attribute SVGAnimatedLength x;
+-  //[SameObject] readonly attribute SVGAnimatedLength y;
+-  //[SameObject] readonly attribute SVGAnimatedLength width;
+-  //[SameObject] readonly attribute SVGAnimatedLength height;
+-
+-  //attribute float currentScale;
+-  //[SameObject] readonly attribute DOMPointReadOnly currentTranslate;
+-
+-  //NodeList getIntersectionList(DOMRectReadOnly rect, SVGElement? referenceElement);
+-  //NodeList getEnclosureList(DOMRectReadOnly rect, SVGElement? referenceElement);
+-  //boolean checkIntersection(SVGElement element, DOMRectReadOnly rect);
+-  //boolean checkEnclosure(SVGElement element, DOMRectReadOnly rect);
+-
+-  //void deselectAll();
+-
+-  //SVGNumber createSVGNumber();
+-  //SVGLength createSVGLength();
+-  //SVGAngle createSVGAngle();
+-  //DOMPoint createSVGPoint();
+-  //DOMMatrix createSVGMatrix();
+-  //DOMRect createSVGRect();
+-  //SVGTransform createSVGTransform();
+-  //SVGTransform createSVGTransformFromMatrix(DOMMatrixReadOnly matrix);
+-
+-  //Element getElementById(DOMString elementId);
+-
+-  // Deprecated methods that have no effect when called,
+-  // but which are kept for compatibility reasons.
+-  //unsigned long suspendRedraw(unsigned long maxWaitMilliseconds);
+-  //void unsuspendRedraw(unsigned long suspendHandleID);
+-  //void unsuspendRedrawAll();
+-  //void forceRedraw();
++  const unsigned short SVG_ZOOMANDPAN_UNKNOWN = 0;
++  const unsigned short SVG_ZOOMANDPAN_DISABLE = 1;
++  const unsigned short SVG_ZOOMANDPAN_MAGNIFY = 2;
++
++  unsigned long suspendRedraw(unsigned long max_wait_milliseconds);
++  undefined unsuspendRedraw(unsigned long suspend_handle_id);
++  undefined unsuspendRedrawAll();
++  undefined forceRedraw();
++  undefined pauseAnimations();
++  undefined unpauseAnimations();
++  boolean animationsPaused();
++  float getCurrentTime();
++  undefined setCurrentTime(float seconds);
++  undefined deselectAll();
++  [NewObject] SVGNumber createSVGNumber();
++  [NewObject] SVGLength createSVGLength();
++  [NewObject] SVGAngle createSVGAngle();
++  [NewObject] SVGPoint createSVGPoint();
++  [NewObject] SVGMatrix createSVGMatrix();
++  [NewObject] SVGRect createSVGRect();
++  [NewObject] SVGTransform createSVGTransform();
++  [NewObject, Throws] SVGTransform createSVGTransformFromMatrix(optional DOMMatrix2DInit matrix = {});
++  Element? getElementById(DOMString elementId);
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  attribute float currentScale;
++  [SameObject] readonly attribute SVGPoint currentTranslate;
++  [SameObject] readonly attribute SVGAnimatedRect viewBox;
++  [SameObject] readonly attribute SVGAnimatedPreserveAspectRatio preserveAspectRatio;
++  [SetterThrows] attribute unsigned short zoomAndPan;
+ };
+-
 -//SVGSVGElement includes SVGFitToViewBox;
-+SVGSVGElement includes SVGFitToViewBox; // (kweb: the viewBox of it)
- //SVGSVGElement includes SVGZoomAndPan;
- //SVGSVGElement includes WindowEventHandlers;
+-//SVGSVGElement includes SVGZoomAndPan;
+-//SVGSVGElement includes WindowEventHandlers;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGSwitchElement.webidl b/servo-script-bindings/webidls/SVGSwitchElement.webidl
 --- a/servo-script-bindings/webidls/SVGSwitchElement.webidl
 +++ b/servo-script-bindings/webidls/SVGSwitchElement.webidl
@@ -8841,19 +10248,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGSymbolElement.webidl b/servo-script-bindings/webidls/SVGSymbolElement.webidl
 --- a/servo-script-bindings/webidls/SVGSymbolElement.webidl
 +++ b/servo-script-bindings/webidls/SVGSymbolElement.webidl
-@@ -7,4 +7,4 @@
- interface SVGSymbolElement : SVGGraphicsElement {
- };
+@@ -3,8 +3,11 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
+ // https://svgwg.org/svg2-draft/struct.html#InterfaceSVGSymbolElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGSymbolElement : SVGGraphicsElement {
++  [SameObject] readonly attribute SVGAnimatedRect viewBox;
++  [SameObject] readonly attribute SVGAnimatedPreserveAspectRatio preserveAspectRatio;
++  [SameObject] readonly attribute SVGStringList requiredExtensions;
++  [SameObject] readonly attribute SVGStringList systemLanguage;
+ };
+-
 -//SVGSymbolElement includes SVGFitToViewBox;
-+SVGSymbolElement includes SVGFitToViewBox; // (kweb: the viewBox of it)
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGTextContentElement.webidl b/servo-script-bindings/webidls/SVGTextContentElement.webidl
 --- a/servo-script-bindings/webidls/SVGTextContentElement.webidl
 +++ b/servo-script-bindings/webidls/SVGTextContentElement.webidl
-@@ -12,13 +12,13 @@
-   // [SameObject] readonly attribute SVGAnimatedLength textLength;
-   // [SameObject] readonly attribute SVGAnimatedEnumeration lengthAdjust;
+@@ -3,22 +3,22 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
+ // https://svgwg.org/svg2-draft/text.html#InterfaceSVGTextContentElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window, Abstract]
+ interface SVGTextContentElement : SVGGraphicsElement {
+-  // const unsigned short LENGTHADJUST_UNKNOWN = 0;
+-  // const unsigned short LENGTHADJUST_SPACING = 1;
+-  // const unsigned short LENGTHADJUST_SPACINGANDGLYPHS = 2;
++  const unsigned short LENGTHADJUST_UNKNOWN = 0;
++  const unsigned short LENGTHADJUST_SPACING = 1;
++  const unsigned short LENGTHADJUST_SPACINGANDGLYPHS = 2;
+ 
+-  // [SameObject] readonly attribute SVGAnimatedLength textLength;
+-  // [SameObject] readonly attribute SVGAnimatedEnumeration lengthAdjust;
+-
 -  // long getNumberOfChars();
 -  // float getComputedTextLength();
 -  // float getSubStringLength(unsigned long charnum, unsigned long nchars);
@@ -8866,26 +10294,64 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  long getNumberOfChars();
 +  float getComputedTextLength();
 +  [Throws] float getSubStringLength(unsigned long charnum, unsigned long nchars);
-+  [Throws] DOMPoint getStartPositionOfChar(unsigned long charnum);
-+  [Throws] DOMPoint getEndPositionOfChar(unsigned long charnum);
-+  [Throws] DOMRect getExtentOfChar(unsigned long charnum);
++  [Throws] SVGPoint getStartPositionOfChar(unsigned long charnum);
++  [Throws] SVGPoint getEndPositionOfChar(unsigned long charnum);
++  [Throws] SVGRect getExtentOfChar(unsigned long charnum);
 +  [Throws] float getRotationOfChar(unsigned long charnum);
 +  long getCharNumAtPosition(optional DOMPointInit point = {});
 +  [Throws] undefined selectSubString(unsigned long charnum, unsigned long nchars);
++  [SameObject] readonly attribute SVGAnimatedLength textLength;
++  [SameObject] readonly attribute SVGAnimatedEnumeration lengthAdjust;
  };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGTextPathElement.webidl b/servo-script-bindings/webidls/SVGTextPathElement.webidl
 --- a/servo-script-bindings/webidls/SVGTextPathElement.webidl
 +++ b/servo-script-bindings/webidls/SVGTextPathElement.webidl
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,24 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGTextPathElement : SVGTextContentElement {
++  const unsigned short TEXTPATH_METHODTYPE_UNKNOWN = 0;
++  const unsigned short TEXTPATH_METHODTYPE_ALIGN = 1;
++  const unsigned short TEXTPATH_METHODTYPE_STRETCH = 2;
++  const unsigned short TEXTPATH_SPACINGTYPE_UNKNOWN = 0;
++  const unsigned short TEXTPATH_SPACINGTYPE_AUTO = 1;
++  const unsigned short TEXTPATH_SPACINGTYPE_EXACT = 2;
++  const unsigned short TEXTPATH_SIDETYPE_UNKNOWN = 0;
++  const unsigned short TEXTPATH_SIDETYPE_LEFT = 1;
++  const unsigned short TEXTPATH_SIDETYPE_RIGHT = 2;
++
++  [SameObject] readonly attribute SVGAnimatedLength startOffset;
++  [SameObject] readonly attribute SVGAnimatedEnumeration method;
++  [SameObject] readonly attribute SVGAnimatedEnumeration spacing;
++  [SameObject] readonly attribute SVGAnimatedEnumeration side;
++  [SameObject] readonly attribute SVGAnimatedString href;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGTextPositioningElement.webidl b/servo-script-bindings/webidls/SVGTextPositioningElement.webidl
+--- a/servo-script-bindings/webidls/SVGTextPositioningElement.webidl
++++ b/servo-script-bindings/webidls/SVGTextPositioningElement.webidl
+@@ -3,11 +3,12 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://svgwg.org/svg2-draft/text.html#InterfaceSVGTextPositioningElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window, Abstract]
+ interface SVGTextPositioningElement : SVGTextContentElement {
+-  // [SameObject] readonly attribute SVGAnimatedLengthList x;
+-  // [SameObject] readonly attribute SVGAnimatedLengthList y;
+-  // [SameObject] readonly attribute SVGAnimatedLengthList dx;
+-  // [SameObject] readonly attribute SVGAnimatedLengthList dy;
+-  // [SameObject] readonly attribute SVGAnimatedNumberList rotate;
++  [SameObject] readonly attribute SVGAnimatedLengthList x;
++  [SameObject] readonly attribute SVGAnimatedLengthList y;
++  [SameObject] readonly attribute SVGAnimatedLengthList dx;
++  [SameObject] readonly attribute SVGAnimatedLengthList dy;
++  [SameObject] readonly attribute SVGAnimatedNumberList rotate;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGTitleElement.webidl b/servo-script-bindings/webidls/SVGTitleElement.webidl
 --- a/servo-script-bindings/webidls/SVGTitleElement.webidl
 +++ b/servo-script-bindings/webidls/SVGTitleElement.webidl
@@ -8899,18 +10365,126 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +[Exposed=Window]
 +interface SVGTitleElement : SVGElement {
 +};
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGViewElement.webidl b/servo-script-bindings/webidls/SVGViewElement.webidl
---- a/servo-script-bindings/webidls/SVGViewElement.webidl
-+++ b/servo-script-bindings/webidls/SVGViewElement.webidl
-@@ -0,0 +1,9 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGTransformList.webidl b/servo-script-bindings/webidls/SVGTransformList.webidl
+--- a/servo-script-bindings/webidls/SVGTransformList.webidl
++++ b/servo-script-bindings/webidls/SVGTransformList.webidl
+@@ -0,0 +1,24 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+// (kweb) https://svgwg.org/svg2-draft/, https://drafts.fxtf.org/filter-effects/
-+// The element's class; its attributes are read as any element's (getAttribute).
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGTransformList
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGTransformList {
++  readonly attribute unsigned long length;
++  readonly attribute unsigned long numberOfItems;
++
++  [Throws] undefined clear();
++  [Throws] SVGTransform initialize(SVGTransform newItem);
++  [Throws] SVGTransform getItem(unsigned long index);
++  getter SVGTransform (unsigned long index);
++  [Throws] SVGTransform insertItemBefore(SVGTransform newItem, unsigned long index);
++  [Throws] SVGTransform replaceItem(SVGTransform newItem, unsigned long index);
++  [Throws] SVGTransform removeItem(unsigned long index);
++  [Throws] SVGTransform appendItem(SVGTransform newItem);
++  [Throws] setter undefined (unsigned long index, SVGTransform newItem);
++
++  [NewObject, Throws] SVGTransform createSVGTransformFromMatrix(optional DOMMatrix2DInit matrix = {});
++  [Throws] SVGTransform? consolidate();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGTransform.webidl b/servo-script-bindings/webidls/SVGTransform.webidl
+--- a/servo-script-bindings/webidls/SVGTransform.webidl
++++ b/servo-script-bindings/webidls/SVGTransform.webidl
+@@ -0,0 +1,27 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/coords.html#InterfaceSVGTransform
++// (kweb) What Firefox has, in its order.
++[Exposed=Window]
++interface SVGTransform {
++  const unsigned short SVG_TRANSFORM_UNKNOWN = 0;
++  const unsigned short SVG_TRANSFORM_MATRIX = 1;
++  const unsigned short SVG_TRANSFORM_TRANSLATE = 2;
++  const unsigned short SVG_TRANSFORM_SCALE = 3;
++  const unsigned short SVG_TRANSFORM_ROTATE = 4;
++  const unsigned short SVG_TRANSFORM_SKEWX = 5;
++  const unsigned short SVG_TRANSFORM_SKEWY = 6;
++
++  readonly attribute unsigned short type;
++  [SameObject] readonly attribute SVGMatrix matrix;
++  readonly attribute float angle;
++
++  [Throws] undefined setMatrix(optional DOMMatrix2DInit matrix = {});
++  [Throws] undefined setTranslate(float tx, float ty);
++  [Throws] undefined setScale(float sx, float sy);
++  [Throws] undefined setRotate(float angle, float cx, float cy);
++  [Throws] undefined setSkewX(float angle);
++  [Throws] undefined setSkewY(float angle);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGUnitTypes.webidl b/servo-script-bindings/webidls/SVGUnitTypes.webidl
+--- a/servo-script-bindings/webidls/SVGUnitTypes.webidl
++++ b/servo-script-bindings/webidls/SVGUnitTypes.webidl
+@@ -0,0 +1,14 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGUnitTypes
++// (kweb) As a callback interface, which has no prototype: nor has Firefox's.
++[Exposed=Window]
++callback interface SVGUnitTypes {
++  const unsigned short SVG_UNIT_TYPE_UNKNOWN = 0;
++  const unsigned short SVG_UNIT_TYPE_USERSPACEONUSE = 1;
++  const unsigned short SVG_UNIT_TYPE_OBJECTBOUNDINGBOX = 2;
++
++  undefined unused();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGUseElement.webidl b/servo-script-bindings/webidls/SVGUseElement.webidl
+--- a/servo-script-bindings/webidls/SVGUseElement.webidl
++++ b/servo-script-bindings/webidls/SVGUseElement.webidl
+@@ -3,14 +3,12 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://svgwg.org/svg2-draft/struct.html#InterfaceSVGUseElement
++// (kweb) What Firefox has, in its order.
+ [Exposed=Window]
+ interface SVGUseElement : SVGGraphicsElement {
+-  //[SameObject] readonly attribute SVGAnimatedLength x;
+-  //[SameObject] readonly attribute SVGAnimatedLength y;
+-  //[SameObject] readonly attribute SVGAnimatedLength width;
+-  //[SameObject] readonly attribute SVGAnimatedLength height;
+-  //[SameObject] readonly attribute SVGElement? instanceRoot;
+-  //[SameObject] readonly attribute SVGElement? animatedInstanceRoot;
++  [SameObject] readonly attribute SVGAnimatedLength x;
++  [SameObject] readonly attribute SVGAnimatedLength y;
++  [SameObject] readonly attribute SVGAnimatedLength width;
++  [SameObject] readonly attribute SVGAnimatedLength height;
++  [SameObject] readonly attribute SVGAnimatedString href;
+ };
+-
+-//SVGUseElement includes SVGURIReference;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGViewElement.webidl b/servo-script-bindings/webidls/SVGViewElement.webidl
+--- a/servo-script-bindings/webidls/SVGViewElement.webidl
++++ b/servo-script-bindings/webidls/SVGViewElement.webidl
+@@ -0,0 +1,16 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/
++// (kweb) What Firefox has, in its order.
 +[Exposed=Window]
 +interface SVGViewElement : SVGElement {
++  const unsigned short SVG_ZOOMANDPAN_UNKNOWN = 0;
++  const unsigned short SVG_ZOOMANDPAN_DISABLE = 1;
++  const unsigned short SVG_ZOOMANDPAN_MAGNIFY = 2;
++
++  [SameObject] readonly attribute SVGAnimatedRect viewBox;
++  [SameObject] readonly attribute SVGAnimatedPreserveAspectRatio preserveAspectRatio;
++  [SetterThrows] attribute unsigned short zoomAndPan;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/TaskAttributionTiming.webidl b/servo-script-bindings/webidls/TaskAttributionTiming.webidl
 --- a/servo-script-bindings/webidls/TaskAttributionTiming.webidl

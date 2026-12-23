@@ -514,6 +514,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/webview.rs b/servo/webview.rs
 --- a/servo/webview.rs
 +++ b/servo/webview.rs
+@@ -186,7 +186,7 @@
+             favicon: None,
+             focused: true,
+             animating: false,
+-            cursor: Cursor::Pointer,
++            cursor: Cursor::Default,
+             back_forward_list: Default::default(),
+             back_forward_list_index: 0,
+             user_content_manager: builder.user_content_manager.clone(),
 @@ -216,6 +216,14 @@
              user_content_manager_id,
          };
