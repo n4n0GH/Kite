@@ -64,11 +64,15 @@ finish-args:
   - --socket=cups
   # Geolocation, for pages the user allows it.
   - --system-talk-name=org.freedesktop.GeoClue2
+  # Game controllers in kweb's pages (a Flatpak older than 1.16 knows nothing of it).
+  # Only controllers are opened, no keyboard or mouse (crates/kweb-gamepad).
+  - --device=input
+  # Text to speech in kweb's pages: speech-dispatcher's socket. It can't be started from
+  # in here: it has to run already, or its systemd socket be on, before Kite starts.
+  - --filesystem=xdg-run/speech-dispatcher:ro
   # Not granted, and so not available inside the sandbox: native messaging hosts
   # (KeePassXC's, say), importing from other browsers' profiles, Web MIDI
-  # (ALSA's sequencer: --device=all), game controllers in kweb (--device=input,
-  # Flatpak 1.16), text to speech in kweb (--filesystem=xdg-run/speech-dispatcher:ro),
-  # and placing the picture-in-picture window
+  # (ALSA's sequencer: --device=all), and placing the picture-in-picture window
   # on Wayland (--talk-name=org.kde.KWin, which would let a compromised browser
   # script the window manager). Flatseal or `flatpak override` can add any of them.
 
