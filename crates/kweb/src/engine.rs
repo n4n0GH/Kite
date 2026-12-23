@@ -458,6 +458,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // CSS masks (`mask-image`): Servo's style engine has them behind a switch that Servo
     // itself never sets. kweb's patch to Servo's layout paints them.
     stylo_static_prefs::set_pref!("layout.css.masking.enabled", true);
+    // `background-clip: text` and `-webkit-text-fill-color`, together: a heading in a gradient
+    // has the one for its colours and the other to be clear itself. Painted by kweb's patch too.
+    stylo_static_prefs::set_pref!("layout.css.background-clip.text.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.webkit-text-fill-color.enabled", true);
     // `:has()` and `:nth-child(… of …)`: also behind switches Servo never sets. A style
     // rule with a selector the engine does not know is dropped whole, with all its
     // other selectors: YouTube's rule for the space between suggested videos went that

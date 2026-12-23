@@ -11822,7 +11822,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              );
  
              // Step 6
-@@ -453,6 +509,62 @@
+@@ -453,6 +509,66 @@
      enabled_longhands
  });
  
@@ -11844,7 +11844,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                name.starts_with("column-rule-inset-") ||
 +                matches!(
 +                    *name,
-+                    "column-rule-break" | "column-rule-visibility-items" | "rule-overlap"
++                    "column-rule-break" |
++                        "column-rule-visibility-items" |
++                        "rule-overlap" |
++                        // (Nothing to do here, and not a name of Firefox's.)
++                        "dynamic-range-limit"
 +                )
 +            {
 +                continue;
@@ -11885,7 +11889,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  enum PotentiallyParsedPropertyId {
      Parsed(PropertyId),
      NotParsed(DOMString),
-@@ -468,7 +580,11 @@
+@@ -468,7 +584,11 @@
          if self.readonly {
              // Readonly style declarations are used for getComputedStyle.
              // TODO: include custom properties whose computed value is not the guaranteed-invalid value.
@@ -11898,7 +11902,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
          self.owner.with_block(|pdb| pdb.declarations().len() as u32)
      }
-@@ -566,31 +682,27 @@
+@@ -566,31 +686,27 @@
          }
      }
  
@@ -11943,7 +11947,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
          self.owner.with_block(|pdb| {
              let declaration = pdb.declarations().get(index as usize)?;
-@@ -630,13 +742,11 @@
+@@ -630,13 +746,11 @@
                  &base_url,
                  Some(window.css_error_reporter()),
                  quirks_mode,

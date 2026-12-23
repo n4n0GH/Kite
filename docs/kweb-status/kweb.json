@@ -51,6 +51,7 @@
 "-webkit-order",
 "-webkit-perspective",
 "-webkit-perspective-origin",
+"-webkit-text-fill-color",
 "-webkit-text-security",
 "-webkit-text-size-adjust",
 "-webkit-transform",
