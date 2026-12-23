@@ -88,6 +88,7 @@ fn main() {
         dictionaries: list("KWEB_SPELLING").into_iter().map(Into::into).collect(),
         words: list("KWEB_SPELLING_WORDS"),
     }));
+    kweb::set_small_window(std::env::var("KWEB_PERMIT").as_deref() != Ok("no"));
     let engine = kweb::Engine::start(kweb::Config {
         acid3_rules: std::env::var_os("KWEB_ACID3_RULES").is_some(),
         // (KWEB_GPU=1: painted on the graphics card, read back; else in software.)
@@ -240,6 +241,7 @@ fn main() {
     let mut downloads: Vec<u64> = Vec::new();
     let mut frames = 0;
     let mut sign_ins = 0;
+    let mut video_pictures = 0;
     let mut leaving = None;
     loop {
         let _ = rx.recv_timeout(Duration::from_millis(50));
@@ -377,6 +379,18 @@ fn main() {
                     }
                 }
                 "wheel" => view.wheel(point.0, point.1, n.get(2).copied().unwrap_or(0.0) as f64, n.get(3).copied().unwrap_or(0.0) as f64, false),
+                // (What the user does in the small window: "videoplay", "videopause",
+                // "videomute", "videosound", "videoseek 0 <second>", "videosize w,h", "videoback",
+                // "videoclose".)
+                "videoplay" => view.video_command(kweb::VideoCommand::Play),
+                "videopause" => view.video_command(kweb::VideoCommand::Pause),
+                "videomute" | "videosound" => view.video_command(kweb::VideoCommand::Mute(what == "videomute")),
+                "videoseek" => view.video_command(kweb::VideoCommand::Seek(words.parse().unwrap_or(0.0))),
+                "videosize" => view.small_window_sized(point.0 as i32, point.1 as i32, scale),
+                "videoback" | "videoclose" => {
+                    println!("{at:>6} ms  small window had {video_pictures} pictures");
+                    view.small_window_closed(what == "videoclose");
+                }
                 "reload" => view.reload(),
                 "goback" => view.go_back(),
                 "goforward" => view.go_forward(),
@@ -569,6 +583,23 @@ fn main() {
                         view.pointer_free("Not here.");
                     }
                 }
+                // (The small window: always there, 400 wide. KWEB_VIDEO_PNG: a file for its
+                // newest picture. KWEB_PERMIT=no: there is none.)
+                kweb::Event::SmallWindow(kweb::SmallWindow::Open { width, height }) => {
+                    println!("{at:>6} ms  small window for {width}x{height}");
+                    view.small_window_sized(400, (400 * height / width.max(1)) as i32, scale);
+                }
+                kweb::Event::SmallWindow(kweb::SmallWindow::Picture) => {
+                    if let Some(mut picture) = view.take_video_picture() {
+                        video_pictures += 1;
+                        if let Ok(file) = std::env::var("KWEB_VIDEO_PNG") {
+                            picture.pixels.chunks_exact_mut(4).for_each(|pixel| pixel.swap(0, 2));
+                            image::save_buffer(&file, &picture.pixels, picture.width, picture.height, image::ColorType::Rgba8).expect("write the picture");
+                        }
+                    }
+                }
+                kweb::Event::SmallWindow(kweb::SmallWindow::State(state)) => println!("{at:>6} ms  small window {state:?}"),
+                kweb::Event::SmallWindow(kweb::SmallWindow::Close) => println!("{at:>6} ms  small window closed after {video_pictures} pictures"),
                 kweb::Event::FreePointer => println!("{at:>6} ms  lets go of the pointer"),
                 kweb::Event::AsksToLeave(asks) => println!("{at:>6} ms  asks to leave: {asks}"),
                 kweb::Event::Evaluated { result, .. } => {

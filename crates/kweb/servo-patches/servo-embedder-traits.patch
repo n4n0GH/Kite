@@ -10,7 +10,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  pub enum ContextMenuAction {
      GoBack,
      GoForward,
-@@ -104,6 +104,20 @@
+@@ -104,6 +104,22 @@
      Copy,
      Paste,
      SelectAll,
@@ -21,6 +21,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
 +    ToggleMediaLoop,
 +    /// (kweb) Shows or hides the media element's controls (its `controls` attribute).
 +    ToggleMediaControls,
++    /// (kweb) The video the menu is for in the small window (picture-in-picture), or back.
++    TogglePictureInPicture,
 +    /// (kweb) Pastes the clipboard's text alone.
 +    PasteAsText,
 +    /// (kweb) Puts this in the place of the misspelled word the menu is for.
@@ -31,7 +33,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  }
  
  bitflags! {
-@@ -119,6 +133,14 @@
+@@ -119,6 +135,14 @@
          /// Whether or not the element this context menu was activated for was covered by
          /// a selection.
          const Selection = 1 << 4;
@@ -46,7 +48,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
      }
  }
  
-@@ -132,6 +154,10 @@
+@@ -132,6 +156,10 @@
      pub flags: ContextMenuElementInformationFlags,
      pub link_url: Option<Url>,
      pub image_url: Option<Url>,
@@ -57,7 +59,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  }
  
  /// Request to present an IME to the user when an editable element is focused. If `type` is
-@@ -189,24 +215,37 @@
+@@ -189,24 +217,37 @@
  }
  
  /// Request from Servo to the embedder with the details of the simple dialog to be displayed.

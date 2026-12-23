@@ -1155,7 +1155,7 @@ Item {
 
             Loader {
                 anchors.fill: parent
-                active: wt.inPip
+                active: wt.inPip && !wt.shownByKweb
                 sourceComponent: Item {
                     Kirigami.PlaceholderMessage {
                         anchors.centerIn: parent

@@ -17,6 +17,8 @@ Item {
         function onPluginMessage(tab, message) {
             if (message.plugin !== root.plugin.id) return
             if (message.m.cmd === "videoFound") tab.hasVideo = true
+            // (kweb's pages, frames included: kweb.js.)
+            else if (message.m.cmd === "kwebVideo" && tab.shownByKweb) tab.view.videoIn(message.document, message.top, message.m.video)
             else if (message.m.cmd === "pipEnded" && tab.inPip) root.app.stopPip(true)
         }
     }

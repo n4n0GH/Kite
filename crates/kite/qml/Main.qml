@@ -205,50 +205,93 @@ QtObject {
         return out
     }
 
-    // ---- picture-in-picture (PipWindow.qml, bridge.js __kitePip) ----
-    // One at a time: the tab whose page is shown in the picture-in-picture
-    // window. Its WebEngineView moves into the window and back.
+    // ---- picture-in-picture (PipWindow.qml, plugins/pip/) ----
+    // One at a time: the tab whose video is shown in the picture-in-picture
+    // window. QtWebEngine's view moves into the window and back; a page kweb shows
+    // stays, and hands over its video alone (openVideoWindow).
     property var pipTab: null
     readonly property var pipPlugin: plugins.find(p => p.id === "pip")
     readonly property bool pipAvailable: pluginActions.some(a => a.id === "pip.toggle")
     // Reader view (plugins/reader-view/; kite_core::reader shows its pages), while it's on.
     readonly property bool readerViewAvailable: pluginActions.some(a => a.id === "reader-view.toggle")
+    onPipAvailableChanged: Browser.setKwebSmallWindow(pipAvailable)
     property PipWindow pipWindow: null
     property Component _pipComp: Component { PipWindow {} }
     // Show the video at (x, y) of the tab's page (CSS px; -1: its main video).
     function startPip(tab, x, y) {
         if (!tab || tab.unloaded) return
         if (pipTab === tab) { stopPip(true); return }
+        const none = () => tab.window.toast("No video to show in picture-in-picture on this page", "dialog-information")
+        if (tab.shownByKweb) { tab.view.showVideoApart(ok => { if (!ok) none() }); return }
         if (pipTab) stopPip(false)
         tab.view.runJavaScript("globalThis.__kitePip ? __kitePip.enter(" + (x === undefined ? -1 : x) + ", " + (y === undefined ? -1 : y) + ") : {ok: false}", 1, r => {
-            if (!r || !r.ok) { tab.window.toast("No video to show in picture-in-picture on this page", "dialog-information"); return }
-            if (!pipWindow) {
-                pipWindow = _pipComp.createObject(null)
-                pipWindow.backToTab.connect(() => app.stopPip(true))
-                pipWindow.closeRequested.connect(() => app.stopPip(false, true))
-            }
-            // A quarter of the screen's width, the video's shape.
-            const sw = tab.window.screen ? tab.window.screen.desktopAvailableWidth : 1920
-            const sh = tab.window.screen ? tab.window.screen.desktopAvailableHeight : 1080
-            const w = Math.round(Math.max(320, sw / 4))
-            pipWindow.width = w
-            pipWindow.height = Math.round(w * r.height / r.width)
-            pipWindow.x = sw - pipWindow.width - 24
-            pipWindow.y = sh - pipWindow.height - 24
-            pipWindow.pageTitle = tab.title
+            if (!r || !r.ok) { none(); return }
+            preparePip(tab, r.width, r.height)
             pipTab = tab
             tab.moveViewTo(pipWindow.area)
-            pipWindow.show()
-            pipWindow.raise()
-            // Wayland doesn't let a window ask for any of this by itself.
-            Browser.placePipWindow(pipWindow.title, pipWindow.minimumWidth, pluginSetting(pipPlugin, "allDesktops"))
+            showPip()
         })
+    }
+    // The window, for a video of this size: a quarter of the screen's width, the video's
+    // shape, in the corner.
+    function preparePip(tab, width, height) {
+        if (!pipWindow) {
+            pipWindow = _pipComp.createObject(null)
+            pipWindow.backToTab.connect(() => app.stopPip(true))
+            pipWindow.closeRequested.connect(() => app.stopPip(false, true))
+        }
+        const sw = tab.window.screen ? tab.window.screen.desktopAvailableWidth : 1920
+        const sh = tab.window.screen ? tab.window.screen.desktopAvailableHeight : 1080
+        const w = Math.round(Math.max(320, sw / 4))
+        pipWindow.width = w
+        pipWindow.height = Math.round(w * height / width)
+        pipWindow.x = sw - pipWindow.width - 24
+        pipWindow.y = sh - pipWindow.height - 24
+        pipWindow.pageTitle = tab.title
+    }
+    function showPip() {
+        pipWindow.show()
+        pipWindow.raise()
+        // Wayland doesn't let a window ask for any of this by itself.
+        Browser.placePipWindow(pipWindow.title, pipWindow.minimumWidth, pluginSetting(pipPlugin, "allDesktops"))
+    }
+    // A page kweb shows has a video for the window: the page asked for it
+    // (requestPictureInPicture), or the user (startPip, the video's menu).
+    function openVideoWindow(tab, width, height) {
+        if (!pipAvailable || width <= 0 || height <= 0) { tab.view.smallWindowRefused("Picture-in-picture is not available"); return }
+        if (pipTab && pipTab !== tab) stopPip(false)
+        if (pipTab !== tab) {
+            preparePip(tab, width, height)
+            pipTab = tab
+            pipWindow.page = tab.view
+            showPip()
+        } else {
+            // (Another video of the same page: the window stays where the user has it.)
+            pipWindow.height = Math.round(pipWindow.width * height / width)
+            pipWindow.pageTitle = tab.title
+        }
+        pipWindow.tellSize()
+    }
+    // The page has it back, or is gone.
+    function videoWindowOver(tab) {
+        if (pipTab !== tab || !pipWindow || !pipWindow.page) return
+        pipTab = null
+        pipWindow.page = null
+        pipWindow.hide()
     }
     // `back`: show the tab again (the video keeps playing); `pause`: closed.
     function stopPip(back, pause) {
         const tab = pipTab
         if (!tab) return
         pipTab = null
+        if (pipWindow && pipWindow.page) {
+            const page = pipWindow.page
+            pipWindow.page = null
+            pipWindow.hide()
+            page.smallWindowClosed(!!pause)
+            if (back) tab.activate()
+            return
+        }
         tab.moveViewTo(null)
         tab.view.runJavaScript("globalThis.__kitePip && __kitePip.exit(" + (pause ? "true" : "false") + ")", 1)
         if (pipWindow) pipWindow.hide()
@@ -980,6 +1023,7 @@ QtObject {
         // document.caretRangeFromPoint, which kweb's pages don't have.)
         // Do Not Track and Global Privacy Control are kweb's own (navigator and headers),
         // not scripts: bot checks tell a scripted getter on navigator from a native one.
+        Browser.setKwebSmallWindow(pipAvailable)
         Browser.setKwebPrivacySignals(setting("web.doNotTrack") === true, setting("privacy.globalPrivacyControl") === true)
         // Where the page is scrolled to, for the scroll bars Kite draws (KwebPage.qml).
         wanted.push({name: "kite:kwebScroll", worldId: 1, runsOnSubFrames: false, injectionPoint: 0, sourceCode: Browser.kwebScrollScript()})

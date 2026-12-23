@@ -83,6 +83,10 @@ KiteBuf kweb_view_notice_icon(KwebHandle *view, quint64 id, quint32 *width, quin
 void kweb_view_notice_is(KwebHandle *view, quint64 id, int what);
 void kweb_view_pointer_held(KwebHandle *view, const char *why);
 void kweb_view_pointer_moved(KwebHandle *view, double dx, double dy);
+void kweb_view_small_window(KwebHandle *view, int width, int height, float scale);
+void kweb_view_small_window_over(KwebHandle *view, int pause, const char *refused);
+void kweb_view_video_command(KwebHandle *view, int what, double to);
+KiteBuf kweb_view_video_picture(KwebHandle *view, quint32 *width, quint32 *height);
 void kweb_view_zoom(KwebHandle *view, float zoom);
 void kweb_view_watch_network(KwebHandle *view, int on);
 KiteBuf kweb_view_net_content(KwebHandle *view, uint64_t id);
@@ -765,6 +769,27 @@ void KwebView::pointerMoved(double dx, double dy)
     if (m_view) kweb_view_pointer_moved(m_view, dx, dy);
 }
 
+void KwebView::smallWindowSized(int width, int height, qreal scale)
+{
+    if (m_view) kweb_view_small_window(m_view, width, height, float(scale));
+}
+
+void KwebView::smallWindowClosed(bool pause)
+{
+    if (m_view) kweb_view_small_window_over(m_view, pause, nullptr);
+}
+
+void KwebView::smallWindowRefused(const QString &why)
+{
+    if (m_view) kweb_view_small_window_over(m_view, 0, why.toUtf8().constData());
+}
+
+void KwebView::videoCommand(const QString &what, double to)
+{
+    static const QStringList commands = {QStringLiteral("play"), QStringLiteral("pause"), QStringLiteral("mute"), QStringLiteral("unmute"), QStringLiteral("seek")};
+    if (m_view) kweb_view_video_command(m_view, int(commands.indexOf(what)), to);
+}
+
 void KwebView::setTabId(int tab)
 {
     if (tab == m_tabId) return;
@@ -875,7 +900,7 @@ void KwebView::answerContextMenu(const QString &id, const QString &action)
     if (!m_view) return;
     static const QHash<QString, int> actions = {{QStringLiteral("cut"), 1}, {QStringLiteral("copy"), 2}, {QStringLiteral("paste"), 3}, {QStringLiteral("selectAll"), 4},
                                                 {QStringLiteral("mediaPlayPause"), 5}, {QStringLiteral("mediaLoop"), 6}, {QStringLiteral("mediaControls"), 7},
-                                                {QStringLiteral("pasteAsText"), 8}, {QStringLiteral("undo"), 9}, {QStringLiteral("redo"), 10}};
+                                                {QStringLiteral("pasteAsText"), 8}, {QStringLiteral("undo"), 9}, {QStringLiteral("redo"), 10}, {QStringLiteral("pictureInPicture"), 11}};
     kweb_view_answer_menu(m_view, id.toULongLong(), actions.value(action, 0));
 }
 
@@ -1228,6 +1253,25 @@ void KwebView::pump()
             Q_EMIT screenOnChanged(e.value(QLatin1String("on")).toBool());
         } else if (t == QLatin1String("pointer")) {
             Q_EMIT pointerWished(e.value(QLatin1String("hold")).toBool(), e.value(QLatin1String("unadjusted")).toBool());
+        } else if (t == QLatin1String("smallWindow")) {
+            Q_EMIT smallWindowWished(e.value(QLatin1String("width")).toInt(), e.value(QLatin1String("height")).toInt());
+        } else if (t == QLatin1String("smallWindowOver")) {
+            m_videoState.clear();
+            m_videoPicture = QImage();
+            Q_EMIT smallWindowOver();
+            Q_EMIT videoStateChanged();
+            Q_EMIT videoPictureChanged();
+        } else if (t == QLatin1String("video")) {
+            m_videoState = e.value(QLatin1String("state")).toObject().toVariantMap();
+            Q_EMIT videoStateChanged();
+        } else if (t == QLatin1String("videoPicture")) {
+            quint32 w = 0, h = 0;
+            const KiteBuf pixels = kweb_view_video_picture(m_view, &w, &h);
+            const QImage image = imageOf(pixels, w, h, QImage::Format_RGB32);
+            if (!image.isNull()) {
+                m_videoPicture = image;
+                Q_EMIT videoPictureChanged();
+            }
         } else if (t == QLatin1String("engineEnded")) {
             Q_EMIT engineEnded(e.value(QLatin1String("reason")).toString());
         } else if (t == QLatin1String("divert")) {
@@ -2022,4 +2066,48 @@ QVariantMap KwebView::downloadState(const QString &id)
 void KwebView::forgetDownload(const QString &id)
 {
     kweb_download_forget(id.toULongLong());
+}
+
+KwebVideo::KwebVideo(QQuickItem *parent) : QQuickItem(parent)
+{
+    setFlag(ItemHasContents);
+}
+
+void KwebVideo::setPage(KwebView *page)
+{
+    if (page == m_page) return;
+    if (m_page) m_page->disconnect(this);
+    m_page = page;
+    if (page) connect(page, &KwebView::videoPictureChanged, this, &KwebVideo::take);
+    take();
+    Q_EMIT pageChanged();
+}
+
+void KwebVideo::take()
+{
+    m_picture = m_page ? m_page->videoPicture() : QImage();
+    m_new = true;
+    update();
+}
+
+QSGNode *KwebVideo::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
+{
+    auto *node = static_cast<QSGSimpleTextureNode *>(old);
+    if (m_picture.isNull() || !window()) {
+        delete node;
+        return nullptr;
+    }
+    if (!node) {
+        node = new QSGSimpleTextureNode;
+        node->setOwnsTexture(true);
+        node->setFiltering(QSGTexture::Linear);
+        m_new = true;
+    }
+    if (m_new) {
+        m_new = false;
+        node->setTexture(window()->createTextureFromImage(m_picture, QQuickWindow::TextureIsOpaque));
+    }
+    const QSizeF size = QSizeF(m_picture.size()).scaled(QSizeF(width(), height()), Qt::KeepAspectRatio);
+    node->setRect(QRectF(QPointF((width() - size.width()) / 2, (height() - size.height()) / 2), size));
+    return node;
 }

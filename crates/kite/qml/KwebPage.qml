@@ -380,6 +380,8 @@ KwebView {
         case WebEngineView.ToggleMediaPlayPause: engineAction("mediaPlayPause"); break
         case WebEngineView.ToggleMediaLoop: engineAction("mediaLoop"); break
         case WebEngineView.ToggleMediaControls: engineAction("mediaControls"); break
+        // (Kite's own number: PageContextMenu.qml.)
+        case page.pictureInPictureAction: engineAction("pictureInPicture"); break
         case WebEngineView.CopyImageToClipboard: if (_menu && _menu.image) copyPicture(_menu.image); break
         default: notYet("do that")
         }
@@ -767,6 +769,8 @@ KwebView {
             wt.lastHost = host
             wt.applySiteSettings()
         }
+        // (No script runs in an empty page or Kite's own, to say that it has no video.)
+        if (!/^(https?|file|ftp):/i.test(u)) { _videos = {}; _videosOf = ""; wt.hasVideo = false }
         wt.sendUpdate({url: u})
         // (A load starts at the address before it; the icon known for this one, until
         // the page names its own.)
@@ -828,7 +832,7 @@ KwebView {
     // bar and kept with the site's settings, as for QtWebEngine's pages (WebTab.qml,
     // onRegisterProtocolHandlerRequested).
     onProtocolHandlerRequested: (scheme, url) => wt.askLinkHandler(scheme, url)
-    onCrashedChanged: if (crashed) { wt.crashInfo = {kweb: true, reason: crashReason, how: "", at: Date.now()}; wt.crashed = true; dropContexts() }
+    onCrashedChanged: if (crashed) { wt.crashInfo = {kweb: true, reason: crashReason, how: "", at: Date.now()}; wt.crashed = true; dropContexts(); wt.app.videoWindowOver(wt) }
     // What a page opens is a tab shown by kweb too. One nobody looks at opens its
     // tab in the background, as with QtWebEngine; so does a link the user opened in a
     // new tab (a middle click or a Ctrl+click), unless Shift was held or the settings
@@ -873,6 +877,35 @@ KwebView {
     onBroughtUp: { Browser.useActivationToken(wt.app.noticeToken); wt.app.noticeToken = ""; wt.activate() }
     // No page of kweb's does anything any more: the tab goes on with QtWebEngine.
     onEngineEnded: reason => { const t = wt; t.app.kwebHasEnded(reason); Qt.callLater(() => t.leaveEndedKweb()) }
+    // ---- picture-in-picture (Main.qml openVideoWindow) ----
+    readonly property int pictureInPictureAction: -11
+    // The video each document of the page would show (plugins/pip/kweb.js): {playing, area}
+    // by the document.
+    property var _videos: ({})
+    property string _videosOf: ""  // The page's own document.
+    function videoIn(document, top, video) {
+        const other = top && document !== _videosOf
+        if (other) _videosOf = document
+        const next = other ? {} : Object.assign({}, _videos)
+        if (video) next[document] = {playing: video.playing === true, area: Number(video.area) || 0}
+        else delete next[document]
+        _videos = next
+        wt.hasVideo = Object.keys(next).length > 0
+    }
+    // The main one in the small window: a playing one, else the biggest.
+    function showVideoApart(then) {
+        const best = Object.entries(_videos).sort((a, b) => b[1].playing - a[1].playing || b[1].area - a[1].area)[0]
+        if (!best) { then(false); return }
+        page.runInDocument("globalThis.__kitePip ? __kitePip.toggle() : false", 1, best[0], said => {
+            if (String(said) === "true") { then(true); return }
+            // (A frame that is gone tells nothing any more: the next one.)
+            videoIn(best[0], false, null)
+            showVideoApart(then)
+        })
+    }
+    onSmallWindowWished: (width, height) => wt.app.openVideoWindow(wt, width, height)
+    onSmallWindowOver: wt.app.videoWindowOver(wt)
+
     // The pointer held for a page (requestPointerLock): Kite has the desktop do it, as for
     // QtWebEngine's pages (WebTab.qml, cpp/pointerlock.cpp).
     onPointerWished: (hold, unadjusted) => {
@@ -1024,7 +1057,7 @@ KwebView {
             if (plugin !== "") {
                 let said = null
                 try { said = JSON.parse(text.substring(text.indexOf(":") + 1)) } catch (e) {}
-                if (said) wt.window.pluginMessage(wt, {plugin: plugin, m: said.m})
+                if (said) wt.window.pluginMessage(wt, {plugin: plugin, m: said.m, document: document, top: top})
                 return
             }
         }

@@ -14,7 +14,15 @@
             "files": ["plugins/pip/page.js"],
             "worldId": 1,
             "runsOnSubFrames": false,
-            "injectionPoint": 0
+            "injectionPoint": 0,
+            "engines": ["qtwebengine"]
+        },
+        {
+            "files": ["plugins/pip/kweb.js"],
+            "worldId": 1,
+            "runsOnSubFrames": true,
+            "injectionPoint": 0,
+            "engines": ["kweb"]
         }
     ],
     "settings": {

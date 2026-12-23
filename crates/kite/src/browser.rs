@@ -69,6 +69,9 @@ pub mod qobject {
         #[cxx_name = "setKwebPrivacySignals"]
         fn set_kweb_privacy_signals(self: &Browser, do_not_track: bool, global_privacy_control: bool);
         #[qinvokable]
+        #[cxx_name = "setKwebSmallWindow"]
+        fn set_kweb_small_window(self: &Browser, available: bool);
+        #[qinvokable]
         #[cxx_name = "setKwebFingerprintSites"]
         fn set_kweb_fingerprint_sites(self: &Browser, sites: &QString);
         #[qinvokable]
@@ -1417,6 +1420,13 @@ impl qobject::Browser {
     fn set_kweb_scripts(&self, list: &QString) {
         #[cfg(feature = "kweb")]
         crate::kwebview::set_user_scripts(&list.to_string());
+    }
+    /// Whether there is a small window for a page's video (the picture-in-picture plugin):
+    /// kweb's pages are told, `document.pictureInPictureEnabled`.
+    #[allow(unused_variables)]
+    fn set_kweb_small_window(&self, available: bool) {
+        #[cfg(feature = "kweb")]
+        kweb::set_small_window(available);
     }
     /// Do Not Track and Global Privacy Control for kweb's pages: built into kweb
     /// (`navigator` and the request headers), not a page script, which bot checks see.
@@ -3644,6 +3654,7 @@ const PLUGIN_FILES: &[(&str, &str)] = &[
     ("plugins/vim-keys/keys.js", include_str!("../plugins/vim-keys/keys.js")),
     ("plugins/vim-keys/page.js", include_str!("../plugins/vim-keys/page.js")),
     ("plugins/pip/page.js", include_str!("../plugins/pip/page.js")),
+    ("plugins/pip/kweb.js", include_str!("../plugins/pip/kweb.js")),
     ("plugins/plasma-integration/PlasmaApp.qml", include_str!("../plugins/plasma-integration/PlasmaApp.qml")),
     ("plugins/plasma-integration/page-world.js", include_str!("../plugins/plasma-integration/page-world.js")),
     ("plugins/plasma-integration/page-share-world.js", include_str!("../plugins/plasma-integration/page-share-world.js")),

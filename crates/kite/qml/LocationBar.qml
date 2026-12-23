@@ -224,7 +224,8 @@ QQC2.TextField {
             padding: 2
             visible: field.win.app.pipAvailable && field.tab && (field.tab.hasVideo || field.tab.inPip) && !field.editing
             icon.name: field.tab && field.tab.inPip ? "kite-pip-exit" : "kite-pip"
-            iconTint: field.tab && field.tab.inPip ? Kirigami.Theme.highlightColor : Kirigami.Theme.textColor
+            // (The small window is often the active one, and this window's highlight then pale.)
+            iconTint: field.tab && field.tab.inPip ? RowInk.ink(Kirigami.Theme.highlightColor, Kirigami.Theme.backgroundColor, [Kirigami.Theme.textColor], RowInk.ENOUGH_GRAPHICS) : Kirigami.Theme.textColor
             onClicked: field.win.app.startPip(field.tab)
             QQC2.ToolTip.text: (field.tab && field.tab.inPip ? "Back from picture-in-picture" : "Picture-in-picture")
                 + " (" + field.win.app.shortcutKeys("pip.toggle").map(k => Browser.keySequenceDisplay(k)).join(", ") + ")"

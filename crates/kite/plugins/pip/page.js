@@ -1,4 +1,4 @@
-// Picture-in-picture (Kite's own: QtWebEngine has none). The browser moves the
+// Picture-in-picture in QtWebEngine's pages (Kite's own: that engine has none; kweb.js is for kweb's). The browser moves the
 // page into a small window; here the chosen video is put in the top layer (as
 // a popover, no user gesture needed) filling the viewport, with its native
 // controls. The browser calls __kitePip.enter()/exit() in this world; the

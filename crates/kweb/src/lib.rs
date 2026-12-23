@@ -51,7 +51,9 @@ pub mod downloads;
 mod gpu;
 mod locating;
 mod private_storage;
+mod small_window;
 pub use gpu::{QtShare, SharedFrame};
+pub use small_window::{set_small_window, SmallWindow, VideoCommand, VideoPicture, VideoState};
 mod userscripts;
 
 use std::collections::VecDeque;
@@ -432,6 +434,8 @@ pub enum Event {
     },
     /// It lets go of it.
     FreePointer,
+    /// Its video for the small window, picture-in-picture ([`set_small_window`]).
+    SmallWindow(SmallWindow),
     /// A server asks for a name and a password itself (HTTP authentication), for a page or a
     /// frame, which waits for [`View::answer_sign_in`].
     SignIn(SignInRequest),
@@ -564,6 +568,8 @@ pub enum MenuAction {
     MediaPlayPause,
     MediaLoop,
     MediaControls,
+    /// The video in the small window ([`set_small_window`]), or back in the page.
+    PictureInPicture,
     /// This word in the place of the misspelled one.
     Replace(String),
     Undo,
@@ -865,6 +871,8 @@ pub(crate) struct Shared {
     pub events: Mutex<VecDeque<Event>>,
     pub frame: Mutex<Option<Frame>>,
     pub favicon: Mutex<Option<Frame>>,
+    /// The newest picture for the small window.
+    pub video_picture: Mutex<Option<VideoPicture>>,
     pub notify: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// The exchange of pictures with the window, when painting shared (`gpu.rs`).
     pub gpu: Mutex<Option<Arc<gpu::Handoff>>>,
@@ -910,6 +918,7 @@ impl Shared {
         Arc::new(Self {
             webview_id: std::sync::OnceLock::new(),
             drags: Mutex::new(Drags::default()),
+            video_picture: Mutex::new(None),
             dialog_shown: std::sync::atomic::AtomicBool::new(false),
             events: Mutex::new(VecDeque::new()),
             frame: Mutex::new(None),

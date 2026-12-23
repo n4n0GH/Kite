@@ -408,7 +408,7 @@ The existing plugins are the best reference:
 
 | Look at | To see |
 |---|---|
-| `plugins/pip/` | A small window item, a separate window shared by the whole browser, and a page script reporting what it finds |
+| `plugins/pip/` | A small window item, a separate window shared by the whole browser, and page scripts reporting what they find, one for each engine |
 | `plugins/gestures/` | The window item using a hook in `bootstrap.cpp`, tested logic in `strokes.js`, and a large settings page |
 | `plugins/vim-keys/` | Frames, updating already open tabs, its own `VimBar.qml`, and a page script built from several files |
 | `plugins/plasma-integration/` | A page script in the page's own world beside one in Kite's, context menu items, and talking to the desktop (`kite_core::plasma`) |

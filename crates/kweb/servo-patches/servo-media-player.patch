@@ -173,7 +173,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-player/video.rs b/servo-media-player/video.rs
 --- a/servo-media-player/video.rs
 +++ b/servo-media-player/video.rs
-@@ -11,6 +11,87 @@
+@@ -11,6 +11,160 @@
      Raw(#[conditional_malloc_size_of] Arc<Vec<u8>>),
      Texture(u32),
      OESTexture(u32),
@@ -258,10 +258,83 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        }
 +        out
 +    }
++
++    /// The frame `by` times smaller, each pixel the mean of the ones it stands for.
++    fn to_small_bgra(&self, by: usize, wide: usize, high: usize) -> Option<Vec<u8>> {
++        let (stride, chroma_stride) = (
++            self.width.max(0) as usize,
++            self.chroma_width.max(0) as usize,
++        );
++        let chroma_height = self.chroma_height.max(0) as usize;
++        let chroma = chroma_stride * chroma_height;
++        if self.y.len() < stride * self.height.max(0) as usize ||
++            self.u.len() < if self.nv12 { chroma * 2 } else { chroma } ||
++            (!self.nv12 && self.v.len() < chroma)
++        {
++            return None;
++        }
++        let (kr, kb) = match self.matrix {
++            YuvMatrix::Bt601 => (0.299f32, 0.114f32),
++            YuvMatrix::Bt709 => (0.2126, 0.0722),
++            YuvMatrix::Bt2020 => (0.2627, 0.0593),
++        };
++        let kg = 1. - kr - kb;
++        let (y_offset, y_scale, c_scale) = if self.full_range {
++            (0i32, 1f32, 1f32)
++        } else {
++            (16, 255. / 219., 255. / 224.)
++        };
++        // (In 65536ths, and the luma for the whole block at once.)
++        let fixed = |value: f32| (value * 65536.) as i32;
++        let luma = fixed(y_scale / (by * by) as f32) as i64;
++        let r_v = fixed(2. * (1. - kr) * c_scale);
++        let b_u = fixed(2. * (1. - kb) * c_scale);
++        let g_u = fixed(2. * (1. - kb) * kb / kg * c_scale);
++        let g_v = fixed(2. * (1. - kr) * kr / kg * c_scale);
++        let clamp = |value: i32| ((value + 32768) >> 16).clamp(0, 255) as u8;
++        let mut out = vec![0u8; wide * high * 4];
++        let mut sums = vec![0u32; wide];
++        // (Of the samples of U and V a pixel stands for, up to two each way.)
++        let chroma_steps = if by >= 4 { [0, by / 4] } else { [0, 0] };
++        for (row, line) in out.chunks_exact_mut(wide * 4).enumerate() {
++            sums.fill(0);
++            for y in row * by..(row + 1) * by {
++                let samples = &self.y[y * stride..y * stride + wide * by];
++                for (sum, block) in sums.iter_mut().zip(samples.chunks_exact(by)) {
++                    *sum += block.iter().map(|sample| *sample as u32).sum::<u32>();
++                }
++            }
++            let rows = chroma_steps.map(|step| {
++                (((row * by) / 2 + step).min(chroma_height.saturating_sub(1))) * chroma_stride
++            });
++            for (column, (pixel, sum)) in line.chunks_exact_mut(4).zip(&sums).enumerate() {
++                let (mut u, mut v) = (0i32, 0i32);
++                for from in rows {
++                    for step in chroma_steps {
++                        let at = from + ((column * by) / 2 + step).min(chroma_stride.saturating_sub(1));
++                        let (one, other) = if self.nv12 {
++                            (self.u[at * 2], self.u[at * 2 + 1])
++                        } else {
++                            (self.u[at], self.v[at])
++                        };
++                        u += one as i32;
++                        v += other as i32;
++                    }
++                }
++                let (u, v) = (u / 4 - 128, v / 4 - 128);
++                let light = ((*sum as i64 - y_offset as i64 * (by * by) as i64) * luma) as i32;
++                pixel[0] = clamp(light + b_u * u);
++                pixel[1] = clamp(light - g_u * u - g_v * v);
++                pixel[2] = clamp(light + r_v * v);
++                pixel[3] = 255;
++            }
++        }
++        Some(out)
++    }
  }
  
  pub trait Buffer: Send + Sync {
-@@ -48,10 +129,20 @@
+@@ -48,10 +202,58 @@
      pub fn get_data(&self) -> Arc<Vec<u8>> {
          match self.data {
              VideoFrameData::Raw(ref data) => data.clone(),
@@ -277,6 +350,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            VideoFrameData::Yuv(ref planes) => Some(planes),
 +            _ => None,
 +        }
++    }
++
++    /// (kweb) The frame made smaller, for a window that shows it at about `width` by
++    /// `height` pixels: by a whole number, so that it is no smaller than that (or not at
++    /// all). Its size and its rows, in BGRA.
++    pub fn to_small_bgra(&self, width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
++        let (own_width, own_height) = (self.width.max(0) as usize, self.height.max(0) as usize);
++        let by = (own_width / width.max(1) as usize)
++            .min(own_height / height.max(1) as usize)
++            .max(1);
++        let (wide, high) = (own_width / by, own_height / by);
++        if wide == 0 || high == 0 {
++            return None;
++        }
++        let pixels = match self.data {
++            VideoFrameData::Yuv(ref planes) => planes.to_small_bgra(by, wide, high)?,
++            VideoFrameData::Raw(ref data) => {
++                if data.len() < own_width * own_height * 4 {
++                    return None;
++                }
++                let mut out = Vec::with_capacity(wide * high * 4);
++                for row in 0..high {
++                    for column in 0..wide {
++                        for channel in 0..4 {
++                            let mut sum = 0u32;
++                            for line in 0..by {
++                                let from = ((row * by + line) * own_width + column * by) * 4 + channel;
++                                sum += (0..by).map(|at| data[from + at * 4] as u32).sum::<u32>();
++                            }
++                            out.push((sum / (by * by) as u32) as u8);
++                        }
++                    }
++                }
++                out
++            },
++            _ => return None,
++        };
++        Some((wide as u32, high as u32, pixels))
 +    }
 +
      pub fn get_texture_id(&self) -> u32 {

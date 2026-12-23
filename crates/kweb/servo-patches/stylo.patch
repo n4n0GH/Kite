@@ -9010,6 +9010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            Self::Seeking => ElementState::SEEKING,
 +            Self::Buffering => ElementState::BUFFERING,
 +            Self::Muted => ElementState::MUTED,
++            Self::PictureInPicture => ElementState::PICTURE_IN_PICTURE,
 +            // (The absence of CHECKED, on a check box or radio button.)
 +            Self::Unchecked => ElementState::CHECKED,
 +            Self::LowValue => ElementState::LOW_VALUE,
@@ -9019,7 +9020,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
 +            Self::CustomState(_)
 +            | Self::Lang(_)
 +            | Self::Dir(_)
-+            | Self::PictureInPicture
 +            | Self::XrOverlay
 +            | Self::Past
 +            | Self::Future

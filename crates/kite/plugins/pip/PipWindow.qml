@@ -7,7 +7,8 @@ import org.kde.kite
 
 // The picture-in-picture window: a small window above others holding a
 // tab's page (Main.qml moves the WebEngineView in), in which the page shows
-// only the video (bridge.js). Buttons on hover: back to the tab, close.
+// only the video (page.js); or the video alone, of a page kweb shows
+// (KwebVideoView.qml). Buttons on hover: back to the tab, close.
 Window {
     id: pip
     // Main.qml: back to the tab (keeps playing) or close (pauses).
@@ -15,6 +16,14 @@ Window {
     signal closeRequested()
     property string pageTitle: ""
     readonly property Item area: holder
+    // kweb's page whose video this is, or null.
+    property var page: null
+    readonly property bool pointerIn: hover.hovered
+    // How large the picture is, for the page (PictureInPictureWindow.width).
+    function tellSize() { if (page) page.smallWindowSized(width, height, Screen.devicePixelRatio) }
+    onWidthChanged: resized.restart()
+    onHeightChanged: resized.restart()
+    Timer { id: resized; interval: 50; onTriggered: pip.tellSize() }
 
     title: "Picture-in-Picture"
     flags: Qt.Window | Qt.WindowStaysOnTopHint
@@ -26,6 +35,13 @@ Window {
     onClosing: close => { close.accepted = false; pip.closeRequested() }
 
     Item { id: holder; anchors.fill: parent }
+    Loader {
+        anchors.fill: parent
+        focus: true
+        active: pip.page !== null
+        source: active ? "KwebVideoView.qml" : ""
+        onLoaded: { item.pip = pip; item.page = Qt.binding(() => pip.page) }
+    }
 
     HoverHandler { id: hover }
     Rectangle {

@@ -16,7 +16,7 @@ All paths are under `crates/kite/qml/`, except for plugins. QML files are compil
 | JavaScript popups | `PopupWindow.qml` | `WebTab.onNewWindowRequested` |
 | Extension options | `ExtensionOptionsDialog.qml` | `Main` |
 | Extension login flow | `AuthFlow.qml` | `Main` |
-| Picture-in-picture | `plugins/pip/PipWindow.qml` | `Main.startPip` |
+| Picture-in-picture | `plugins/pip/PipWindow.qml` (in kweb's pages `KwebVideoView.qml` in it: the video alone) | `Main.startPip`; `Main.openVideoWindow` for kweb |
 | Profile picker | `crates/kite/cpp/profiles.cpp` | `kite --pick-profile`, its own process |
 
 The profile picker is Qt Widgets, not QML (it runs before QtWebEngine starts). It shows each

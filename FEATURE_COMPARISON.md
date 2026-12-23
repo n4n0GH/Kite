@@ -48,7 +48,7 @@ ship changes every four weeks, so check the newest versions before relying on a 
 | Command palette (find any action or setting by typing) | ✅ | ⚠️ | ⚠️ | Kite: also switches settings. Chrome and Firefox: some actions from the address bar. |
 | Search in settings | ✅ | ✅ | ✅ | Kite: also the choices and hints of each setting. |
 | Unload inactive tabs (memory saver) | ✅ | ✅ | ✅ | Kite: after 10 minutes unseen by default (adjustable), or from the tab menu. |
-| Picture-in-picture video | ⚠️ | ✅ | ✅ | Kite: its own (address bar button, video menu, Ctrl+Shift+]); not for videos in frames, no page API. |
+| Picture-in-picture video | ⚠️ | ✅ | ✅ | Kite: address bar button, video menu, Ctrl+Shift+]. In kweb also for videos in frames and with the page API; in QtWebEngine neither. |
 | Profiles | ✅ | ✅ | ✅ | Kite: a picker at startup and a Profiles menu; each runs in its own process. |
 | Parental controls (child profiles) | ✅ | ⚠️ | ❌ | Kite: a child's profile blocks adult sites by lists, enforces safe search and takes a parent password to leave. Chrome: supervised accounts through Google's Family Link. Firefox: only follows the system's parental controls. |
 | Private windows | ✅ | ✅ | ✅ | Kite's are purple, bars and title bar, unless switched off, and on KDE Plasma kept out of screenshots and screen recordings. |

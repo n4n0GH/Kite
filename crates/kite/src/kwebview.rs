@@ -1061,6 +1061,13 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                     kweb::Event::KeepsScreenOn(on) => json!({"t": "screenOn", "on": on}),
                     kweb::Event::LacksWidevine(origin) => json!({"t": "lacksWidevine", "origin": origin}),
                     kweb::Event::HoldPointer { unadjusted } => json!({"t": "pointer", "hold": true, "unadjusted": unadjusted}),
+                    kweb::Event::SmallWindow(kweb::SmallWindow::Open { width, height }) => json!({"t": "smallWindow", "width": width, "height": height}),
+                    kweb::Event::SmallWindow(kweb::SmallWindow::Picture) => json!({"t": "videoPicture"}),
+                    // (JSON has no infinity: a live stream's length is -1.)
+                    kweb::Event::SmallWindow(kweb::SmallWindow::State(state)) => json!({"t": "video", "state": {
+                        "width": state.width, "height": state.height, "paused": state.paused, "ended": state.ended, "muted": state.muted, "time": state.time,
+                        "duration": if state.duration.is_finite() { state.duration } else { -1.0 }}}),
+                    kweb::Event::SmallWindow(kweb::SmallWindow::Close) => json!({"t": "smallWindowOver"}),
                     kweb::Event::FreePointer => json!({"t": "pointer", "hold": false}),
                     kweb::Event::Load(load) => json!({"t": "load", "state": match load {
                         kweb::Load::Started => "started",
@@ -1219,6 +1226,65 @@ pub unsafe extern "C" fn kweb_view_frame(h: *mut KwebHandle, width: *mut u32, he
         // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `width` points to C++'s
         // u32, written for the call; `height` points to C++'s u32, written for the call.
         unsafe { picture((*h).view.take_frame(), width, height) }
+    })
+}
+
+/// The small window of the page's video is there, its picture so large (`scale`: the screen's
+/// pixels in one of these).
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_small_window(h: *mut KwebHandle, width: c_int, height: c_int, scale: f32) {
+    crate::ffi::guard("kweb_view_small_window", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.small_window_sized(width, height, scale) }
+    })
+}
+
+/// It is closed (`pause`: and the video with it), or there can be none (`refused`: why).
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_small_window_over(h: *mut KwebHandle, pause: c_int, refused: *const c_char) {
+    crate::ffi::guard("kweb_view_small_window_over", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `refused` is null or a
+        // NUL-terminated string C++ keeps for the call.
+        unsafe {
+            if refused.is_null() {
+                (*h).view.small_window_closed(pause != 0)
+            } else {
+                (*h).view.small_window_refused(text(&refused))
+            }
+        }
+    })
+}
+
+/// What the user does with the video in it: 0 play, 1 pause, 2 mute, 3 unmute, 4 go `to` that
+/// second.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_video_command(h: *mut KwebHandle, what: c_int, to: f64) {
+    crate::ffi::guard("kweb_view_video_command", || {
+        let command = match what {
+            0 => kweb::VideoCommand::Play,
+            1 => kweb::VideoCommand::Pause,
+            2 => kweb::VideoCommand::Mute(true),
+            3 => kweb::VideoCommand::Mute(false),
+            4 => kweb::VideoCommand::Seek(to),
+            _ => return,
+        };
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.video_command(command) }
+    })
+}
+
+/// The newest picture of that video, as `kweb_view_frame` but blue first.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_video_picture(h: *mut KwebHandle, width: *mut u32, height: *mut u32) -> KiteBuf {
+    crate::ffi::guard("kweb_view_video_picture", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `width` and `height` point
+        // to C++'s u32s, written for the call.
+        unsafe {
+            let frame = (*h).view.take_video_picture().unwrap_or_default();
+            *width = frame.width;
+            *height = frame.height;
+            KiteBuf::from_vec(frame.pixels)
+        }
     })
 }
 
@@ -1485,6 +1551,7 @@ pub unsafe extern "C" fn kweb_view_answer_menu(h: *mut KwebHandle, id: u64, acti
                 7 => Some(kweb::MenuAction::MediaControls),
                 8 => Some(kweb::MenuAction::PasteAsText),
                 9 => Some(kweb::MenuAction::Undo),
+                11 => Some(kweb::MenuAction::PictureInPicture),
                 10 => Some(kweb::MenuAction::Redo),
                 _ => None,
             };

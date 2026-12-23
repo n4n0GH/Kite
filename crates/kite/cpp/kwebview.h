@@ -13,6 +13,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QImage>
+#include <QPointer>
 #include <QJSValue>
 #include <QQuickItem>
 #include <QSizeF>
@@ -83,6 +84,10 @@ class KwebView : public QQuickItem
     // does, a tap for a click), the pointer without it nothing, and pages are told of a
     // touch screen (navigator.maxTouchPoints, the pointer and hover media features).
     // Both are taken up by the next page the view loads: reload for the one shown.
+    // The page's video in Kite's small window (smallWindowWished): {width, height (its own
+    // size), paused, ended, muted, time, duration (seconds; -1: a live stream)}, empty while
+    // there is none.
+    Q_PROPERTY(QVariantMap videoState READ videoState NOTIFY videoStateChanged)
     Q_PROPERTY(QString deviceUserAgent READ deviceUserAgent WRITE setDeviceUserAgent)
     Q_PROPERTY(bool touchScreen READ touchScreen WRITE setTouchScreen)
 
@@ -177,6 +182,16 @@ public:
     Q_INVOKABLE void stopCapturing();
     // For pointerWished: the pointer is held for the page now; it isn't, or no longer; how
     // far the mouse went meanwhile, in the page's pixels.
+    // For smallWindowWished: it is there, and how large its picture is (`scale`: the screen's
+    // pixels in one of these), also each time that changes; it is closed (`pause`: and the
+    // video with it), or can't be; what the user does with the video: "play", "pause",
+    // "mute", "unmute", "seek" (to that second).
+    Q_INVOKABLE void smallWindowSized(int width, int height, qreal scale);
+    Q_INVOKABLE void smallWindowClosed(bool pause);
+    Q_INVOKABLE void smallWindowRefused(const QString &why);
+    Q_INVOKABLE void videoCommand(const QString &what, double to = 0);
+    QVariantMap videoState() const { return m_videoState; }
+    QImage videoPicture() const { return m_videoPicture; }
     Q_INVOKABLE void pointerHeld();
     Q_INVOKABLE void pointerFree(const QString &why = QString());
     Q_INVOKABLE void pointerMoved(double dx, double dy);
@@ -269,6 +284,13 @@ Q_SIGNALS:
     // kweb's engine has ended by a fault: no page of its does anything any more.
     void engineEnded(const QString &reason);
     void pointerWished(bool hold, bool unadjusted);
+    // A video of the page, so large, for a small window above the others (picture-in-picture),
+    // drawn there by KwebVideo; the one there is shows it from now on. Answered with
+    // smallWindowSized or smallWindowRefused. Then: it is to close.
+    void smallWindowWished(int width, int height);
+    void smallWindowOver();
+    void videoStateChanged();
+    void videoPictureChanged();
     void asksToLeaveChanged();
     void loadStarted(const QUrl &url);
     void loadFinished(const QUrl &url);
@@ -450,6 +472,9 @@ private:
     QString m_adopt;
     // The newest picture and whether the scene graph has it yet.
     QImage m_frame;
+    // The page's video in the small window: how it stands, and its newest picture.
+    QVariantMap m_videoState;
+    QImage m_videoPicture;
     bool m_frameNew = false;
     int m_framesShown = 0;
     // When kweb paints on the graphics card for the window to draw from: the size of
@@ -492,4 +517,29 @@ private:
     QPointF m_wheelAt;
     QTimer m_wheelTimer;
     QElapsedTimer m_wheelClock;
+};
+
+// The video a page has in the small window (KwebView::smallWindowWished), as large as fits.
+class KwebVideo : public QQuickItem
+{
+    Q_OBJECT
+    QML_ELEMENT
+    Q_PROPERTY(KwebView *page READ page WRITE setPage NOTIFY pageChanged)
+
+public:
+    explicit KwebVideo(QQuickItem *parent = nullptr);
+    KwebView *page() const { return m_page; }
+    void setPage(KwebView *page);
+
+Q_SIGNALS:
+    void pageChanged();
+
+protected:
+    QSGNode *updatePaintNode(QSGNode *old, UpdatePaintNodeData *) override;
+
+private:
+    void take();
+    QPointer<KwebView> m_page;
+    QImage m_picture;
+    bool m_new = false;
 };

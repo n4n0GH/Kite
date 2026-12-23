@@ -401,6 +401,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             permissions(&crate::PermissionQuestion { page, what: crate::Permission::MidiSysex, private })
         }));
     }
+    crate::small_window::install();
     script::pointer_lock::set_wish_sink(Box::new(|id, wish| {
         if let Some(shared) = crate::downloads::view(id) {
             shared.push(match wish {
@@ -1273,6 +1274,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                     Some(MenuAction::SelectAll) => menu.select(ContextMenuAction::SelectAll),
                     Some(MenuAction::MediaPlayPause) => menu.select(ContextMenuAction::ToggleMediaPlayPause),
                     Some(MenuAction::MediaLoop) => menu.select(ContextMenuAction::ToggleMediaLoop),
+                    Some(MenuAction::PictureInPicture) => menu.select(ContextMenuAction::TogglePictureInPicture),
                     Some(MenuAction::MediaControls) => menu.select(ContextMenuAction::ToggleMediaControls),
                     Some(MenuAction::Replace(word)) => menu.select(ContextMenuAction::ReplaceMisspelledWord(word)),
                     Some(MenuAction::Undo) => menu.select(ContextMenuAction::Undo),

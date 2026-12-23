@@ -16,7 +16,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    /// microphone in this container, as its frame element has them (`allow` naming
 +    /// `geolocation`, `camera`, `microphone`); None: any. The document compares its own,
 +    /// whatever the load was sent on to.
-+    pub kweb_features_allowed: [Option<Vec<ImmutableOrigin>>; 4],
++    pub kweb_features_allowed: [Option<Vec<ImmutableOrigin>>; 5],
 +    /// (kweb) For a frame's document, the origin of the page it is in: that of the top-level
 +    /// document, which another site's thread cannot reach.
 +    pub kweb_page_origin: Option<ImmutableOrigin>,
@@ -28,7 +28,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              container_document_encoding: None,
              is_initial_about_blank: false,
 +            kweb_fullscreen_allowed: true,
-+            kweb_features_allowed: [None, None, None, None],
++            kweb_features_allowed: Default::default(),
 +            kweb_page_origin: None,
          }
      }

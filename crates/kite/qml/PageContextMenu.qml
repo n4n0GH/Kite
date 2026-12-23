@@ -131,11 +131,11 @@ QQC2.Menu {
 
     // Media
     QQC2.MenuItem {
-        // (Not in a page kweb shows: picture-in-picture is QtWebEngine's alone, docs/kweb.md.)
-        visible: menu.mediaType === ContextMenuRequest.MediaTypeVideo && menu.tab.app.pipAvailable && !menu.tab.shownByKweb; height: visible ? implicitHeight : 0
+        visible: menu.mediaType === ContextMenuRequest.MediaTypeVideo && menu.tab.app.pipAvailable; height: visible ? implicitHeight : 0
         text: menu.tab && menu.tab.inPip ? "Back from Picture-in-Picture" : "Picture-in-Picture"; icon.name: "kite-pip"
         // The video under the pointer (request position is in view pixels).
-        onTriggered: { const z = menu.tab.view.zoomFactor || 1; menu.tab.app.startPip(menu.tab, menu.req.position.x / z, menu.req.position.y / z) }
+        // (kweb knows which it is, in whatever frame.)
+        onTriggered: { if (menu.tab.shownByKweb) { menu.act(menu.tab.view.pictureInPictureAction); return }; const z = menu.tab.view.zoomFactor || 1; menu.tab.app.startPip(menu.tab, menu.req.position.x / z, menu.req.position.y / z) }
     }
     QQC2.MenuItem { visible: menu.mediaType === ContextMenuRequest.MediaTypeImage && !menu.linkIsImage && menu.imageOpenable; height: visible ? implicitHeight : 0; text: "Open Image in New Tab"; icon.name: "tab-new"; onTriggered: menu.tab.window.openTab(menu.mediaUrl, {background: true, index: menu.tab.window.linkTabIndex(menu.tab), container: menu.tab.container}) }
     QQC2.MenuItem { visible: menu.mediaType === ContextMenuRequest.MediaTypeImage && !menu.linkIsImage && menu.imageOpenable; height: visible ? implicitHeight : 0; text: "Open Image in New Split Tab"; icon.name: "view-split-left-right"; onTriggered: menu.tab.window.openTab(menu.mediaUrl, {background: true, showInPane: true, pane: 1 - menu.tab.pane, container: menu.tab.container}) }

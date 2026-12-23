@@ -110,8 +110,9 @@ in December 2026 it goes up to 6.10.
   KRunner needs restarting once to find Kite (`systemctl --user restart plasma-krunner`), and
   the application launcher a new login.
 * **Picture-in-picture:** a page's video in a small window above others (address bar
-  button, the video's context menu or Ctrl+Shift+]); QtWebEngine has none, so the page
-  moves into the window and shows only the video.
+  button, the video's context menu or Ctrl+Shift+]). In kweb the window has the video alone,
+  with its own controls, and pages' own buttons for it work. QtWebEngine has none, so there
+  the page moves into the window and shows only the video.
 * **Reader view:** an article without the rest of the page (address bar button, the View menu
   or Ctrl+Alt+R), with its own text size, line length, font and colours; a plugin, on by
   default; see below.
@@ -471,9 +472,10 @@ against.
   scripts in open private pages until they are reloaded, cut off from the extension.
 * Form autofill: no card autofill. In frames nested inside frames, suggestions open at the pointer.
 * Printing goes through CUPS' `lp` (`lpr` where that is missing, as in the Flatpak). In QtWebEngine a frame's print button prints the whole page (in kweb the frame).
-* Picture-in-picture: videos inside frames (embedded players) are not offered, and pages'
-  own picture-in-picture buttons (`requestPictureInPicture()`) don't work. On Wayland its
-  window only stays on top under KDE Plasma, which is asked to keep it there.
+* Picture-in-picture in QtWebEngine: videos inside frames (embedded players) are not offered,
+  and pages' own picture-in-picture buttons (`requestPictureInPicture()`) don't work; in kweb
+  both do. On Wayland its window only stays on top under KDE Plasma, which is asked to keep it
+  there.
 * Google refuses to sign in browsers it doesn't know, so on `accounts.google.com` alone Kite appears as
   Firefox (Settings → Privacy, on by default).
 * kweb is experimental: some sites refuse it or show it wrongly. QtWebEngine stays the default.
