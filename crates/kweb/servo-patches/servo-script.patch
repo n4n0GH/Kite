@@ -18220,7 +18220,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::html::htmlcollection::{CollectionFilter, HTMLCollection};
  use crate::dom::html::htmlelement::HTMLElement;
  use crate::dom::html::htmlembedelement::HTMLEmbedElement;
-@@ -384,6 +386,29 @@
+@@ -347,6 +349,14 @@
+     }
+ }
+ 
++/// (kweb) The interface a document has for scripts.
++#[derive(Clone, Copy, PartialEq)]
++enum DocumentInterface {
++    Plain,
++    Html,
++    Xml,
++}
++
+ #[derive(Clone, Copy, Debug, JSTraceable, MallocSizeOf, PartialEq)]
+ pub(crate) enum IsHTMLDocument {
+     HTMLDocument,
+@@ -384,6 +394,29 @@
      /// The kind of event.
      #[no_trace]
      event: Atom,
@@ -18250,7 +18265,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl PendingScrollEvent {
-@@ -409,6 +434,20 @@
+@@ -409,6 +442,20 @@
          /// one more rendering update possibility after this happens, so that any potential screenshot
          /// reflects the up-to-date contents.
          const FontReadyPromiseFulfilled = 1 << 2;
@@ -18271,7 +18286,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
-@@ -451,6 +490,11 @@
+@@ -451,7 +498,14 @@
      #[no_trace]
      encoding: Cell<&'static Encoding>,
      has_browsing_context: bool,
@@ -18281,9 +18296,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// it says so again (`net_traits::request::UserNavigation::ReloadOfBrowserLoad`).
 +    loaded_by_browser: Cell<bool>,
      is_html_document: bool,
++    /// (kweb) What the XML declaration said (`version="1.0"`), if the document had one.
++    xml_declaration: DomRefCell<Option<String>>,
      #[no_trace]
      activity: Cell<DocumentActivity>,
-@@ -479,6 +523,8 @@
+     /// <https://html.spec.whatwg.org/multipage/#the-document%27s-address>
+@@ -479,6 +533,8 @@
      links: MutNullableDom<HTMLCollection>,
      forms: MutNullableDom<HTMLCollection>,
      scripts: MutNullableDom<HTMLCollection>,
@@ -18292,7 +18310,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      anchors: MutNullableDom<HTMLCollection>,
      applets: MutNullableDom<HTMLCollection>,
      /// Information about the `<iframes>` in this [`Document`].
-@@ -491,6 +537,9 @@
+@@ -491,6 +547,9 @@
      /// List of stylesheets associated with nodes in this document. |None| if the list needs to be refreshed.
      #[custom_trace]
      stylesheets: DomRefCell<DocumentStylesheetSet<ServoStylesheetInDocument>>,
@@ -18302,7 +18320,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      stylesheet_list: MutNullableDom<StyleSheetList>,
      ready_state: Cell<DocumentReadyState>,
      /// The script element that is currently executing.
-@@ -566,6 +615,19 @@
+@@ -566,6 +625,19 @@
  
      /// Entry node for fullscreen.
      fullscreen_element: MutNullableDom<Element>,
@@ -18322,7 +18340,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Map from ID to set of form control elements that have that ID as
      /// their 'form' content attribute. Used to reset form controls
      /// whenever any element with the same ID as the form attribute
-@@ -582,6 +644,22 @@
+@@ -582,6 +654,22 @@
      throw_on_dynamic_markup_insertion_counter: Cell<u64>,
      /// <https://html.spec.whatwg.org/multipage/#page-showing>
      page_showing: Cell<bool>,
@@ -18345,7 +18363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Whether the document is salvageable.
      salvageable: Cell<bool>,
      /// Whether the document was aborted with an active parser
-@@ -601,6 +679,10 @@
+@@ -601,6 +689,10 @@
      #[no_trace]
      resource_fetch_timing: RefCell<Option<ResourceFetchTiming>>,
  
@@ -18356,7 +18374,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Number of outstanding requests to prevent JS or layout from running.
      script_and_layout_blockers: Cell<u32>,
      /// List of tasks to execute as soon as last script/layout blocker is removed.
-@@ -608,10 +690,14 @@
+@@ -608,10 +700,14 @@
      delayed_tasks: DomRefCell<Vec<Box<dyn NonSendTaskBox>>>,
      /// <https://html.spec.whatwg.org/multipage/#completely-loaded>
      completely_loaded: Cell<bool>,
@@ -18371,7 +18389,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// List of registered media controls.
      /// We need to keep this list to allow the media controls to
      /// access the "privileged" document.servoGetMediaControls(id) API,
-@@ -673,6 +759,9 @@
+@@ -673,6 +769,9 @@
      /// The lifetime of an intersection observer is specified at
      /// <https://github.com/w3c/IntersectionObserver/issues/525>.
      intersection_observers: DomRefCell<Vec<Dom<IntersectionObserver>>>,
@@ -18381,7 +18399,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The node that is currently highlighted by the devtools
      highlighted_dom_node: MutNullableDom<Node>,
      /// Resolved LCP candidate elements, keyed by their [LCPCandidateID].
-@@ -699,6 +788,8 @@
+@@ -699,6 +798,8 @@
      /// > Each Document has an associated list of pending scroll events, which stores
      /// > pairs of (EventTarget, DOMString), initially empty.
      pending_scroll_events: DomRefCell<Vec<PendingScrollEvent>>,
@@ -18390,7 +18408,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Other reasons that a rendering update might be required for this [`Document`].
      rendering_update_reasons: Cell<RenderingUpdateReason>,
      /// Whether or not this [`Document`] is waiting on canvas image updates. If it is
-@@ -737,6 +828,14 @@
+@@ -737,6 +838,14 @@
      /// All websockets created that are associated with this document.
      websockets: DOMTracker<WebSocket>,
  
@@ -18405,7 +18423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#playing-the-media-resource>
      /// Active media elements that are kept alive while playing or eligible for autoplay.
      active_media_elements: DomRefCell<FxHashSet<Dom<HTMLMediaElement>>>,
-@@ -791,6 +890,17 @@
+@@ -791,6 +900,17 @@
  
      /// <https://html.spec.whatwg.org/multipage/#doc-history>
      history: MutNullableDom<History>,
@@ -18423,7 +18441,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      /// Theme specific for this document, set by a meta element
      #[no_trace]
-@@ -826,6 +936,12 @@
+@@ -826,6 +946,12 @@
  }
  
  impl Document {
@@ -18436,7 +18454,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn module_map(
          &self,
      ) -> &DomRefCell<HashMapTracedValues<ModuleRequest, ModuleStatus>> {
-@@ -836,6 +952,38 @@
+@@ -836,6 +962,38 @@
          self.history.or_init(|| History::new(cx, &self.window))
      }
  
@@ -18475,7 +18493,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn image_cache(&self) -> StdArc<dyn ImageCache> {
          self.image_cache.clone()
      }
-@@ -880,6 +1028,30 @@
+@@ -880,6 +1038,30 @@
              self.salvageable.set(false);
          }
  
@@ -18506,7 +18524,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.clean_up_media_elements(cx.no_gc());
  
          // Step 3. For each WebTransport object transport whose relevant global object is window, run the context cleanup steps given transport.
-@@ -940,6 +1112,22 @@
+@@ -940,6 +1122,22 @@
          }
      }
  
@@ -18529,7 +18547,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn document_element_changed(&self) {
          if self.GetDocumentElement().is_some() {
              // This ensures that if the document element is removed in the future, it
-@@ -1100,6 +1288,16 @@
+@@ -1100,6 +1298,16 @@
  
      /// <https://html.spec.whatwg.org/multipage/#concept-document-bc>
      #[inline]
@@ -18546,7 +18564,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn browsing_context(&self) -> Option<DomRoot<WindowProxy>> {
          if self.has_browsing_context {
              self.window.undiscarded_window_proxy()
-@@ -1175,7 +1373,14 @@
+@@ -1122,6 +1330,14 @@
+         self.is_html_document
+     }
+ 
++    pub(crate) fn xml_declaration(&self) -> Option<String> {
++        self.xml_declaration.borrow().clone()
++    }
++
++    pub(crate) fn set_xml_declaration(&self, declaration: Option<String>) {
++        *self.xml_declaration.borrow_mut() = declaration;
++    }
++
+     pub(crate) fn is_xhtml_document(&self) -> bool {
+         self.content_type.matches(APPLICATION, "xhtml+xml")
+     }
+@@ -1175,7 +1391,14 @@
          if activity != DocumentActivity::FullyActive {
              if !self.window_detached() {
                  self.window().suspend(cx);
@@ -18561,7 +18594,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              media.suspend(&client_context_id);
              return;
          }
-@@ -1187,8 +1392,21 @@
+@@ -1187,8 +1410,21 @@
          self.title_changed();
          self.notify_embedder_favicon();
          self.dirty_all_nodes(cx.no_gc());
@@ -18583,7 +18616,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.ready_state.get() != DocumentReadyState::Complete {
              return;
-@@ -1211,7 +1429,8 @@
+@@ -1211,7 +1447,8 @@
                  // Step 4.6.2 Set document's page showing flag to true.
                  document.page_showing.set(true);
                  // Step 4.6.3 Update the visibility state of document to "visible".
@@ -18593,7 +18626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 4.6.4 Fire a page transition event named pageshow at document's relevant
                  // global object with true.
                  let event = PageTransitionEvent::new(
-@@ -1268,7 +1487,27 @@
+@@ -1268,7 +1505,27 @@
      }
  
      pub(crate) fn set_url(&self, url: ServoUrl) {
@@ -18621,7 +18654,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn about_base_url(&self) -> Option<ServoUrl> {
-@@ -1286,9 +1525,12 @@
+@@ -1286,9 +1543,12 @@
          if document_url.as_str() == "about:srcdoc" {
              // Step 1.1: Assert: document's about base URL is non-null.
              // Step 1.2: Return document's about base URL.
@@ -18637,7 +18670,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2: If document's URL matches about:blank and document's about base URL is
-@@ -1383,6 +1625,8 @@
+@@ -1383,6 +1643,8 @@
              .next();
          self.target_base_element
              .set(new_target_base_element.as_deref());
@@ -18646,7 +18679,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn quirks_mode(&self) -> QuirksMode {
-@@ -1392,7 +1636,13 @@
+@@ -1392,7 +1654,13 @@
      pub(crate) fn set_quirks_mode(&self, new_mode: QuirksMode) {
          let old_mode = self.quirks_mode.replace(new_mode);
  
@@ -18661,7 +18694,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.window.layout_mut().set_quirks_mode(new_mode);
          }
      }
-@@ -1418,25 +1668,25 @@
+@@ -1418,25 +1686,25 @@
      }
  
      /// Remove any existing association between the provided id and any elements in this document.
@@ -18694,7 +18727,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn register_form_id_listener<T: ?Sized + FormControl>(
-@@ -1622,6 +1872,10 @@
+@@ -1622,6 +1890,10 @@
                  LoadStatus::Started,
              ));
              self.send_to_embedder(EmbedderMsg::Status(webview_id, None));
@@ -18705,7 +18738,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.ready_state.set(DocumentReadyState::Loading);
-@@ -1677,6 +1931,8 @@
+@@ -1677,6 +1949,8 @@
      pub(crate) fn scripting_enabled(&self) -> bool {
          // Scripting is enabled for a node node if node's node document's browsing context is non-null,
          // and scripting is enabled for node's relevant settings object.
@@ -18714,7 +18747,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.has_browsing_context() &&
          // Either settings's global object is not a Window object,
          // or settings's global object's associated Document's active sandboxing flag
-@@ -1789,31 +2045,30 @@
+@@ -1789,31 +2063,30 @@
              // let doc be the VisualViewport’s associated document and target be the
              // VisualViewport. Otherwise, box belongs to an element and let doc be the
              // element’s node document and target be the element.
@@ -18765,7 +18798,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 2: For each item (target, type) in doc’s pending scroll events, in
-@@ -1823,16 +2078,29 @@
+@@ -1823,16 +2096,29 @@
              // Step 2.1: If target is a Document, and type is "scroll" or "scrollend",
              // fire an event named type that bubbles at target.
              let event = pending_event.event.clone();
@@ -18803,7 +18836,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Step 2.4: Otherwise, fire an event named type at target.
              else {
                  pending_event.target.fire_event(cx, event);
-@@ -1843,6 +2111,32 @@
+@@ -1843,6 +2129,32 @@
          // Note: This is done above.
      }
  
@@ -18836,15 +18869,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#scrolling-events>
      ///
      /// > Whenever a viewport gets scrolled (whether in response to user interaction or
-@@ -1886,7 +2180,110 @@
+@@ -1886,9 +2198,112 @@
              .push(PendingScrollEvent {
                  target: Dom::from_ref(event_target),
                  event: "scroll".into(),
 +                snap_target_block: None,
 +                snap_target_inline: None,
-+            });
-+    }
-+
+             });
+     }
+ 
 +    /// (kweb) A box that snaps is about to be scrolled, from `position`. If this is
 +    /// the first scroll of it that is seen, the position is kept: what the box rests
 +    /// at there is what the snap events of the scroll are measured against.
@@ -18942,12 +18975,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                event,
 +                snap_target_block: noted(&block),
 +                snap_target_inline: noted(&inline),
-             });
++            });
 +        }
-     }
- 
++    }
++
      /// <https://dom.spec.whatwg.org/#converting-nodes-into-a-node>
-@@ -2010,6 +2407,7 @@
+     pub(crate) fn node_from_nodes_and_strings(
+         &self,
+@@ -2010,6 +2425,7 @@
  
      pub(crate) fn invalidate_stylesheets(&self, no_gc: &NoGC) {
          self.stylesheets.borrow_mut().force_dirty(OriginSet::all());
@@ -18955,7 +18990,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Mark the document element dirty so a reflow will be performed.
          //
-@@ -2376,27 +2774,35 @@
+@@ -2376,27 +2792,35 @@
              self.salvageable.set(false);
          }
          let mut can_unload = true;
@@ -18997,7 +19032,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  can_unload = document.check_if_unloading_is_cancelled(cx, true);
                  if !document.salvageable() {
                      self.salvageable.set(false);
-@@ -2496,6 +2902,8 @@
+@@ -2496,6 +2920,8 @@
  
          // Step 2. Set document's completely loaded time to the current time.
          self.completely_loaded.set(true);
@@ -19006,7 +19041,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 3. Let container be document's node navigable's container.
          // TODO
  
-@@ -2577,6 +2985,15 @@
+@@ -2577,6 +3003,15 @@
                  );
                  load_event.set_trusted(true);
                  debug!("About to dispatch load for {:?}", document.url());
@@ -19022,7 +19057,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  window.dispatch_event_with_target_override(cx, &load_event);
  
                  // Step 9.6. Invoke WebDriver BiDi load complete with the Document's browsing context,
-@@ -2618,6 +3035,13 @@
+@@ -2618,6 +3053,13 @@
                  if let Some(fragment) = document.url().fragment() {
                      document.scroll_to_the_fragment(cx, fragment);
                  }
@@ -19036,7 +19071,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }));
  
          // Step 9.
-@@ -2640,6 +3064,14 @@
+@@ -2640,6 +3082,14 @@
          }
      }
  
@@ -19051,7 +19086,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn completely_loaded(&self) -> bool {
          self.completely_loaded.get()
      }
-@@ -2832,7 +3264,11 @@
+@@ -2832,7 +3282,11 @@
                  let document = document.root();
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_start);
                  // Step 6.2. Fire an event named DOMContentLoaded at the Document object, with its bubbles attribute initialized to true.
@@ -19063,7 +19098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 6.3. Set the Document's load timing info's DOM content loaded event end time to
                  // the current high resolution time given the Document's relevant global object.
                  update_with_current_instant(&document.navigation_timing.dom_content_loaded_event_end);
-@@ -3390,16 +3826,27 @@
+@@ -3390,16 +3844,27 @@
          // Step 21. For each doc of docs, mark paint timing for doc.
          self.mark_paint_timing();
  
@@ -19093,7 +19128,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          self.current_rendering_epoch
-@@ -3411,7 +3858,10 @@
+@@ -3411,7 +3876,10 @@
              .dirty_canvases
              .borrow_mut()
              .drain(..)
@@ -19105,7 +19140,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .collect();
  
          // The renderer should wait to display the frame until all canvas images are
-@@ -3428,8 +3878,68 @@
+@@ -3428,8 +3896,68 @@
              );
          }
  
@@ -19176,7 +19211,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          self.window().paint_api().update_epoch(
              self.webview_id(),
-@@ -3517,6 +4027,12 @@
+@@ -3517,6 +4045,12 @@
          cx: &mut JSContext,
          depth: &ResizeObservationDepth,
      ) -> bool {
@@ -19189,7 +19224,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // As the interior of the loop can trigger garbage collection, we must clone the resize observers
          // before iterating them.
          let mut has_active_resize_observations = false;
-@@ -3605,7 +4121,7 @@
+@@ -3605,7 +4139,7 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#allowed-to-use>
@@ -19198,7 +19233,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. If document's browsing context is null, then return false.
          if !self.has_browsing_context {
              return false;
-@@ -3619,9 +4135,24 @@
+@@ -3619,9 +4153,24 @@
          // Step 3. If the result of running is feature enabled in document for origin on
          // feature, document, and document's origin is "Enabled", then return true.
          // Step 4. Return false.
@@ -19225,7 +19260,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Add an [`IntersectionObserver`] to the [`Document`], to be processed in the [`Document`]'s event loop.
-@@ -3657,12 +4188,77 @@
+@@ -3657,12 +4206,77 @@
          self.window()
              .reflow_for_non_flushing_update_the_rendering_queries(cx);
  
@@ -19303,7 +19338,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Step 2.1-2.2 of <https://w3c.github.io/IntersectionObserver/#update-intersection-observations-algo>
      fn update_single_intersection_observer_steps(
          &self,
-@@ -4087,6 +4683,16 @@
+@@ -4087,6 +4701,16 @@
          self.unsafe_get().quirks_mode.get()
      }
  
@@ -19320,7 +19355,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      pub(crate) fn shared_style_locks(self) -> &'dom SharedRwLocks {
          self.unsafe_get().shared_style_locks()
-@@ -4252,6 +4858,7 @@
+@@ -4252,6 +4876,7 @@
              document_or_shadow_root: DocumentOrShadowRoot::new(window),
              window: Dom::from_ref(window),
              has_browsing_context,
@@ -19328,7 +19363,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              implementation: Default::default(),
              content_type,
              last_modified,
-@@ -4275,11 +4882,13 @@
+@@ -4266,6 +4891,7 @@
+             // https://dom.spec.whatwg.org/#concept-document-encoding
+             encoding: Cell::new(encoding),
+             is_html_document: is_html_document == IsHTMLDocument::HTMLDocument,
++            xml_declaration: Default::default(),
+             activity: Cell::new(activity),
+             tag_map: DomRefCell::new(HashMapTracedValues::new_fx()),
+             tagns_map: DomRefCell::new(HashMapTracedValues::new_fx()),
+@@ -4275,11 +4901,13 @@
              links: Default::default(),
              forms: Default::default(),
              scripts: Default::default(),
@@ -19342,7 +19385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              stylesheet_list: MutNullableDom::new(None),
              // https://html.spec.whatwg.org/multipage/#current-document-readiness
              // > Each Document has a current document readiness, a string, initially "complete".
-@@ -4313,22 +4922,34 @@
+@@ -4313,22 +4941,34 @@
              ignore_opens_during_unload_counter: Default::default(),
              spurious_animation_frames: Cell::new(0),
              fullscreen_element: MutNullableDom::new(None),
@@ -19377,7 +19420,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              media_controls: DomRefCell::new(HashMap::new()),
              dirty_canvases: DomRefCell::new(Default::default()),
              has_pending_animated_image_update: Cell::new(false),
-@@ -4350,6 +4971,7 @@
+@@ -4350,6 +4990,7 @@
              has_trustworthy_ancestor_origin: Cell::new(has_trustworthy_ancestor_origin),
              intersection_observer_task_queued: Cell::new(false),
              intersection_observers: Default::default(),
@@ -19385,7 +19428,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              highlighted_dom_node: Default::default(),
              lcp_candidates: DomRefCell::new(Default::default()),
              paint_timing_info: Cell::new(PaintTimingInfo::now()),
-@@ -4357,6 +4979,7 @@
+@@ -4357,6 +4998,7 @@
              container_first_render_times: DomRefCell::new(Default::default()),
              adopted_stylesheets: Default::default(),
              pending_scroll_events: Default::default(),
@@ -19393,7 +19436,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              rendering_update_reasons: Default::default(),
              waiting_on_canvas_image_updates: Cell::new(false),
              root_removal_noted: Cell::new(true),
-@@ -4366,6 +4989,8 @@
+@@ -4366,6 +5008,8 @@
              creation_sandboxing_flag_set: Cell::new(creation_sandboxing_flag_set),
              favicon: RefCell::new(None),
              websockets: DOMTracker::new(),
@@ -19402,7 +19445,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              active_media_elements: Default::default(),
              details_name_groups: Default::default(),
              protocol_handler_automation_mode: Default::default(),
-@@ -4386,6 +5011,9 @@
+@@ -4386,6 +5030,9 @@
              )),
              image_cache,
              history: Default::default(),
@@ -19412,52 +19455,113 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              theme: Default::default(),
              theme_override: Default::default(),
              default_language: Default::default(),
-@@ -4582,6 +5210,44 @@
+@@ -4530,9 +5177,24 @@
+         pipeline_id: PipelineId,
+         image_cache: StdArc<dyn ImageCache>,
+     ) -> DomRoot<Document> {
++        // (kweb) An HTML document is an `HTMLDocument`, as in every browser: pages and
++        // libraries ask (`document instanceof HTMLDocument`, "[object HTMLDocument]"),
++        // and it is among the first things a bot check looks at. An XML document is an
++        // `XMLDocument`, unless it is a page in XHTML. Servo has the interfaces and made
++        // every document a plain `Document`, which is what `new Document()` makes.
++        let is_xhtml_page = has_browsing_context == HasBrowsingContext::Yes &&
++            content_type
++                .as_ref()
++                .is_some_and(|content_type| content_type.matches(APPLICATION, "xhtml+xml"));
++        let interface = if doctype == IsHTMLDocument::HTMLDocument || is_xhtml_page {
++            DocumentInterface::Html
++        } else {
++            DocumentInterface::Xml
++        };
+         Self::new_with_proto(
+             cx,
+             window,
++            interface,
+             None,
+             has_browsing_context,
+             url,
+@@ -4560,6 +5222,7 @@
+     fn new_with_proto(
+         cx: &mut JSContext,
+         window: &Window,
++        interface: DocumentInterface,
+         proto: Option<HandleObject>,
+         has_browsing_context: HasBrowsingContext,
+         url: Option<ServoUrl>,
+@@ -4582,34 +5245,46 @@
          image_cache: StdArc<dyn ImageCache>,
      ) -> DomRoot<Document> {
          let timeline = DocumentTimeline::new(cx, window);
-+        // (kweb) An HTML document is an `HTMLDocument`, as in every browser: pages and
-+        // libraries ask (`document instanceof HTMLDocument`, "[object HTMLDocument]"),
-+        // and it is among the first things a bot check looks at. Servo has the
-+        // interface and made every document a plain `Document`.
-+        if doctype == IsHTMLDocument::HTMLDocument && proto.is_none() {
-+            let html_document = script_bindings::reflector::reflect_dom_object(
+-        let document = reflect_dom_object_with_proto(
+-            cx,
+-            Box::new(Document::new_inherited(
+-                window,
+-                has_browsing_context,
+-                url,
+-                about_base_url,
+-                origin,
+-                doctype,
+-                content_type,
+-                last_modified,
+-                activity,
+-                doc_loader,
+-                referrer,
+-                status_code,
+-                is_initial_about_blank,
+-                allow_declarative_shadow_roots,
+-                inherited_insecure_requests_policy,
+-                has_trustworthy_ancestor_origin,
+-                custom_element_reaction_stack,
+-                creation_sandboxing_flag_set,
+-                &timeline,
+-                pipeline_id,
+-                image_cache,
+-            )),
++        let document = Document::new_inherited(
+             window,
+-            proto,
++            has_browsing_context,
++            url,
++            about_base_url,
++            origin,
++            doctype,
++            content_type,
++            last_modified,
++            activity,
++            doc_loader,
++            referrer,
++            status_code,
++            is_initial_about_blank,
++            allow_declarative_shadow_roots,
++            inherited_insecure_requests_policy,
++            has_trustworthy_ancestor_origin,
++            custom_element_reaction_stack,
++            creation_sandboxing_flag_set,
++            &timeline,
++            pipeline_id,
++            image_cache,
+         );
++        let document = match interface {
++            DocumentInterface::Html => DomRoot::upcast::<Document>(reflect_dom_object_with_proto(
 +                cx,
-+                Box::new(crate::dom::htmldocument::HTMLDocument::new_inherited(
-+                    Document::new_inherited(
-+                        window,
-+                        has_browsing_context,
-+                        url,
-+                        about_base_url,
-+                        origin,
-+                        doctype,
-+                        content_type,
-+                        last_modified,
-+                        activity,
-+                        doc_loader,
-+                        referrer,
-+                        status_code,
-+                        is_initial_about_blank,
-+                        allow_declarative_shadow_roots,
-+                        inherited_insecure_requests_policy,
-+                        has_trustworthy_ancestor_origin,
-+                        custom_element_reaction_stack,
-+                        creation_sandboxing_flag_set,
-+                        &timeline,
-+                        pipeline_id,
-+                        image_cache,
-+                    ),
-+                )),
++                Box::new(crate::dom::htmldocument::HTMLDocument::new_inherited(document)),
 +                window,
-+            );
-+            let document = DomRoot::upcast::<Document>(html_document);
-+            document.upcast::<Node>().set_owner_doc(&document);
-+            return document;
-+        }
-         let document = reflect_dom_object_with_proto(
-             cx,
-             Box::new(Document::new_inherited(
-@@ -4633,6 +5299,16 @@
++                proto,
++            )),
++            DocumentInterface::Xml => DomRoot::upcast::<Document>(reflect_dom_object_with_proto(
++                cx,
++                Box::new(crate::dom::xmldocument::XMLDocument::from_document(document)),
++                window,
++                proto,
++            )),
++            DocumentInterface::Plain => {
++                reflect_dom_object_with_proto(cx, Box::new(document), window, proto)
++            },
++        };
+         {
+             let node = document.upcast::<Node>();
+             node.set_owner_doc(&document);
+@@ -4633,6 +5308,16 @@
          self.resource_fetch_timing.borrow()
      }
  
@@ -19474,7 +19578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn navigation_timing(&self) -> Rc<NavigationTiming> {
          self.navigation_timing.clone()
      }
-@@ -4665,6 +5341,43 @@
+@@ -4665,6 +5350,43 @@
                      "responseEnd" => resource_fetch_timing.response_end,
                      _ => None,
                  }),
@@ -19518,7 +19622,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {
                  return Err(Error::Operation(Some(format!(
                      "{name} hasn't been implemented."
-@@ -4733,17 +5446,19 @@
+@@ -4733,17 +5455,19 @@
      }
  
      /// Flushes the stylesheet list, and returns whether any stylesheet changed.
@@ -19544,7 +19648,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn salvageable(&self) -> bool {
-@@ -4807,6 +5522,25 @@
+@@ -4807,6 +5531,25 @@
          self.id_map.get(no_gc, self.upcast(), id)
      }
  
@@ -19570,7 +19674,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ensure_pending_restyle(&self, el: &Element) -> RefMut<'_, PendingRestyle> {
          let map = self.pending_restyles.borrow_mut();
          RefMut::map(map, |m| {
-@@ -4825,6 +5559,13 @@
+@@ -4825,6 +5568,13 @@
              return;
          }
  
@@ -19584,7 +19688,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // FIXME(emilio): Kind of a shame we have to duplicate this.
          //
          // I'm getting rid of the whole hashtable soon anyway, since all it does
-@@ -4950,6 +5691,15 @@
+@@ -4950,6 +5700,15 @@
          shadow_roots.remove(&Dom::from_ref(shadow_root));
      }
  
@@ -19600,7 +19704,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn invalidate_shadow_roots_stylesheets(&self) {
          self.shadow_roots_styles_changed.set(true);
      }
-@@ -5046,15 +5796,10 @@
+@@ -5046,15 +5805,10 @@
          debug_assert!(cssom_stylesheet.is_constructed());
  
          let sheet = cssom_stylesheet.style_stylesheet().clone();
@@ -19620,7 +19724,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if self.has_browsing_context() {
              self.add_stylesheet_to_stylist(
-@@ -5152,6 +5897,14 @@
+@@ -5152,6 +5906,14 @@
              .current_time_in_seconds()
      }
  
@@ -19635,7 +19739,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn animation_manager(&self) -> &AnimationManager {
          &self.animation_manager
      }
-@@ -5215,6 +5968,9 @@
+@@ -5215,6 +5977,9 @@
          self.animation_manager
              .update_for_new_timeline_value(&self.window, current_timeline_value);
          self.maybe_mark_animating_nodes_as_dirty(cx.no_gc());
@@ -19645,7 +19749,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // > 3. Perform a microtask checkpoint.
          self.window().perform_a_microtask_checkpoint(cx);
-@@ -5326,6 +6082,26 @@
+@@ -5326,6 +6091,26 @@
          *self.declarative_refresh.borrow_mut() = Some(refresh);
      }
  
@@ -19672,7 +19776,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#visibility-state>
      fn update_visibility_state(
          &self,
-@@ -5380,6 +6156,13 @@
+@@ -5380,6 +6165,13 @@
                  });
          }
  
@@ -19686,7 +19790,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 7 Fire an event named visibilitychange at document, with its bubbles attribute initialized to true.
          self.upcast::<EventTarget>()
              .fire_bubbling_event(cx, atom!("visibilitychange"));
-@@ -5399,9 +6182,13 @@
+@@ -5399,9 +6191,13 @@
          self.has_trustworthy_ancestor_origin.get()
      }
  
@@ -19702,7 +19806,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://fetch.spec.whatwg.org/#determine-the-network-partition-key>
-@@ -5490,6 +6277,149 @@
+@@ -5490,6 +6286,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -19852,7 +19956,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if let Some(ref image) = *self.favicon.borrow() {
              self.send_to_embedder(EmbedderMsg::NewFavicon(self.webview_id(), image.clone()));
-@@ -5505,6 +6435,44 @@
+@@ -5505,6 +6444,44 @@
          self.favicon.borrow().clone()
      }
  
@@ -19897,7 +20001,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fullscreen_element(&self) -> Option<DomRoot<Element>> {
          self.fullscreen_element.get()
      }
-@@ -5579,6 +6547,14 @@
+@@ -5579,6 +6556,14 @@
          self.theme.get()
      }
  
@@ -19912,7 +20016,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_theme(&self, new_theme: Option<Theme>) {
          self.theme.set(new_theme);
          self.window.refresh_theme();
-@@ -6045,9 +7021,11 @@
+@@ -5649,6 +6634,7 @@
+         Ok(Document::new_with_proto(
+             cx,
+             window,
++            DocumentInterface::Plain,
+             proto,
+             HasBrowsingContext::No,
+             None,
+@@ -6045,9 +7031,11 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -19926,7 +20038,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )));
          }
  
-@@ -6682,6 +7660,12 @@
+@@ -6682,6 +7670,12 @@
          })
      }
  
@@ -19939,7 +20051,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -6791,6 +7775,10 @@
+@@ -6791,6 +7785,10 @@
          }
  
          let url = self.url();
@@ -19950,7 +20062,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (tx, rx) =
              profile_generic_channel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let _ = self
-@@ -6815,6 +7803,9 @@
+@@ -6815,6 +7813,9 @@
          if !cookie.is_valid_for_cookie() {
              return Ok(());
          }
@@ -19960,7 +20072,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let cookies = if let Some(cookie) = Cookie::parse(cookie.to_string()).ok().map(Serde) {
              vec![cookie]
-@@ -6840,6 +7831,33 @@
+@@ -6840,6 +7841,33 @@
          self.set_body_attribute(cx, &local_name!("bgcolor"), value)
      }
  
@@ -19994,7 +20106,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-fgcolor>
      fn FgColor(&self) -> DOMString {
          self.get_body_attribute(&local_name!("text"))
-@@ -7019,6 +8037,39 @@
+@@ -7019,6 +8047,39 @@
          )
      }
  
@@ -20034,7 +20146,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(&self, x: Finite<f64>, y: Finite<f64>) -> Vec<DomRoot<Element>> {
          self.document_or_shadow_root.elements_from_point(
-@@ -7270,6 +8321,20 @@
+@@ -7270,6 +8331,20 @@
          _show_ui: bool,
          value: TrustedHTMLOrString,
      ) -> Fallible<bool> {
@@ -20055,7 +20167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if command_id == "insertHTML" {
              TrustedHTML::get_trusted_type_compliant_string(
                  cx,
-@@ -7286,17 +8351,25 @@
+@@ -7286,17 +8361,25 @@
              }
          };
  
@@ -20082,7 +20194,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // > When the queryCommandSupported(command) method on the Document interface is invoked,
          // the user agent must return true if command is supported and available
          // within the current script on the current site, and false otherwise.
-@@ -7328,6 +8401,64 @@
+@@ -7328,6 +8411,64 @@
          SetOnfullscreenchange
      );
  
@@ -20147,7 +20259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreenenabled>
      fn FullscreenEnabled(&self) -> bool {
          self.get_allow_fullscreen()
-@@ -7469,6 +8600,60 @@
+@@ -7469,6 +8610,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -20208,7 +20320,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  fn update_with_current_instant(marker: &Cell<Option<CrossProcessInstant>>) {
-@@ -7677,3 +8862,15 @@
+@@ -7677,3 +8872,15 @@
          None
      }
  }
@@ -23612,7 +23724,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/element/element.rs b/servo-script/dom/element/element.rs
 --- a/servo-script/dom/element/element.rs
 +++ b/servo-script/dom/element/element.rs
-@@ -88,7 +88,7 @@
+@@ -72,9 +72,6 @@
+ use style_traits::CSSPixel;
+ use stylo_atoms::Atom;
+ use stylo_dom::ElementState;
+-use xml5ever::serialize::TraversalScope::{
+-    ChildrenOnly as XmlChildrenOnly, IncludeNode as XmlIncludeNode,
+-};
+ 
+ use crate::conversions::Convert;
+ use crate::css::stylesheet_loader::StylesheetOwner;
+@@ -88,7 +85,7 @@
  use crate::dom::bindings::codegen::Bindings::AttrBinding::AttrMethods;
  use crate::dom::bindings::codegen::Bindings::DocumentBinding::DocumentMethods;
  use crate::dom::bindings::codegen::Bindings::ElementBinding::{
@@ -23621,7 +23743,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use crate::dom::bindings::codegen::Bindings::EventHandlerBinding::EventHandlerNonNull;
  use crate::dom::bindings::codegen::Bindings::FunctionBinding::Function;
-@@ -158,6 +158,7 @@
+@@ -158,6 +155,7 @@
  use crate::dom::html::htmlselectelement::HTMLSelectElement;
  use crate::dom::html::htmlslotelement::{HTMLSlotElement, Slottable};
  use crate::dom::html::htmlstyleelement::HTMLStyleElement;
@@ -23629,7 +23751,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::html::htmltablecellelement::HTMLTableCellElement;
  use crate::dom::html::htmltablecolelement::HTMLTableColElement;
  use crate::dom::html::htmltableelement::HTMLTableElement;
-@@ -200,6 +201,16 @@
+@@ -190,6 +188,7 @@
+ use crate::dom::validation::Validatable;
+ use crate::dom::validitystate::ValidationFlags;
+ use crate::dom::window::Window;
++use crate::dom::xml::serialize::serialize_xml;
+ use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollingBox};
+ use crate::event_loop::script_thread::ScriptThread;
+ use crate::layout_dom::ServoDangerousStyleElement;
+@@ -200,6 +199,16 @@
  // https://html.spec.whatwg.org/multipage/#selector-focus
  
  /// <https://dom.spec.whatwg.org/#element>
@@ -23646,7 +23776,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[dom_struct]
  pub struct Element {
      node: Node,
-@@ -222,6 +233,9 @@
+@@ -222,6 +231,9 @@
      /// These flags are set by the style system to indicate the that certain
      /// operations may require restyling this element or its descendants.
      selector_flags: AtomicUsize,
@@ -23656,7 +23786,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      rare_data: DomRefCell<Option<Box<ElementRareData>>>,
  
      /// Style data for this node. This is accessed and mutated by style
-@@ -240,6 +254,12 @@
+@@ -240,6 +252,12 @@
      }
  }
  
@@ -23669,7 +23799,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[derive(MallocSizeOf, PartialEq)]
  pub(crate) enum ElementCreator {
      ParserCreated(u64),
-@@ -327,6 +347,7 @@
+@@ -327,6 +345,7 @@
      ) -> Element {
          Element {
              node: Node::new_inherited(document),
@@ -23677,7 +23807,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name,
              namespace,
              prefix: DomRefCell::new(prefix),
-@@ -342,6 +363,61 @@
+@@ -342,6 +361,61 @@
          }
      }
  
@@ -23739,7 +23869,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_had_duplicate_attributes(&self, no_gc: &NoGC) {
          self.ensure_rare_data(no_gc).had_duplicate_attributes = true;
      }
-@@ -364,7 +440,7 @@
+@@ -364,7 +438,7 @@
          )
      }
  
@@ -23748,7 +23878,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.rare_data.borrow()
      }
  
-@@ -383,10 +459,74 @@
+@@ -383,10 +457,74 @@
          RefMut::map(rare_data, |rare_data| rare_data.as_mut().unwrap())
      }
  
@@ -23823,7 +23953,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn restyle(&self, no_gc: &NoGC, damage: NodeDamage) {
          let doc = self.node.owner_document_unrooted(no_gc);
          let mut restyle = doc.ensure_pending_restyle(self);
-@@ -410,6 +550,359 @@
+@@ -410,6 +548,359 @@
          }
      }
  
@@ -24183,7 +24313,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn has_dirty_descendants(&self) -> bool {
          self.upcast::<Node>()
              .get_flag(NodeFlags::HAS_DIRTY_DESCENDANTS)
-@@ -916,7 +1409,18 @@
+@@ -916,7 +1407,18 @@
          inner_target_rect: Option<Rect<Au, CSSPixel>>,
      ) {
          let get_target_rect = |cx: &mut JSContext| match inner_target_rect {
@@ -24203,7 +24333,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Some(inner_target_rect) => inner_target_rect.translate(
                  self.upcast::<Node>()
                      .content_box(cx)
-@@ -1364,25 +1868,63 @@
+@@ -1364,25 +1866,63 @@
          //
          // <https://html.spec.whatwg.org/multipage/#the-input-element-as-a-text-entry-widget>
          // <https://html.spec.whatwg.org/multipage/#the-input-element-as-domain-specific-widgets>
@@ -24245,7 +24375,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          0 => None,
 -                        s => Some(s as i32),
 +                        s => Some(specified::NoCalcLength::from_servo_character_width(s as i32)),
-+                    },
+                     },
 +                    // An unknown type is a text field.
 +                    Some(kind)
 +                        if !matches!(
@@ -24259,7 +24389,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                                s as i32,
 +                            )),
 +                        }
-                     },
++                    },
 +                    _ => Some(specified::NoCalcLength::from_servo_character_width(20)),
                  }
              });
@@ -24274,7 +24404,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  specified::Size::LengthPercentage(NonNegative(
                      specified::LengthPercentage::Length(value),
                  )),
-@@ -1523,13 +2065,10 @@
+@@ -1523,13 +2063,10 @@
          if let Some(cols) = cols {
              let cols = cols as i32;
              if cols > 0 {
@@ -24291,7 +24421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -1543,11 +2082,15 @@
+@@ -1543,11 +2080,15 @@
          if let Some(rows) = rows {
              let rows = rows as i32;
              if rows > 0 {
@@ -24311,7 +24441,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      specified::Size::LengthPercentage(NonNegative(
                          specified::LengthPercentage::Length(value),
                      )),
-@@ -1753,6 +2296,12 @@
+@@ -1753,6 +2294,12 @@
          self.unsafe_get().get_selector_flags()
      }
  
@@ -24324,7 +24454,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      #[expect(unsafe_code)]
      pub(crate) fn get_shadow_root_for_layout(self) -> Option<LayoutDom<'dom, ShadowRoot>> {
-@@ -2124,6 +2673,10 @@
+@@ -2124,6 +2671,10 @@
          old_value: Option<&AttrValue>,
          new_value: Option<&AttrValue>,
      ) {
@@ -24335,7 +24465,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. Queue a mutation record of "attributes" for element with attribute’s local name,
          // attribute’s namespace, oldValue, « », « », null, and null.
          let name = attr.local_name().clone();
-@@ -2552,6 +3105,8 @@
+@@ -2274,6 +2825,11 @@
+         qname: QualName,
+         value: DOMString,
+     ) {
++        // (kweb) html5ever gives an `<svg xmlns>`'s attribute an empty prefix, where it means
++        // none: its name was ":xmlns", and `getAttribute("xmlns")` null.
++        let mut qname = qname;
++        qname.prefix = qname.prefix.filter(|prefix| !prefix.is_empty());
++
+         // Don't set if the attribute already exists, so we can handle add_attrs_if_missing
+         if self
+             .attrs
+@@ -2552,6 +3108,8 @@
  
              // Step 4. If oldAttr is attr, return attr.
              if &*old_attr == attr {
@@ -24344,7 +24486,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return Ok(Some(DomRoot::from_ref(attr)));
              }
  
-@@ -2618,6 +3173,11 @@
+@@ -2618,6 +3176,11 @@
          {
              return;
          }
@@ -24356,7 +24498,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let global = self.owner_global();
          // Step 1: Let CSP list be element's shadow-including root's policy container's CSP list.
          let csp_list = match global.get_csp_list() {
-@@ -2795,6 +3355,12 @@
+@@ -2795,6 +3358,12 @@
          markup: DOMString,
          cx: &mut JSContext,
      ) -> Fallible<DomRoot<DocumentFragment>> {
@@ -24369,7 +24511,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Steps 1-2.
          // TODO(#11995): XML case.
          let new_children = ServoParser::parse_html_fragment(cx, self, markup, false);
-@@ -2942,6 +3508,10 @@
+@@ -2942,6 +3511,10 @@
      fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
          self.selector_flags
              .fetch_or(flags.bits(), Ordering::Relaxed);
@@ -24380,7 +24522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -2970,7 +3540,7 @@
+@@ -2970,7 +3543,7 @@
      pub(crate) fn register_current_id_and_name_attribute(&self, cx: &mut JSContext) {
          if let Some(shadow_root) = self.containing_shadow_root() {
              if let Some(ref id) = *self.id_attribute.borrow() {
@@ -24389,7 +24531,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          } else {
              if let Some(ref id) = *self.id_attribute.borrow() {
-@@ -2978,7 +3548,7 @@
+@@ -2978,7 +3551,7 @@
              }
              if let Some(ref name) = self.name_attribute() {
                  self.owner_document_unrooted(cx.no_gc())
@@ -24398,7 +24540,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -2992,15 +3562,15 @@
+@@ -2992,15 +3565,15 @@
                  return;
              }
              if let Some(ref id) = *self.id_attribute.borrow() {
@@ -24417,7 +24559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -3377,8 +3947,24 @@
+@@ -3377,8 +3950,24 @@
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
@@ -24442,7 +24584,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let raw_rects = self.upcast::<Node>().border_boxes(cx);
          let rects: Vec<DomRoot<DOMRect>> = raw_rects
              .into_iter()
-@@ -3386,28 +3972,86 @@
+@@ -3386,28 +3975,86 @@
                  DOMRect::new(
                      cx,
                      win.upcast(),
@@ -24537,7 +24679,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          )
      }
  
-@@ -3441,19 +4085,26 @@
+@@ -3441,19 +4088,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft();
          let top = self.ScrollTop();
@@ -24564,7 +24706,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -3767,6 +4418,16 @@
+@@ -3767,6 +4421,16 @@
          self.client_rect(no_gc).size.height
      }
  
@@ -24581,7 +24723,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://drafts.csswg.org/cssom-view/#dom-element-currentcsszoom
      fn CurrentCSSZoom(&self, cx: &mut JSContext) -> Finite<f64> {
          let window = self.owner_window();
-@@ -4081,7 +4742,7 @@
+@@ -3846,8 +4510,7 @@
+             self.upcast::<Node>()
+                 .html_serialize(cx, ChildrenOnly(Some(qname)), false, vec![])
+         } else {
+-            self.upcast::<Node>()
+-                .xml_serialize(XmlChildrenOnly(Some(qname)))?
++            DOMString::from(serialize_xml(self.upcast(), false))
+         };
+ 
+         Ok(TrustedHTMLOrNullIsEmptyString::NullIsEmptyString(result))
+@@ -3907,7 +4570,7 @@
+             self.upcast::<Node>()
+                 .html_serialize(cx, IncludeNode, false, vec![])
+         } else {
+-            self.upcast::<Node>().xml_serialize(XmlIncludeNode)?
++            DOMString::from(serialize_xml(self.upcast(), true))
+         };
+ 
+         Ok(TrustedHTMLOrNullIsEmptyString::NullIsEmptyString(result))
+@@ -4081,7 +4744,7 @@
          ) {
              Err(_) => {
                  return Err(Error::Syntax(
@@ -24590,7 +24751,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ));
              },
              Ok(selectors) => selectors,
-@@ -4115,7 +4776,11 @@
+@@ -4115,7 +4778,11 @@
              &selectors.str(),
              &UrlExtraData(url.get_arc()),
          ) {
@@ -24603,7 +24764,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Ok(selectors) => selectors,
          };
  
-@@ -4256,6 +4921,44 @@
+@@ -4256,6 +4923,44 @@
          doc.enter_fullscreen(cx, self)
      }
  
@@ -24648,7 +24809,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/pointerevents/#dom-element-setpointercapture>
      fn SetPointerCapture(&self, pointer_id: i32) -> ErrorResult {
          let document = self.owner_document();
-@@ -4535,6 +5238,78 @@
+@@ -4535,6 +5240,78 @@
          self.set_nullable_string_attribute(cx, &local_name!("aria-label"), value);
      }
  
@@ -24727,7 +24888,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn GetAriaLevel(&self) -> Option<DOMString> {
          self.get_nullable_string_attribute(&local_name!("aria-level"))
      }
-@@ -4745,6 +5520,21 @@
+@@ -4745,6 +5522,21 @@
          part
      }
  
@@ -24749,7 +24910,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -4752,6 +5542,10 @@
+@@ -4752,6 +5544,10 @@
          keyframes: *mut JSObject,
          options: UnrestrictedDoubleOrKeyframeAnimationOptions,
      ) -> DomRoot<Animation> {
@@ -24760,7 +24921,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let window = self.owner_window();
  
          // Step 1. Let target be the object on which this method was called.
-@@ -4780,16 +5574,30 @@
+@@ -4780,16 +5576,30 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -24793,7 +24954,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 4. Construct a new Animation object, animation, in the relevant Realm of target by using
          // the same procedure as the Animation() constructor, passing effect and timeline as arguments of
-@@ -4802,14 +5610,53 @@
+@@ -4802,14 +5612,53 @@
              Some(Some(&timeline)),
          );
  
@@ -24849,7 +25010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -4838,6 +5685,26 @@
+@@ -4838,6 +5687,26 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
          let node = self.upcast::<Node>();
@@ -24876,7 +25037,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -4889,14 +5756,14 @@
+@@ -4889,14 +5758,14 @@
                              if let Some(old_value) = old_value {
                                  let old_value = old_value.as_atom();
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -24894,7 +25055,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  } else {
                                      document.register_element_id(cx, self, &value);
                                  }
-@@ -4905,9 +5772,9 @@
+@@ -4905,9 +5774,9 @@
                          AttributeMutation::Removed => {
                              if value != atom!("") {
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -24906,7 +25067,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  }
                              }
                          },
-@@ -4933,15 +5800,15 @@
+@@ -4933,15 +5802,15 @@
                      match mutation {
                          AttributeMutation::Set(old_value) => {
                              if let Some(old_value) = old_value {
@@ -24925,7 +25086,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              }
                          },
                      }
-@@ -4970,6 +5837,25 @@
+@@ -4970,6 +5839,25 @@
              },
          };
  
@@ -24951,7 +25112,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: This should really only take into account the actual attributes that are used
          // for the content attribute property.
          if self
-@@ -5045,6 +5931,14 @@
+@@ -5045,6 +5933,14 @@
          }
  
          self.register_current_id_and_name_attribute(cx);
@@ -24966,7 +25127,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn unbind_from_tree(&self, cx: &mut JSContext, context: &UnbindContext) {
-@@ -5075,17 +5969,124 @@
+@@ -5075,17 +5971,124 @@
              s.children_changed(cx, mutation);
          }
  
@@ -25092,7 +25253,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5093,6 +6094,9 @@
+@@ -5093,6 +6096,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -25102,7 +25263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5208,6 +6212,11 @@
+@@ -5208,6 +6214,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -25114,7 +25275,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5320,6 +6329,14 @@
+@@ -5320,6 +6331,14 @@
              return;
          }
  
@@ -25129,7 +25290,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
          {
-@@ -5648,3 +6665,25 @@
+@@ -5648,3 +6667,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }
@@ -49449,7 +49610,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::iterators::{
      ShadowIncluding, UnrootedAncestorIterator, UnrootedFollowingFlatTreeNodesTraversal,
      UnrootedFollowingNodeIterator, UnrootedPrecedingNodeIterator,
-@@ -202,7 +203,18 @@
+@@ -116,6 +117,7 @@
+ use crate::dom::pointerevent::{PointerEvent, PointerId};
+ use crate::dom::raredata::NodeRareData;
+ use crate::dom::servoparser::html::HtmlSerialize;
++use crate::dom::xml::serialize::serialize_xml;
+ use crate::dom::servoparser::serialize_html_fragment;
+ use crate::dom::shadowroot::shadowroot::{IsUserAgentWidget, ShadowRoot};
+ use crate::dom::text::Text;
+@@ -202,7 +204,18 @@
          /// animating image. This flag is never cleared once it is set.
          const HAS_EVER_ANIMATED = 1 << 3;
  
@@ -49469,7 +49638,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          /// Specifies whether the parser has set an associated form owner for
          /// this element. Only applicable for form-associatable elements.
-@@ -353,6 +365,13 @@
+@@ -353,6 +366,13 @@
          new_child.parent_node.set(Some(self));
          self.children_count.set(self.children_count.get() + 1);
  
@@ -49483,7 +49652,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let parent_is_in_a_document_tree = self.is_in_a_document_tree();
          let parent_in_shadow_tree = self.is_in_a_shadow_tree();
          let parent_is_connected = self.is_connected();
-@@ -1690,11 +1709,26 @@
+@@ -1690,11 +1710,26 @@
              let layout_node: LayoutDom<'_, _> = unsafe { traced_node.to_layout() };
              ServoDangerousStyleNode::from(layout_node)
                  .scope_match_a_selectors_string::<QueryFirst>(document_url, &selectors.str())
@@ -49511,7 +49680,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://dom.spec.whatwg.org/#dom-parentnode-queryselectorall>
      #[allow(unsafe_code)]
      #[cfg_attr(crown, allow(crown::unrooted_must_root))]
-@@ -1718,7 +1752,8 @@
+@@ -1718,7 +1753,8 @@
              let layout_node: LayoutDom<'_, _> = unsafe { unrooted_node.to_layout() };
              ServoDangerousStyleNode::from(layout_node)
                  .scope_match_a_selectors_string::<QueryAll>(document_url, &selectors.str())
@@ -49521,7 +49690,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let iter = matching_elements
              .into_iter()
              .map(ServoDangerousStyleElement::rooted)
-@@ -2077,6 +2112,9 @@
+@@ -2077,6 +2113,9 @@
              node.get_cssom_stylesheet(cx)
          } else if let Some(node) = self.downcast::<HTMLLinkElement>() {
              node.get_cssom_stylesheet(cx)
@@ -49531,7 +49700,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          } else {
              None
          }
-@@ -2252,6 +2290,25 @@
+@@ -2252,6 +2291,25 @@
          self.ensure_rare_data().implemented_pseudo_element = Some(pseudo_element);
      }
  
@@ -49557,7 +49726,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn implemented_pseudo_element(&self) -> Option<PseudoElement> {
          self.rare_data
              .borrow()
-@@ -2259,6 +2316,38 @@
+@@ -2259,6 +2317,38 @@
              .and_then(|rare_data| rare_data.implemented_pseudo_element)
      }
  
@@ -49596,7 +49765,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/editing/docs/execCommand/#editing-host-of>
      pub(crate) fn editing_host_of(&self) -> Option<DomRoot<Node>> {
          // > The editing host of node is null if node is neither editable nor an editing host;
-@@ -2774,7 +2863,8 @@
+@@ -2774,7 +2864,8 @@
              for kid in new_nodes {
                  Node::remove(cx, kid, node, SuppressObserver::Suppressed);
              }
@@ -49606,7 +49775,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              // Step 4.2. Queue a tree mutation record for node with « », nodes, null, and null.
              let mutation = LazyCell::new(|| Mutation::ChildList {
-@@ -3028,7 +3118,12 @@
+@@ -3028,7 +3119,12 @@
              Node::insert(cx, node, parent, None, SuppressObserver::Suppressed);
          }
  
@@ -49620,7 +49789,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 7. If either addedNodes or removedNodes is not empty, then queue a tree mutation record
          // for parent with addedNodes, removedNodes, null, and null.
-@@ -3064,12 +3159,12 @@
+@@ -3064,12 +3160,12 @@
          match child.GetParentNode() {
              Some(ref node) if &**node != parent => {
                  return Err(Error::NotFound(Some(
@@ -49635,7 +49804,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  )));
              },
              _ => (),
-@@ -3111,7 +3206,10 @@
+@@ -3111,7 +3207,10 @@
              document.live_range_pre_remove_steps(cx.no_gc(), node, parent, &mut lazy_index);
          }
  
@@ -49647,7 +49816,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5.
          let old_previous_sibling = node.GetPreviousSibling();
-@@ -3650,6 +3748,73 @@
+@@ -3317,6 +3416,7 @@
+                 let node_doc = node.downcast::<Document>().unwrap();
+                 let copy_doc = copy.downcast::<Document>().unwrap();
+                 copy_doc.set_encoding(node_doc.encoding());
++                copy_doc.set_xml_declaration(node_doc.xml_declaration());
+                 copy_doc.set_quirks_mode(node_doc.quirks_mode());
+             },
+             NodeTypeId::Element(..) => {
+@@ -3522,6 +3622,9 @@
+         DOMString::from(String::from_utf8(writer).unwrap())
+     }
+ 
++    /// (kweb) An `<svg>` as text for the SVG renderer: without namespace prefixes, which it
++    /// does not need. What pages get is `serialize_xml`'s.
++    ///
+     /// <https://w3c.github.io/DOM-Parsing/#dfn-xml-serialization>
+     pub(crate) fn xml_serialize(
+         &self,
+@@ -3568,9 +3671,9 @@
+         }
+ 
+         // Step 3. Return the XML serialization of node given require well-formed.
+-        // TODO: xml5ever doesn't seem to want require_well_formed
++        // TODO: require_well_formed
+         let _ = require_well_formed;
+-        self.xml_serialize(xml_serialize::TraversalScope::ChildrenOnly(None))
++        Ok(DOMString::from(serialize_xml(self, false)))
+     }
+ 
+     pub(crate) fn get_next_sibling_unrooted<'a>(
+@@ -3650,6 +3753,73 @@
          self.parent_node.get_unrooted(no_gc)
      }
  
@@ -49721,7 +49920,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Compares `other` with `self` in [tree order](https://dom.spec.whatwg.org/#concept-tree-order).
      pub(crate) fn compare_dom_tree_position(
          &self,
-@@ -3800,9 +3965,15 @@
+@@ -3800,9 +3970,15 @@
          if self.is_connected() {
              DomRoot::upcast(self.owner_document())
          } else {
@@ -55502,16 +55701,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/html.rs b/servo-script/dom/servoparser/html.rs
 --- a/servo-script/dom/servoparser/html.rs
 +++ b/servo-script/dom/servoparser/html.rs
-@@ -61,6 +61,8 @@
+@@ -61,6 +61,9 @@
              script: Default::default(),
              parsing_algorithm,
              custom_element_reaction_stack,
 +            xml_fatal_error: Cell::new(false),
 +            fragment_root: Default::default(),
++            in_cdata: Default::default(),
          };
  
          let quirks_mode = match document.quirks_mode() {
-@@ -99,6 +101,11 @@
+@@ -99,6 +102,11 @@
          Tokenizer { inner }
      }
  
@@ -55526,7 +55726,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/servoparser/mod.rs b/servo-script/dom/servoparser/mod.rs
 --- a/servo-script/dom/servoparser/mod.rs
 +++ b/servo-script/dom/servoparser/mod.rs
-@@ -106,6 +106,7 @@
+@@ -66,6 +66,7 @@
+ use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
+ use crate::dom::bindings::settings_stack::is_execution_stack_empty;
+ use crate::dom::bindings::str::{DOMString, USVString};
++use crate::dom::cdatasection::CDATASection;
+ use crate::dom::characterdata::CharacterData;
+ use crate::dom::comment::Comment;
+ use crate::dom::csp::parse_csp_list_from_metadata;
+@@ -106,6 +107,7 @@
  
  mod async_html;
  pub(crate) mod encoding;
@@ -55534,7 +55742,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod html;
  mod prefetch;
  mod xml;
-@@ -323,8 +324,13 @@
+@@ -323,8 +325,13 @@
              SetParserReason::ParsingHtmlFragment,
          );
  
@@ -55550,7 +55758,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          FragmentParsingResult {
              inner: root_element.upcast::<Node>().children(),
          }
-@@ -619,13 +625,35 @@
+@@ -619,13 +626,35 @@
          self.network_input.push_back(chunk);
      }
  
@@ -55589,7 +55797,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.push_tendril_input_chunk(decoded_chunk);
          }
  
-@@ -670,6 +698,7 @@
+@@ -670,6 +699,7 @@
  
          if self.last_chunk_received.get() {
              let chunk = self.network_decoder.borrow_mut().finish(&self.document);
@@ -55597,7 +55805,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if !chunk.is_empty() {
                  self.push_tendril_input_chunk(chunk);
              }
-@@ -963,6 +992,47 @@
+@@ -963,6 +993,47 @@
  
  /// The context required for asynchronously fetching a document
  /// and parsing it progressively.
@@ -55645,7 +55853,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) struct ParserContext {
      /// The parser that initiated the request.
      parser: Option<Trusted<ServoParser>>,
-@@ -978,6 +1048,11 @@
+@@ -978,6 +1049,11 @@
      url: ServoUrl,
      /// pushed entry index
      pushed_entry_index: Option<usize>,
@@ -55657,7 +55865,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// params required in document load algorithms
      navigation_params: NavigationParams,
      /// To report CSP violations to the global that initiated the navigation
-@@ -1011,6 +1086,8 @@
+@@ -1011,6 +1087,8 @@
              url,
              parent_info,
              pushed_entry_index: None,
@@ -55666,7 +55874,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              navigation_params: NavigationParams {
                  policy_container: Default::default(),
                  content_type: None,
-@@ -1034,6 +1111,11 @@
+@@ -1034,6 +1112,11 @@
          self.navigation_params.policy_container = policy_container;
      }
  
@@ -55678,7 +55886,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_about_base_url(&mut self, about_base_url: Option<ServoUrl>) {
          self.navigation_params.about_base_url = about_base_url;
      }
-@@ -1117,6 +1199,29 @@
+@@ -1117,6 +1200,29 @@
          }
      }
  
@@ -55708,7 +55916,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#loading-a-document>
      fn load_document(
          &mut self,
-@@ -1137,6 +1242,14 @@
+@@ -1137,6 +1243,14 @@
          );
          // Step 2. If the user agent has been configured to process resources of the given type using
          // some mechanism other than rendering the content in a navigable, then skip this step.
@@ -55723,7 +55931,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Otherwise, if the type is one of the following types:
          let Some(media_type) = MimeClassifier::get_media_type(&mime_type) else {
              let page = format!(
-@@ -1150,11 +1263,15 @@
+@@ -1150,11 +1264,15 @@
              );
              return;
          };
@@ -55739,7 +55947,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Return the result of loading a text document given navigationParams and type.
              MediaType::JavaScript | MediaType::Text | MediaType::Css => {
                  self.load_text_document(cx, parser.expect("Must have a parser for text"))
-@@ -1262,7 +1379,25 @@
+@@ -1262,7 +1380,25 @@
          self.is_synthesized_document = true;
          parser.last_chunk_received.set(true);
          // Step 3. Populate with html/head/body given document.
@@ -55766,7 +55974,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          parser.push_string_input_chunk(page);
          parser.parse_sync(cx);
          // Step 2. Set document's mode to "no-quirks".
-@@ -1356,6 +1491,7 @@
+@@ -1356,6 +1492,7 @@
          }
  
          let document = &parser.document;
@@ -55774,7 +55982,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let performance_entry = PerformanceNavigationTiming::new(cx, &document.global(), document);
          self.pushed_entry_index = document
-@@ -1554,14 +1690,23 @@
+@@ -1554,14 +1691,23 @@
          // navigationParams's navigable, navigationParams's id, navigationParams's navigation timing type,
          // and navigationParams's user involvement.
          if let Some(error) = error {
@@ -55805,7 +56013,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  NetworkError::BlobURLStoreError(reason) |
                  NetworkError::WebsocketConnectionFailure(reason) |
                  NetworkError::HttpError(reason) |
-@@ -1606,6 +1751,16 @@
+@@ -1606,6 +1752,16 @@
                      return;
                  },
              };
@@ -55822,7 +56030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parser = document
                  .get_current_parser()
                  .expect("Must have a parser for errors");
-@@ -1614,6 +1769,10 @@
+@@ -1614,6 +1770,10 @@
      }
  
      pub(crate) fn process_response_chunk(&mut self, cx: &mut JSContext, payload: Bytes) {
@@ -55833,7 +56041,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.is_synthesized_document {
              return;
          }
-@@ -1650,6 +1809,25 @@
+@@ -1650,6 +1810,25 @@
          timing: ResourceFetchTiming,
      ) {
          let parser = self.parser.as_ref().map(|parser| parser.root());
@@ -55859,7 +56067,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if parser.as_ref().is_some_and(|parser| parser.aborted.get()) ||
              self.is_synthesized_document
          {
-@@ -1842,8 +2020,21 @@
+@@ -1817,7 +1996,8 @@
+             let text = reference_child
+                 .and_then(Node::GetPreviousSibling)
+                 .or_else(|| parent.GetLastChild())
+-                .and_then(DomRoot::downcast::<Text>);
++                .and_then(DomRoot::downcast::<Text>)
++                .filter(|text: &DomRoot<Text>| !text.is::<CDATASection>());
+ 
+             if let Some(text) = text {
+                 text.upcast::<CharacterData>().append_data(cx, &t);
+@@ -1842,8 +2022,24 @@
      parsing_algorithm: ParsingAlgorithm,
      #[conditional_malloc_size_of]
      custom_element_reaction_stack: Rc<CustomElementReactionStack>,
@@ -55867,6 +56085,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (<https://www.w3.org/TR/xml/#dt-fatal>): nothing after the error becomes part of
 +    /// the document, and no script after it runs. Only the XML tokenizer looks at this.
 +    xml_fatal_error: Cell<bool>,
++    /// (kweb) The text that comes is a CDATA section's (XML documents; set by xml5ever).
++    #[ignore_malloc_size_of = "A flag shared with the tree builder"]
++    in_cdata: Rc<Cell<bool>>,
 +    /// (kweb) Fragment parsing: the root `html` element that the tree builder makes,
 +    /// kept out of the document it parses into, so that nothing parsed is connected.
 +    /// Connected, every node had style bookkeeping, connection steps and (an input)
@@ -55881,7 +56102,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl Sink {
      fn same_tree(&self, x: &Dom<Node>, y: &Dom<Node>) -> bool {
          let x = x.downcast::<Element>().expect("Element node expected");
-@@ -1998,6 +2189,9 @@
+@@ -1998,6 +2194,9 @@
      #[expect(unsafe_code)]
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      fn append_before_sibling(&self, sibling: &Dom<Node>, new_node: NodeOrText<Dom<Node>>) {
@@ -55891,7 +56112,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: https://github.com/servo/servo/issues/42839
          let mut cx = unsafe { temp_cx() };
          let cx = &mut cx;
-@@ -2018,6 +2212,11 @@
+@@ -2018,6 +2217,11 @@
  
      fn parse_error(&self, msg: Cow<'static, str>) {
          debug!("Parse error: {}", msg);
@@ -55903,7 +56124,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn set_quirks_mode(&self, mode: QuirksMode) {
-@@ -2032,6 +2231,18 @@
+@@ -2032,10 +2236,31 @@
      #[expect(unsafe_code)]
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      fn append(&self, parent: &Dom<Node>, child: NodeOrText<Dom<Node>>) {
@@ -55922,7 +56143,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: https://github.com/servo/servo/issues/42839
          let mut cx = unsafe { temp_cx() };
          let cx = &mut cx;
-@@ -2483,6 +2694,33 @@
+ 
++        // (kweb) A CDATA section is a node of its own, beside the text around it.
++        if self.in_cdata.get() &&
++            let NodeOrText::AppendText(text) = &child
++        {
++            let section = CDATASection::new(cx, DOMString::from(&**text), &parent.owner_doc());
++            let _ = parent.InsertBefore(cx, section.upcast(), None);
++            return;
++        }
++
+         insert(
+             cx,
+             parent,
+@@ -2483,6 +2708,33 @@
          output
      }
  
@@ -56041,15 +56275,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl Tokenizer {
-@@ -36,18 +39,30 @@
+@@ -36,18 +39,37 @@
              script: Default::default(),
              parsing_algorithm: ParsingAlgorithm::Normal,
              custom_element_reaction_stack: document.custom_element_reaction_stack(),
 +            xml_fatal_error: Cell::new(false),
 +            fragment_root: Default::default(),
++            in_cdata: Default::default(),
          };
  
-         let tb = XmlTreeBuilder::new(sink, Default::default());
+-        let tb = XmlTreeBuilder::new(sink, Default::default());
++        let mut tb = XmlTreeBuilder::new(sink, Default::default());
++        tb.sink.in_cdata = tb.in_cdata.clone();
          let tok = XmlTokenizer::new(tb, Default::default());
  
 -        Tokenizer { inner: tok }
@@ -56061,19 +56298,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      pub(crate) fn feed(&self, input: &BufferQueue) -> TokenizerResult<DomRoot<HTMLScriptElement>> {
          loop {
+-            match self.inner.run(input) {
 +            // After a well-formedness error nothing more is read, and a script that
 +            // came after it is not run.
 +            if self.has_fatal_error() {
 +                while input.pop_front().is_some() {}
 +                return TokenizerResult::Done;
 +            }
-             match self.inner.run(input) {
++            let result = self.inner.run(input);
++            // (kweb) The XML declaration, for `XMLSerializer`.
++            if let Some(declaration) = self.inner.sink.xml_declaration.take() {
++                self.inner.sink.sink.document.set_xml_declaration(Some(String::from(declaration)));
++            }
++            match result {
                  TokenizerResult::Done => return TokenizerResult::Done,
 +                TokenizerResult::Script(_) if self.has_fatal_error() => {},
                  TokenizerResult::Script(handle) => {
                      // Apparently the parser can sometimes create <script> elements without a namespace, resulting
                      // in them not being HTMLScriptElements.
-@@ -66,6 +81,19 @@
+@@ -66,6 +88,19 @@
          self.inner.end()
      }
  
@@ -83562,10 +83805,482 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        Err(_) => plain,
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/xml/mod.rs b/servo-script/dom/xml/mod.rs
+--- a/servo-script/dom/xml/mod.rs
++++ b/servo-script/dom/xml/mod.rs
+@@ -2,5 +2,6 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++pub(crate) mod serialize;
+ pub(crate) mod xmldocument;
+ pub(crate) mod xmlserializer;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/xml/serialize.rs b/servo-script/dom/xml/serialize.rs
+--- a/servo-script/dom/xml/serialize.rs
++++ b/servo-script/dom/xml/serialize.rs
+@@ -0,0 +1,394 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Nodes as XML text: what `XMLSerializer` gives, and `innerHTML` and `outerHTML`
++//! in XML documents.
++//!
++//! xml5ever's serializer did this, from names without their prefixes: `<cenc:pssh>` came
++//! out as `<pssh xmlns="…">`, which is the same name to an XML parser and another one to
++//! a script that looks for `cenc:pssh`; attributes lost their namespaces altogether, and
++//! CDATA sections, doctype identifiers and the XML declaration were not written.
++//!
++//! <https://w3c.github.io/DOM-Parsing/#xml-serialization> says what has to be told.
++//! Where it leaves a choice (which prefix is made up, `<br />`, line breaks between the
++//! nodes beside the root), this writes what Firefox does.
++
++use script_bindings::script_runtime::temp_cx;
++use html5ever::{Namespace, local_name, namespace_prefix, ns};
++
++use crate::dom::bindings::codegen::Bindings::HTMLTemplateElementBinding::HTMLTemplateElementMethods;
++use crate::dom::bindings::inheritance::{Castable, CharacterDataTypeId, NodeTypeId, TextTypeId};
++use crate::dom::bindings::root::DomRoot;
++use crate::dom::characterdata::CharacterData;
++use crate::dom::document::Document;
++use crate::dom::documenttype::DocumentType;
++use crate::dom::element::Element;
++use crate::dom::html::htmltemplateelement::HTMLTemplateElement;
++use crate::dom::node::Node;
++use crate::dom::processinginstruction::ProcessingInstruction;
++
++/// `node` as XML; with `include_node` false only what is in it.
++#[expect(unsafe_code)]
++pub(crate) fn serialize_xml(node: &Node, include_node: bool) -> String {
++    // TODO: https://github.com/servo/servo/issues/42839
++    let mut cx = unsafe { temp_cx() };
++    let cx = &mut cx;
++
++    let mut writer = Writer {
++        text: String::new(),
++        declarations: vec![Declaration {
++            prefix: String::new(),
++            namespace: ns!(),
++            element: 0,
++        }],
++        prefixes_made: 0,
++        elements: 0,
++    };
++    let mut steps = vec![];
++
++    match node.type_id() {
++        NodeTypeId::Attr => return String::new(),
++        NodeTypeId::Document(_) => {
++            let document = node.downcast::<Document>().expect("just matched");
++            let declaration = document
++                .xml_declaration()
++                .and_then(|declaration| written_declaration(&declaration));
++            let mut first = true;
++            if let Some(declaration) = declaration {
++                writer.text.push_str(&declaration);
++                first = false;
++            }
++            for child in node.children() {
++                if !first {
++                    steps.push(Step::LineBreak);
++                }
++                first = false;
++                steps.push(Step::Node(child));
++            }
++            steps.reverse();
++        },
++        NodeTypeId::DocumentFragment(_) => steps.extend(node.rev_children().map(Step::Node)),
++        _ if include_node => steps.push(Step::Node(DomRoot::from_ref(node))),
++        _ => steps.extend(contents(cx, node)),
++    }
++
++    while let Some(step) = steps.pop() {
++        let node = match step {
++            Step::Node(node) => node,
++            Step::LineBreak => {
++                writer.text.push('\n');
++                continue;
++            },
++            Step::EndTag(name, declarations) => {
++                writer.text.push_str("</");
++                writer.text.push_str(&name);
++                writer.text.push('>');
++                writer.declarations.truncate(declarations);
++                continue;
++            },
++        };
++        let Some(element) = node.downcast::<Element>() else {
++            writer.character_data_or_doctype(&node);
++            continue;
++        };
++        let declarations = writer.declarations.len();
++        let name = writer.start_of_tag(element);
++        let children = contents(cx, &node);
++        if !children.is_empty() {
++            writer.text.push('>');
++            steps.push(Step::EndTag(name, declarations));
++            steps.extend(children);
++            continue;
++        }
++        // An empty element of HTML that is not a void one has an end tag, as an HTML
++        // parser takes `<p/>` for a start tag.
++        if *element.namespace() != ns!(html) {
++            writer.text.push_str("/>");
++        } else if element.is_void() {
++            writer.text.push_str(" />");
++        } else {
++            writer.text.push_str("></");
++            writer.text.push_str(&name);
++            writer.text.push('>');
++        }
++        writer.declarations.truncate(declarations);
++    }
++    writer.text
++}
++
++/// What is still to be written, the next on top.
++enum Step {
++    Node(DomRoot<Node>),
++    LineBreak,
++    /// With how many namespace declarations there were before the element.
++    EndTag(String, usize),
++}
++
++/// What is in a node, the last first; for a `<template>` its contents.
++fn contents(cx: &mut js::context::JSContext, node: &Node) -> Vec<Step> {
++    match node.downcast::<HTMLTemplateElement>() {
++        Some(template) => template
++            .Content(cx)
++            .upcast::<Node>()
++            .rev_children()
++            .map(Step::Node)
++            .collect(),
++        None => node.rev_children().map(Step::Node).collect(),
++    }
++}
++
++/// A namespace declaration in scope.
++struct Declaration {
++    /// Empty for the default namespace.
++    prefix: String,
++    namespace: Namespace,
++    /// The number of the element it is on (0: none).
++    element: usize,
++}
++
++struct Writer {
++    text: String,
++    declarations: Vec<Declaration>,
++    /// How many prefixes were made up (`a0`, `a1`, …).
++    prefixes_made: usize,
++    /// How many elements were begun, which is the number of the one being written.
++    elements: usize,
++}
++
++impl Writer {
++    /// Writes `<name` and the attributes, and returns the name.
++    fn start_of_tag(&mut self, element: &Element) -> String {
++        self.elements += 1;
++        let namespace = element.namespace();
++
++        // What the element declares itself comes first: it is what the names on it mean.
++        // A default namespace on an element that is in none can't be written.
++        let mut left_out = None;
++        for (index, attribute) in element.attrs().borrow().iter().enumerate() {
++            let is_default = *attribute.local_name() == local_name!("xmlns") &&
++                attribute.prefix().is_none_or(|prefix| prefix.is_empty());
++            let declares = *attribute.namespace() == ns!(xmlns) ||
++                (*attribute.namespace() == ns!() && is_default);
++            if !declares {
++                continue;
++            }
++            let value = Namespace::from(&**attribute.value());
++            if !is_default {
++                self.declare(attribute.local_name(), value);
++            } else if *namespace == ns!() && value != ns!() {
++                left_out = Some(index);
++            } else {
++                self.declare("", value);
++            }
++        }
++
++        let mut prefix = element
++            .prefix()
++            .as_ref()
++            .map(|prefix| prefix.to_string())
++            .unwrap_or_default();
++        let is_new = self.settle_prefix(&mut prefix, namespace, false);
++        let name = qualified(&prefix, element.local_name());
++        self.text.push('<');
++        self.text.push_str(&name);
++        if is_new {
++            self.declaration(&prefix, namespace);
++        }
++
++        for (index, attribute) in element.attrs().borrow().iter().enumerate() {
++            if left_out == Some(index) {
++                continue;
++            }
++            let mut prefix = attribute
++                .prefix()
++                .map(|prefix| prefix.to_string())
++                .unwrap_or_default();
++            let is_new = *attribute.namespace() != ns!(xmlns) &&
++                self.settle_prefix(&mut prefix, attribute.namespace(), true);
++            self.attribute(
++                &qualified(&prefix, attribute.local_name()),
++                &attribute.value(),
++            );
++            if is_new {
++                self.declaration(&prefix, attribute.namespace());
++            }
++        }
++        name
++    }
++
++    fn declare(&mut self, prefix: &str, namespace: Namespace) {
++        self.declarations.push(Declaration {
++            prefix: prefix.to_owned(),
++            namespace,
++            element: self.elements,
++        });
++    }
++
++    /// Makes `prefix` one that means `namespace` where the current element is: the one
++    /// given if it can be, else one in scope, else a new one. Returns whether it has yet
++    /// to be declared. (Firefox's `nsXMLContentSerializer::ConfirmPrefix`.)
++    fn settle_prefix(
++        &mut self,
++        prefix: &mut String,
++        namespace: &Namespace,
++        is_attribute: bool,
++    ) -> bool {
++        if *namespace == ns!(xml) {
++            *prefix = namespace_prefix!("xml").to_string();
++            return false;
++        }
++        if *namespace == ns!() && is_attribute {
++            prefix.clear();
++            return false;
++        }
++        loop {
++            let mut in_scope: Option<&str> = None;
++            let mut taken = false;
++            let mut unusable = false;
++            for (index, declaration) in self.declarations.iter().enumerate().rev() {
++                if declaration.prefix == *prefix {
++                    if !taken && declaration.namespace == *namespace {
++                        in_scope = Some(&declaration.prefix);
++                        break;
++                    }
++                    taken = true;
++                    // It means something else. The default namespace can be declared
++                    // anew, but for the one of this very element.
++                    if !prefix.is_empty() || declaration.element == self.elements {
++                        unusable = true;
++                        break;
++                    }
++                }
++                if in_scope.is_none() &&
++                    declaration.namespace == *namespace &&
++                    !self.declarations[index + 1..]
++                        .iter()
++                        .any(|closer| closer.prefix == declaration.prefix)
++                {
++                    in_scope = Some(&declaration.prefix);
++                }
++            }
++            if !unusable {
++                // (An attribute without a prefix is in no namespace.)
++                if let Some(found) = in_scope.filter(|found| !is_attribute || !found.is_empty()) {
++                    *prefix = found.to_owned();
++                    return false;
++                }
++                if !is_attribute || !prefix.is_empty() {
++                    self.declare(prefix, namespace.clone());
++                    return true;
++                }
++            }
++            *prefix = format!("a{}", self.prefixes_made);
++            self.prefixes_made += 1;
++        }
++    }
++
++    fn declaration(&mut self, prefix: &str, namespace: &Namespace) {
++        if prefix.is_empty() {
++            self.attribute("xmlns", namespace);
++        } else {
++            self.attribute(&format!("xmlns:{prefix}"), namespace);
++        }
++    }
++
++    fn attribute(&mut self, name: &str, value: &str) {
++        self.text.push(' ');
++        self.text.push_str(name);
++        self.text.push_str("=\"");
++        for character in value.chars() {
++            match character {
++                '&' => self.text.push_str("&amp;"),
++                '<' => self.text.push_str("&lt;"),
++                '>' => self.text.push_str("&gt;"),
++                '"' => self.text.push_str("&quot;"),
++                '\t' => self.text.push_str("&#9;"),
++                '\n' => self.text.push_str("&#xA;"),
++                '\r' => self.text.push_str("&#xD;"),
++                character => self.text.push(character),
++            }
++        }
++        self.text.push('"');
++    }
++
++    fn character_data_or_doctype(&mut self, node: &Node) {
++        if let Some(doctype) = node.downcast::<DocumentType>() {
++            self.text.push_str("<!DOCTYPE ");
++            self.text.push_str(&doctype.name().str());
++            let (public, system) = (doctype.public_id().str(), doctype.system_id().str());
++            if !public.is_empty() {
++                self.text.push_str(&format!(" PUBLIC \"{}\"", &*public));
++            } else if !system.is_empty() {
++                self.text.push_str(" SYSTEM");
++            }
++            if !system.is_empty() {
++                let quote = if system.contains('"') { '\'' } else { '"' };
++                self.text.push_str(&format!(" {quote}{}{quote}", &*system));
++            }
++            self.text.push('>');
++            return;
++        }
++        let Some(data) = node.downcast::<CharacterData>().map(CharacterData::data) else {
++            return;
++        };
++        match node.type_id() {
++            NodeTypeId::CharacterData(CharacterDataTypeId::Text(TextTypeId::CDATASection)) => {
++                self.text.push_str("<![CDATA[");
++                self.text.push_str(&data);
++                self.text.push_str("]]>");
++            },
++            NodeTypeId::CharacterData(CharacterDataTypeId::Comment) => {
++                self.text.push_str("<!--");
++                self.text.push_str(&data);
++                self.text.push_str("-->");
++            },
++            NodeTypeId::CharacterData(CharacterDataTypeId::ProcessingInstruction) => {
++                let instruction = node
++                    .downcast::<ProcessingInstruction>()
++                    .expect("just matched");
++                self.text.push_str("<?");
++                self.text.push_str(&instruction.target().str());
++                if !data.is_empty() {
++                    self.text.push(' ');
++                    self.text.push_str(&data);
++                }
++                self.text.push_str("?>");
++            },
++            _ => {
++                for character in data.chars() {
++                    match character {
++                        '&' => self.text.push_str("&amp;"),
++                        '<' => self.text.push_str("&lt;"),
++                        '>' => self.text.push_str("&gt;"),
++                        character => self.text.push(character),
++                    }
++                }
++            },
++        }
++    }
++}
++
++fn qualified(prefix: &str, local_name: &str) -> String {
++    if prefix.is_empty() {
++        local_name.to_owned()
++    } else {
++        format!("{prefix}:{local_name}")
++    }
++}
++
++/// The XML declaration of a document whose own said `declaration` (`version="1.0"
++/// encoding="…"`): the text is always UTF-8 now.
++fn written_declaration(declaration: &str) -> Option<String> {
++    let value = |name: &str| {
++        let after = declaration.split_once(name)?.1.trim_start().strip_prefix('=')?.trim_start();
++        let quote = after.chars().next().filter(|quote| matches!(quote, '"' | '\''))?;
++        after[1..].split_once(quote).map(|(value, _)| value)
++    };
++    let version = value("version")?;
++    let standalone = match value("standalone") {
++        Some(standalone @ ("yes" | "no")) => format!(" standalone=\"{standalone}\""),
++        _ => String::new(),
++    };
++    Some(format!("<?xml version=\"{version}\" encoding=\"UTF-8\"{standalone}?>"))
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/xml/xmldocument.rs b/servo-script/dom/xml/xmldocument.rs
+--- a/servo-script/dom/xml/xmldocument.rs
++++ b/servo-script/dom/xml/xmldocument.rs
+@@ -37,6 +37,11 @@
+ }
+ 
+ impl XMLDocument {
++    /// (kweb) See `Document::new_with_proto`.
++    pub(crate) fn from_document(document: Document) -> Self {
++        Self { document }
++    }
++
+     #[expect(clippy::too_many_arguments)]
+     fn new_inherited(
+         window: &Window,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/xml/xmlserializer.rs b/servo-script/dom/xml/xmlserializer.rs
+--- a/servo-script/dom/xml/xmlserializer.rs
++++ b/servo-script/dom/xml/xmlserializer.rs
+@@ -6,15 +6,14 @@
+ use js::context::JSContext;
+ use js::rust::HandleObject;
+ use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
+-use xml5ever::serialize::{SerializeOpts, TraversalScope, serialize};
+ 
+ use crate::dom::bindings::codegen::Bindings::XMLSerializerBinding::XMLSerializerMethods;
+-use crate::dom::bindings::error::{Error, Fallible};
++use crate::dom::bindings::error::Fallible;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::node::Node;
+-use crate::dom::servoparser::html::HtmlSerialize;
+ use crate::dom::window::Window;
++use crate::dom::xml::serialize::serialize_xml;
+ 
+ #[dom_struct]
+ pub(crate) struct XMLSerializer {
+@@ -56,18 +55,6 @@
+ 
+     /// <https://w3c.github.io/DOM-Parsing/#the-xmlserializer-interface>
+     fn SerializeToString(&self, root: &Node) -> Fallible<DOMString> {
+-        let mut writer = vec![];
+-        match serialize(
+-            &mut writer,
+-            &HtmlSerialize::new(root),
+-            SerializeOpts {
+-                traversal_scope: TraversalScope::IncludeNode,
+-            },
+-        ) {
+-            Ok(_) => Ok(DOMString::from(String::from_utf8(writer).unwrap())),
+-            Err(_) => Err(Error::Type(
+-                c"root must be a Node or an Attr object".to_owned(),
+-            )),
+-        }
++        Ok(DOMString::from(serialize_xml(root, true)))
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/xmlhttprequest/xmlhttprequest.rs b/servo-script/dom/xmlhttprequest/xmlhttprequest.rs
 --- a/servo-script/dom/xmlhttprequest/xmlhttprequest.rs
 +++ b/servo-script/dom/xmlhttprequest/xmlhttprequest.rs
-@@ -760,6 +760,7 @@
+@@ -73,6 +73,7 @@
+ use crate::dom::progressevent::ProgressEvent;
+ use crate::dom::servoparser::ServoParser;
+ use crate::dom::servoparser::html::HtmlSerialize;
++use crate::dom::xml::serialize::serialize_xml;
+ use crate::dom::stream::readablestream::ReadableStream;
+ use crate::dom::window::Window;
+ use crate::dom::workerglobalscope::WorkerGlobalScope;
+@@ -760,6 +761,7 @@
          let mut request = RequestBuilder::new(global.webview_id(), url, self.referrer.clone())
              .method(self.request_method.borrow().clone())
              .headers((*self.request_headers.borrow()).clone())
@@ -83573,6 +84288,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .unsafe_request(true)
              // XXXManishearth figure out how to avoid this clone
              .body(extracted_or_serialized.map(|e| e.into_net_request_body(cx).0))
+@@ -1772,6 +1774,10 @@
+ }
+ 
+ fn serialize_document(doc: &Document) -> Fallible<DOMString> {
++    // (kweb) An XML document is sent as XML: it went out as HTML.
++    if !doc.is_html_document() {
++        return Ok(DOMString::from(serialize_xml(doc.upcast(), true)));
++    }
+     let mut writer = vec![];
+     if serialize(
+         &mut writer,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/downloads.rs b/servo-script/downloads.rs
 --- a/servo-script/downloads.rs
 +++ b/servo-script/downloads.rs

@@ -1,0 +1,227 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/src/tokenizer/interface.rs b/xml5ever/src/tokenizer/interface.rs
+--- a/xml5ever/src/tokenizer/interface.rs
++++ b/xml5ever/src/tokenizer/interface.rs
+@@ -95,6 +95,8 @@
+     Comment(StrTendril),
+     /// Token that represents a series of characters.
+     Characters(StrTendril),
++    /// (kweb) The whole text of a CDATA section.
++    Cdata(StrTendril),
+     /// End of File found.
+     EndOfFile,
+     /// NullCharacter encountered.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/src/tokenizer/mod.rs b/xml5ever/src/tokenizer/mod.rs
+--- a/xml5ever/src/tokenizer/mod.rs
++++ b/xml5ever/src/tokenizer/mod.rs
+@@ -21,7 +21,7 @@
+ use crate::tendril::StrTendril;
+ use crate::{buffer_queue, Attribute, QualName, SmallCharSet};
+ use log::debug;
+-use markup5ever::{local_name, namespace_prefix, ns, small_char_set, TokenizerResult};
++use markup5ever::{ns, small_char_set, TokenizerResult};
+ use std::borrow::Cow::{self, Borrowed};
+ use std::cell::{Cell, RefCell, RefMut};
+ use std::cmp::Reverse;
+@@ -150,6 +150,9 @@
+     /// Current comment.
+     current_comment: RefCell<StrTendril>,
+ 
++    /// (kweb) Current CDATA section.
++    current_cdata: RefCell<StrTendril>,
++
+     /// Current processing instruction target.
+     current_pi_target: RefCell<StrTendril>,
+ 
+@@ -189,6 +192,7 @@
+             current_attr_name: RefCell::new(StrTendril::new()),
+             current_attr_value: RefCell::new(StrTendril::new()),
+             current_comment: RefCell::new(StrTendril::new()),
++            current_cdata: RefCell::new(StrTendril::new()),
+             current_pi_data: RefCell::new(StrTendril::new()),
+             current_pi_target: RefCell::new(StrTendril::new()),
+             current_doctype: RefCell::new(Doctype::default()),
+@@ -484,6 +488,13 @@
+         self.process_token(Token::Comment(comment));
+     }
+ 
++    /// (kweb) A CDATA section is one token: its text was sent as that of any other
++    /// place, a character at a time, and nothing told the two apart.
++    fn emit_current_cdata(&self) {
++        let text = self.current_cdata.take();
++        self.process_token(Token::Cdata(text));
++    }
++
+     fn emit_current_doctype(&self) {
+         let doctype = self.current_doctype.take();
+         self.process_token(Token::Doctype(doctype));
+@@ -541,6 +552,8 @@
+     ( $me:ident : append_comment $c:expr           ) => ( $me.current_comment.borrow_mut().push_slice($c)     );
+     ( $me:ident : emit_comment                     ) => ( $me.emit_current_comment()                          );
+     ( $me:ident : clear_comment                    ) => ( $me.current_comment.borrow_mut().clear()            );
++    ( $me:ident : push_cdata $c:expr               ) => ( $me.current_cdata.borrow_mut().push_char($c)        );
++    ( $me:ident : emit_cdata                       ) => ( $me.emit_current_cdata()                            );
+     ( $me:ident : create_doctype                   ) => ( *$me.current_doctype.borrow_mut() = Doctype::default() );
+     ( $me:ident : push_doctype_name $c:expr        ) => ( option_push(&mut $me.current_doctype.borrow_mut().name, $c) );
+     ( $me:ident : push_doctype_id $k:ident $c:expr ) => ( option_push(&mut $me.doctype_id($k), $c)            );
+@@ -850,22 +863,22 @@
+             XmlState::Cdata => loop {
+                 match get_char!(self, input) {
+                     ']' => go!(self: to XmlState::CdataBracket),
+-                    cl => go!(self: emit cl),
++                    cl => go!(self: push_cdata cl),
+                 }
+             },
+             //§ cdata-bracket-state
+             XmlState::CdataBracket => loop {
+                 match get_char!(self, input) {
+                     ']' => go!(self: to XmlState::CdataEnd),
+-                    cl => go!(self: emit ']'; emit cl; to XmlState::Cdata),
++                    cl => go!(self: push_cdata ']'; push_cdata cl; to XmlState::Cdata),
+                 }
+             },
+             //§ cdata-end-state
+             XmlState::CdataEnd => loop {
+                 match get_char!(self, input) {
+-                    '>' => go!(self: to XmlState::Data),
+-                    ']' => go!(self: emit ']'),
+-                    cl => go!(self: emit ']'; emit ']'; emit cl; to XmlState::Cdata),
++                    '>' => go!(self: emit_cdata; to XmlState::Data),
++                    ']' => go!(self: push_cdata ']'),
++                    cl => go!(self: push_cdata ']'; push_cdata ']'; push_cdata cl; to XmlState::Cdata),
+                 }
+             },
+             //§ tag-name-state
+@@ -1196,7 +1209,7 @@
+             XmlState::EndTagState => go!(self: error_eof; emit '<'; emit '/'; to XmlState::Data),
+             XmlState::TagEmpty => go!(self: error_eof; to XmlState::TagAttrNameBefore),
+             XmlState::Cdata | XmlState::CdataBracket | XmlState::CdataEnd => {
+-                go!(self: error_eof; to XmlState::Data)
++                go!(self: error_eof; emit_cdata; to XmlState::Data)
+             },
+             XmlState::Pi => go!(self: error_eof; to XmlState::BogusComment),
+             XmlState::PiTargetAfter => go!(self: reconsume XmlState::PiData),
+@@ -1299,17 +1312,13 @@
+             self.current_attr_value.borrow_mut().clear();
+         } else {
+             let attr = Attribute {
+-                name: qname.clone(),
++                name: qname,
+                 value: replace(&mut self.current_attr_value.borrow_mut(), StrTendril::new()),
+             };
+ 
+-            if qname.local == local_name!("xmlns")
+-                || qname.prefix == Some(namespace_prefix!("xmlns"))
+-            {
+-                self.current_tag_attrs.borrow_mut().insert(0, attr);
+-            } else {
+-                self.current_tag_attrs.borrow_mut().push(attr);
+-            }
++            // (kweb) In the order they are written. Namespace declarations were put before
++            // the others, the last one first; the tree builder looks for them itself.
++            self.current_tag_attrs.borrow_mut().push(attr);
+         }
+     }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/src/tree_builder/mod.rs b/xml5ever/src/tree_builder/mod.rs
+--- a/xml5ever/src/tree_builder/mod.rs
++++ b/xml5ever/src/tree_builder/mod.rs
+@@ -18,6 +18,7 @@
+ use std::collections::{BTreeMap, HashSet, VecDeque};
+ use std::fmt::{Debug, Error, Formatter};
+ use std::mem;
++use std::rc::Rc;
+ 
+ pub use self::interface::{ElemName, NodeOrText, Tracer, TreeSink};
+ use self::types::*;
+@@ -188,6 +189,14 @@
+ 
+     /// Current tree builder phase.
+     phase: Cell<XmlPhase>,
++
++    /// (kweb) Whether the text being appended is that of a CDATA section, which is a
++    /// node of its own. For the sink to look at.
++    pub in_cdata: Rc<Cell<bool>>,
++
++    /// (kweb) What the XML declaration says, as written (`version="1.0"`). It is not a
++    /// processing instruction (<https://www.w3.org/TR/xml/#NT-PITarget>) and no node.
++    pub xml_declaration: RefCell<Option<StrTendril>>,
+ }
+ impl<Handle, Sink> XmlTreeBuilder<Handle, Sink>
+ where
+@@ -208,6 +217,8 @@
+             namespace_stack: RefCell::new(NamespaceMapStack::new()),
+             current_namespace: RefCell::new(NamespaceMap::empty()),
+             phase: Cell::new(XmlPhase::Start),
++            in_cdata: Default::default(),
++            xml_declaration: RefCell::new(None),
+         }
+     }
+ 
+@@ -322,24 +333,34 @@
+         true
+     }
+ 
++    /// (kweb) Whether this is `xmlns` or `xmlns:prefix` (and not `prefix:xmlns`).
++    fn declares_namespace(name: &QualName) -> bool {
++        match name.prefix {
++            Some(ref prefix) => *prefix == namespace_prefix!("xmlns"),
++            None => name.local == local_name!("xmlns"),
++        }
++    }
++
+     fn process_namespaces(&self, tag: &mut Tag) {
+         // List of already present namespace local name attribute pairs.
+         let mut present_attrs: HashSet<(Namespace, LocalName)> = Default::default();
+ 
+         let mut new_attr = vec![];
+         // First we extract all namespace declarations
+-        for attr in tag.attrs.iter_mut().filter(|attr| {
+-            attr.name.prefix == Some(namespace_prefix!("xmlns"))
+-                || attr.name.local == local_name!("xmlns")
+-        }) {
++        for attr in tag.attrs.iter_mut().filter(|attr| Self::declares_namespace(&attr.name)) {
+             self.declare_ns(attr);
+         }
+ 
+         // Then we bind those namespace declarations to attributes
+-        for attr in tag.attrs.iter_mut().filter(|attr| {
+-            attr.name.prefix != Some(namespace_prefix!("xmlns"))
+-                && attr.name.local != local_name!("xmlns")
+-        }) {
++        for attr in tag.attrs.iter_mut() {
++            // (kweb) The declarations are attributes of the element too. (One that is
++            // refused has got no namespace in `declare_ns`, and goes.)
++            if Self::declares_namespace(&attr.name) {
++                if attr.name.ns == ns!(xmlns) {
++                    new_attr.push(attr.clone());
++                }
++                continue;
++            }
+             if self.bind_attr_qname(&mut present_attrs, &mut attr.name) {
+                 new_attr.push(attr.clone());
+             }
+@@ -411,6 +432,13 @@
+                 return ProcessResult::Done;
+             },
+ 
++            tokenizer::Token::Cdata(x) => {
++                self.in_cdata.set(true);
++                let result = self.process_to_completion(Token::Characters(x));
++                self.in_cdata.set(false);
++                return result;
++            },
++
+             tokenizer::Token::Doctype(d) => Token::Doctype(d),
+             tokenizer::Token::ProcessingInstruction(instruction) => Token::Pi(instruction),
+             tokenizer::Token::Tag(x) => Token::Tag(x),
+@@ -650,6 +678,10 @@
+                     XmlProcessResult::Done
+                 },
+                 Token::Comment(comment) => self.append_comment_to_doc(comment),
++                Token::Pi(pi) if &*pi.target == "xml" => {
++                    self.xml_declaration.borrow_mut().get_or_insert(pi.data);
++                    XmlProcessResult::Done
++                },
+                 Token::Pi(pi) => self.append_pi_to_doc(pi),
+                 Token::Characters(ref chars) if !any_not_whitespace(chars) => {
+                     XmlProcessResult::Done

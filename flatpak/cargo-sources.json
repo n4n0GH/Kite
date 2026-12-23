@@ -12339,19 +12339,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/xml5ever/xml5ever-0.40.0.crate",
-    "sha256": "73290529dc9bc6c6155bf77fdd70ce0061f98ad387586aa3104cddab29206961",
-    "dest": "cargo/vendor/xml5ever-0.40.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"73290529dc9bc6c6155bf77fdd70ce0061f98ad387586aa3104cddab29206961\", \"files\": {}}",
-    "dest": "cargo/vendor/xml5ever-0.40.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/xmlwriter/xmlwriter-0.1.0.crate",
     "sha256": "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9",
     "dest": "cargo/vendor/xmlwriter-0.1.0"
