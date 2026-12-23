@@ -17,7 +17,7 @@
 %global _lto_cflags %{nil}
 
 Name:           kite
-Version:        1.1.9
+Version:        1.1.10
 Release:        0
 Summary:        Web browser for KDE Plasma with its own engine (kweb) beside QtWebEngine
 License:        GPL-3.0-or-later

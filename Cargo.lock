@@ -4641,7 +4641,7 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kite"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "anyhow",
  "backtrace",
@@ -4670,7 +4670,7 @@ dependencies = [
 
 [[package]]
 name = "kite-core"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "adblock",
  "ammonia",
@@ -4754,7 +4754,7 @@ dependencies = [
 
 [[package]]
 name = "kweb"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "cookie 0.18.3",
  "dpi",
@@ -4788,7 +4788,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-capture"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "gstreamer",
  "gstreamer-app",
@@ -4800,11 +4800,11 @@ dependencies = [
 
 [[package]]
 name = "kweb-editing"
-version = "1.1.9"
+version = "1.1.10"
 
 [[package]]
 name = "kweb-eme"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -4817,14 +4817,14 @@ dependencies = [
 
 [[package]]
 name = "kweb-gamepad"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "kweb-mse"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "cc",
  "glib",
@@ -4838,7 +4838,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-print"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "euclid",
  "krilla",
@@ -4849,7 +4849,7 @@ dependencies = [
 
 [[package]]
 name = "kweb-rtc"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "env_logger",
  "gstreamer",
@@ -4870,11 +4870,11 @@ dependencies = [
 
 [[package]]
 name = "kweb-speech"
-version = "1.1.9"
+version = "1.1.10"
 
 [[package]]
 name = "kweb-spelling"
-version = "1.1.9"
+version = "1.1.10"
 dependencies = [
  "encoding_rs",
  "log",

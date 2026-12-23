@@ -35,6 +35,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.10" date="2026-12-23">
+      <description>
+        <p>Prime Video plays in kweb, Kite's own engine: films that ask for Widevine's own video decoding were refused before.</p>
+        <p>New in kweb's pages: picture-in-picture for the video alone, with controls of its own, game controllers, text to speech and audio worklets. Links and charts drawn as SVG react to the pointer, and text can be filled with a background.</p>
+        <p>A tab with a 3D game no longer crashes after a while. Pages in Settings open at their top.</p>
+      </description>
+    </release>
     <release version="1.1.9" date="2026-12-22">
       <description>
         <p>kweb, Kite's own engine, does nearly all that a browser is used for: calls with camera, microphone and screen sharing, printing, spell checking, saved logins and addresses, undo, input methods, notifications, location, and video protected by Widevine, which Kite downloads if you say so. uBlock Origin and other extensions that judge requests work in its pages.</p>
