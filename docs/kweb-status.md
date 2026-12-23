@@ -47,7 +47,7 @@ rows above and `webkitdirectory`.
 
 ## CSS properties
 
-503 properties: 471 supported, 8 partial, 24 not supported.
+503 properties: 470 supported, 9 partial, 24 not supported.
 
 The list is every property that kweb or Chromium (QtWebEngine, Kite's other engine) knows, as the
 engines themselves report them. A property kweb knows is listed as supported unless something is
@@ -639,7 +639,7 @@ You can take it that a shorthand is supported where its longhands are, and the o
 | `stroke-miterlimit` | ✅ Supported |  |
 | `stroke-opacity` | ✅ Supported |  |
 | `stroke-width` | ✅ Supported |  |
-| `vector-effect` | ✅ Supported |  |
+| `vector-effect` | ⚠ Partial | Read, but not drawn: a line gets wider with its drawing |
 | `x` | ✅ Supported |  |
 | `y` | ✅ Supported |  |
 

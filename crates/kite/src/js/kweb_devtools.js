@@ -81,7 +81,7 @@
       if (n.nodeType !== 1) return n.nodeType === 11 && n.host ? '#shadow-root' : n.nodeName;
       let s = n.localName;
       if (n.id) s += '#' + n.id;
-      const c = typeof n.className === 'string' ? n.className.trim() : '';
+      const c = (n.getAttribute('class') || '').trim();
       if (c) s += '.' + c.split(/\s+/).slice(0, 3).join('.');
       return clip(s, 60);
     }, 'node');

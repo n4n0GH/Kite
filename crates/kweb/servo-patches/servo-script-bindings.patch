@@ -447,7 +447,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  'MathMLElement': {
 -    'cx': ['Blur', 'Focus'],
-+    'cx': ['Blur', 'Focus', 'Style', 'AttributeStyleMap'],
++    'cx': ['Blur', 'Focus', 'Style', 'AttributeStyleMap', 'Dataset'],
  },
  
  'MediaDevices': {
@@ -498,7 +498,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaStream': {
-@@ -976,20 +1201,100 @@
+@@ -976,20 +1201,104 @@
  },
  
  'Navigator': {
@@ -559,6 +559,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    'cx': ['BaseVal', 'AnimVal'],
 +},
 +
++'SVGAnimatedString': {
++    'cx': ['SetBaseVal'],
++},
++
 +'SVGPatternElement': {
 +    'cx': ['ViewBox'],
 +},
@@ -600,7 +604,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,12 +1353,36 @@
+@@ -1048,12 +1357,36 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -638,7 +642,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Permissions': {
-@@ -1071,6 +1400,10 @@
+@@ -1071,6 +1404,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -649,7 +653,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1100,14 +1433,38 @@
+@@ -1100,14 +1437,38 @@
      'cx': ['CreateFromJson', 'Clone', 'Error', 'Redirect', 'Text', 'Blob', 'FormData', 'Json', 'ArrayBuffer', 'Bytes', 'Headers', 'TextStream'],
  },
  
@@ -691,7 +695,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Sanitizer': {
-@@ -1128,6 +1485,7 @@
+@@ -1128,6 +1489,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -699,7 +703,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1187,7 +1545,32 @@
+@@ -1187,7 +1549,32 @@
  },
  
  'StorageManager': {
@@ -733,7 +737,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'StyleSheet': {
-@@ -1204,8 +1587,12 @@
+@@ -1204,8 +1591,12 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -743,11 +747,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
  'SVGElement': {
 -    'cx': ['Blur', 'Focus', 'Style'],
-+    'cx': ['Blur', 'Focus', 'Style', 'AttributeStyleMap'],
++    'cx': ['Blur', 'Focus', 'Style', 'AttributeStyleMap', 'Dataset', 'ClassName'],
  },
  
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1370,7 +1757,18 @@
+@@ -1370,7 +1761,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -766,7 +770,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1454,10 +1852,16 @@
+@@ -1454,10 +1856,16 @@
      'cx': ['Focus', 'Navigate'],
  },
  
@@ -783,7 +787,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +1876,7 @@
+@@ -1472,6 +1880,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -791,7 +795,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1492,12 +1897,25 @@
+@@ -1492,12 +1901,25 @@
          'SetInterval',
          'SetOpener',
          'SetTimeout',
@@ -817,7 +821,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1521,7 +1939,7 @@
+@@ -1521,7 +1943,7 @@
  },
  
  'WorkerNavigator': {
@@ -826,7 +830,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
-@@ -1607,7 +2025,11 @@
+@@ -1607,7 +2029,11 @@
  
  'ReadableStream': {
      'realm': ['PipeTo', 'PipeThrough'],
@@ -839,7 +843,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  "ReadableStreamDefaultController": {
-@@ -1681,6 +2103,38 @@
+@@ -1681,6 +2107,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -878,7 +882,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CSPViolationReportBody': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -1807,6 +2261,26 @@
+@@ -1807,6 +2265,26 @@
  }
  
  Unions = {
@@ -4837,7 +4841,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLElement.webidl b/servo-script-bindings/webidls/HTMLElement.webidl
 --- a/servo-script-bindings/webidls/HTMLElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLElement.webidl
-@@ -25,39 +25,43 @@
+@@ -12,7 +12,6 @@
+   [CEReactions] attribute DOMString lang;
+   [CEReactions] attribute boolean translate;
+   [CEReactions] attribute DOMString dir;
+-  readonly attribute DOMStringMap dataset;
+ 
+   [Pref="dom_microdata_testing_enabled"]
+   sequence<DOMString>? propertyNames();
+@@ -25,39 +24,43 @@
    undefined click();
    [CEReactions] attribute DOMString accessKey;
    readonly attribute DOMString accessKeyLabel;
@@ -5271,6 +5283,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  // (kweb) reflected, as the standard has it
 +  [CEReactions] attribute boolean compact;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLOrSVGOrMathMLElement.webidl b/servo-script-bindings/webidls/HTMLOrSVGOrMathMLElement.webidl
+--- a/servo-script-bindings/webidls/HTMLOrSVGOrMathMLElement.webidl
++++ b/servo-script-bindings/webidls/HTMLOrSVGOrMathMLElement.webidl
+@@ -15,7 +15,7 @@
+ };
+ 
+ interface mixin HTMLOrSVGOrMathMLElement {
+-  // [SameObject] readonly attribute DOMStringMap dataset;
++  [SameObject] readonly attribute DOMStringMap dataset;
+   attribute DOMString nonce; // intentionally no [CEReactions]
+ 
+   [CEReactions] attribute boolean autofocus;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLParamElement.webidl b/servo-script-bindings/webidls/HTMLParamElement.webidl
 --- a/servo-script-bindings/webidls/HTMLParamElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLParamElement.webidl
@@ -8093,6 +8117,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [SameObject] readonly attribute DOMRect baseVal;
 +  [SameObject] readonly attribute DOMRectReadOnly animVal;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimatedString.webidl b/servo-script-bindings/webidls/SVGAnimatedString.webidl
+--- a/servo-script-bindings/webidls/SVGAnimatedString.webidl
++++ b/servo-script-bindings/webidls/SVGAnimatedString.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://svgwg.org/svg2-draft/types.html#InterfaceSVGAnimatedString
++// (kweb)
++[Exposed=Window]
++interface SVGAnimatedString {
++  [CEReactions] attribute DOMString baseVal;
++  readonly attribute DOMString animVal;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAnimateElement.webidl b/servo-script-bindings/webidls/SVGAnimateElement.webidl
 --- a/servo-script-bindings/webidls/SVGAnimateElement.webidl
 +++ b/servo-script-bindings/webidls/SVGAnimateElement.webidl
@@ -8182,6 +8221,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +[Exposed=Window]
 +interface SVGDescElement : SVGElement {
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGElement.webidl b/servo-script-bindings/webidls/SVGElement.webidl
+--- a/servo-script-bindings/webidls/SVGElement.webidl
++++ b/servo-script-bindings/webidls/SVGElement.webidl
+@@ -6,16 +6,10 @@
+ [Exposed=Window]
+ interface SVGElement : Element {
+ 
+-  //[SameObject] readonly attribute SVGAnimatedString className;
++  [SameObject] readonly attribute SVGAnimatedString className;
+ 
+-  //[SameObject] readonly attribute DOMStringMap dataset;
+-
+-  //readonly attribute SVGSVGElement? ownerSVGElement;
+-  //readonly attribute SVGElement? viewportElement;
+-
+-  //attribute long tabIndex;
+-  //void focus();
+-  //void blur();
++  readonly attribute SVGSVGElement? ownerSVGElement;
++  readonly attribute SVGElement? viewportElement;
+ };
+ 
+ SVGElement includes GlobalEventHandlers;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGFEBlendElement.webidl b/servo-script-bindings/webidls/SVGFEBlendElement.webidl
 --- a/servo-script-bindings/webidls/SVGFEBlendElement.webidl
 +++ b/servo-script-bindings/webidls/SVGFEBlendElement.webidl

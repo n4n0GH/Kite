@@ -2043,18 +2043,19 @@ impl WebViewDelegate for Delegate {
             }
             return;
         }
-        // Its place, where the engine knows it (servo-script `console::placed_at`).
-        let (message, url, line, column) = match message.strip_prefix(script::console_place_prefix()) {
+        // Its time and place, where the engine knows them (servo-script `console::placed_at`).
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |time| time.as_secs_f64() * 1000.);
+        let (message, url, line, column, time) = match message.strip_prefix(script::console_place_prefix()) {
             Some(placed) => {
-                let mut parts = placed.splitn(4, '\u{1f}');
-                match (parts.next(), parts.next(), parts.next(), parts.next()) {
-                    (Some(url), Some(line), Some(column), Some(text)) => {
-                        (text.to_owned(), url.to_owned(), line.parse().unwrap_or(0), column.parse().unwrap_or(0))
+                let mut parts = placed.splitn(5, '\u{1f}');
+                match (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) {
+                    (Some(time), Some(url), Some(line), Some(column), Some(text)) => {
+                        (text.to_owned(), url.to_owned(), line.parse().unwrap_or(0), column.parse().unwrap_or(0), time.parse().unwrap_or_else(|_| now()))
                     }
-                    _ => (message, String::new(), 0, 0),
+                    _ => (message, String::new(), 0, 0, now()),
                 }
             }
-            None => (message, String::new(), 0, 0),
+            None => (message, String::new(), 0, 0, now()),
         };
         let level = match level {
             ConsoleLogLevel::Error => "error",
@@ -2066,7 +2067,7 @@ impl WebViewDelegate for Delegate {
             ConsoleLogLevel::Table => "table",
             _ => "log",
         };
-        self.shared.push(Event::Console { level, message, url, line, column });
+        self.shared.push(Event::Console { level, message, url, line, column, time });
     }
 }
 

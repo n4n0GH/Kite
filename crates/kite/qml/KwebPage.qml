@@ -1295,8 +1295,8 @@ KwebView {
     // are opened for. Of the page shown only, and no more than these.
     property var consoleLines: []
     onRequestStarted: (url, method, kind, main, blocked) => { if (main) consoleLines = [] }
-    onConsoleMessage: (level, message, url, line, column) => {
-        consoleLines.push({level: level, text: message, url: url, line: line, column: column})
+    onConsoleMessage: (level, message, url, line, column, time) => {
+        consoleLines.push({level: level, text: message, url: url, line: line, column: column, time: time})
         if (consoleLines.length > 200) consoleLines.shift()
         const log = wt.app.pageConsole
         if (level === "error") console.error(log, message)

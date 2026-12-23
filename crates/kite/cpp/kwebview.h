@@ -319,8 +319,9 @@ Q_SIGNALS:
     // The page took back the menu, list or dialog with this id.
     void controlClosed(const QString &id);
     void fullScreenRequested(bool on);
-    // (Where: the script's address, line and column; an empty address where unknown.)
-    void consoleMessage(const QString &level, const QString &message, const QString &url, int line, int column);
+    // (Where: the script's address, line and column; an empty address where unknown. When:
+    // milliseconds since 1970, with their fractions.)
+    void consoleMessage(const QString &level, const QString &message, const QString &url, int line, int column, double time);
     // The page asked the network for something. `kind`: what for ("document", "script",
     // "image", "style", "font", "empty" for fetch and XHR, …); `main`: the page itself;
     // `blocked`: the content blocker refused it. (kweb says no more of a request: not

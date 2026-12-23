@@ -26,6 +26,30 @@ FocusScope {
 
     // Lines stay when the tab goes to another page.
     property bool preserve: false
+    // When each line was written, beside it (a setting: the same in every tab).
+    property bool times: dev.wt.app.setting("devtools.consoleTimes") !== false
+    Connections {
+        target: Browser
+        function onSettingChanged(key, json) { if (key === "devtools.consoleTimes") con.times = json !== "false" }
+    }
+    FontMetrics { id: timeMetrics; font.family: con.dev.mono; font.pointSize: Kirigami.Theme.smallFont.pointSize }
+    readonly property real timeWidth: times ? Math.ceil(timeMetrics.advanceWidth("00:00:00.000")) + Kirigami.Units.smallSpacing : 0
+    // A time as the console shows it: hours, minutes, seconds, thousandths.
+    function clock(ms) { return ms > 0 ? Qt.formatDateTime(new Date(ms), "hh:mm:ss.zzz") : "" }
+    // How long after the one before it a line was written (the lines shown, not the parts of
+    // values): what a race is found by.
+    function after(index) {
+        const t = log.get(index).time
+        for (let i = index - 1; i >= 0; i--) {
+            const r = log.get(i)
+            if (r.depth > 0 || !r.hit) continue
+            const d = t - r.time, much = Math.abs(d)
+            const text = much < 100 ? much.toFixed(3) + " ms" : much < 10000 ? much.toFixed(0) + " ms" : (much / 1000).toFixed(1) + " s"
+            // (Another thread's line can come first and be the later one.)
+            return d >= 0 ? text + " after the line above" : text + " before the line above"
+        }
+        return ""
+    }
     property string filter: ""
     property var levels: ({error: true, warning: true, info: true, debug: true})
     // What was evaluated, oldest first, and where Up and Down are in it (-1: at the
@@ -187,7 +211,7 @@ FocusScope {
     function row(kind, text, more) {
         return Object.assign({kind: kind, level: "info", key: "", text: text, vt: "", depth: 0, oid: 0, owner: 0, lazy: false, sym: false,
                               open: false, count: 1, nid: 0, dim: false, hit: true, table: "", src: "", srcLine: 0, srcColumn: 0,
-                              mapped: "", origSrc: "", origLine: 0}, more || {})
+                              mapped: "", origSrc: "", origLine: 0, time: Date.now()}, more || {})
     }
     function passes(r) {
         // (console.log goes with Info, as in other browsers' tools.)
@@ -348,8 +372,9 @@ FocusScope {
     // A line of the page's console.
     // `url`, `line`, `column`: where the script that wrote it is (an empty address where
     // that isn't known), shown beside the line; a click opens it in Sources.
-    function said(level, message, url, line, column) {
-        const place = {src: url || "", srcLine: line || 0, srcColumn: column || 0}
+    // `time`: when it was written (milliseconds since 1970).
+    function said(level, message, url, line, column, time) {
+        const place = {src: url || "", srcLine: line || 0, srcColumn: column || 0, time: time || Date.now()}
         // console.table: the table as data ({group, headers, rows}), laid out as a table;
         // its text (for the filter and copying) the cells, a tab apart.
         if (level === "table") {
@@ -364,21 +389,22 @@ FocusScope {
         }
         if (level === "error") errors++
         else if (level === "warning") warnings++
-        // The same line again counts up the one before.
+        // The same line again counts up the one before, unless the times are shown: then each
+        // has its own.
         const last = log.count > 0 ? log.get(log.count - 1) : null
-        if (last && last.kind === "msg" && last.level === level && last.text === message && last.src === place.src && last.srcLine === place.srcLine) { log.setProperty(log.count - 1, "count", last.count + 1); return }
+        if (last && (!times || clock(last.time) === clock(place.time)) && last.kind === "msg" && last.level === level && last.text === message && last.src === place.src && last.srcLine === place.srcLine) { log.setProperty(log.count - 1, "count", last.count + 1); return }
         add(row("msg", message, Object.assign({level: level}, place)))
     }
     Connections {
         target: con.dev.page
         ignoreUnknownSignals: true
-        function onConsoleMessage(level, message, url, line, column) { con.said(level, message, url, line, column) }
+        function onConsoleMessage(level, message, url, line, column, time) { con.said(level, message, url, line, column, time) }
     }
     // What the page said before the tools were opened: its latest lines, which the
     // page's view keeps (KwebPage.consoleLines).
     Component.onCompleted: {
         const before = dev.page && dev.page.consoleLines ? dev.page.consoleLines : []
-        for (const l of before) said(l.level, l.text, l.url, l.line, l.column)
+        for (const l of before) said(l.level, l.text, l.url, l.line, l.column, l.time)
     }
     Connections {
         target: con.dev
@@ -429,7 +455,8 @@ FocusScope {
         copyMenu.show(target, items)
     }
     // The lines shown (those the filter lets through), as text: what was evaluated
-    // after "›", what it gave after "‹", a line of the page with where it was written.
+    // after "›", what it gave after "‹", a line of the page with where it was written. With
+    // their times where these are shown.
     function allText() {
         const out = []
         for (let i = 0; i < log.count; i++) {
@@ -438,7 +465,7 @@ FocusScope {
             const mark = r.kind === "in" ? "› " : r.kind === "out" ? "‹ " : ""
             const place = r.origSrc !== "" ? "  (" + SourceMap.shortName(r.origSrc) + ":" + r.origLine + ")"
                         : r.src !== "" ? "  (" + placeName(r.src) + (r.srcLine > 0 ? ":" + r.srcLine : "") + ")" : ""
-            out.push(mark + (r.mapped !== "" ? r.mapped : r.text) + place)
+            out.push((times ? clock(r.time) + "  " : "") + mark + (r.mapped !== "" ? r.mapped : r.text) + place)
         }
         return out.join("\n")
     }
@@ -629,6 +656,7 @@ FocusScope {
                 // (Ctrl+F stays the window's.)
                 focusSequences: []
                 Layout.fillWidth: true
+                Layout.minimumWidth: Kirigami.Units.gridUnit * 5
                 placeholderText: "Filter…"
                 onTextChanged: con.filter = text
             }
@@ -651,6 +679,17 @@ FocusScope {
                         }
                     }
                 }
+            }
+            KiteToolButton {
+                text: "Show when each line was written"
+                icon.name: "chronometer"
+                display: QQC2.AbstractButton.IconOnly
+                checkable: true
+                checked: con.times
+                onToggled: Browser.setSetting("devtools.consoleTimes", JSON.stringify(checked))
+                QQC2.ToolTip.text: text
+                QQC2.ToolTip.visible: hovered
+                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
             }
             QQC2.CheckBox {
                 text: "Keep on navigation"
@@ -706,6 +745,7 @@ FocusScope {
                 required property string mapped
                 required property string origSrc
                 required property int origLine
+                required property double time
                 readonly property bool bad: kind === "err" || (kind === "msg" && level === "error")
                 readonly property bool warn: kind === "msg" && level === "warning"
                 // console.info in light blue, console.debug in yellow, as their ground and
@@ -731,6 +771,22 @@ FocusScope {
                     width: parent.width
                     height: 1
                     color: Qt.alpha(Kirigami.Theme.textColor, 0.08)
+                }
+                // When it was written: beside the first row of its text, small and dimmed. On
+                // hovering, the date and how long after the line above.
+                Text {
+                    id: timeLabel
+                    visible: con.times && line.depth === 0
+                    x: Kirigami.Units.gridUnit * 1.5
+                    anchors.baseline: line.kind === "table" ? undefined : value.baseline
+                    y: 4
+                    text: visible ? con.clock(line.time) : ""
+                    font: timeMetrics.font
+                    color: Kirigami.Theme.disabledTextColor
+                    HoverHandler { id: timeHover }
+                    QQC2.ToolTip.text: timeHover.hovered ? Qt.formatDateTime(new Date(line.time), "yyyy-MM-dd hh:mm:ss.zzz") + (con.after(line.index) !== "" ? "\n" + con.after(line.index) : "") : ""
+                    QQC2.ToolTip.visible: timeHover.hovered
+                    QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 }
                 // What kind of line it is.
                 Text {
@@ -789,7 +845,7 @@ FocusScope {
                 }
                 Text {
                     id: opener
-                    x: Kirigami.Units.gridUnit * 1.5 + line.depth * Kirigami.Units.gridUnit
+                    x: Kirigami.Units.gridUnit * 1.5 + con.timeWidth + line.depth * Kirigami.Units.gridUnit
                     y: 2
                     width: Kirigami.Units.gridUnit * 0.8
                     visible: line.oid > 0
@@ -814,7 +870,7 @@ FocusScope {
                 ConsoleTable {
                     id: tableView
                     visible: line.kind === "table"
-                    x: Kirigami.Units.gridUnit * 1.5
+                    x: Kirigami.Units.gridUnit * 1.5 + con.timeWidth
                     y: 4
                     // (Beside the place it was written, not under it.)
                     width: line.width - x - Kirigami.Units.gridUnit - (badge.width > 0 ? badge.width + Kirigami.Units.smallSpacing : 0)
@@ -825,7 +881,7 @@ FocusScope {
                     visible: line.kind !== "table"
                     x: keyLabel.x + (keyLabel.visible ? keyLabel.implicitWidth : 0)
                     y: 2
-                    width: Math.max(Kirigami.Units.gridUnit * 4, line.width - x - badge.width - Kirigami.Units.smallSpacing * 2)
+                    width: Math.max(Kirigami.Units.gridUnit * 4, line.width - x - (badge.width > 0 ? badge.width + Kirigami.Units.gridUnit : 0) - Kirigami.Units.smallSpacing * 2)
                     readOnly: true
                     selectByMouse: !line.lazy
                     activeFocusOnPress: !line.lazy
@@ -870,7 +926,8 @@ FocusScope {
                         font.underline: placeHover.hovered
                         color: Kirigami.Theme.linkColor
                         elide: Text.ElideMiddle
-                        width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 14)
+                        // (Not more than its share where the tools are narrow.)
+                        width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 14, (line.width - opener.x) * 0.4)
                         HoverHandler { id: placeHover; cursorShape: Qt.PointingHandCursor }
                         TapHandler { onTapped: line.origSrc !== "" ? con.dev.openSource(line.origSrc, line.origLine) : con.dev.openSource(line.src, line.srcLine) }
                         QQC2.ToolTip.text: (line.origSrc !== "" ? line.origSrc + ":" + line.origLine + "\n(ran at " : "")

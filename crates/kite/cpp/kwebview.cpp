@@ -1175,7 +1175,7 @@ void KwebView::pump()
         } else if (t == QLatin1String("console")) {
             Q_EMIT consoleMessage(e.value(QLatin1String("level")).toString(), e.value(QLatin1String("message")).toString(),
                                   e.value(QLatin1String("url")).toString(), e.value(QLatin1String("line")).toInt(),
-                                  e.value(QLatin1String("column")).toInt());
+                                  e.value(QLatin1String("column")).toInt(), e.value(QLatin1String("time")).toDouble());
         } else if (t == QLatin1String("request")) {
             Q_EMIT requestStarted(e.value(QLatin1String("url")).toString(), e.value(QLatin1String("method")).toString(),
                                   e.value(QLatin1String("kind")).toString(), e.value(QLatin1String("main")).toBool(),

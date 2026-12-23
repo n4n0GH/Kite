@@ -361,13 +361,15 @@ pub enum Event {
     /// The page asked to be shown full screen, or to leave it.
     FullScreen(bool),
     /// A line a page wrote to its console, and where: the script's address, line and
-    /// column (an empty address where it is not known).
+    /// column (an empty address where it is not known). And when, by the system's clock:
+    /// milliseconds since 1970, with their fractions.
     Console {
         level: &'static str,
         message: String,
         url: String,
         line: u32,
         column: u32,
+        time: f64,
     },
     /// What the network says of a request of this view's, while the view is watched
     /// ([`View::watch_network`]).

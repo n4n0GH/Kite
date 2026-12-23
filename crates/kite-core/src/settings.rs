@@ -78,6 +78,7 @@ pub fn defaults() -> Map<String, Value> {
         "devtools.place": "right",             // "right" | "bottom" | "window"
         "devtools.width": 520,
         "devtools.height": 320,
+        "devtools.consoleTimes": true,        // when each line was written, beside it
         // Rulers and layout grids over the page (kweb's developer tools).
         "devtools.netColumns": {},            // the network list's column widths set by dragging (method, kind, state, time, line)
         "devtools.rulers": false,

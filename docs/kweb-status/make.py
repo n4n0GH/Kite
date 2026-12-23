@@ -23,6 +23,7 @@ size-adjust speak-as src suffix symbols syntax system types unicode-range""".spl
 OK, PART, NO = "✅ Supported", "⚠ Partial", "❌ Not supported"
 # property (or a prefix ending in *) -> (status, note)
 NOTES = {
+    "vector-effect": (PART, "Read, but not drawn: a line gets wider with its drawing"),
     "break-after": (PART, "On paper; between columns, `avoid` and its like are not followed."),
     "break-before": (PART, "On paper; between columns, `avoid` and its like are not followed."),
     "break-inside": (PART, "On paper; within columns, a table, a flex or a grid container is never broken."),
