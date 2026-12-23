@@ -47,6 +47,10 @@ KWEB_MSE_PRIVATE
 void kweb_source_buffer_teardown (KwebSourceBuffer * self);
 
 /* kweb */
+gboolean kweb_source_buffer_restart_parser (KwebSourceBuffer * self,
+    GError ** error);
+
+/* kweb */
 void kweb_source_buffer_cancel_feeds (KwebSourceBuffer * self);
 
 KWEB_MSE_PRIVATE

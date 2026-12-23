@@ -21,13 +21,15 @@
 
 use std::ffi::{c_char, c_int, c_uint, CString};
 use std::ops::Range;
-use std::sync::Once;
+use std::sync::{Arc, Mutex, Once};
 
 use glib::prelude::*;
 use glib::translate::*;
 use gstreamer as gst;
+use pieces::Pieces;
 
 pub mod decryptor;
+mod pieces;
 
 mod ffi {
     use super::*;
@@ -62,7 +64,7 @@ mod ffi {
         pub fn kweb_media_source_end_of_stream(source: *mut GObject, eos_error: c_int, error: *mut *mut GError) -> gboolean;
 
         pub fn kweb_source_buffer_append_buffer(buffer: *mut GObject, data: *mut gst::ffi::GstBuffer, error: *mut *mut GError) -> gboolean;
-        pub fn kweb_source_buffer_abort(buffer: *mut GObject, error: *mut *mut GError) -> gboolean;
+        pub fn kweb_source_buffer_restart_parser(buffer: *mut GObject, error: *mut *mut GError) -> gboolean;
         pub fn kweb_source_buffer_remove(buffer: *mut GObject, start: u64, end: u64, error: *mut *mut GError) -> gboolean;
         pub fn kweb_source_buffer_get_updating(buffer: *mut GObject) -> gboolean;
         pub fn kweb_source_buffer_get_buffered(buffer: *mut GObject, error: *mut *mut GError) -> *mut GArray;
@@ -348,6 +350,7 @@ impl MediaSource {
     }
 
     pub fn add_source_buffer(&self, kind: &str) -> Result<SourceBuffer, Error> {
+        let pieces = Arc::new(Mutex::new(Pieces::new(kind)));
         let kind = CString::new(kind).map_err(|_| Error::Type("not a type".into()))?;
         let mut error = std::ptr::null_mut();
         // SAFETY: the library's function, with the C signature declared above; on this object's
@@ -360,7 +363,7 @@ impl MediaSource {
             return Err(unsafe { outcome(glib::ffi::GFALSE, error) }.unwrap_err());
         }
         // SAFETY: not null, and given to us by the call above (transfer full).
-        Ok(SourceBuffer(unsafe { from_glib_full(buffer) }))
+        Ok(SourceBuffer(unsafe { from_glib_full(buffer) }, pieces))
     }
 
     pub fn remove_source_buffer(&self, buffer: &SourceBuffer) -> Result<(), Error> {
@@ -395,7 +398,7 @@ pub enum Update {
     Done,
     /// It failed: what was appended is not what the buffer's type says.
     Error,
-    /// It was given up ([`SourceBuffer::abort`]).
+    /// It was given up.
     Abort,
     /// It is over, however it went. Follows one of the three before.
     End,
@@ -403,7 +406,7 @@ pub enum Update {
 
 /// What a page's `SourceBuffer` stands on: one stream of a media source, fed in pieces.
 #[derive(Clone, Debug)]
-pub struct SourceBuffer(glib::Object);
+pub struct SourceBuffer(glib::Object, Arc<Mutex<Pieces>>);
 
 impl SourceBuffer {
     fn raw(&self) -> *mut glib::gobject_ffi::GObject {
@@ -431,7 +434,19 @@ impl SourceBuffer {
     /// Hands over the next piece of the stream. It is taken in the background:
     /// [`Update`]s follow.
     pub fn append(&self, data: Vec<u8>) -> Result<(), Error> {
-        let data = gst::Buffer::from_slice(data);
+        let mut pieces = self.1.lock().unwrap();
+        // (Where it stands then: if it is taken.)
+        let mut then = pieces.clone();
+        then.caught_up();
+        then.feed(&data);
+        let before = pieces.before(&data);
+        let data = if before.is_empty() { data } else { [before, &data].concat() };
+        self.append_buffer(gst::Buffer::from_slice(data))?;
+        *pieces = then;
+        Ok(())
+    }
+
+    fn append_buffer(&self, data: gst::Buffer) -> Result<(), Error> {
         let mut error = std::ptr::null_mut();
         // SAFETY: the library's function, with the C signature declared above; on this object's
         // own GObject, a reference held while `self` lives; the buffer's reference is handed over
@@ -440,12 +455,20 @@ impl SourceBuffer {
         unsafe { outcome(ffi::kweb_source_buffer_append_buffer(self.raw(), data.into_glib_ptr(), &mut error), error) }
     }
 
+    /// Forgets a piece that was not whole: what is appended next is read from its beginning.
+    /// Not while an append is under way.
     pub fn abort(&self) -> Result<(), Error> {
+        let mut pieces = self.1.lock().unwrap();
+        if !pieces.is_cut() {
+            return Ok(());
+        }
         let mut error = std::ptr::null_mut();
         // SAFETY: the library's function, with the C signature declared above; on this object's
         // own GObject, a reference held while `self` lives; `error` is a null `GError` pointer it
         // may fill, which `outcome` then takes.
-        unsafe { outcome(ffi::kweb_source_buffer_abort(self.raw(), &mut error), error) }
+        unsafe { outcome(ffi::kweb_source_buffer_restart_parser(self.raw(), &mut error), error) }?;
+        pieces.restarted();
+        Ok(())
     }
 
     /// Takes out the media from `start` to `end` (infinity: to the end), in whole

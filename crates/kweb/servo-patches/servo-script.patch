@@ -47168,7 +47168,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/mediasource.rs b/servo-script/dom/media/mediasource.rs
 --- a/servo-script/dom/media/mediasource.rs
 +++ b/servo-script/dom/media/mediasource.rs
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,482 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -47257,6 +47257,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    duration: Cell<f64>,
 +    /// How many headers were appended to its source buffers.
 +    headers: Cell<u32>,
++    /// How the page ended the stream while the player still had an append that was given
++    /// up: the player is told when it is done with that (`player_is_free`).
++    #[no_trace]
++    #[ignore_malloc_size_of = "a word"]
++    waiting_end: Cell<Option<SourceEnd>>,
 +}
 +
 +impl MediaSource {
@@ -47277,6 +47282,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                element: Default::default(),
 +                duration: Cell::new(f64::NAN),
 +                headers: Cell::new(0),
++                waiting_end: Cell::new(None),
 +            }),
 +            window,
 +            proto,
@@ -47303,6 +47309,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .all()
 +            .iter()
 +            .any(|buffer| buffer.is_updating())
++    }
++
++    /// Whether the player still has an append that the page gave up (`SourceBuffer::Abort`).
++    fn any_given_up(&self) -> bool {
++        self.source_buffers
++            .all()
++            .iter()
++            .any(|buffer| buffer.has_given_up())
++    }
++
++    /// The player is done with an append that was given up.
++    pub(crate) fn player_is_free(&self) {
++        if self.any_given_up() {
++            return;
++        }
++        if let (Some(end), Some(player)) = (self.waiting_end.take(), self.player()) {
++            let _ = player.lock().unwrap().source_end_of_stream(end);
++        }
 +    }
 +
 +    /// <https://w3c.github.io/media-source/#mediasource-attach>, the first part: a media
@@ -47338,6 +47362,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            return;
 +        }
 +        self.ready_state.set(ReadyState::Closed);
++        self.waiting_end.set(None);
 +        self.duration.set(f64::NAN);
 +        for buffer in self.source_buffers.all() {
 +            buffer.removed();
@@ -47351,6 +47376,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (<https://w3c.github.io/media-source/#sourcebuffer-prepare-append>, step 4).
 +    pub(crate) fn reopen(&self) {
 +        if self.ready_state.get() == ReadyState::Ended {
++            self.waiting_end.set(None);
 +            self.ready_state.set(ReadyState::Open);
 +            queue_event(self.upcast(), "sourceopen");
 +        }
@@ -47570,15 +47596,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                "A source buffer is updating".into(),
 +            )));
 +        }
-+        player
-+            .lock()
-+            .unwrap()
-+            .source_end_of_stream(match error {
-+                None => SourceEnd::Complete,
-+                Some(EndOfStreamError::Network) => SourceEnd::NetworkError,
-+                Some(EndOfStreamError::Decode) => SourceEnd::DecodeError,
-+            })
-+            .map_err(source_error)?;
++        let end = match error {
++            None => SourceEnd::Complete,
++            Some(EndOfStreamError::Network) => SourceEnd::NetworkError,
++            Some(EndOfStreamError::Decode) => SourceEnd::DecodeError,
++        };
++        if self.any_given_up() {
++            self.waiting_end.set(Some(end));
++        } else {
++            player
++                .lock()
++                .unwrap()
++                .source_end_of_stream(end)
++                .map_err(source_error)?;
++        }
 +        self.ended(cx, error);
 +        Ok(())
 +    }
@@ -48298,7 +48329,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/media/sourcebuffer.rs b/servo-script/dom/media/sourcebuffer.rs
 --- a/servo-script/dom/media/sourcebuffer.rs
 +++ b/servo-script/dom/media/sourcebuffer.rs
-@@ -0,0 +1,426 @@
+@@ -0,0 +1,505 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -48335,6 +48366,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use crate::dom::timeranges::{TimeRanges, TimeRangesContainer};
 +use crate::dom::window::Window;
 +
++/// What a page asks of a source buffer, for the player.
++enum Step {
++    /// Media, and the header it completes.
++    Append(Vec<u8>, Option<MediaHeader>),
++    /// The media from here to there taken out.
++    Remove(f64, f64),
++    SequenceMode(bool),
++    TimestampOffset(f64),
++    AppendWindow(f64, f64),
++    /// What the player has of a piece that was not whole forgotten.
++    Restart,
++}
++
++impl Step {
++    /// Whether it takes its time, with events when it is done.
++    fn takes_time(&self) -> bool {
++        matches!(self, Step::Append(..) | Step::Remove(..))
++    }
++}
++
 +/// <https://w3c.github.io/media-source/#sourcebuffer>
 +#[dom_struct]
 +pub(crate) struct SourceBuffer {
@@ -48345,9 +48396,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    id: SourceBufferId,
 +    /// <https://w3c.github.io/media-source/#dom-sourcebuffer-updating>
 +    updating: Cell<bool>,
-+    /// How many appends were given up by `abort()` while the player still had them:
-+    /// what the player says of those is not for the page.
-+    given_up: Cell<u32>,
++    /// Whether what is under way is a removal, which no `abort()` ends.
++    removing: Cell<bool>,
++    /// The player still has an append that `abort()` gave up: what it says of that is not
++    /// for the page, and until then it takes nothing else (see `waiting`).
++    has_given_up: Cell<bool>,
++    /// What the page asked for since, for when the player is done with that.
++    #[no_trace]
++    #[ignore_malloc_size_of = "what waits for a moment"]
++    waiting: DomRefCell<Vec<Step>>,
 +    mode: Cell<AppendMode>,
 +    timestamp_offset: Cell<f64>,
 +    append_window_start: Cell<f64>,
@@ -48365,6 +48422,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// How many of the player's words wait their turn, behind the events of the element
 +    /// that a header brought (see `update`).
 +    queued_updates: Cell<u32>,
++    /// How many `updatestart`s the page has not heard yet. A removal is over at once, and
++    /// the player's word of that may be there before them.
++    queued_starts: Cell<u32>,
 +}
 +
 +impl SourceBuffer {
@@ -48381,7 +48441,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                source: MutNullableDom::new(Some(source)),
 +                id,
 +                updating: Cell::new(false),
-+                given_up: Cell::new(0),
++                removing: Cell::new(false),
++                has_given_up: Cell::new(false),
++                waiting: Default::default(),
 +                mode: Cell::new(AppendMode::Segments),
 +                timestamp_offset: Cell::new(0.0),
 +                append_window_start: Cell::new(0.0),
@@ -48389,6 +48451,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                header: Default::default(),
 +                coming_header: Default::default(),
 +                queued_updates: Cell::new(0),
++                queued_starts: Cell::new(0),
 +            }),
 +            window,
 +        )
@@ -48412,15 +48475,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.updating.get()
 +    }
 +
++    /// Whether the player still has an append that was given up.
++    pub(crate) fn has_given_up(&self) -> bool {
++        self.has_given_up.get()
++    }
++
 +    /// It is no longer a buffer of its media source.
 +    pub(crate) fn removed(&self) {
 +        if self.updating.replace(false) {
 +            // <https://w3c.github.io/media-source/#dom-mediasource-removesourcebuffer>,
 +            // step 3: what it was doing is given up.
-+            self.given_up.set(self.given_up.get() + 1);
 +            queue_event(self.upcast(), "abort");
 +            queue_event(self.upcast(), "updateend");
 +        }
++        self.has_given_up.set(false);
++        self.waiting.borrow_mut().clear();
 +        self.source.set(None);
 +    }
 +
@@ -48473,7 +48542,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // The element's events are queued, and come before `update`: that goes behind them.
 +        // The player's next words (the append's end) may have been sent before that was
 +        // queued, and go behind it in turn.
-+        if element_learned || self.queued_updates.get() > 0 {
++        // Nor does the page hear of an end before it has heard of the beginning.
++        if element_learned || self.queued_updates.get() > 0 || self.queued_starts.get() > 0 {
 +            self.queued_updates.set(self.queued_updates.get() + 1);
 +            let this = Trusted::new(self);
 +            self.global()
@@ -48489,34 +48559,91 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.tell(cx, update);
 +    }
 +
-+    /// Tells the page of a step of an append.
++    /// Tells the page of the end of an append or a removal.
 +    fn tell(&self, cx: &mut JSContext, update: SourceUpdate) {
-+        if self.given_up.get() > 0 {
-+            if update == SourceUpdate::End {
-+                self.given_up.set(self.given_up.get() - 1);
-+            }
++        let name = match update {
++            // (`updatestart` was queued when the page asked, `updateend` is below.)
++            SourceUpdate::Start | SourceUpdate::End => return,
++            SourceUpdate::Done => "update",
++            SourceUpdate::Error => "error",
++            SourceUpdate::Abort => "abort",
++        };
++        if self.has_given_up.replace(false) {
++            self.go_on();
 +            return;
 +        }
-+        let name = match update {
-+            SourceUpdate::Start => "updatestart",
-+            SourceUpdate::Done => {
-+                self.updating.set(false);
-+                "update"
-+            },
-+            SourceUpdate::Error => {
-+                self.updating.set(false);
-+                "error"
-+            },
-+            SourceUpdate::Abort => {
-+                self.updating.set(false);
-+                "abort"
-+            },
-+            SourceUpdate::End => {
-+                self.updating.set(false);
-+                "updateend"
-+            },
-+        };
++        if !self.updating.replace(false) {
++            return;
++        }
++        // Queued before the page hears of the first event: what it asks for in there is the
++        // next append, whose `updatestart` comes after this one's `updateend`, and which
++        // that end says nothing of (`updating` is true again by then).
++        queue_event(self.upcast(), "updateend");
 +        self.upcast::<EventTarget>().fire_event(cx, Atom::from(name));
++    }
++
++    /// Has the player do what the page asks for: at once, or when it is done with what was
++    /// given up. (It refuses everything while it has an append.)
++    fn ask(&self, source: &MediaSource, step: Step) -> ErrorResult {
++        if self.has_given_up.get() {
++            self.player(source)?;
++            self.waiting.borrow_mut().push(step);
++            return Ok(());
++        }
++        self.hand_over(source, step)
++    }
++
++    fn hand_over(&self, source: &MediaSource, step: Step) -> ErrorResult {
++        let player = self.player(source)?;
++        let player = player.lock().unwrap();
++        match step {
++            Step::Append(data, header) => player.source_append(self.id, data).map(|()| {
++                if let Some(header) = header {
++                    *self.coming_header.borrow_mut() = Some((source.next_header(), header));
++                }
++            }),
++            Step::Remove(start, end) => player.source_remove(self.id, start, end),
++            Step::SequenceMode(sequence) => player.source_set_sequence_mode(self.id, sequence),
++            Step::TimestampOffset(offset) => player.source_set_timestamp_offset(self.id, offset),
++            Step::AppendWindow(start, end) => player.source_set_append_window(self.id, start, end),
++            Step::Restart => player.source_abort(self.id),
++        }
++        .map_err(source_error)
++    }
++
++    /// The player is done with what was given up: what waited for that, in its order.
++    fn go_on(&self) {
++        let Some(source) = self.source.get() else {
++            return;
++        };
++        let waiting = std::mem::take(&mut *self.waiting.borrow_mut());
++        for step in waiting {
++            let takes_time = step.takes_time();
++            if self.hand_over(&source, step).is_err() && takes_time {
++                // The page was told that it has begun, so all that is left is to say that
++                // it came to nothing.
++                self.updating.set(false);
++                queue_event(self.upcast(), "error");
++                queue_event(self.upcast(), "updateend");
++            }
++        }
++        source.player_is_free();
++    }
++
++    /// An append or a removal has begun.
++    fn begun(&self, removing: bool) {
++        self.updating.set(true);
++        self.removing.set(removing);
++        self.queued_starts.set(self.queued_starts.get() + 1);
++        let this = Trusted::new(self);
++        self.global()
++            .task_manager()
++            .media_element_task_source()
++            .queue(task!(source_buffer_begun: move |cx| {
++                let this = this.root();
++                this.queued_starts.set(this.queued_starts.get() - 1);
++                this.upcast::<EventTarget>().fire_event(cx, Atom::from("updatestart"));
++            }));
 +    }
 +}
 +
@@ -48530,11 +48657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn SetMode(&self, mode: AppendMode) -> ErrorResult {
 +        let source = self.idle()?;
 +        source.reopen();
-+        self.player(&source)?
-+            .lock()
-+            .unwrap()
-+            .source_set_sequence_mode(self.id, mode == AppendMode::Sequence)
-+            .map_err(source_error)?;
++        self.ask(&source, Step::SequenceMode(mode == AppendMode::Sequence))?;
 +        self.mode.set(mode);
 +        Ok(())
 +    }
@@ -48565,11 +48688,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn SetTimestampOffset(&self, offset: Finite<f64>) -> ErrorResult {
 +        let source = self.idle()?;
 +        source.reopen();
-+        self.player(&source)?
-+            .lock()
-+            .unwrap()
-+            .source_set_timestamp_offset(self.id, *offset)
-+            .map_err(source_error)?;
++        self.ask(&source, Step::TimestampOffset(*offset))?;
 +        self.timestamp_offset.set(*offset);
 +        Ok(())
 +    }
@@ -48585,11 +48704,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if *start < 0.0 || *start >= self.append_window_end.get() {
 +            return Err(Error::Type(c"Not a start of the append window".to_owned()));
 +        }
-+        self.player(&source)?
-+            .lock()
-+            .unwrap()
-+            .source_set_append_window(self.id, *start, self.append_window_end.get())
-+            .map_err(source_error)?;
++        self.ask(&source, Step::AppendWindow(*start, self.append_window_end.get()))?;
 +        self.append_window_start.set(*start);
 +        Ok(())
 +    }
@@ -48605,11 +48720,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if end.is_nan() || end <= self.append_window_start.get() {
 +            return Err(Error::Type(c"Not an end of the append window".to_owned()));
 +        }
-+        self.player(&source)?
-+            .lock()
-+            .unwrap()
-+            .source_set_append_window(self.id, self.append_window_start.get(), end)
-+            .map_err(source_error)?;
++        self.ask(&source, Step::AppendWindow(self.append_window_start.get(), end))?;
 +        self.append_window_end.set(end);
 +        Ok(())
 +    }
@@ -48618,23 +48729,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn AppendBuffer(&self, cx: &mut JSContext, data: ArrayBufferViewOrArrayBuffer) -> ErrorResult {
 +        // <https://w3c.github.io/media-source/#sourcebuffer-prepare-append>
 +        let source = self.idle()?;
-+        let player = self.player(&source)?;
++        self.player(&source)?;
 +        source.reopen();
 +        let data = get_buffer_source_slice(&data, cx.no_gc()).to_vec();
 +        // (kweb) Init data, for an `encrypted` event of the element's, and the header.
 +        let header = source
 +            .element()
 +            .and_then(|element| element.look_into_appended(self.id, &data));
-+        player
-+            .lock()
-+            .unwrap()
-+            .source_append(self.id, data)
-+            .map_err(source_error)?;
-+        if let Some(header) = header {
-+            *self.coming_header.borrow_mut() = Some((source.next_header(), header));
-+        }
-+        // (`updatestart`, and what follows it, come from the player.)
-+        self.updating.set(true);
++        self.ask(&source, Step::Append(data, header))?;
++        self.begun(false);
 +        Ok(())
 +    }
 +
@@ -48646,25 +48749,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                "The media source is not open".into(),
 +            )));
 +        }
++        if self.updating.get() && self.removing.get() {
++            return Err(Error::InvalidState(Some("A removal is under way".into())));
++        }
 +        // (kweb) Its media begins anew, for the init data too.
 +        if let Some(element) = source.element() {
 +            element.restart_init_data(self.id);
 +        }
 +        if self.updating.replace(false) {
 +            // The player takes a piece whole, so there is nothing of it to stop: what
-+            // it says of this append is kept from the page instead.
-+            self.given_up.set(self.given_up.get() + 1);
++            // it says of this append is kept from the page instead. One that waits for
++            // another to be done never gets to the player.
++            let mut waiting = self.waiting.borrow_mut();
++            if waiting.last().is_some_and(Step::takes_time) {
++                waiting.pop();
++            } else {
++                self.has_given_up.set(true);
++            }
++            drop(waiting);
 +            queue_event(self.upcast(), "abort");
 +            queue_event(self.upcast(), "updateend");
 +        }
 +        self.append_window_start.set(0.0);
 +        self.append_window_end.set(f64::INFINITY);
-+        if let Ok(player) = self.player(&source) {
-+            let _ = player
-+                .lock()
-+                .unwrap()
-+                .source_set_append_window(self.id, 0.0, f64::INFINITY);
-+        }
++        // <https://w3c.github.io/media-source/#sourcebuffer-reset-parser-state>
++        let _ = self.ask(&source, Step::Restart);
++        let _ = self.ask(&source, Step::AppendWindow(0.0, f64::INFINITY));
 +        Ok(())
 +    }
 +
@@ -48679,6 +48789,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            return Err(Error::NotSupported(Some(format!(
 +                "No source buffer for {content_type}"
 +            ))));
++        }
++        if self.has_given_up.get() {
++            // The player cannot (yet) change to another type, and says so: an answer the page
++            // needs now.
++            return Err(Error::NotSupported(Some("The type cannot be changed".into())));
 +        }
 +        source.reopen();
 +        self.player(&source)?
@@ -48698,15 +48813,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if end.is_nan() || end <= *start {
 +            return Err(Error::Type(c"Not an end of a removal".to_owned()));
 +        }
-+        let player = self.player(&source)?;
++        self.player(&source)?;
 +        source.reopen();
-+        player
-+            .lock()
-+            .unwrap()
-+            .source_remove(self.id, *start, end)
-+            .map_err(source_error)?;
-+        // (`updatestart`, and what follows it, come from the player.)
-+        self.updating.set(true);
++        self.ask(&source, Step::Remove(*start, end))?;
++        self.begun(true);
 +        Ok(())
 +    }
 +

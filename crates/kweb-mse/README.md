@@ -34,6 +34,7 @@ into one process: GLib knows types by their names, and two libraries that both m
 | `gst-mse/` | The result, in git, so that a build needs neither the network nor `glib-mkenums` |
 | `changes.patch` | kweb's changes to the library, against the renamed files |
 | `build.rs` | Compiles `gst-mse/` into the crate. Needs GStreamer's development files (`gstreamer-1.0`, `gstreamer-base-1.0`, `gstreamer-app-1.0`, `gstreamer-codecparsers-1.0`, `gstreamer-video-1.0`, `gstreamer-pbutils-1.0`, 1.24 or later) |
+| `src/pieces.rs` | Where in its stream a source buffer stands, for `abort()` |
 | `src/lib.rs` | `MediaSource`, `SourceBuffer`, and what is to be known of the source element |
 | `examples/msetest.rs` | The library without the engine: plays files handed over in pieces, prints what happens. `cargo run -p kweb-mse --example msetest -- 'video/webm; codecs="vp9"' v.webm 'audio/webm; codecs="opus"' a.webm 12` (the last number: where to seek to after four seconds) |
 
@@ -79,6 +80,7 @@ through it. They are written to be sent upstream.
 | A frame to be removed was looked for by its times, and another with the same ones taken out in its place now and then: a page that appends a stretch twice (another quality, a seek back) has two of each. The frame meant was never found again: it stayed in memory, and `buffered` went on naming it | The frame itself is taken out | `gstmediasourcesamplemap.c` (`remove_sample`) |
 | After the stream had ended, a position past the end of the shorter of sound and picture had "no data": the player was stopped to wait for more, and the video never ended (H.264 with AAC 45 ms shorter) | A buffer that has ended has all it will have (`has_all_there_will_be`; the standard has its last range go on to the end of the longest) | `gstmsesrc.c` (`update_ready_state`) |
 | The length of an MP4 in pieces that says none was that of its first piece (the demuxer's answer once that had gone through): a minute was two seconds long, for good, and a jump past them went to their end | Read from the header (`mvhd`, `mehd`); a header that says none gives none, not 0 | `gstappendpipeline.c` (`read_mp4_header`), `gstmediasource.c` (`on_duration_changed`) |
+| `abort()` ended the append pipeline for good, so kweb did not call it, and half a segment that a page gave up stayed in the demuxer: the next one was read as its other half, a decode error (2026-12-23) | The append pipeline starts again without what it had. The tracks stay the ones they were, with their buffers and feeds. The demuxer has forgotten the header then: `src/pieces.rs` keeps it, follows where each append ends (MP4's boxes, WebM's elements), so that only a piece that was cut short makes this necessary, and puts the header before what comes next. MPEG-TS, MP3 and AAC find their way back without | `gstappendpipeline.c` (`kweb_append_pipeline_restart`), `gstsourcebuffer.c` (`kweb_source_buffer_restart_parser`) |
 | Without a length there is never "enough" or "future data", and nothing would play. (Hidden by the fault above, which gave every MP4 stream a length, if a wrong one) | No length is no limit | `gstmsesrc.c` (`has_future_data`, `has_enough_data`) |
 
 ## What kweb adds
@@ -150,8 +152,7 @@ gives the same frames byte for byte as GStreamer's; players pick the copy alone.
 
 ## What is left
 
-- `abort()` ends the library's append pipeline instead of resetting it; kweb does not
-  call it (see `dom/media/sourcebuffer.rs` in the patched Servo).
+- A source buffer cannot change to another type (`changeType()`): the library refuses.
 - After `endOfStream()` the library has ended its append pipelines; whether a later
   append (a page seeking back and filling a gap) is taken has not been tried.
 - A frame that does not say how long it is is taken to last a sixtieth of a second.

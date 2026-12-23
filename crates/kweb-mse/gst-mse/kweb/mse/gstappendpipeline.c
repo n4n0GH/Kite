@@ -475,6 +475,26 @@ error:
 static GstPadProbeReturn av1_caps_query_probe (GstPad * pad,
     GstPadProbeInfo * info, gpointer user_data);
 
+static inline GPtrArray *init_segment_tracks_for (InitSegment * self,
+    GstStreamType type);
+
+/* kweb: after a restart (kweb_append_pipeline_restart) the header goes through again and
+ * its streams come anew: each is the track it was, which has a buffer, a feed and a pad
+ * of the player's. */
+static KwebMediaSourceTrack *
+track_from_before (KwebAppendPipeline * self, GstStreamType type,
+    const gchar * id)
+{
+  GPtrArray *tracks = init_segment_tracks_for (&self->init_segment, type);
+  for (guint i = 0; i < tracks->len; i++) {
+    KwebMediaSourceTrack *track = g_ptr_array_index (tracks, i);
+    if (g_strcmp0 (kweb_media_source_track_get_id (track), id) == 0) {
+      return gst_object_ref (track);
+    }
+  }
+  return NULL;
+}
+
 static AddTrackResult
 add_track (KwebAppendPipeline * self, GstPad * pad, GstStream * stream,
     GstCaps * caps, Track * added_track)
@@ -521,13 +541,19 @@ add_track (KwebAppendPipeline * self, GstPad * pad, GstStream * stream,
         gst_pad_link_get_name (link_result));
   }
 
+  KwebMediaSourceTrack *mse_track =
+      track_from_before (self, type, GST_OBJECT_NAME (appsink));
+  if (mse_track == NULL) {
+    mse_track = kweb_media_source_track_new_with_initial_caps (track_type,
+        GST_OBJECT_NAME (appsink), caps);
+  }
+
   Track track_template = {
     .parent = self,
     .sink = gst_object_ref (appsink),
     .src_pad = gst_object_ref (pad),
     .stream = gst_object_ref (stream),
-    .mse_track = kweb_media_source_track_new_with_initial_caps (track_type,
-        GST_OBJECT_NAME (appsink), caps),
+    .mse_track = mse_track,
     .previous_pts = GST_CLOCK_TIME_NONE,
   };
   g_array_append_val (self->tracks, track_template);
@@ -595,6 +621,9 @@ process_init_segment_track (GstPad * pad, KwebAppendPipeline * self)
     case ADDED:{
       GstStreamType type = gst_stream_get_stream_type (stream);
       GPtrArray *tracks = init_segment_tracks_for (init_segment, type);
+      if (g_ptr_array_find (tracks, mse_track, NULL)) {
+        break;
+      }
       if (tracks->len < 1) {
         kweb_media_source_track_set_active (mse_track, TRUE);
       }
@@ -1152,6 +1181,49 @@ kweb_append_pipeline_reset (KwebAppendPipeline * self)
         gst_state_change_return_get_name (started));
     return FALSE;
   }
+}
+
+/* kweb: what the demuxer has of a piece that never came to its end goes (the standard's
+ * "reset parser state"), and nothing else: the tracks stay, and that there was a header.
+ * The demuxer has forgotten the header, though: whoever appends next has to put it before
+ * what is appended. Only with no append under way. */
+gboolean
+kweb_append_pipeline_restart (KwebAppendPipeline * self)
+{
+  g_return_val_if_fail (KWEB_IS_APPEND_PIPELINE (self), FALSE);
+
+  GstElement *pipeline = GST_ELEMENT (self->pipeline);
+  if (gst_element_set_state (pipeline, GST_STATE_READY) !=
+      GST_STATE_CHANGE_SUCCESS) {
+    GST_ERROR_OBJECT (self, "failed to stop");
+    return FALSE;
+  }
+  background_task_stop (self->task);
+
+  /* The demuxer's pads went with its state; their sinks would keep the names. */
+  for (guint i = 0; i < n_tracks (self); i++) {
+    GstElement *sink = GST_ELEMENT (index_track (self, i)->sink);
+    gst_element_set_state (sink, GST_STATE_NULL);
+    gst_bin_remove (GST_BIN (self->pipeline), sink);
+  }
+  GST_OBJECT_LOCK (self);
+  g_array_free (self->tracks, TRUE);
+  self->tracks = new_tracks_array ();
+  gst_clear_object (&self->streams);
+  self->have_outstanding_samples = FALSE;
+  self->encountered_error = FALSE;
+  GST_OBJECT_UNLOCK (self);
+
+  if (!background_task_start (self->task)) {
+    GST_ERROR_OBJECT (self, "failed to start background task");
+    return FALSE;
+  }
+  if (gst_element_set_state (pipeline, GST_STATE_PLAYING) !=
+      GST_STATE_CHANGE_SUCCESS) {
+    GST_ERROR_OBJECT (self, "failed to start");
+    return FALSE;
+  }
+  return TRUE;
 }
 
 gsize

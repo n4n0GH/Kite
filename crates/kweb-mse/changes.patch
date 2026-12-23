@@ -187,17 +187,37 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipelin
          goto done;
        }
        if (gst_message_has_name (message, SHUTDOWN)) {
-@@ -435,6 +472,9 @@
+@@ -435,6 +472,29 @@
    return GST_PAD_PROBE_HANDLED;
  }
  
 +static GstPadProbeReturn av1_caps_query_probe (GstPad * pad,
 +    GstPadProbeInfo * info, gpointer user_data);
 +
++static inline GPtrArray *init_segment_tracks_for (InitSegment * self,
++    GstStreamType type);
++
++/* kweb: after a restart (kweb_append_pipeline_restart) the header goes through again and
++ * its streams come anew: each is the track it was, which has a buffer, a feed and a pad
++ * of the player's. */
++static KwebMediaSourceTrack *
++track_from_before (KwebAppendPipeline * self, GstStreamType type,
++    const gchar * id)
++{
++  GPtrArray *tracks = init_segment_tracks_for (&self->init_segment, type);
++  for (guint i = 0; i < tracks->len; i++) {
++    KwebMediaSourceTrack *track = g_ptr_array_index (tracks, i);
++    if (g_strcmp0 (kweb_media_source_track_get_id (track), id) == 0) {
++      return gst_object_ref (track);
++    }
++  }
++  return NULL;
++}
++
  static AddTrackResult
  add_track (KwebAppendPipeline * self, GstPad * pad, GstStream * stream,
      GstCaps * caps, Track * added_track)
-@@ -467,6 +507,11 @@
+@@ -467,6 +527,11 @@
    gst_bin_add (GST_BIN (self->pipeline), GST_ELEMENT (appsink));
    gst_element_sync_state_with_parent (GST_ELEMENT (appsink));
  
@@ -209,7 +229,39 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipelin
    GstPad *appsink_pad =
        gst_element_get_static_pad (GST_ELEMENT (appsink), "sink");
    GstPadLinkReturn link_result = gst_pad_link (pad, appsink_pad);
-@@ -625,7 +670,11 @@
+@@ -476,13 +541,19 @@
+         gst_pad_link_get_name (link_result));
+   }
+ 
++  KwebMediaSourceTrack *mse_track =
++      track_from_before (self, type, GST_OBJECT_NAME (appsink));
++  if (mse_track == NULL) {
++    mse_track = kweb_media_source_track_new_with_initial_caps (track_type,
++        GST_OBJECT_NAME (appsink), caps);
++  }
++
+   Track track_template = {
+     .parent = self,
+     .sink = gst_object_ref (appsink),
+     .src_pad = gst_object_ref (pad),
+     .stream = gst_object_ref (stream),
+-    .mse_track = kweb_media_source_track_new_with_initial_caps (track_type,
+-        GST_OBJECT_NAME (appsink), caps),
++    .mse_track = mse_track,
+     .previous_pts = GST_CLOCK_TIME_NONE,
+   };
+   g_array_append_val (self->tracks, track_template);
+@@ -550,6 +621,9 @@
+     case ADDED:{
+       GstStreamType type = gst_stream_get_stream_type (stream);
+       GPtrArray *tracks = init_segment_tracks_for (init_segment, type);
++      if (g_ptr_array_find (tracks, mse_track, NULL)) {
++        break;
++      }
+       if (tracks->len < 1) {
+         kweb_media_source_track_set_active (mse_track, TRUE);
+       }
+@@ -625,7 +699,11 @@
      goto done;
    }
  
@@ -222,7 +274,7 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipelin
      init_segment->duration = MAX (0, duration);
    } else {
      init_segment->duration = GST_CLOCK_TIME_NONE;
-@@ -710,6 +759,102 @@
+@@ -710,6 +788,102 @@
    g_free (task);
  }
  
@@ -325,7 +377,7 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipelin
  static void
  kweb_append_pipeline_init (KwebAppendPipeline * self)
  {
-@@ -737,6 +882,10 @@
+@@ -737,6 +911,10 @@
  
    g_signal_connect_object (parsebin, "pad-added", G_CALLBACK (on_pad_added),
        self, 0);
@@ -336,7 +388,7 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipelin
  
    self->received_init_segment = FALSE;
    self->encountered_error = FALSE;
-@@ -815,10 +964,113 @@
+@@ -815,10 +993,113 @@
    return NULL;
  }
  
@@ -450,7 +502,7 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipelin
    GstFlowReturn push_result = gst_app_src_push_buffer (self->src, buffer);
    if (push_result != GST_FLOW_OK)
      return push_result;
-@@ -881,6 +1133,7 @@
+@@ -881,6 +1162,7 @@
  
    self->received_init_segment = FALSE;
    self->have_outstanding_samples = FALSE;
@@ -458,6 +510,56 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline.c changed/kweb/mse/gstappendpipelin
    self->encountered_error = FALSE;
    self->tracks = new_tracks_array ();
    init_segment_init (&self->init_segment);
+@@ -901,6 +1183,49 @@
+   }
+ }
+ 
++/* kweb: what the demuxer has of a piece that never came to its end goes (the standard's
++ * "reset parser state"), and nothing else: the tracks stay, and that there was a header.
++ * The demuxer has forgotten the header, though: whoever appends next has to put it before
++ * what is appended. Only with no append under way. */
++gboolean
++kweb_append_pipeline_restart (KwebAppendPipeline * self)
++{
++  g_return_val_if_fail (KWEB_IS_APPEND_PIPELINE (self), FALSE);
++
++  GstElement *pipeline = GST_ELEMENT (self->pipeline);
++  if (gst_element_set_state (pipeline, GST_STATE_READY) !=
++      GST_STATE_CHANGE_SUCCESS) {
++    GST_ERROR_OBJECT (self, "failed to stop");
++    return FALSE;
++  }
++  background_task_stop (self->task);
++
++  /* The demuxer's pads went with its state; their sinks would keep the names. */
++  for (guint i = 0; i < n_tracks (self); i++) {
++    GstElement *sink = GST_ELEMENT (index_track (self, i)->sink);
++    gst_element_set_state (sink, GST_STATE_NULL);
++    gst_bin_remove (GST_BIN (self->pipeline), sink);
++  }
++  GST_OBJECT_LOCK (self);
++  g_array_free (self->tracks, TRUE);
++  self->tracks = new_tracks_array ();
++  gst_clear_object (&self->streams);
++  self->have_outstanding_samples = FALSE;
++  self->encountered_error = FALSE;
++  GST_OBJECT_UNLOCK (self);
++
++  if (!background_task_start (self->task)) {
++    GST_ERROR_OBJECT (self, "failed to start background task");
++    return FALSE;
++  }
++  if (gst_element_set_state (pipeline, GST_STATE_PLAYING) !=
++      GST_STATE_CHANGE_SUCCESS) {
++    GST_ERROR_OBJECT (self, "failed to start");
++    return FALSE;
++  }
++  return TRUE;
++}
++
+ gsize
+ kweb_append_pipeline_n_tracks (KwebAppendPipeline * self)
+ {
 diff -ruN gst-mse/kweb/mse/gstappendpipeline-private.h changed/kweb/mse/gstappendpipeline-private.h
 --- gst-mse/kweb/mse/gstappendpipeline-private.h
 +++ changed/kweb/mse/gstappendpipeline-private.h
@@ -472,6 +574,17 @@ diff -ruN gst-mse/kweb/mse/gstappendpipeline-private.h changed/kweb/mse/gstappen
  } KwebAppendPipelineCallbacks;
  
  KWEB_MSE_PRIVATE
+@@ -72,6 +76,10 @@
+ KWEB_MSE_PRIVATE
+ gboolean kweb_append_pipeline_reset (KwebAppendPipeline * self);
+ 
++/* kweb */
++KWEB_MSE_PRIVATE
++gboolean kweb_append_pipeline_restart (KwebAppendPipeline * self);
++
+ KWEB_MSE_PRIVATE
+ gsize kweb_append_pipeline_n_tracks (KwebAppendPipeline * self);
+ 
 diff -ruN gst-mse/kweb/mse/gstmediasource.c changed/kweb/mse/gstmediasource.c
 --- gst-mse/kweb/mse/gstmediasource.c
 +++ changed/kweb/mse/gstmediasource.c
@@ -2496,15 +2609,15 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    }
    TRACKS_UNLOCK (self);
  }
-@@ -876,8 +939,37 @@
+@@ -876,10 +939,39 @@
      KwebMediaSourceTrackBuffer *buffer = KWEB_MEDIA_SOURCE_TRACK_BUFFER (value);
      kweb_media_source_track_buffer_process_init_segment (buffer, enabled);
      kweb_media_source_track_buffer_set_group_start (buffer,
 -        self->timestamp_offset);
 +        MAX (self->timestamp_offset, 0));
-+  }
-+}
-+
+   }
+ }
+ 
 +/* (kweb) In "segments" mode the timestamp offset is added to each frame's times before
 + * the append window looks at them (the standard's coded frame processing, step 1.5):
 + * the library added it only in "sequence" mode. A frame moved before 0 is dropped, as
@@ -2526,15 +2639,17 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
 +      return FALSE;
 +    }
 +    GST_BUFFER_PTS (buffer) = (GstClockTime) moved;
-   }
++  }
 +  if (GST_CLOCK_TIME_IS_VALID (dts)) {
 +    GstClockTimeDiff moved = (GstClockTimeDiff) dts + self->timestamp_offset;
 +    GST_BUFFER_DTS (buffer) = moved < 0 ? 0 : (GstClockTime) moved;
 +  }
 +  return TRUE;
- }
- 
++}
++
  static void
+ on_received_init_segment (KwebAppendPipeline * pipeline, gpointer user_data)
+ {
 @@ -938,6 +1030,9 @@
    self->size = 0;
    self->pending_data = NULL;
@@ -2781,7 +2896,36 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  
    evict_coded_frames_unlocked (self, buffer_size, self->size_limit, position,
        duration);
-@@ -2077,11 +2272,32 @@
+@@ -2019,6 +2214,28 @@
+   }
+ }
+ 
++/* kweb: `abort()` after half a segment. kweb_source_buffer_abort ends the append pipeline,
++ * for good; without anything, the next segment was taken for the other half, which ended
++ * the stream with a decode error. See kweb_append_pipeline_restart. */
++gboolean
++kweb_source_buffer_restart_parser (KwebSourceBuffer * self, GError ** error)
++{
++  g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
++
++  GST_OBJECT_LOCK (self);
++  gboolean busy = is_removed_unlocked (self) || is_updating (self);
++  GST_OBJECT_UNLOCK (self);
++  /* (Without the lock, which the pipeline's threads take when they say something.) */
++  if (busy || !kweb_append_pipeline_restart (self->append_pipeline)) {
++    g_set_error (error,
++        KWEB_MEDIA_SOURCE_ERROR, KWEB_MEDIA_SOURCE_ERROR_INVALID_STATE,
++        busy ? "source buffer is removed or still updating" :
++        "failed to restart the parser");
++    return FALSE;
++  }
++  return TRUE;
++}
++
+ gboolean
+ kweb_source_buffer_has_init_segment (KwebSourceBuffer * self)
+ {
+@@ -2077,11 +2294,32 @@
    return buffered;
  }
  
@@ -2815,7 +2959,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    TRACKS_UNLOCK (self);
    return buffered;
  }
-@@ -2130,6 +2346,14 @@
+@@ -2130,6 +2368,14 @@
  kweb_source_buffer_is_range_buffered (KwebSourceBuffer * self, GstClockTime start,
      GstClockTime end)
  {
@@ -2830,7 +2974,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
    GHashTableIter iter;
    gboolean buffered = TRUE;
    TRACKS_LOCK (self);
-@@ -2164,6 +2388,32 @@
+@@ -2164,6 +2410,32 @@
    return kweb_append_pipeline_get_duration (self->append_pipeline);
  }
  
@@ -2863,7 +3007,7 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.c changed/kweb/mse/gstsourcebuffer.c
  void
  kweb_source_buffer_teardown (KwebSourceBuffer * self)
  {
-@@ -2208,6 +2458,11 @@
+@@ -2208,6 +2480,11 @@
  
    const gchar *track_id = kweb_media_source_track_get_id (track);
    GST_DEBUG_OBJECT (self, "%s: seeking", track_id);
@@ -2895,10 +3039,14 @@ diff -ruN gst-mse/kweb/mse/gstsourcebuffer.h changed/kweb/mse/gstsourcebuffer.h
 diff -ruN gst-mse/kweb/mse/gstsourcebuffer-private.h changed/kweb/mse/gstsourcebuffer-private.h
 --- gst-mse/kweb/mse/gstsourcebuffer-private.h
 +++ changed/kweb/mse/gstsourcebuffer-private.h
-@@ -46,6 +46,9 @@
+@@ -46,6 +46,13 @@
  KWEB_MSE_PRIVATE
  void kweb_source_buffer_teardown (KwebSourceBuffer * self);
  
++/* kweb */
++gboolean kweb_source_buffer_restart_parser (KwebSourceBuffer * self,
++    GError ** error);
++
 +/* kweb */
 +void kweb_source_buffer_cancel_feeds (KwebSourceBuffer * self);
 +

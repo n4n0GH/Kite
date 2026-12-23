@@ -2214,6 +2214,28 @@ kweb_source_buffer_abort (KwebSourceBuffer * self, GError ** error)
   }
 }
 
+/* kweb: `abort()` after half a segment. kweb_source_buffer_abort ends the append pipeline,
+ * for good; without anything, the next segment was taken for the other half, which ended
+ * the stream with a decode error. See kweb_append_pipeline_restart. */
+gboolean
+kweb_source_buffer_restart_parser (KwebSourceBuffer * self, GError ** error)
+{
+  g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER (self), FALSE);
+
+  GST_OBJECT_LOCK (self);
+  gboolean busy = is_removed_unlocked (self) || is_updating (self);
+  GST_OBJECT_UNLOCK (self);
+  /* (Without the lock, which the pipeline's threads take when they say something.) */
+  if (busy || !kweb_append_pipeline_restart (self->append_pipeline)) {
+    g_set_error (error,
+        KWEB_MEDIA_SOURCE_ERROR, KWEB_MEDIA_SOURCE_ERROR_INVALID_STATE,
+        busy ? "source buffer is removed or still updating" :
+        "failed to restart the parser");
+    return FALSE;
+  }
+  return TRUE;
+}
+
 gboolean
 kweb_source_buffer_has_init_segment (KwebSourceBuffer * self)
 {
