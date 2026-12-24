@@ -28,7 +28,7 @@ Source1:        kite-%{version}-vendor.tar.zst
 # The pdf.js release kweb shows PDF documents with (crates/kweb/pdfjs/pdfjs.txt).
 Source2:        https://github.com/mozilla/pdf.js/releases/download/v6.5.438/pdfjs-6.5.438-dist.zip
 # Servo's build of SpiderMonkey for mozjs_sys (flatpak/kweb-sources.json).
-Source3:        https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.6.0-1/libmozjs-x86_64-unknown-linux-gnu.tar.gz
+Source3:        https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.8.0-0/libmozjs-x86_64-unknown-linux-gnu.tar.gz
 # Servo, SpiderMonkey and WebRender in one link: about 10 GB of disk and 16 GB of memory.
 Source4:        _constraints
 ExclusiveArch:  x86_64

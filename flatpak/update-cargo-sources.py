@@ -98,7 +98,7 @@ kweb.append({
 # The prebuilt SpiderMonkey of the mozjs_sys in Cargo.lock. Its checksum is not
 # published: when mozjs_sys changes, build kweb once (it downloads the archive into
 # target/*/build/mozjs_sys-*/out/), take sha256sum of it, and put both here.
-MOZJS = {"153.6.0-1": "4b08d48e98839e058c6523ed103f7874874acfa57a1d54ef93cadc21e7168f37"}
+MOZJS = {"153.8.0-0": "21fe6d46a180618b7b87edc13531dc1c90263eb11c4f1f92d8560d4ccb42036a"}
 mozjs = [p["version"] for p in lock["package"] if p["name"] == "mozjs_sys"]
 if len(mozjs) != 1 or mozjs[0] not in MOZJS:
     sys.exit(f"mozjs_sys {mozjs} in Cargo.lock: put the checksum of its prebuilt archive in MOZJS here")

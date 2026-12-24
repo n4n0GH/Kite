@@ -1,7 +1,7 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/client/builder.rs b/rustls/src/client/builder.rs
 --- a/rustls/src/client/builder.rs
 +++ b/rustls/src/client/builder.rs
-@@ -186,6 +186,7 @@
+@@ -187,6 +187,7 @@
              cert_decompressors: compress::default_cert_decompressors().to_vec(),
              ech_mode: self.state.client_ech_mode,
              send_ticket_request: None,
@@ -12,7 +12,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/client/client_conn.rs b/rustls/src/client/client_conn.rs
 --- a/rustls/src/client/client_conn.rs
 +++ b/rustls/src/client/client_conn.rs
-@@ -294,6 +294,17 @@
+@@ -298,6 +298,17 @@
      ///
      /// [RFC 9149]: https://datatracker.ietf.org/doc/html/rfc9149
      pub send_ticket_request: Option<TicketRequest>,
@@ -30,7 +30,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
  }
  
  /// Desired session ticket counts for the RFC 9149 `ticket_request` extension.
-@@ -306,6 +317,12 @@
+@@ -310,6 +321,12 @@
  }
  
  impl ClientConfig {
@@ -77,7 +77,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
  use crate::msgs::handshake::{
      CertificateStatusRequest, ClientExtensions, ClientExtensionsInput, ClientHelloPayload,
      ClientSessionTicket, ClientTicketRequest, EncryptedClientHello, HandshakeMessagePayload,
-@@ -183,6 +183,54 @@
+@@ -179,6 +179,54 @@
      }
  }
  
@@ -132,7 +132,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
  /// Emits the initial ClientHello or a ClientHello in response to
  /// a HelloRetryRequest.
  ///
-@@ -235,6 +283,16 @@
+@@ -231,6 +279,16 @@
          ..Default::default()
      });
  
@@ -149,19 +149,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
      if !config
          .crypto_provider()
          .cipher_suites
-@@ -309,6 +367,11 @@
-             {
-                 shares.push(KeyShareEntry::new(component_group, component_share));
-             }
-+
-+            // kweb: Firefox's third share (P-256), see `tls13::initial_key_share`
-+            if let Some((extra_group, extra_share)) = key_share.kweb_extra_share() {
-+                shares.push(KeyShareEntry::new(extra_group, extra_share));
-+            }
-         }
- 
-         exts.key_shares = Some(shares);
-@@ -388,7 +451,24 @@
+@@ -361,7 +419,24 @@
          })
          .collect();
  
@@ -187,7 +175,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
          // We don't do renegotiation at all, in fact.
          cipher_suites.push(CipherSuite::TLS_EMPTY_RENEGOTIATION_INFO_SCSV);
      }
-@@ -410,6 +490,8 @@
+@@ -383,6 +458,8 @@
                  config.provider.secure_random,
                  input.server_name.clone(),
                  &chp_payload,
@@ -196,7 +184,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
              )),
              _ => None,
          });
-@@ -444,6 +526,12 @@
+@@ -417,6 +494,12 @@
  
      // Note what extensions we sent.
      input.hello.sent_extensions = chp_payload.collect_used();
@@ -225,105 +213,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/client/tls13.rs b/rustls/src/client/tls13.rs
 --- a/rustls/src/client/tls13.rs
 +++ b/rustls/src/client/tls13.rs
-@@ -263,6 +263,20 @@
-             return Ok(Self::Whole(our_key_share));
-         }
+@@ -5,7 +5,7 @@
+ use pki_types::ServerName;
+ use subtle::ConstantTimeEq;
  
-+        // kweb: the server chose the further share (P-256 beside the hybrid)
-+        if let Some((extra_group, _)) = our_key_share.kweb_extra_share() {
-+            if extra_group == their_key_share.group {
-+                let actual_skxg = config
-+                    .find_kx_group(extra_group, ProtocolVersion::TLSv1_3)
-+                    .ok_or(())?;
-+                cx.common.kx_state = KxState::Start(actual_skxg);
-+                return our_key_share
-+                    .kweb_take_extra()
-+                    .map(Self::Whole)
-+                    .ok_or(());
-+            }
-+        }
-+
-         let (component_group, _) = our_key_share
-             .hybrid_component()
-             .ok_or(())?;
-@@ -308,10 +322,13 @@
-     server_name: &ServerName<'_>,
-     kx_state: &mut KxState,
- ) -> Result<Box<dyn ActiveKeyExchange>, Error> {
--    let group = config
--        .resumption
--        .store
--        .kx_hint(server_name)
-+    // kweb: as Firefox, the same shares every time (no hint from an earlier connection),
-+    // the first group's and P-256's.
-+    let hint = match config.kweb_firefox {
-+        true => None,
-+        false => config.resumption.store.kx_hint(server_name),
-+    };
-+    let group = hint
-         .and_then(|group_name| config.find_kx_group(group_name, ProtocolVersion::TLSv1_3))
-         .unwrap_or_else(|| {
-             config
-@@ -324,7 +341,57 @@
-         });
+-use super::client_conn::ClientConnectionData;
++use super::client_conn::{ClientConnectionData, KeyShareSelection};
+ use super::hs::{ClientContext, ClientHelloInput, ClientSessionValue};
+ use crate::check::inappropriate_handshake_message;
+ use crate::client::common::{ClientAuthDetails, ClientHelloDetails, ServerCertDetails};
+@@ -267,9 +267,21 @@
+                     .position(|group| group.name() == name)
+             });
  
-     *kx_state = KxState::Start(group);
--    group.start()
-+    let main = group.start()?;
-+    if config.kweb_firefox && group.name() != NamedGroup::secp256r1 {
-+        if let Some(p256) = config.find_kx_group(NamedGroup::secp256r1, ProtocolVersion::TLSv1_3) {
-+            return Ok(Box::new(KwebShares {
-+                main,
-+                extra: p256.start()?,
-+            }));
-+        }
-+    }
-+    Ok(main)
-+}
-+
-+/// kweb: the first group's key share (with its hybrid part) and a further one, P-256's,
-+/// as Firefox offers them. Completes as the first unless the server chose the further.
-+struct KwebShares {
-+    main: Box<dyn ActiveKeyExchange>,
-+    extra: Box<dyn ActiveKeyExchange>,
-+}
-+
-+impl ActiveKeyExchange for KwebShares {
-+    fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
-+        self.main.complete(peer_pub_key)
-+    }
-+
-+    fn hybrid_component(&self) -> Option<(NamedGroup, &[u8])> {
-+        self.main.hybrid_component()
-+    }
-+
-+    fn complete_hybrid_component(
-+        self: Box<Self>,
-+        peer_pub_key: &[u8],
-+    ) -> Result<SharedSecret, Error> {
-+        self.main
-+            .complete_hybrid_component(peer_pub_key)
-+    }
-+
-+    fn pub_key(&self) -> &[u8] {
-+        self.main.pub_key()
-+    }
-+
-+    fn group(&self) -> NamedGroup {
-+        self.main.group()
-+    }
-+
-+    fn kweb_extra_share(&self) -> Option<(NamedGroup, &[u8])> {
-+        Some((self.extra.group(), self.extra.pub_key()))
-+    }
-+
-+    fn kweb_take_extra(self: Box<Self>) -> Option<Box<dyn ActiveKeyExchange>> {
-+        Some(self.extra)
-+    }
- }
- 
- /// This implements the horrifying TLS1.3 hack where PSK binders have a
-@@ -465,6 +532,8 @@
+-        let selection = config
+-            .kx_selector
+-            .select_key_shares(hint, supported);
++        // kweb: as Firefox, the same shares every time (no hint from an earlier connection):
++        // the first group's, that of its classical part, and P-256's.
++        let selection = match config.kweb_firefox {
++            true => supported
++                .iter()
++                .enumerate()
++                .filter(|(index, group)| {
++                    *index == 0
++                        || matches!(group.name(), NamedGroup::X25519 | NamedGroup::secp256r1)
++                })
++                .fold(KeyShareSelection::new(), |selection, (index, _)| selection.with(index)),
++            false => config
++                .kx_selector
++                .select_key_shares(hint, supported),
++        };
+         let mut shares = Self(Vec::with_capacity(selection.len()));
+         for index in selection.iter() {
+             let Some(&group) = supported.get(index) else {
+@@ -543,6 +555,8 @@
          ));
      }
  
@@ -332,26 +256,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
      Ok(())
  }
  
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/crypto/mod.rs b/rustls/src/crypto/mod.rs
---- a/rustls/src/crypto/mod.rs
-+++ b/rustls/src/crypto/mod.rs
-@@ -595,6 +595,16 @@
- 
-     /// Return the group being used.
-     fn group(&self) -> NamedGroup;
-+
-+    /// kweb: a further key share offered beside this one (Firefox's third), if any.
-+    fn kweb_extra_share(&self) -> Option<(NamedGroup, &[u8])> {
-+        None
-+    }
-+
-+    /// kweb: the further key share, to complete with when the server chose its group.
-+    fn kweb_take_extra(self: Box<Self>) -> Option<Box<dyn ActiveKeyExchange>> {
-+        None
-+    }
- }
- 
- /// The result from [`SupportedKxGroup::start_and_complete()`].
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/msgs/enums.rs b/rustls/src/msgs/enums.rs
 --- a/rustls/src/msgs/enums.rs
 +++ b/rustls/src/msgs/enums.rs

@@ -24,14 +24,14 @@ conflicts=(kite-browser-bin)
 # packages of Servo; left out until tried.)
 options=(!lto)
 _pdfjs=6.5.438
-_mozjs=153.6.0-1
+_mozjs=153.8.0-0
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         "pdfjs-$_pdfjs-dist.zip::https://github.com/mozilla/pdf.js/releases/download/v$_pdfjs/pdfjs-$_pdfjs-dist.zip"
         "libmozjs-x86_64-unknown-linux-gnu.tar.gz::https://github.com/servo/mozjs/releases/download/mozjs-sys-v$_mozjs/libmozjs-x86_64-unknown-linux-gnu.tar.gz")
 noextract=("pdfjs-$_pdfjs-dist.zip" "libmozjs-x86_64-unknown-linux-gnu.tar.gz")
 sha256sums=('82b21d9d82605baf102071fb1fc22adf89c85567154c67704afb3ecbc324e883'
             'fcbe9ba21d9911843e3502adc178a7f549a524a4055f887bedc942e5490c6ba1'
-            '4b08d48e98839e058c6523ed103f7874874acfa57a1d54ef93cadc21e7168f37')
+            '21fe6d46a180618b7b87edc13531dc1c90263eb11c4f1f92d8560d4ccb42036a')
 
 prepare() {
     cd "Kite-$pkgver"

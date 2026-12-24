@@ -34,7 +34,7 @@ use euclid::default::Size2D as UntypedSize2D;
 use gleam::gl::{self, Gl};
 use servo::DeviceIntRect;
 use servo::{RenderingContext, RgbaImage};
-use surfman::{Connection, Context, ContextAttributeFlags, ContextAttributes, Device, GLApi, GLVersion, Surface, SurfaceTexture};
+use surfman::{Adapter, Connection, Context, ContextAttributeFlags, ContextAttributes, Device, GLApi, GLVersion, Surface, SurfaceTexture};
 
 /// Kite's EGL display and Qt's global share context, as Qt made them, for a context whose
 /// pictures Qt's window can draw (see the module's notes). Both are pointers that live
@@ -582,5 +582,9 @@ impl RenderingContext for GpuContext {
 
     fn connection(&self) -> Option<Connection> {
         Some(self.device.borrow().connection())
+    }
+
+    fn adapter(&self) -> Option<Adapter> {
+        Some(self.device.borrow().adapter())
     }
 }

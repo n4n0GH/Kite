@@ -25,26 +25,29 @@ mime_guess = "2.0.5"
 # up at once without it.)
 # ("webgl": WebGL 1 and 2, which every browser has; without it `WebGLRenderingContext`
 # was missing, one of the names bot checks hold against a Firefox user agent.)
-servo = { version = "0.8.0", default-features = false, features = ["bundled", "gamepad", "js_jit", "subtlecrypto", "webgl"] }
+# ("aws-lc-rs": the cryptography for TLS, a switch of its own since 0.9.)
+# ("harfrust": what puts text into glyphs, Servo's default since 0.9; "harfbuzz" is the
+# other one.)
+servo = { version = "0.9.0", default-features = false, features = ["aws-lc-rs", "bundled", "gamepad", "harfrust", "js_jit", "subtlecrypto", "webgl"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 # (For the record of visited links, which Servo's own interface has no way to yet.)
-servo-script = { version = "0.8.0", default-features = false }
+servo-script = { version = "0.9.0", default-features = false }
 # (For a picture's bytes decoded as pages' are, for the browser to copy: decode_picture.)
-servo-pixels = "0.8.0"
+servo-pixels = "0.9.0"
 # (For a switch of the style engine that Servo has no preference for: CSS masks.)
-stylo_static_prefs = "0.23"
+stylo_static_prefs = "0.25"
 url.workspace = true
 dpi = "0.1"
 euclid = "0.22"
 log = "0.4"
 serde_json = "1"
 # (For addresses of the browser's own: what asks for one, and the answer's headers.)
-servo-net-traits = "0.8.0"
+servo-net-traits = "0.9.0"
 # (For when a video that stands still lets its player go: set_idle_video_release.)
-servo-media-gstreamer = { version = "0.8.0", optional = true }
+servo-media-gstreamer = { version = "0.9.0", optional = true }
 # (For what the network says of a request, for developer tools: its `kweb_observer`.)
-servo-net = "0.8.0"
-servo-base = "0.8.0"
+servo-net = "0.9.0"
+servo-base = "0.9.0"
 kweb-capture = { path = "../kweb-capture" }
 # (Pages as PDF files, for printing.)
 kweb-print = { path = "../kweb-print" }

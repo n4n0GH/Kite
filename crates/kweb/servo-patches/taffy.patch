@@ -1,8 +1,8 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/compute/grid/mod.rs b/taffy/src/compute/grid/mod.rs
 --- a/taffy/src/compute/grid/mod.rs
 +++ b/taffy/src/compute/grid/mod.rs
-@@ -32,11 +32,14 @@
- pub(crate) use types::{GridCoordinate, GridLine, OriginZeroLine, MAX_GRID_TRACKS, MAX_OZ_LINE, MIN_OZ_LINE};
+@@ -34,11 +34,14 @@
+ pub(crate) use types::{GridCoordinate, GridLine, MAX_GRID_TRACKS, MAX_OZ_LINE, MIN_OZ_LINE, OriginZeroLine};
  
  pub use types::{GridLineNames, GridLineNamesIter};
 +pub use subgrid::{SubgridTrack, SubgridTracks};
@@ -16,7 +16,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
  mod track_sizing;
  mod types;
  mod util;
-@@ -250,6 +253,18 @@
+@@ -252,6 +255,18 @@
          mut inner_node_size,
      } = constants;
  
@@ -35,7 +35,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      // Note: we avoid accessing the grid rows/columns methods more than once as this can
      // cause an expensive-ish computation
      let grid_template_columns = style.grid_template_columns();
-@@ -320,8 +335,14 @@
+@@ -322,8 +337,14 @@
  
      // Clamp the explicit grid to MAX_GRID_TRACKS tracks in each axis
      // https://www.w3.org/TR/css-grid-1/#overlarge-grids
@@ -52,7 +52,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
  
      name_resolver.set_explicit_column_count(explicit_col_count);
      name_resolver.set_explicit_row_count(explicit_row_count);
-@@ -370,31 +391,77 @@
+@@ -372,31 +393,77 @@
      // sizing and baseline passes sort references to the items rather than the items themselves.
      place_grid_items(&mut cell_occupancy_matrix, &mut items, &placements, style.grid_auto_flow());
  
@@ -148,7 +148,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
  
      drop(grid_template_rows);
      drop(grid_template_columns);
-@@ -416,6 +483,7 @@
+@@ -418,6 +485,7 @@
      let has_baseline_aligned_item = items.iter().any(|item| item.participates_in_baseline_alignment());
  
      // Run track sizing algorithm for Inline axis
@@ -156,7 +156,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      track_sizing_algorithm(
          tree,
          AbstractAxis::Inline,
-@@ -433,8 +501,12 @@
+@@ -435,8 +503,12 @@
          },
          has_baseline_aligned_item,
      );
@@ -169,7 +169,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
  
      // If only the container's width has been requested then we can skip sizing the rows entirely (which avoids
      // measuring the height of every item), as column sizing is not re-run when only computing the container's size.
-@@ -449,6 +521,7 @@
+@@ -451,6 +523,7 @@
      items.iter_mut().for_each(|item| item.grid_area_size_cache = None);
  
      // Run track sizing algorithm for Block axis
@@ -177,7 +177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      track_sizing_algorithm(
          tree,
          AbstractAxis::Block,
-@@ -464,7 +537,11 @@
+@@ -466,7 +539,11 @@
          |track: &GridTrack, _, _| Some(track.base_size),
          false, // TODO: Support baseline alignment in the vertical axis
      );
@@ -189,7 +189,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
  
      debug_log!("initial_column_sum", dbg:initial_column_sum);
      debug_log!(dbg: columns.iter().map(|track| track.base_size).collect::<Vec<_>>());
-@@ -514,7 +591,7 @@
+@@ -516,7 +593,7 @@
      if !rerun_column_sizing {
          // Note: every item must be visited (no short-circuiting) as the closure updates each item's caches
          intrinsic_column_contribution_changed =
@@ -198,7 +198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
                  let grid_area_size = item.grid_area_size(
                      AbstractAxis::Inline,
                      &columns,
-@@ -567,6 +644,7 @@
+@@ -569,6 +646,7 @@
  
      if rerun_column_sizing {
          // Re-run track sizing algorithm for Inline axis
@@ -206,7 +206,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
          track_sizing_algorithm(
              tree,
              AbstractAxis::Inline,
-@@ -582,13 +660,14 @@
+@@ -584,13 +662,14 @@
              |track: &GridTrack, _, _| Some(track.base_size),
              has_baseline_aligned_item,
          );
@@ -222,7 +222,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
                      let grid_area_size = item.grid_area_size(
                          AbstractAxis::Block,
                          &rows,
-@@ -616,6 +695,7 @@
+@@ -618,6 +697,7 @@
  
      if rerun_row_sizing {
          // Re-run track sizing algorithm for Block axis
@@ -230,7 +230,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
          track_sizing_algorithm(
              tree,
              AbstractAxis::Block,
-@@ -631,6 +711,11 @@
+@@ -633,6 +713,11 @@
              |track: &GridTrack, _, _| Some(track.base_size),
              false, // TODO: Support baseline alignment in the vertical axis
          );
@@ -242,7 +242,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      }
  
      if (intrinsic_column_contribution_changed && !has_percentage_column)
-@@ -665,6 +750,11 @@
+@@ -667,6 +752,11 @@
          return LayoutOutput::from_outer_size(container_border_box);
      }
  
@@ -254,7 +254,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      // 8. Track Alignment
  
      // Align columns
-@@ -691,6 +781,11 @@
+@@ -693,6 +783,11 @@
          false,
      );
  
@@ -266,7 +266,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      // 9. Size, Align, and Position Grid Items
  
      #[cfg_attr(not(feature = "content_size"), allow(unused_mut))]
-@@ -944,6 +1039,47 @@
+@@ -983,6 +1078,47 @@
      output
  }
  
@@ -610,7 +610,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/compute/grid/types/grid_item.rs b/taffy/src/compute/grid/types/grid_item.rs
 --- a/taffy/src/compute/grid/types/grid_item.rs
 +++ b/taffy/src/compute/grid/types/grid_item.rs
-@@ -108,6 +108,21 @@
+@@ -109,6 +109,21 @@
      /// Out-of-flow candidates bubbled out of this item's subtree (anchors relative to the
      /// container's border box)
      pub oof_candidates: OofCandidates,
@@ -632,7 +632,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
  }
  
  impl GridItem {
-@@ -154,9 +169,20 @@
+@@ -155,9 +170,20 @@
              y_position: 0.0,
              height: 0.0,
              oof_candidates: OofCandidates::NONE,
@@ -653,7 +653,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      /// Whether the item has an auto margin in the block axis
      #[inline(always)]
      pub fn has_auto_block_margin(&self) -> bool {
-@@ -178,6 +204,7 @@
+@@ -179,6 +205,7 @@
      #[inline(always)]
      pub fn participates_in_baseline_alignment(&self) -> bool {
          self.align_self.keyword == AlignItemsKeyword::Baseline
@@ -661,7 +661,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
              && !self.has_auto_block_margin()
              && !self.has_cyclic_block_size_dependency()
      }
-@@ -525,14 +552,14 @@
+@@ -522,14 +549,14 @@
          inner_node_width: Option<f32>,
          tree: &impl LayoutPartialTree,
      ) -> Size<f32> {
@@ -679,7 +679,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      }
  
      /// Compute the item's min content contribution from the provided parameters
-@@ -637,7 +664,8 @@
+@@ -634,7 +661,8 @@
          if available_space.width.is_none() && available_space.height.is_none() {
              return available_space;
          }
@@ -700,7 +700,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +pub use self::grid::{compute_grid_layout, SubgridTrack, SubgridTracks};
  
  #[cfg(feature = "float_layout")]
- pub use self::float::{BfcSlot, ContentSlot, FloatContext, FloatIntrinsicWidthCalculator};
+ pub use self::block::FloatMark;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/style/mod.rs b/taffy/src/style/mod.rs
 --- a/taffy/src/style/mod.rs
 +++ b/taffy/src/style/mod.rs
@@ -722,7 +722,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/tree/traits.rs b/taffy/src/tree/traits.rs
 --- a/taffy/src/tree/traits.rs
 +++ b/taffy/src/tree/traits.rs
-@@ -140,6 +140,8 @@
+@@ -141,6 +141,8 @@
  
  #[cfg(feature = "grid")]
  use crate::compute::grid::DetailedGridInfo;
@@ -731,7 +731,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
  
  /// Taffy's abstraction for downward tree traversal.
  ///
-@@ -351,6 +353,19 @@
+@@ -352,6 +354,19 @@
      fn set_detailed_grid_info(&mut self, _node_id: NodeId, _detailed_grid_info: DetailedGridInfo<Self::CustomIdent>) {
          debug_log!("LayoutGridContainer::set_detailed_grid_info called");
      }

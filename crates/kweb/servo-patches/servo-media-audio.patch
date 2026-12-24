@@ -896,7 +896,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      OnEndedCallback, ShouldPlay,
  };
  use crate::block::{Block, Chunk, FRAMES_PER_BLOCK, Tick};
-@@ -160,32 +160,45 @@
+@@ -160,24 +160,33 @@
          0
      }
  
@@ -904,6 +904,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        Activity::of_source(&self.start_at, &self.onended_callback)
 +    }
 +
+     /// <https://webaudio.github.io/web-audio-api/#playback-AudioBufferSourceNode>
      fn process(&mut self, mut inputs: Chunk, info: &BlockInfo) -> Chunk {
          debug_assert!(inputs.is_empty());
  
@@ -934,24 +935,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        };
  
          let (mut actual_loop_start, mut actual_loop_end) = (0., buffer.len() as f64);
-         if self.loop_enabled {
-             let loop_start = self.loop_start.unwrap_or(0.);
-             let loop_end = self.loop_end.unwrap_or(0.);
+         // https://webaudio.github.io/web-audio-api/#looping-AudioBufferSourceNode
+@@ -191,7 +200,10 @@
+             let loop_start = self.loop_start.unwrap_or(0.) * (buffer.sample_rate as f64);
+             let loop_end = self.loop_end.unwrap_or(0.) * (buffer.sample_rate as f64);
  
--            if loop_start >= 0. && loop_end > loop_start {
--                actual_loop_start = loop_start * (buffer.sample_rate as f64);
--                actual_loop_end = loop_end * (buffer.sample_rate as f64);
+-            if loop_start >= 0. && loop_end > 0. && loop_start < loop_end && loop_end <= length {
 +            // (kweb) An end past the buffer's is the buffer's, as the standard has it. What lies
 +            // there was read, which was a panic, and the end of the page's sound.
-+            let start = loop_start * (buffer.sample_rate as f64);
-+            let end = (loop_end * (buffer.sample_rate as f64)).min(actual_loop_end);
-+            if loop_start >= 0. && end > start {
-+                actual_loop_start = start;
-+                actual_loop_end = end;
++            let loop_end = loop_end.min(length);
++            if loop_start >= 0. && loop_end > loop_start {
+                 actual_loop_start = loop_start;
+                 actual_loop_end = loop_end;
              }
-         }
- 
-@@ -318,10 +331,14 @@
+@@ -326,10 +338,14 @@
                      }
  
                      if self.loop_enabled {
@@ -970,7 +967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                          }
                      } else if pos < 0. || pos >= buffer.len() as f64 {
                          break;
-@@ -416,7 +433,14 @@
+@@ -424,7 +440,14 @@
      // https://ccrma.stanford.edu/~jos/resample/resample.pdf
      // There are Rust bindings: https://github.com/rust-av/speexdsp-rs
      pub fn interpolate(&self, chan: u8, pos: f64) -> f32 {
@@ -1054,10 +1051,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  use servo_media_traits::{BackendMsg, ClientContextId, MediaInstance, MediaInstanceError};
  
  use crate::AudioBackend;
-@@ -123,6 +125,16 @@
+@@ -123,8 +125,16 @@
      sender: Sender<AudioRenderThreadMsg>,
      /// State of the audio context on the control thread.
      state: Cell<ProcessingState>,
+-    /// The last time reported by the rendering thread, returned if that thread has gone away.
+-    last_current_time: Cell<f64>,
 +    /// (kweb) The time, in the bits of an `f64`. The thread writes it down after each 128
 +    /// samples: a page that asks for it, which it does for each sound it makes, doesn't wait
 +    /// for the thread. It stands once that has ended.
@@ -1071,7 +1070,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      /// Number of samples that will be played in one second.
      sample_rate: f32,
      /// The identifier of an AudioDestinationNode with a single input
-@@ -133,6 +145,18 @@
+@@ -135,6 +145,18 @@
      make_decoder: Arc<dyn Fn() -> Box<dyn AudioDecoder> + Sync + Send>,
  }
  
@@ -1090,7 +1089,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  #[derive(Debug)]
  pub struct AudioContextError;
  
-@@ -165,6 +189,8 @@
+@@ -167,6 +189,8 @@
          let dest_node = graph.dest_id();
          let listener = graph.listener_id();
  
@@ -1099,7 +1098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let (init_sender, init_receiver) = mpsc::channel();
          Builder::new()
              .name("AudioRenderThread".to_owned())
-@@ -176,6 +202,7 @@
+@@ -178,6 +202,7 @@
                      graph,
                      options,
                      init_sender,
@@ -1107,23 +1106,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                  )
              })
              .expect("Failed to spawn AudioRenderThread");
-@@ -189,6 +216,9 @@
+@@ -191,7 +216,9 @@
              backend_chan,
              sender,
              state: Cell::new(ProcessingState::Suspended),
+-            last_current_time: Cell::new(0.),
 +            time,
 +            next_node: Cell::new(AudioGraph::FIRST_FREE),
 +            holds: Default::default(),
              sample_rate,
              dest_node,
              listener,
-@@ -209,17 +239,48 @@
+@@ -212,22 +239,48 @@
      }
  
      pub fn current_time(&self) -> f64 {
 -        let (tx, rx) = mpsc::channel();
 -        let _ = self.sender.send(AudioRenderThreadMsg::GetCurrentTime(tx));
--        rx.recv().unwrap()
+-        // The rendering thread is gone if the context was closed or the thread panicked.
+-        // Keep returning the last time it reported instead of panicking.
+-        if let Ok(current_time) = rx.recv() {
+-            self.last_current_time.set(current_time);
+-        }
+-        self.last_current_time.get()
 +        f64::from_bits(self.time.load(Ordering::Relaxed))
      }
  
@@ -2508,16 +2513,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/macros.rs b/servo-media-audio/macros.rs
 --- a/servo-media-audio/macros.rs
 +++ b/servo-media-audio/macros.rs
-@@ -25,7 +25,8 @@
+@@ -25,7 +25,7 @@
              self.state.set(ProcessingState::$state);
              let (tx, rx) = mpsc::channel();
              let _ = self.sender.send(AudioRenderThreadMsg::$render_msg(tx));
--            rx.recv().unwrap()
+-            // If the rendering thread is gone, report the state change as failed.
 +            // (kweb) No answer from a thread that has ended: it did not change its state.
-+            rx.recv().ok().flatten()
+             rx.recv().ok().flatten()
          }
      );
- );
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/media_element_source_node.rs b/servo-media-audio/media_element_source_node.rs
 --- a/servo-media-audio/media_element_source_node.rs
 +++ b/servo-media-audio/media_element_source_node.rs

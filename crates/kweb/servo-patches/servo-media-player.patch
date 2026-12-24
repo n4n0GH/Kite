@@ -1,7 +1,7 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-player/lib.rs b/servo-media-player/lib.rs
 --- a/servo-media-player/lib.rs
 +++ b/servo-media-player/lib.rs
-@@ -86,6 +86,16 @@
+@@ -88,6 +88,16 @@
      /// The player has performed a seek to the given time offset in seconds.
      SeekDone(f64),
      StateChanged(PlaybackState),
@@ -17,8 +17,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    WaitingForKey,
  }
  
- #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-@@ -94,6 +104,66 @@
+ #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, MallocSizeOf)]
+@@ -96,6 +106,66 @@
      Stream,
      /// The stream is seekable.
      Seekable,
@@ -84,8 +84,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    Err(SourceError::NotSupported("this player has no media source".to_owned()))
  }
  
- pub trait Player: Send + MediaInstance {
-@@ -131,4 +201,84 @@
+ pub trait Player: Send + MediaInstance + MallocSizeOf {
+@@ -133,4 +203,84 @@
      fn render_use_gl(&self) -> bool;
      fn set_audio_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
      fn set_video_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
@@ -173,7 +173,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-player/video.rs b/servo-media-player/video.rs
 --- a/servo-media-player/video.rs
 +++ b/servo-media-player/video.rs
-@@ -11,6 +11,160 @@
+@@ -12,6 +12,160 @@
      Raw(#[conditional_malloc_size_of] Arc<Vec<u8>>),
      Texture(u32),
      OESTexture(u32),
@@ -333,8 +333,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    }
  }
  
- pub trait Buffer: Send + Sync {
-@@ -48,10 +202,58 @@
+ pub trait Buffer: Send + Sync + MallocSizeOf {
+@@ -49,10 +203,58 @@
      pub fn get_data(&self) -> Arc<Vec<u8>> {
          match self.data {
              VideoFrameData::Raw(ref data) => data.clone(),

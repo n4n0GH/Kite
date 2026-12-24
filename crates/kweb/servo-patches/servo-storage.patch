@@ -1,17 +1,3 @@
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/cache_storage.rs b/servo-storage/cache_storage.rs
---- a/servo-storage/cache_storage.rs
-+++ b/servo-storage/cache_storage.rs
-@@ -228,7 +228,9 @@
-             .name("CacheStorageThread".to_owned())
-             .spawn(move || {
-                 // Keep temp_dir alive while the thread runs.
--                let _ = temp_dir;
-+                // (kweb) (Bound to a name: `let _ = temp_dir` takes nothing into the
-+                // closure, and the folder was removed as `new` returned.)
-+                let _temp_dir = temp_dir;
-                 let engine = MemCacheStorageEngine {
-                     name_to_cache_map: Default::default(),
-                 };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/Cargo.toml b/servo-storage/Cargo.toml
 --- a/servo-storage/Cargo.toml
 +++ b/servo-storage/Cargo.toml
@@ -27,7 +13,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/client_storage.rs b/servo-storage/client_storage.rs
 --- a/servo-storage/client_storage.rs
 +++ b/servo-storage/client_storage.rs
-@@ -694,7 +694,9 @@
+@@ -704,7 +704,9 @@
              .name("ClientStorageThread".to_owned())
              .spawn(move || {
                  // Keep temp_dir alive while the thread runs.
@@ -38,6 +24,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
                  let engine = SqliteEngine::new(storage_dir).unwrap_or_else(|error| {
                      warn!("Failed to initialize ClientStorage engine into storage dir: {error:?}");
                      SqliteEngine::memory().unwrap()
+@@ -800,6 +802,9 @@
+ mod tests {
+     use std::fs;
+ 
++    use servo_base::generic_channel;
++    use storage_traits::client_storage::ClientStorageThreadMessage;
++
+     use super::{ClientStorageThreadFactory, ClientStorageThreadHandle};
+ 
+     /// <https://github.com/servo/servo/issues/49656>
+@@ -812,10 +817,24 @@
+             Some(config_dir.to_path_buf()),
+             true,
+         );
+-        drop(handle);
++        // (kweb) The folder is there for as long as the thread runs, and not after it.
++        // (With `let _ = temp_dir` it was gone before the thread began.)
++        let temporary = config_dir.join("clientstorage").join("temporary");
++        assert!(fs::read_dir(&temporary).unwrap().next().is_some());
++        let (sender, receiver) = generic_channel::channel().unwrap();
++        handle
++            .send(ClientStorageThreadMessage::Exit(sender))
++            .unwrap();
++        receiver.recv().unwrap();
+ 
+         // Check if temp dir is cleared.
+-        let mut entries = fs::read_dir(config_dir.join("clientstorage").join("temporary")).unwrap();
+-        assert!(entries.next().is_none());
++        let is_empty = || fs::read_dir(&temporary).unwrap().next().is_none();
++        for _ in 0..100 {
++            if is_empty() {
++                break;
++            }
++            std::thread::sleep(std::time::Duration::from_millis(20));
++        }
++        assert!(is_empty());
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/indexeddb/mod.rs b/servo-storage/indexeddb/mod.rs
 --- a/servo-storage/indexeddb/mod.rs
 +++ b/servo-storage/indexeddb/mod.rs
@@ -92,7 +116,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
              } => {
                  if sender.send(Err(BackendError::DbNotFound)).is_err() {
                      error!("Failed to send result of database delete to script.");
-@@ -1684,12 +1700,23 @@
+@@ -1685,12 +1701,23 @@
              origin,
          };
          let (can_upgrade, version) = {
@@ -117,7 +141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
              let OpenRequest::Open {
                  sender,
                  db_name: _,
-@@ -1707,10 +1734,12 @@
+@@ -1708,10 +1735,12 @@
                      "An request to open a connection should be in the queue."
                  );
              };
@@ -134,7 +158,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
  
              pending_versionchange.remove(&from_id);
  
-@@ -1998,6 +2027,9 @@
+@@ -1999,6 +2028,9 @@
              processed: false,
              proxy_map,
              id,
@@ -144,7 +168,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
          };
  
          let should_continue = {
-@@ -2016,6 +2048,15 @@
+@@ -2017,6 +2049,15 @@
          }
      }
  
@@ -160,7 +184,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
      /// <https://www.w3.org/TR/IndexedDB/#delete-a-database>
      fn delete_database(&mut self, key: IndexedDBDescription) {
          let Some(queue) = self.connection_queues.get_mut(&key) else {
-@@ -2031,6 +2072,9 @@
+@@ -2032,6 +2073,9 @@
              processed,
              id: _,
              proxy_map,
@@ -170,7 +194,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
          } = open_request
          else {
              return debug_assert!(
-@@ -2039,6 +2083,46 @@
+@@ -2040,6 +2084,46 @@
              );
          };
  
@@ -217,7 +241,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
          // Step 4: Let db be the database named name in storageKey, if one exists. Otherwise, return 0 (zero).
          let version = if let Some(db) = self.databases.remove(&key) {
              // Step 5: Let openConnections be the set of all connections associated with db.
-@@ -2135,6 +2219,23 @@
+@@ -2136,6 +2220,23 @@
          let (can_upgrade, version) = {
              self.remove_connection(&key, &id);
  

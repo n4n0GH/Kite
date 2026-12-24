@@ -647,7 +647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          let rect: kurbo::Rect = rect.cast().into();
          let mut clip_path = rect.to_path(0.1);
          clip_path.apply_affine(transform.cast().into());
-@@ -214,21 +334,70 @@
+@@ -214,26 +334,89 @@
          self.ctx.pop_layer();
      }
  
@@ -665,18 +665,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          source: Rect<i32>,
          destination: Point2D<i32>,
      ) {
--        self.ensure_drawing();
--        let destination: kurbo::Point = destination.cast::<f64>().into();
--        let rect = kurbo::Rect::from_origin_size(destination, source.size.cast());
--        self.ctx.set_transform(kurbo::Affine::IDENTITY);
--        self.ignore_clips(|self_| {
--            // Clipped blending does not work correctly:
--            // https://github.com/linebender/vello/issues/1119
--            // self_.push_layer(Some(rect.to_path(0.1)), Some(peniko::Compose::Copy.into()), None, None);
 +        const PUTS_IN_SCENE: u32 = 16;
-+        let canvas = Rect::from_size(self.size().to_i32());
-+        let area = Rect::new(destination, source.size);
-+        debug_assert!(canvas.contains_rect(&area));
+         let canvas = Rect::from_size(self.size().to_i32());
+-        let Some(dest) = Rect::new(destination, source.size).intersection(&canvas) else {
++        let Some(area) = Rect::new(destination, source.size).intersection(&canvas) else {
+             return;
+         };
+-        let source_origin = source.origin + (dest.origin - destination);
+-        self.pixmap(); // sync pixmap
+-        pixels::copy_rgba8_image(
+-            Size2D::new(surface.width(), surface.height()).cast(),
+-            Rect::new(source_origin, dest.size).to_u32(),
+-            surface.data_as_u8_slice(),
+-            self.size(),
+-            dest.to_u32(),
+-            self.pixmap.data_as_u8_slice_mut(),
+-        );
++        let source_origin = source.origin + (area.origin - destination);
 +
 +        if self.state == State::Drawing {
 +            if area == canvas {
@@ -696,21 +701,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
 +            let (left, top) = (area.origin.x as usize, area.origin.y as usize);
 +            let (width, from_stride) = (area.size.width as usize, surface.width() as usize);
 +            let pixels = self.pixmap.data_mut();
++            let (from_left, from_top) = (source_origin.x as usize, source_origin.y as usize);
 +            for (row, from) in surface
 +                .data()
 +                .chunks_exact(from_stride)
++                .skip(from_top)
 +                .take(area.size.height as usize)
 +                .enumerate()
 +            {
 +                let start = (top + row) * stride + left;
-+                pixels[start..start + width].copy_from_slice(&from[..width]);
++                pixels[start..start + width].copy_from_slice(&from[from_left..from_left + width]);
 +            }
 +            return;
 +        }
- 
++
 +        self.puts_in_scene += 1;
-+        let origin: kurbo::Point = destination.cast::<f64>().into();
-+        let rect = kurbo::Rect::from_origin_size(origin, source.size.cast());
++        let origin: kurbo::Point = (area.origin - source_origin.to_vector()).cast::<f64>().into();
++        let rect = kurbo::Rect::from_origin_size(area.origin.cast::<f64>(), area.size.cast());
 +        self.ignore_clips(|self_| {
 +            self_.ctx.set_transform(kurbo::Affine::IDENTITY);
 +            // (Cleared first, as `clear_rect` does it. `Compose::Copy` in a clipped layer does
@@ -723,24 +730,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
 +                None,
 +            );
 +            self_.ctx.pop_layer();
-             self_.ctx.set_paint(vello_cpu::Image {
-                 image: vello_cpu::ImageSource::Pixmap(surface),
-                 sampler: peniko::ImageSampler {
-@@ -238,9 +407,11 @@
-                     alpha: 1.0,
-                 },
-             });
++            self_.ctx.set_paint(vello_cpu::Image {
++                image: vello_cpu::ImageSource::Pixmap(surface),
++                sampler: peniko::ImageSampler {
++                    x_extend: peniko::Extend::Pad,
++                    y_extend: peniko::Extend::Pad,
++                    quality: peniko::ImageQuality::Low,
++                    alpha: 1.0,
++                },
++            });
 +            self_
 +                .ctx
 +                .set_paint_transform(kurbo::Affine::translate(origin.to_vec2()));
-             self_.ctx.fill_rect(&rect);
--
--            // self_.ctx.pop_layer();
++            self_.ctx.fill_rect(&rect);
 +            self_.ctx.reset_paint_transform();
-         });
++        });
      }
  
-@@ -291,20 +462,86 @@
+     fn create_similar_draw_target(&self, size: &Size2D<i32>) -> Self {
+@@ -283,20 +466,86 @@
          })
      }
  
@@ -839,7 +847,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
      }
  
      fn fill(
-@@ -351,17 +588,8 @@
+@@ -343,17 +592,8 @@
                      let Some(font) = font_cache.get(identifier) else {
                          return;
                      };
@@ -859,7 +867,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
                  });
              }
          })
-@@ -388,16 +616,17 @@
+@@ -380,16 +620,17 @@
  
      fn pop_clip(&mut self) {
          if self.clips.pop().is_some() {
@@ -881,7 +889,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          self.ctx.set_fill_rule(peniko::Fill::NonZero);
      }
  
-@@ -458,17 +687,8 @@
+@@ -450,17 +691,8 @@
                      let Some(font) = font_cache.get(identifier) else {
                          return;
                      };
@@ -901,7 +909,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
                  });
              }
          })
-@@ -619,3 +839,78 @@
+@@ -611,3 +843,78 @@
          }
      }
  }

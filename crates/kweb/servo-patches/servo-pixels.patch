@@ -346,7 +346,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/Cargo.toml b/servo-pixels/Cargo.toml
 --- a/servo-pixels/Cargo.toml
 +++ b/servo-pixels/Cargo.toml
-@@ -44,6 +44,9 @@
+@@ -54,6 +54,9 @@
  [dependencies.euclid]
  version = "0.22"
  
@@ -356,7 +356,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  [dependencies.image]
  version = "0.25"
  features = [
-@@ -57,6 +60,14 @@
+@@ -67,6 +70,14 @@
  ]
  default-features = false
  
@@ -578,7 +578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      };
  
      if let Ok(orientation) = orientation {
-@@ -285,10 +386,11 @@
+@@ -287,10 +388,11 @@
          metadata: ImageMetadata {
              width: rgba.width(),
              height: rgba.height(),
@@ -591,7 +591,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          id: None,
          cors_status,
          load_time: None,
-@@ -317,7 +419,11 @@
+@@ -319,7 +421,11 @@
          LoopCount::Finite(repeat_time) => Repeat::Finite(repeat_time),
          LoopCount::Infinite => Repeat::Infinite,
      };
@@ -604,7 +604,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          .into_frames()
          .map_while(|decoded_frame| {
              let mut animated_frame = match decoded_frame {
-@@ -328,6 +434,22 @@
+@@ -330,6 +436,22 @@
                  },
              };
  
@@ -627,7 +627,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              // Store pre-multiplied data as that prevents having to do conversions of the data at later
              // times. This does cause an issue with some canvas APIs. See:
              // https://github.com/servo/servo/issues/40257
-@@ -360,6 +482,12 @@
+@@ -362,6 +484,12 @@
          return None;
      }
  
@@ -640,7 +640,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      // Coalesce the frame data into one single shared memory region.
      let mut bytes = Vec::with_capacity(total_number_of_bytes);
      for frame in frame_data {
-@@ -367,14 +495,94 @@
+@@ -369,14 +497,94 @@
      }
  
      Some(RasterImage {
@@ -1266,7 +1266,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  use webrender_api::units::DeviceIntSize;
  use webrender_api::{
      ImageDescriptor, ImageDescriptorFlags, ImageFormat as WebRenderImageFormat, ImageKey,
-@@ -297,6 +304,158 @@
+@@ -341,6 +348,158 @@
      pub is_opaque: bool,
  }
  
@@ -1425,7 +1425,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  #[derive(Clone, MallocSizeOf)]
  pub struct RasterImage {
      pub metadata: ImageMetadata,
-@@ -304,8 +463,8 @@
+@@ -348,8 +507,8 @@
      pub id: Option<ImageKey>,
      pub cors_status: CorsStatus,
      pub load_time: Option<CrossProcessInstant>,
@@ -1436,7 +1436,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      pub frames: Vec<ImageFrame>,
      /// Whether or not all of the frames of this image are opaque.
      pub is_opaque: bool,
-@@ -344,12 +503,14 @@
+@@ -388,12 +547,14 @@
      }
  }
  
@@ -1453,7 +1453,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  impl ImageFrameView<'_> {
-@@ -366,9 +527,13 @@
+@@ -410,9 +571,13 @@
      fn frame_view<'image>(&'image self, frame: &ImageFrame) -> ImageFrameView<'image> {
          ImageFrameView {
              delay: frame.delay,
@@ -1468,7 +1468,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          }
      }
  
-@@ -399,7 +564,7 @@
+@@ -443,7 +608,7 @@
              size.cast(),
              format,
              alpha_mode,
@@ -1477,7 +1477,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              self.frames[0].byte_range.clone(),
          )
      }
-@@ -424,16 +589,19 @@
+@@ -468,16 +633,19 @@
          let (format, data, should_animate) = match self.format {
              PixelFormat::BGRA8 => (
                  WebRenderImageFormat::BGRA8,
@@ -1501,7 +1501,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
                  let mut bytes = Vec::with_capacity(frame_bytes.len() / 3 * 4);
                  for rgb in frame_bytes.chunks(3) {
                      bytes.extend_from_slice(&[rgb[2], rgb[1], rgb[0], 0xff]);
-@@ -503,7 +671,7 @@
+@@ -547,7 +715,7 @@
              format: self.format,
              id: self.id,
              cors_status: self.cors_status,
@@ -1510,7 +1510,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              frames: self.frames.clone(),
              is_opaque: self.is_opaque,
          })
-@@ -524,6 +692,14 @@
+@@ -568,6 +736,14 @@
  pub struct ImageMetadata {
      pub width: u32,
      pub height: u32,
@@ -1525,7 +1525,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  // FIXME: Images must not be copied every frame. Instead we should atomically
-@@ -546,10 +722,21 @@
+@@ -590,10 +766,21 @@
                  return None;
              };
  
@@ -1548,7 +1548,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              }
          },
      }
-@@ -569,6 +756,9 @@
+@@ -613,6 +800,9 @@
          Ok(ImageFormat::Bmp)
      } else if is_ico(buffer) {
          Ok(ImageFormat::Ico)
@@ -2194,3 +2194,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    }
 +    (!delays.is_empty()).then_some((size, delays))
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/tests/pixels.rs b/servo-pixels/tests/pixels.rs
+--- a/servo-pixels/tests/pixels.rs
++++ b/servo-pixels/tests/pixels.rs
+@@ -77,7 +77,7 @@
+     let rgb = encode_png(&[10, 20, 30, 40, 50, 60], 2, ExtendedColorType::Rgb8);
+     let rgb = load_from_memory(&rgb, CorsStatus::Safe).expect("encoded PNG decodes");
+     assert!(rgb.is_opaque, "an image without alpha is opaque");
+-    assert_eq!(*rgb.bytes, [10, 20, 30, 255, 40, 50, 60, 255]);
++    assert_eq!(*rgb.bytes.get(), [10, 20, 30, 255, 40, 50, 60, 255]);
+ 
+     let [r, g, b, a] = [200, 100, 50, 128];
+     let rgba = encode_png(&[r, g, b, a, 1, 2, 3, 255], 2, ExtendedColorType::Rgba8);
+@@ -87,7 +87,7 @@
+         "an image with a translucent pixel is not opaque"
+     );
+     assert_eq!(
+-        *rgba.bytes,
++        *rgba.bytes.get(),
+         [
+             multiply_u8_color(r, a),
+             multiply_u8_color(g, a),

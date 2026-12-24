@@ -1,8 +1,8 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/from_script_message.rs b/servo-constellation-traits/from_script_message.rs
 --- a/servo-constellation-traits/from_script_message.rs
 +++ b/servo-constellation-traits/from_script_message.rs
-@@ -179,6 +179,21 @@
- 
+@@ -183,6 +183,21 @@
+     pub container_document_encoding: Option<&'static Encoding>,
      /// If this request is for the initial about:blank document.
      pub is_initial_about_blank: bool,
 +    /// (kweb) Whether the document's container lets it use full screen: true for a
@@ -20,20 +20,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    /// (kweb) For a frame's document, the origin of the page it is in: that of the top-level
 +    /// document, which another site's thread cannot reach.
 +    pub kweb_page_origin: Option<ImmutableOrigin>,
+     /// <https://html.spec.whatwg.org/multipage/#source-snapshot-params-activation>
+     pub has_transient_activation: bool,
  }
- 
- impl LoadData {
-@@ -219,6 +234,9 @@
+@@ -227,6 +242,9 @@
              creation_sandboxing_flag_set,
              container_document_encoding: None,
              is_initial_about_blank: false,
 +            kweb_fullscreen_allowed: true,
 +            kweb_features_allowed: Default::default(),
 +            kweb_page_origin: None,
+             has_transient_activation: false,
          }
      }
- 
-@@ -811,6 +829,21 @@
+@@ -826,6 +844,21 @@
      ReplaceHistoryState(HistoryStateId, ServoUrl),
      /// Gets the length of the joint session history from the constellation.
      JointSessionHistoryLength(GenericSender<u32>),
@@ -55,7 +55,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Notification that this iframe should be removed.
      /// Returns a list of pipelines which were closed.
      RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
-@@ -863,6 +896,10 @@
+@@ -878,6 +911,10 @@
      ForwardKeyboardScroll(PipelineId, KeyboardScroll),
      /// Notify the Constellation of the screenshot readiness of a given pipeline.
      RespondToScreenshotReadinessRequest(ScreenshotReadinessResponse),
@@ -66,7 +66,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Request the constellation to force garbage collection in all `ScriptThread`'s.
      TriggerGarbageCollection,
      /// Request to acquire a wake lock of the given type. The constellation will track the
-@@ -920,3 +957,16 @@
+@@ -937,3 +974,16 @@
      /// [`BrowsingContextId`] as the starting point and in the given direction.
      Sequential(SequentialFocusDirection, Option<BrowsingContextId>),
  }
@@ -86,7 +86,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/lib.rs b/servo-constellation-traits/lib.rs
 --- a/servo-constellation-traits/lib.rs
 +++ b/servo-constellation-traits/lib.rs
-@@ -58,6 +58,8 @@
+@@ -59,6 +59,8 @@
      ChangeViewportDetails(WebViewId, ViewportDetails, WindowSizeType),
      /// Inform the constellation of a theme change.
      ThemeChange(WebViewId, Theme),
@@ -95,7 +95,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Requests that the constellation instruct script/layout to try to layout again and tick
      /// animations.
      TickAnimation(Vec<WebViewId>),
-@@ -69,6 +71,9 @@
+@@ -70,6 +72,9 @@
      WebDriverCommand(WebDriverCommandMsg),
      /// Reload a top-level browsing context.
      Reload(WebViewId),

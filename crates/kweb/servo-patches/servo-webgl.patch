@@ -364,27 +364,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
      size: Size2D<i32>,
      alpha: bool,
  }
-@@ -1273,9 +1483,16 @@
-                 gl.polygon_offset(factor, units)
-             },
-             WebGLCommand::ReadPixels(rect, format, pixel_type, ref sender) => {
--                let len = bytes_per_type(pixel_type) *
--                    components_per_format(format) *
--                    rect.size.area() as usize;
-+                // (kweb) glow's sizes panic on the integer formats (RGBA_INTEGER), which
-+                // WebGL 2 reads integer buffers with.
-+                let components = match format {
-+                    gl::RED_INTEGER => 1,
-+                    gl::RG_INTEGER => 2,
-+                    gl::RGB_INTEGER => 3,
-+                    gl::RGBA_INTEGER => 4,
-+                    _ => components_per_format(format),
-+                };
-+                let len = bytes_per_type(pixel_type) * components * rect.size.area() as usize;
-                 let mut pixels = vec![0; len];
-                 unsafe {
-                     // We don't want any alignment padding on pixel rows.
-@@ -1691,10 +1908,11 @@
+@@ -1690,10 +1900,11 @@
                  pixel_format,
                  ref data,
              } => {
@@ -398,7 +378,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                      unpacking_alignment,
                      alpha_treatment,
                      y_axis_treatment,
-@@ -1782,6 +2000,187 @@
+@@ -1781,6 +1992,187 @@
                      PixelUnpackData::BufferOffset(offset as u32),
                  );
              },
@@ -586,7 +566,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
              WebGLCommand::TexSubImage2D {
                  target,
                  level,
-@@ -2577,6 +2976,39 @@
+@@ -2596,6 +2988,39 @@
                      .collect();
                  unsafe { gl.draw_buffers(&buffers) }
              },
@@ -626,7 +606,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
          }
  
          // If debug asertions are enabled, then check the error state.
-@@ -3025,6 +3457,60 @@
+@@ -3173,6 +3598,60 @@
      pixels
  }
  
@@ -687,7 +667,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
  /// Translates an image in rgba8 (red in the first byte) format to
  /// the format that was requested of TexImage.
  fn image_to_tex_image_data(
-@@ -3042,9 +3528,60 @@
+@@ -3190,9 +3669,60 @@
          _ => unimplemented!("unsupported pixel format ({:?})", pixel_format),
      }
  
@@ -748,7 +728,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
          (TexFormat::RGB, TexDataType::UnsignedByte) |
          (TexFormat::RGB8, TexDataType::UnsignedByte) => {
              for i in 0..pixel_count {
-@@ -3126,13 +3663,15 @@
+@@ -3274,13 +3804,15 @@
              pixels.truncate(pixel_count * 2);
              pixels
          },
@@ -768,7 +748,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
              }
              rgbaf32
          },
-@@ -3140,16 +3679,16 @@
+@@ -3288,16 +3820,16 @@
          (TexFormat::RGB, TexDataType::Float) | (TexFormat::RGB32f, TexDataType::Float) => {
              let mut rgbf32 = Vec::<u8>::with_capacity(pixel_count * 12);
              for rgba8 in pixels.chunks(4) {
@@ -789,7 +769,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                  NativeEndian::write_f32(rgba8, p);
              }
              pixels
-@@ -3158,7 +3697,7 @@
+@@ -3306,7 +3838,7 @@
          (TexFormat::Luminance, TexDataType::Float) |
          (TexFormat::Luminance32f, TexDataType::Float) => {
              for rgba8 in pixels.chunks_mut(4) {
@@ -798,7 +778,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                  NativeEndian::write_f32(rgba8, p);
              }
              pixels
-@@ -3168,8 +3707,8 @@
+@@ -3316,8 +3848,8 @@
          (TexFormat::LuminanceAlpha32f, TexDataType::Float) => {
              let mut data = Vec::<u8>::with_capacity(pixel_count * 8);
              for rgba8 in pixels.chunks(4) {
@@ -809,7 +789,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
              }
              data
          },
-@@ -3179,16 +3718,16 @@
+@@ -3327,16 +3859,16 @@
              let mut rgbaf16 = Vec::<u8>::with_capacity(pixel_count * 8);
              for rgba8 in pixels.chunks(4) {
                  rgbaf16
@@ -830,7 +810,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                      .unwrap();
              }
              rgbaf16
-@@ -3198,13 +3737,13 @@
+@@ -3346,13 +3878,13 @@
              let mut rgbf16 = Vec::<u8>::with_capacity(pixel_count * 6);
              for rgba8 in pixels.chunks(4) {
                  rgbf16
@@ -847,7 +827,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                      .unwrap();
              }
              rgbf16
-@@ -3212,7 +3751,7 @@
+@@ -3360,7 +3892,7 @@
          (TexFormat::Alpha, TexDataType::HalfFloat) |
          (TexFormat::Alpha16f, TexDataType::HalfFloat) => {
              for i in 0..pixel_count {
@@ -856,7 +836,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                  NativeEndian::write_u16(&mut pixels[i * 2..i * 2 + 2], p);
              }
              pixels.truncate(pixel_count * 2);
-@@ -3221,7 +3760,7 @@
+@@ -3369,7 +3901,7 @@
          (TexFormat::Luminance, TexDataType::HalfFloat) |
          (TexFormat::Luminance16f, TexDataType::HalfFloat) => {
              for i in 0..pixel_count {
@@ -865,7 +845,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                  NativeEndian::write_u16(&mut pixels[i * 2..i * 2 + 2], p);
              }
              pixels.truncate(pixel_count * 2);
-@@ -3230,8 +3769,8 @@
+@@ -3378,8 +3910,8 @@
          (TexFormat::LuminanceAlpha, TexDataType::HalfFloat) |
          (TexFormat::LuminanceAlpha16f, TexDataType::HalfFloat) => {
              for rgba8 in pixels.chunks_mut(4) {
@@ -876,7 +856,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                  NativeEndian::write_u16(&mut rgba8[0..2], lum);
                  NativeEndian::write_u16(&mut rgba8[2..4], a);
              }
-@@ -3241,7 +3780,14 @@
+@@ -3389,7 +3921,14 @@
          // Validation should have ensured that we only hit the
          // above cases, but we haven't turned the (format, type)
          // into an enum yet so there's a default case here.
@@ -892,11 +872,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
      }
  }
  
-@@ -3448,3 +3994,63 @@
-         };
+@@ -3597,6 +4136,66 @@
      }
  }
-+
+ 
 +/// (kweb) `glClipControl` and `glPolygonOffsetClamp` (or their EXT names), which glow has
 +/// no methods for, loaded once for the process (one GL implementation serves every
 +/// WebGL context).
@@ -956,3 +935,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
 +        function(factor, units, clamp);
 +    }
 +}
++
+ /// Returns the bytes per pixel of a `readPixels` format and type, including the integer
+ /// formats and the packed types that glow's size helpers reject.
+ fn read_pixels_bytes_per_pixel(format: u32, pixel_type: u32) -> usize {

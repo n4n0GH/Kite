@@ -13,5 +13,5 @@ euclid = "0.22"
 krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
 serde.workspace = true
 # (As servo-net has it.)
-usvg = { version = "0.48.1", default-features = false, features = ["text"] }
+usvg = { version = "0.50", default-features = false, features = ["text"] }
 webrender_api = "0.70"

@@ -453,7 +453,17 @@ KwebView {
     // ---- drop-down lists ----
     // A <select> that is clicked asks for its list to be shown: a popup at the element.
     property var _select: null
+    // The list that was closed last without a choice: where its element is, and when. (The
+    // press that closes a list goes to the page as well: on the element itself it would
+    // open it again.)
+    property var _selectLeft: null
     onSelectRequested: request => {
+        const left = _selectLeft
+        _selectLeft = null
+        if (left && Date.now() - left.when < 300 && left.x === request.x && left.y === request.y) {
+            page.answerSelect(request.id, request.multiple ? request.rows.filter(r => r.selected && r.option >= 0).map(r => r.option) : undefined)
+            return
+        }
         if (_select) _select.close()
         _select = selectComponent.createObject(page, {request: request})
         _select.open()
@@ -751,10 +761,14 @@ KwebView {
                     }
                 }
             }
+            onAboutToHide: if (!answered) page._selectLeft = {x: request.x, y: request.y, when: Date.now()}
             // Closed without a choice (Escape, a click elsewhere): a list that takes
             // several keeps what was ticked, the other stays as it was.
             onClosed: {
-                if (!answered) { answered = true; page.answerSelect(request.id, request.multiple ? chosen : undefined) }
+                if (!answered) {
+                    answered = true
+                    page.answerSelect(request.id, request.multiple ? chosen : undefined)
+                }
                 if (page._select === pop) page._select = null
                 destroy()
             }

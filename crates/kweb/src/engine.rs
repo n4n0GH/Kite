@@ -180,7 +180,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // faster than 3 (more did no better). `KWEB_LAYOUT_THREADS=n` sets it (a test hook).
     preferences.layout_threads = std::env::var("KWEB_LAYOUT_THREADS").ok().and_then(|threads| threads.parse().ok()).unwrap_or_else(|| {
         let processors = std::thread::available_parallelism().map_or(4, |n| n.get());
-        (processors / 4).clamp(3, 6) as i64
+        (processors / 4).clamp(3, 6) as u64
     });
     // Test hook: `KWEB_GC=incremental,zone,malloc=MB,growth=PCT` for the collector.
     if let Ok(gc) = std::env::var("KWEB_GC") {
@@ -253,6 +253,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // writing modes. Pages use them, and both are drawn.
     preferences.layout_css_backdrop_filter_enabled = true;
     preferences.layout_css_writing_mode_enabled = true;
+    // (Servo hands this one to the style engine each time the preferences are set, so that
+    // the switch further down alone would not last.)
+    preferences.layout_css_webkit_text_fill_color_enabled = true;
+    preferences.layout_css_aspect_ratio_enabled = true;
     if let Some(user_agent) = &config.user_agent {
         preferences.user_agent = user_agent.clone();
     }
@@ -483,7 +487,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // `text-underline-offset` and `text-underline-position`: kweb's patch to the layout
     // moves the line (`under`, and by a length; `from-font` and `left`/`right` are as
     // `auto`).
-    stylo_static_prefs::set_pref!("layout.css.text-underline.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.text-underline-position.enabled", true);
     // CSS counters: the properties are in the style engine, switched off because
     // Servo's layout wrote 0 for every `counter()`. kweb's patch to the layout counts.
     stylo_static_prefs::set_pref!("layout.css.counters.enabled", true);
@@ -548,7 +552,16 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     stylo_static_prefs::set_pref!("layout.css.text-wrap-style.pretty.enabled", true);
     // `dominant-baseline` (with the kinds of `alignment-baseline` that Servo left to
     // Firefox) and `text-box-trim`, `text-box-edge`: kweb's line layout.
-    stylo_static_prefs::set_pref!("layout.css.dominant-baseline.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.baseline-metric.modern.enabled", true);
+    // What an `<svg>` is drawn with, as CSS properties (`fill`, `stroke`, `cx`, ...), and
+    // `transform-box`: kweb's layout and its SVG use both.
+    stylo_static_prefs::set_pref!("layout.css.svg-properties.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.transform-box.enabled", true);
+    // `display: ruby`, `-webkit-box` and `filter: url()`: Servo keeps them for Firefox alone,
+    // kweb lays them out and draws them.
+    stylo_static_prefs::set_pref!("layout.css.display-ruby.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.display-webkit-box.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.filter-urls.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.text-box.enabled", true);
     // `hyphens`, `hyphenate-character`, `hyphenate-limit-chars`: a line that ends at a
     // soft hyphen shows a hyphen, and `auto` breaks words by the patterns of their
@@ -1179,7 +1192,7 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
         ViewCmd::Wheel { x, y, dx, dy, lines } => {
             let mode = if lines { WheelMode::DeltaLine } else { WheelMode::DeltaPixel };
             let delta = WheelDelta { x: dx, y: dy, z: 0.0, mode };
-            webview.notify_input_event(InputEvent::Wheel(WheelEvent::new(delta, at(x, y))));
+            webview.notify_input_event(InputEvent::Wheel(WheelEvent::new(delta, at(x, y), Default::default())));
         }
         ViewCmd::Touch { id, phase, x, y } => {
             let kind = match phase {

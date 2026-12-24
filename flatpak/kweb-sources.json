@@ -1,80 +1,80 @@
 [
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-script/servo-script-0.8.0.crate",
-    "sha256": "b6c3e52be4165b3f98b992f384156b049d30b769004a96cf52903ea27cd32f9b",
+    "url": "https://static.crates.io/crates/servo-script/servo-script-0.9.0.crate",
+    "sha256": "3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-script-bindings/servo-script-bindings-0.8.0.crate",
-    "sha256": "75f9bbcb6eb03e96610c1cbd9e71a26869874178e4f109a9a1c3f810bce88f81",
+    "url": "https://static.crates.io/crates/servo-script-bindings/servo-script-bindings-0.9.0.crate",
+    "sha256": "09ad82fec7474c9eb617084276fa3e85ea10bbe33cd50e76b7c57f11b37eb423",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/stylo/stylo-0.23.0.crate",
-    "sha256": "84fe6be1e185e318b93be8f1e025667c196584a9bc9d5b7aca34bba4a07fb488",
+    "url": "https://static.crates.io/crates/stylo/stylo-0.25.0.crate",
+    "sha256": "3b42955722cdfe8a394830450cb4087403e9e2fa00ec6148f8de599d56499fb3",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/stylo_atoms/stylo_atoms-0.23.0.crate",
-    "sha256": "cf5f78e379ca000ebacf94d1eaa3ce4c72a1b14b0fd8c5547a6fb3fe0d767c62",
+    "url": "https://static.crates.io/crates/stylo_atoms/stylo_atoms-0.25.0.crate",
+    "sha256": "6047262913f7130dc4d1b726a963afaed5b9514e2794bfff9db55ad41840d453",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-layout/servo-layout-0.8.0.crate",
-    "sha256": "02047fd51cca1b92cfd38bc4663c9f11f6ebf99cd2d5550bac507a0a2b77addc",
+    "url": "https://static.crates.io/crates/servo-layout/servo-layout-0.9.0.crate",
+    "sha256": "14cae69b05fe40c703915e9ae7634e44979af661dcfe33df8ae0f82a0c1b04d1",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-net/servo-net-0.8.0.crate",
-    "sha256": "e274e25650db0dacd2a290d13f51effd12735c17d5448403c2c77fea530e034d",
+    "url": "https://static.crates.io/crates/servo-net/servo-net-0.9.0.crate",
+    "sha256": "4e4a81cdfd98a2462d0aa61223048c4a33cced3839b14f63034b988c8173456f",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-layout-api/servo-layout-api-0.8.0.crate",
-    "sha256": "3ba7c3c73cc25b20dbdf2f6b04a886a6dc595dc7d11c8b412200570d04f1555e",
+    "url": "https://static.crates.io/crates/servo-layout-api/servo-layout-api-0.9.0.crate",
+    "sha256": "fb0ffcdadcd444f975910031373304f0b1f6185aa9f09ae4079667690b8994b4",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-media-player/servo-media-player-0.8.0.crate",
-    "sha256": "fd072c0c9456f27cd17e9b3a752bf3a6e570468e806bc7d085d1a521e76f9083",
+    "url": "https://static.crates.io/crates/servo-media-player/servo-media-player-0.9.0.crate",
+    "sha256": "7a645a44f425f52dd413b03bb051f373fe31da5b66f51af215a4bfa071ddfa2f",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-media-gstreamer/servo-media-gstreamer-0.8.0.crate",
-    "sha256": "7bb5bc60a53436a224a57f23059a494bf84296119f1c6e8f5bbba8a2af3fa96f",
+    "url": "https://static.crates.io/crates/servo-media-gstreamer/servo-media-gstreamer-0.9.0.crate",
+    "sha256": "582b954d15a032e9d06595c6d4d18de3a32e94cddb5abe52c316eae3c5fcf55f",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-paint/servo-paint-0.8.0.crate",
-    "sha256": "06e4bddf028b69849fe310dfcbdc2707d0eaef1cdc49e48adad60bdffdcc703c",
+    "url": "https://static.crates.io/crates/servo-paint/servo-paint-0.9.0.crate",
+    "sha256": "3064ec11d6b5f140d12acfc96b5eee186ec23a1c59b8b3c13a23df59354c11d8",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-paint-api/servo-paint-api-0.8.0.crate",
-    "sha256": "facd09d6c26721642286d9323f52aa06f2c70494a4b237e68866f131b06e33c1",
+    "url": "https://static.crates.io/crates/servo-paint-api/servo-paint-api-0.9.0.crate",
+    "sha256": "a28fc8cde8cb0e5fab88cda84bdc0b94ab0d3127decf91af9ecd6b8755dfbbf5",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-fonts/servo-fonts-0.8.0.crate",
-    "sha256": "908148cafdbb232f4ac59b6e0fb0ac8b31f97c80f1ad98beeddb4ed689cddae0",
+    "url": "https://static.crates.io/crates/servo-fonts/servo-fonts-0.9.0.crate",
+    "sha256": "c6f04078b19855639a8226ebf47d02966f39e240f6c765941f68391872794763",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-fonts-traits/servo-fonts-traits-0.8.0.crate",
-    "sha256": "6ee68596af5e88e51cf5e9b8deda7243f706f7a0c6b697c5cd0231341dd1ffcf",
+    "url": "https://static.crates.io/crates/servo-fonts-traits/servo-fonts-traits-0.9.0.crate",
+    "sha256": "3f8a7c001c743744f7a25f81cafbf0dea8848bb4fdbb6c4101ac8c30a0d87495",
     "dest": "kweb-sources"
   },
   {
@@ -91,62 +91,62 @@
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-pixels/servo-pixels-0.8.0.crate",
-    "sha256": "abc53b5df22e4936a88b4e7b4bc973d9e8f9ec03fb4552a5f0f294e17fc12eb9",
+    "url": "https://static.crates.io/crates/servo-pixels/servo-pixels-0.9.0.crate",
+    "sha256": "4de373d5b338dfb3023d69f2355e80b0545e94fcc1a9ac53f5d3830a868276d5",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/selectors/selectors-0.42.0.crate",
-    "sha256": "284ac2879477575f13b22201f7e98aa33aacc765b790536808cf580fd79339f1",
+    "url": "https://static.crates.io/crates/selectors/selectors-0.43.0.crate",
+    "sha256": "474a2075f58859e8482495e1a2ae9634754ee383ad09a3c4093b8d9a51910fa3",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-canvas-traits/servo-canvas-traits-0.8.0.crate",
-    "sha256": "3414bbebb7442d0982392b15b2217ed1266dd9bac1eaaf8f4bfb5ab1af7ce92c",
+    "url": "https://static.crates.io/crates/servo-canvas-traits/servo-canvas-traits-0.9.0.crate",
+    "sha256": "034b1bfe857ea7caed20e9f2e37e45e5617128842884019a298c11c5536ff4eb",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-canvas/servo-canvas-0.8.0.crate",
-    "sha256": "318945d504987838d404bb7dce122e0ad17afeaf02ebd3d3a3167b739b73db7d",
+    "url": "https://static.crates.io/crates/servo-canvas/servo-canvas-0.9.0.crate",
+    "sha256": "be975c7ab3c4ffa64e5209bdf1689e91eb3b5e1c92c8136b3eb25b889fd7c2f4",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-webgl/servo-webgl-0.8.0.crate",
-    "sha256": "28d10b20a6a3dd77133b91fbd0e7840c582faf379ee5b870abad9429d0863aa6",
+    "url": "https://static.crates.io/crates/servo-webgl/servo-webgl-0.9.0.crate",
+    "sha256": "38a1117c6bfe96420a795427966b9bcc5c3ef637cf2ebb74ffba92dc4185448f",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-net-traits/servo-net-traits-0.8.0.crate",
-    "sha256": "80e6ac24573425319af0ac9dbc3ec7eec925b9da656902a15815506fd5e3e417",
+    "url": "https://static.crates.io/crates/servo-net-traits/servo-net-traits-0.9.0.crate",
+    "sha256": "834bd68f32a2e2e0f1469062b6e9470056309fa0d8ab7b0ee9e92e40d514ebb7",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo/servo-0.8.0.crate",
-    "sha256": "58a502704ce2fee976f20ee6192c575a3a77dfe844431f83cd4946da6e524985",
+    "url": "https://static.crates.io/crates/servo/servo-0.9.0.crate",
+    "sha256": "5de0c1cc3153484a47e50d950e9e03c2b9137e38bb18914005bdb0b141973e4f",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-constellation/servo-constellation-0.8.0.crate",
-    "sha256": "327d28714f0dcbb946844c83995ca01926d103c2bcbf6c6797f3f09c7893b4ea",
+    "url": "https://static.crates.io/crates/servo-constellation/servo-constellation-0.9.0.crate",
+    "sha256": "6adad68f2692691a0e4ac3db314c3b9128aa7db3d9720974bb192d7582589323",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-constellation-traits/servo-constellation-traits-0.8.0.crate",
-    "sha256": "a877d7852a4d254dc250fc6e9883b5c01db639012660aab65050be2f53835ec8",
+    "url": "https://static.crates.io/crates/servo-constellation-traits/servo-constellation-traits-0.9.0.crate",
+    "sha256": "cba3350c51ef6ad4a11556194dd0f51b9386c2d5699d02c6dde061344d512bd4",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-storage/servo-storage-0.8.0.crate",
-    "sha256": "346be02eac3b3be12d17a806b56076f2cb706adbe2aa1b3331964a77ec3a5856",
+    "url": "https://static.crates.io/crates/servo-storage/servo-storage-0.9.0.crate",
+    "sha256": "2fc6c232d334f194f9f0bfbea355182a8c0b38348feee0ffdf6f526aeb8982df",
     "dest": "kweb-sources"
   },
   {
@@ -157,44 +157,44 @@
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/rustls/rustls-0.23.46.crate",
-    "sha256": "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf",
+    "url": "https://static.crates.io/crates/rustls/rustls-0.23.49.crate",
+    "sha256": "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-embedder-traits/servo-embedder-traits-0.8.0.crate",
-    "sha256": "76d97f10b2d5979cd0ff330ab257a69addcf08e853811f6f97ff12db5f7468af",
+    "url": "https://static.crates.io/crates/servo-embedder-traits/servo-embedder-traits-0.9.0.crate",
+    "sha256": "4b54dbe0a750b1ec1306e9350521d71f3223f28c22294840de4184835707a9e7",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-media-audio/servo-media-audio-0.8.0.crate",
-    "sha256": "1c5259d5cda2eebcc304df305de145170b1495f8bbeb63cbd113ecfb47118dc1",
+    "url": "https://static.crates.io/crates/servo-media-audio/servo-media-audio-0.9.0.crate",
+    "sha256": "a9db36526fa827efbde739c583d482d50608a7d98545ffb317d82266752778a3",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/taffy/taffy-0.15.1.crate",
-    "sha256": "31f7bd2d97198df05186f93a3a3c306845f40e8b3c22bf9279cdd7e5cf5fea7d",
+    "url": "https://static.crates.io/crates/taffy/taffy-0.16.1.crate",
+    "sha256": "0540afe6467b1fe9ac55f748212d517f3ae349e77c00aaafb3e57095576c2c8b",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-script-webcrypto/servo-script-webcrypto-0.8.0.crate",
-    "sha256": "c57ab02cc56817713f0a8a18a125c90604f66d20479a2cd6e572874b2b5c4d7b",
+    "url": "https://static.crates.io/crates/servo-script-webcrypto/servo-script-webcrypto-0.9.0.crate",
+    "sha256": "329443d1b5d9bfadb9c8f7d7f98a7c578f223d44814450ef93705704678dc232",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/stylo_dom/stylo_dom-0.23.0.crate",
-    "sha256": "137701caa61df2cbba072468a322b92729bb9e4838b5d6e3890360ea3e74a9e9",
+    "url": "https://static.crates.io/crates/stylo_dom/stylo_dom-0.25.0.crate",
+    "sha256": "c8457a72ed85995d37aa3ed39b81b8521e4136813367e71db547ef95f1830916",
     "dest": "kweb-sources"
   },
   {
     "type": "file",
-    "url": "https://static.crates.io/crates/servo-script-traits/servo-script-traits-0.8.0.crate",
-    "sha256": "6b56acb2276ef730d1a71c1e076b3a8003e7442ce92778847422f773c566d00f",
+    "url": "https://static.crates.io/crates/servo-script-traits/servo-script-traits-0.9.0.crate",
+    "sha256": "161a7013b2f3da2a37bf41bcac35a3ccef1ac208e746436969f4c56fe19fbc2a",
     "dest": "kweb-sources"
   },
   {
@@ -217,8 +217,8 @@
   },
   {
     "type": "file",
-    "url": "https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.6.0-1/libmozjs-x86_64-unknown-linux-gnu.tar.gz",
-    "sha256": "4b08d48e98839e058c6523ed103f7874874acfa57a1d54ef93cadc21e7168f37",
+    "url": "https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.8.0-0/libmozjs-x86_64-unknown-linux-gnu.tar.gz",
+    "sha256": "21fe6d46a180618b7b87edc13531dc1c90263eb11c4f1f92d8560d4ccb42036a",
     "dest": "kweb-sources",
     "only-arches": [
       "x86_64"

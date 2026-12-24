@@ -94,7 +94,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts-traits/font_template.rs b/servo-fonts-traits/font_template.rs
 --- a/servo-fonts-traits/font_template.rs
 +++ b/servo-fonts-traits/font_template.rs
-@@ -76,7 +76,7 @@
+@@ -115,7 +115,7 @@
      /// The smaller the score, the better the fonts match. 0 indicates an exact match. This must
      /// be commutative (distance(A, B) == distance(B, A)).
      #[inline]
@@ -106,16 +106,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts-traits/lib.rs b/servo-fonts-traits/lib.rs
 --- a/servo-fonts-traits/lib.rs
 +++ b/servo-fonts-traits/lib.rs
-@@ -10,7 +10,7 @@
- mod system_font_service_proxy;
+@@ -12,7 +12,7 @@
  
+ use std::ops::Deref;
  use std::sync::Arc;
 -use std::sync::atomic::AtomicUsize;
 +use std::sync::atomic::{AtomicU8, AtomicUsize};
  
  pub use font_descriptor::*;
  pub use font_identifier::*;
-@@ -124,12 +124,18 @@
+@@ -201,12 +201,18 @@
      ///
      /// This can cause different fonts to be selected during font matching.
      pub cascade_index_of_any_rule_changed: bool,
@@ -135,7 +135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  }
  
-@@ -146,4 +152,19 @@
+@@ -223,4 +229,19 @@
      /// to the set of live `@font-face` rules.
      #[conditional_malloc_size_of]
      pub rule: ServoArc<LockedFontFaceRule>,
@@ -156,3 +156,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +pub const WEB_FONT_LOADED: u8 = 2;
 +/// (kweb) See [`FontFaceRuleInfo::load_state`].
 +pub const WEB_FONT_FAILED: u8 = 3;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts-traits/tag.rs b/servo-fonts-traits/tag.rs
+--- a/servo-fonts-traits/tag.rs
++++ b/servo-fonts-traits/tag.rs
+@@ -8,6 +8,8 @@
+ 
+ pub const AFRC: Tag = Tag::new(b"afrc");
+ pub const BASE: Tag = Tag::new(b"BASE");
++pub const C2PC: Tag = Tag::new(b"c2pc");
++pub const C2SC: Tag = Tag::new(b"c2sc");
+ pub const CALT: Tag = Tag::new(b"calt");
+ pub const CBDT: Tag = Tag::new(b"CBDT");
+ pub const CLIG: Tag = Tag::new(b"clig");
+@@ -18,6 +20,7 @@
+ pub const FWID: Tag = Tag::new(b"fwid");
+ pub const GPOS: Tag = Tag::new(b"GPOS");
+ pub const GSUB: Tag = Tag::new(b"GSUB");
++pub const HEAD: Tag = Tag::new(b"head");
+ pub const HIST: Tag = Tag::new(b"hist");
+ pub const HLIG: Tag = Tag::new(b"hlig");
+ pub const ITAL: Tag = Tag::new(b"ital");
+@@ -32,18 +35,22 @@
+ pub const ONUM: Tag = Tag::new(b"onum");
+ pub const ORDN: Tag = Tag::new(b"ordn");
+ pub const ORNM: Tag = Tag::new(b"ornm");
++pub const PCAP: Tag = Tag::new(b"pcap");
+ pub const PNUM: Tag = Tag::new(b"pnum");
+ pub const PWID: Tag = Tag::new(b"pwid");
+ pub const RUBY: Tag = Tag::new(b"ruby");
+ pub const SALT: Tag = Tag::new(b"salt");
+ pub const SBIX: Tag = Tag::new(b"sbix");
+ pub const SLNT: Tag = Tag::new(b"slnt");
++pub const SMCP: Tag = Tag::new(b"smcp");
+ pub const SMPL: Tag = Tag::new(b"smpl");
+ pub const SUBS: Tag = Tag::new(b"subs");
+ pub const SUPS: Tag = Tag::new(b"sups");
+ pub const SWSH: Tag = Tag::new(b"swsh");
++pub const TITL: Tag = Tag::new(b"titl");
+ pub const TNUM: Tag = Tag::new(b"tnum");
+ pub const TRAD: Tag = Tag::new(b"trad");
++pub const UNIC: Tag = Tag::new(b"unic");
+ pub const WDTH: Tag = Tag::new(b"wdth");
+ pub const WGHT: Tag = Tag::new(b"wght");
+ pub const ZERO: Tag = Tag::new(b"zero");

@@ -11,6 +11,12 @@
    colours are the frame, the fields' and the buttons' of Breeze Light and Breeze Dark,
    by the page's own colour scheme. */
 
+/* The ring around what has the focus (a link reached from the keyboard, an editor): the
+   engine's, in the accent colour. */
+:focus-visible {
+  outline-color: __KITE_ACCENT__;
+}
+
 @-servo-native-appearance {
   /* ---- text fields, text areas, lists ---- */
   input:not([type="file"], [type="image"], [type="checkbox"], [type="radio"], [type="range"],

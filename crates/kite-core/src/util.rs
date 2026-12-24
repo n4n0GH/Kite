@@ -413,7 +413,7 @@ pub const FIREFOX_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) 
 
 /// (kweb) A current Firefox's user agent on this kind of computer, for kweb, which runs
 /// Firefox's JavaScript engine and so is most like Firefox to a site's checks (Servo's own,
-/// "Servo/0.8.0 Firefox/153.0", named a browser no check knows and a Firefox that did not
+/// "Servo/0.9.0 Firefox/153.0", named a browser no check knows and a Firefox that did not
 /// exist yet). The version is that of the Firefox released last by `today` (days since
 /// 1970): 162 since 19 December 2026, and one more every four weeks after, the cadence Firefox
 /// keeps; an old Kite names an older Firefox, never one that does not exist yet.
@@ -443,7 +443,7 @@ pub fn firefox_user_agent_now() -> String {
 /// refuse anything that claims to be Chrome but isn't, like invent.kde.org.
 pub const QTWEBENGINE_USER_AGENT: &str = "kite:qtwebengine";
 
-/// The user agent choice meaning kweb's engine by its own name, Servo's ("… Servo/0.8.0
+/// The user agent choice meaning kweb's engine by its own name, Servo's ("… Servo/0.9.0
 /// Firefox/…"), in place of the Firefox identity. QtWebEngine takes it for Kite's own.
 pub const SERVO_USER_AGENT: &str = "kite:servo";
 

@@ -68,7 +68,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  }
  
  impl ScrollableNodeInfo {
-@@ -544,6 +581,16 @@
+@@ -546,6 +583,16 @@
              if result.is_some() {
                  return result;
              }
@@ -85,7 +85,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              node.parent
          };
  
-@@ -686,6 +733,17 @@
+@@ -688,6 +735,17 @@
  
      /// Find a transformation that can convert a point in the node coordinate system to a
      /// point in the root coordinate system.
@@ -103,7 +103,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub fn cumulative_node_to_root_transform(
          &self,
          node_id: ScrollTreeNodeId,
-@@ -1083,6 +1141,7 @@
+@@ -1090,6 +1148,7 @@
                  transform_style: TransformStyle::Flat,
                  transform: FastLayoutTransform::identity(),
                  kind: ReferenceFrameKind::default(),
@@ -111,7 +111,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              }),
          );
          let root_scroll_node_id = scroll_tree.add_scroll_tree_node(
-@@ -1098,6 +1157,8 @@
+@@ -1105,6 +1164,8 @@
                  touch_action: TouchAction::Auto,
                  offset: LayoutVector2D::zero(),
                  offset_changed: Cell::new(false),

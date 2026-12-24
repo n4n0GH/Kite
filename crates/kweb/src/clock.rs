@@ -24,7 +24,7 @@ use euclid::default::Size2D as UntypedSize2D;
 use gleam::gl::Gl;
 use servo::DeviceIntRect;
 use servo::{RefreshDriver, RenderingContext, RgbaImage};
-use surfman::{Connection, Surface, SurfaceTexture};
+use surfman::{Adapter, Connection, Surface, SurfaceTexture};
 
 use crate::Shared;
 
@@ -186,6 +186,12 @@ impl RenderingContext for Clocked {
 
     fn refresh_driver(&self) -> Option<Rc<dyn RefreshDriver>> {
         Some(self.clock.clone())
+    }
+
+    /// What WebGL draws with: the graphics card, also for a view that is painted on the CPU
+    /// (on X11, say), whose own adapter is a software one.
+    fn adapter(&self) -> Option<Adapter> {
+        self.inner.connection()?.create_adapter().ok()
     }
 }
 

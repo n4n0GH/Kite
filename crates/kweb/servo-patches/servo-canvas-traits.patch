@@ -1,7 +1,7 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas-traits/canvas.rs b/servo-canvas-traits/canvas.rs
 --- a/servo-canvas-traits/canvas.rs
 +++ b/servo-canvas-traits/canvas.rs
-@@ -705,6 +705,11 @@
+@@ -702,6 +702,11 @@
          Transform2D<f64>,
      ),
      UpdateImage(Option<Epoch>),
@@ -13,7 +13,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
      ProcessBatchMessages(Vec<CanvasCommand>),
  }
  
-@@ -965,6 +970,12 @@
+@@ -962,6 +967,12 @@
      /// If this font is a web font, this field contains the data for the font. If
      /// the font is a local font, it will be `None`.
      pub data: Option<FontDataAndIndex>,
@@ -537,3 +537,60 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              _ => WebGLVersion::WebGL2,
          }
      }
+@@ -1413,11 +1798,19 @@
+             TexFormat::SRGB8Alpha8 |
+             TexFormat::RGB5A1 |
+             TexFormat::RGBA4 |
+-            TexFormat::RGB10A2 => UnsignedNormalized,
++            TexFormat::RGB10A2 |
++            TexFormat::R16 |
++            TexFormat::RG16 |
++            TexFormat::RGB16 |
++            TexFormat::RGBA16 => UnsignedNormalized,
+             TexFormat::R8SNorm |
+             TexFormat::RG8SNorm |
+             TexFormat::RGB8SNorm |
+-            TexFormat::RGBA8SNorm => SignedNormalized,
++            TexFormat::RGBA8SNorm |
++            TexFormat::R16SNorm |
++            TexFormat::RG16SNorm |
++            TexFormat::RGB16SNorm |
++            TexFormat::RGBA16SNorm => SignedNormalized,
+             TexFormat::R16f |
+             TexFormat::R32f |
+             TexFormat::RG16f |
+@@ -1474,6 +1867,11 @@
+             TexFormat::R32f | TexFormat::R32i | TexFormat::R32ui | TexFormat::Luminance32f => {
+                 [32, 0, 0, 0]
+             },
++            // (kweb) EXT_texture_norm16.
++            TexFormat::R16 | TexFormat::R16SNorm => [16, 0, 0, 0],
++            TexFormat::RG16 | TexFormat::RG16SNorm => [16, 16, 0, 0],
++            TexFormat::RGB16 | TexFormat::RGB16SNorm => [16, 16, 16, 0],
++            TexFormat::RGBA16 | TexFormat::RGBA16SNorm => [16, 16, 16, 16],
+             TexFormat::Alpha16f => [0, 0, 0, 16],
+             TexFormat::Alpha32f => [0, 0, 0, 32],
+             TexFormat::LuminanceAlpha16f => [16, 0, 0, 16],
+@@ -1508,7 +1906,11 @@
+     }
+ 
+     pub fn is_srgb(self) -> bool {
+-        matches!(self, TexFormat::SRGB8 | TexFormat::SRGB8Alpha8)
++        // (kweb: and EXT_sRGB's.)
++        matches!(
++            self,
++            TexFormat::SRGB8 | TexFormat::SRGB8Alpha8 | TexFormat::Srgb | TexFormat::SrgbAlpha
++        )
+     }
+ 
+     /// Returns the sized format corresponding to this unsized format and `data_type`
+@@ -1524,6 +1926,9 @@
+             (TexFormat::RGB, TexDataType::UnsignedShort565) => TexFormat::RGB565,
+             (TexFormat::RGB, TexDataType::HalfFloat) => TexFormat::RGB16f,
+             (TexFormat::RGB, TexDataType::Float) => TexFormat::RGB32f,
++            // (kweb) EXT_sRGB.
++            (TexFormat::Srgb, TexDataType::UnsignedByte) => TexFormat::SRGB8,
++            (TexFormat::SrgbAlpha, TexDataType::UnsignedByte) => TexFormat::SRGB8Alpha8,
+             (TexFormat::Alpha, TexDataType::HalfFloat) => TexFormat::Alpha16f,
+             (TexFormat::Alpha, TexDataType::Float) => TexFormat::Alpha32f,
+             (TexFormat::Luminance, TexDataType::HalfFloat) => TexFormat::Luminance16f,

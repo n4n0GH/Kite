@@ -34,8 +34,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    'realm': ['Match', 'MatchAll', 'Add', 'AddAll', 'Put', 'Delete', 'Keys'],
  },
  
- 'CanvasRenderingContext2D': {
-@@ -119,7 +129,7 @@
+ 'CanvasGradient': {
+@@ -140,7 +150,7 @@
  },
  
  'Clipboard': {
@@ -44,16 +44,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'ClipboardItem': {
-@@ -128,7 +138,7 @@
- },
- 
- 'console': {
--    'cx': ['Assert', 'Count', 'CountReset', 'Debug', 'Dir', 'Error', 'Group', 'GroupCollapsed', 'Info', 'Log', 'Table', 'Time', 'TimeEnd', 'TimeLog', 'Trace', 'Warn'],
-+    'cx': ['Assert', 'Count', 'CountReset', 'Debug', 'Dir', 'Dirxml', 'Error', 'Group', 'GroupCollapsed', 'Info', 'Log', 'Table', 'Time', 'TimeEnd', 'TimeLog', 'Trace', 'Warn'],
- },
- 
- 'CloseWatcher': {
-@@ -139,6 +149,10 @@
+@@ -160,6 +170,10 @@
      'cx': ['SetBuffer']
  },
  
@@ -64,7 +55,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CookieStore': {
      'cx': ['Set', 'Set_', 'Get', 'Get_', 'GetAll', 'GetAll_', 'Delete', 'Delete_'],
  },
-@@ -159,8 +173,60 @@
+@@ -180,8 +194,61 @@
      'realm': ['Get', 'Store', 'Create', 'PreventSilentAccess'],
  },
  
@@ -87,6 +78,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +'StylePropertyMapReadOnly': {
 +    'cx': ['Get', 'GetAll'],
++    'no_gc': ['Has', 'Size'],
 +},
 +
 +'StylePropertyMap': {
@@ -126,7 +118,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'CSSFontFaceDescriptors':  {
-@@ -183,8 +249,39 @@
+@@ -204,8 +271,43 @@
      'cx': ['Style'],
  },
  
@@ -144,12 +136,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +'CSSPageDescriptors': {
 +    'implicitCxSetters': True,
++    'implicitNoGCGetters': True,
 +    'cx': ['Length'],
++    'no_gc': ['IndexedGetter'],
 +},
 +
 +'CSSPositionTryDescriptors': {
 +    'implicitCxSetters': True,
++    'implicitNoGCGetters': True,
 +    'cx': ['Length'],
++    'no_gc': ['IndexedGetter'],
 +},
 +
 +'CSSPositionTryRule': {
@@ -167,7 +163,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['AppendRule', 'SetName'],
  },
  
-@@ -196,6 +293,15 @@
+@@ -217,6 +319,15 @@
      'cx': ['Media'],
  },
  
@@ -176,14 +172,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +},
 +
 +'CSSFunctionDescriptors': {
-+    'no_gc': ['SetResult'],
++    'no_gc': ['SetResult', 'IndexedGetter'],
 +    'cx': ['Length'],
 +},
 +
  'CSSNestedDeclarations': {
      'cx': ['Style'],
  },
-@@ -205,7 +311,7 @@
+@@ -226,7 +337,7 @@
  },
  
  'CSSStyleRule': {
@@ -192,19 +188,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['SetSelectorText'],
  },
  
-@@ -231,6 +337,11 @@
-     'cx': ['RemoveProperty', 'SetProperty', 'Style']
+@@ -254,6 +365,13 @@
+     'no_gc': ['CSSFloat', 'IndexedGetter', 'Item', 'GetPropertyValue'],
  },
  
 +'CSSStyleProperties': {
 +    'implicitCxSetters': True,
-+    'cx': ['Length']
++    'implicitNoGCGetters': True,
++    'cx_no_gc': ['Length'],
++    'no_gc': ['CSSFloat', 'IndexedGetter', 'Item', 'GetPropertyValue'],
 +},
 +
  'CustomElementRegistry': {
      'cx': ['Define', 'Get'],
      'realm': ['WhenDefined'],
-@@ -262,7 +373,11 @@
+@@ -285,7 +403,11 @@
  'Document': {
      'additionalTraits': ["crate::interfaces::DocumentHelpers"],
      'cx': [
@@ -216,7 +214,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'Anchors',
          'Append',
          'Applets',
-@@ -321,13 +436,17 @@
+@@ -347,13 +469,16 @@
          'SetBody',
          'SetDir',
          'SetFgColor',
@@ -231,23 +229,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx_no_gc': ['GetElementById'],
 -    'realm': ['ExitFullscreen'],
 +    'realm': ['ExitFullscreen', 'ExitPictureInPicture', 'MozCancelFullScreen', 'HasStorageAccess', 'RequestStorageAccess'],
-+    'no_gc': ['ElementFromPoint', 'ElementsFromPoint'],
  },
  
  'DissimilarOriginWindow': {
-@@ -396,6 +515,9 @@
- 
+@@ -423,6 +548,11 @@
  'Element': {
+     'weakReferenceable': True,
      'cx': [
++        'ScrollLeftMax',
++        'ScrollTopMax',
 +        'CheckVisibility',
 +        'GetAnimations',
 +        'ComputedStyleMap',
          'After',
          'Animate',
          'Append',
-@@ -405,6 +527,13 @@
-         'Children',
-         'ClassList',
+@@ -436,6 +566,13 @@
+         'ClientTop',
+         'ClientWidth',
          'CurrentCSSZoom',
 +        'GetAriaControlsElements',
 +        'GetAriaDescribedByElements',
@@ -256,10 +255,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        'GetAriaFlowToElements',
 +        'GetAriaLabelledByElements',
 +        'GetAriaOwnsElements',
-         'GetAttribute',
-         'GetAttributeNS',
          'GetAttributeNode',
-@@ -448,13 +577,14 @@
+         'GetAttributeNodeNS',
+         'GetBoundingClientRect',
+@@ -479,9 +616,10 @@
          'SetHTMLUnsafe',
          'ToggleAttribute',
      ],
@@ -271,12 +270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ExitFormalActivationState',
          'GetAssignedSlot',
      ],
--    'no_gc': ['ClientTop', 'ClientLeft', 'ClientWidth', 'ClientHeight'],
-+    'no_gc': ['ClientTop', 'ClientLeft', 'ClientWidth', 'ClientHeight', 'ScrollTopMax', 'ScrollLeftMax'],
- },
- 
- 'ElementInternals': {
-@@ -462,6 +592,18 @@
+@@ -492,6 +630,18 @@
      'no_gc': ['GetWillValidate'],
  },
  
@@ -295,7 +289,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Event': {
      'cx': ['TimeStamp'],
      'additionalTraits': ["crate::traits::DomEventTrait<Self>"],
-@@ -501,12 +643,16 @@
+@@ -531,12 +681,12 @@
  },
  
  'FontFace': {
@@ -305,16 +299,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'FontFaceSet': {
--    'cx': ['Add', 'Load', 'Ready', 'Clear', 'Size'],
+-    'cx': ['Add', 'Load', 'Ready', 'Clear', 'Delete', 'Size'],
 +    'cx': ['Add', 'Delete', 'Load', 'Ready', 'Clear', 'Size'],
-+},
-+
-+'FontFaceSetLoadEvent': {
-+    'cx': ['Fontfaces'],
  },
  
- 'FormData': {
-@@ -514,12 +660,11 @@
+ 'FontFaceSetLoadEvent': {
+@@ -548,12 +698,11 @@
  },
  
  'Gamepad': {
@@ -329,7 +319,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'GlobalScope': {
-@@ -666,8 +811,33 @@
+@@ -702,6 +851,31 @@
      'weakReferenceable': True,
  },
  
@@ -358,53 +348,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    'cx': ['NamedGetter', 'NamedItem', 'Item'],
 +},
 +
- 'HTMLButtonElement': {
--    'cx': ['CheckValidity', 'ReportValidity', 'SetCustomValidity', 'Validity', 'ValidationMessage', 'Labels'],
-+    'cx': ['GetPopoverTargetElement', 'CheckValidity', 'ReportValidity', 'SetCustomValidity', 'Validity', 'ValidationMessage', 'Labels'],
-     'no_gc': ['WillValidate'],
+ 'HTMLBaseElement': {
+     'weakReferenceable': True,
  },
- 
-@@ -694,6 +864,7 @@
- 
+@@ -766,6 +940,7 @@
  'HTMLElement': {
+     'weakReferenceable': True,
      'cx': [
 +        'AttributeStyleMap',
          'AttachInternals',
          'Blur',
          'Click',
-@@ -708,6 +879,9 @@
-         'GetOuterText',
-         'InnerText',
-         'Style',
-+        'ShowPopover',
-+        'HidePopover',
-+        'TogglePopover',
-     ],
- },
- 
-@@ -730,11 +904,12 @@
- },
+@@ -847,15 +1022,15 @@
  
  'HTMLImageElement': {
+     'weakReferenceable': True,
 -    'cx': ['Decode', 'Height', 'Image', 'ReportValidity', 'Width'],
 +    'cx': ['Decode', 'Height', 'Image', 'ReportValidity', 'Width', 'X', 'Y'],
  },
  
  'HTMLInputElement': {
+     'weakReferenceable': True,
      'cx': [
 +        'GetPopoverTargetElement',
          'CheckValidity',
          'GetLabels',
+-        'GetPopoverTargetElement',
          'GetValueAsDate',
-@@ -745,6 +920,7 @@
-         'SetCustomValidity',
-         'SetRangeText',
-         'SetRangeText_',
-+        'ShowPicker',
-         'StepDown',
-         'StepUp',
-         'ValidationMessage',
-@@ -767,7 +943,7 @@
+         'Height',
+         'ReportValidity',
+@@ -903,7 +1078,7 @@
  },
  
  'HTMLMediaElement': {
@@ -413,7 +386,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'weakReferenceable': True,
      'cx': ['AddTextTrack', 'AudioTracks', 'Buffered', 'Played', 'Seekable', 'TextTracks', 'Load', 'Pause', 'VideoTracks'],
  },
-@@ -853,6 +1029,7 @@
+@@ -1083,6 +1258,7 @@
  
  'HTMLVideoElement': {
      'weakReferenceable': True,
@@ -421,7 +394,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'IDBCursor': {
-@@ -897,7 +1074,29 @@
+@@ -1127,7 +1303,29 @@
  },
  
  'KeyframeEffect': {
@@ -452,12 +425,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -915,11 +1114,11 @@
- },
+@@ -1146,11 +1344,11 @@
  
  'MathMLElement': {
--    'cx': ['Blur', 'Focus'],
-+    'cx': ['Blur', 'Focus', 'Style', 'AttributeStyleMap', 'Dataset'],
+     'weakReferenceable': True,
+-    'cx': ['Blur', 'Dataset', 'Focus'],
++    'cx': ['Blur', 'Dataset', 'Focus', 'Style', 'AttributeStyleMap'],
  },
  
  'MediaDevices': {
@@ -466,7 +439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['EnumerateDevices'],
  },
  
-@@ -931,12 +1130,40 @@
+@@ -1162,12 +1360,40 @@
      'weakReferenceable': True,
  },
  
@@ -508,7 +481,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaStream': {
-@@ -976,20 +1203,377 @@
+@@ -1183,8 +1409,12 @@
+     'cx': ['Data', 'InitMessageEvent', 'Ports'],
+ },
+ 
++'UIEvent': {
++    'cx': ['LayerX', 'LayerY'],
++},
++
+ 'MouseEvent': {
+-    'cx': ['InitMouseEvent', 'OffsetX', 'OffsetY', 'PageX', 'PageY']
++    'cx': ['InitMouseEvent', 'LayerX', 'LayerY', 'OffsetX', 'OffsetY', 'PageX', 'PageY']
+ },
+ 
+ 'MutationRecord': {
+@@ -1211,116 +1441,496 @@
  },
  
  'Navigator': {
@@ -516,12 +503,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['Bluetooth', 'Credentials', 'Clipboard', 'Geolocation', 'Gpu', 'MimeTypes', 'Languages', 'SendBeacon', 'ServiceWorker', 'Servo',
 -        'Storage', 'Plugins', 'UserActivation', 'WakeLock', 'Xr', 'MediaDevices', 'MediaSession', 'Permissions', 'GetGamepads'],
 +        'Storage', 'Plugins', 'UserActivation', 'WakeLock', 'Locks', 'Xr', 'MediaDevices', 'MediaSession', 'Permissions', 'GetGamepads', 'MediaCapabilities'],
- },
- 
- 'WakeLock': {
-     'realm': ['Request'],
- },
- 
++},
++
++'SVGDefsElement': {
++    'weakReferenceable': True,
++},
++
++'SVGGElement': {
++    'weakReferenceable': True,
++},
++
++'SVGTextElement': {
++    'weakReferenceable': True,
++},
++
++'SVGTSpanElement': {
++    'weakReferenceable': True,
++},
++
++'WakeLock': {
++    'realm': ['Request'],
++},
++
 +'WakeLockSentinel': {
 +    'realm': ['Release'],
 +},
@@ -556,12 +559,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    'realm': ['Request', 'Request_', 'Query'],
 +},
 +
- 'Node': {
-     'cx': ['AppendChild', 'ChildNodes', 'CloneNode', 'InsertBefore', 'Normalize', 'RemoveChild', 'ReplaceChild', 'SetNodeValue', 'SetTextContent'],
-     'no_gc': ['CompareDocumentPosition'],
- },
- 
++'Node': {
++    'cx': ['AppendChild', 'ChildNodes', 'CloneNode', 'InsertBefore', 'Normalize', 'RemoveChild', 'ReplaceChild', 'SetNodeValue', 'SetTextContent'],
++    'no_gc': ['CompareDocumentPosition'],
++},
++
 +'SVGStyleElement': {
++    'weakReferenceable': True,
 +    'cx': ['GetSheet', 'Disabled'],
 +},
 +
@@ -595,138 +599,222 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +'SVGAnimatedTransformList': {
 +    'cx': ['BaseVal', 'AnimVal'],
-+},
-+
-+'SVGCircleElement': {
+ },
+ 
+ 'SVGCircleElement': {
+     'weakReferenceable': True,
 +    'cx': ['Cx', 'Cy', 'R'],
-+},
-+
+ },
+ 
+-'SVGDefsElement': {
 +'SVGClipPathElement': {
+     'weakReferenceable': True,
 +    'cx': ['ClipPathUnits', 'Transform'],
 +},
 +
 +'SVGComponentTransferFunctionElement': {
++    'weakReferenceable': True,
 +    'cx': ['Type', 'TableValues', 'Slope', 'Intercept', 'Amplitude', 'Exponent', 'Offset'],
-+},
-+
-+'SVGEllipseElement': {
+ },
+ 
+ 'SVGEllipseElement': {
+     'weakReferenceable': True,
 +    'cx': ['Cx', 'Cy', 'Rx', 'Ry'],
-+},
-+
+ },
+ 
+-'SVGGElement': {
 +'SVGFEBlendElement': {
++    'weakReferenceable': True,
 +    'cx': ['In1', 'In2', 'Mode', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFEColorMatrixElement': {
++    'weakReferenceable': True,
 +    'cx': ['In1', 'Type', 'Values', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFEComponentTransferElement': {
++    'weakReferenceable': True,
 +    'cx': ['In1', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFECompositeElement': {
++    'weakReferenceable': True,
 +    'cx': ['In1', 'In2', 'Operator', 'K1', 'K2', 'K3', 'K4', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFEConvolveMatrixElement': {
++    'weakReferenceable': True,
 +    'cx': ['In1', 'OrderX', 'OrderY', 'KernelMatrix', 'Divisor', 'Bias', 'TargetX', 'TargetY', 'EdgeMode', 'KernelUnitLengthX', 'KernelUnitLengthY', 'PreserveAlpha', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFEDiffuseLightingElement': {
++    'weakReferenceable': True,
 +    'cx': ['In1', 'SurfaceScale', 'DiffuseConstant', 'KernelUnitLengthX', 'KernelUnitLengthY', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFEDisplacementMapElement': {
++    'weakReferenceable': True,
 +    'cx': ['In1', 'In2', 'Scale', 'XChannelSelector', 'YChannelSelector', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFEDistantLightElement': {
++    'weakReferenceable': True,
 +    'cx': ['Azimuth', 'Elevation'],
 +},
 +
 +'SVGFEDropShadowElement': {
++    'weakReferenceable': True,
 +    'cx': ['SetStdDeviation', 'In1', 'Dx', 'Dy', 'StdDeviationX', 'StdDeviationY', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFEFloodElement': {
++    'weakReferenceable': True,
 +    'cx': ['X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFEGaussianBlurElement': {
++    'weakReferenceable': True,
 +    'cx': ['SetStdDeviation', 'In1', 'StdDeviationX', 'StdDeviationY', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFEImageElement': {
++    'weakReferenceable': True,
 +    'cx': ['PreserveAspectRatio', 'X', 'Y', 'Width', 'Height', 'Result', 'Href'],
 +},
 +
 +'SVGFEMergeElement': {
++    'weakReferenceable': True,
 +    'cx': ['X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFEMergeNodeElement': {
++    'weakReferenceable': True,
 +    'cx': ['In1'],
 +},
 +
 +'SVGFEMorphologyElement': {
++    'weakReferenceable': True,
 +    'cx': ['In1', 'Operator', 'RadiusX', 'RadiusY', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFEOffsetElement': {
++    'weakReferenceable': True,
 +    'cx': ['In1', 'Dx', 'Dy', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFEPointLightElement': {
++    'weakReferenceable': True,
 +    'cx': ['X', 'Y', 'Z'],
 +},
 +
 +'SVGFESpecularLightingElement': {
++    'weakReferenceable': True,
 +    'cx': ['In1', 'SurfaceScale', 'SpecularConstant', 'SpecularExponent', 'KernelUnitLengthX', 'KernelUnitLengthY', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFESpotLightElement': {
++    'weakReferenceable': True,
 +    'cx': ['X', 'Y', 'Z', 'PointsAtX', 'PointsAtY', 'PointsAtZ', 'SpecularExponent', 'LimitingConeAngle'],
 +},
 +
 +'SVGFETileElement': {
++    'weakReferenceable': True,
 +    'cx': ['In1', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFETurbulenceElement': {
++    'weakReferenceable': True,
 +    'cx': ['BaseFrequencyX', 'BaseFrequencyY', 'NumOctaves', 'Seed', 'StitchTiles', 'Type', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
 +'SVGFilterElement': {
++    'weakReferenceable': True,
 +    'cx': ['FilterUnits', 'PrimitiveUnits', 'X', 'Y', 'Width', 'Height', 'Href'],
 +},
 +
 +'SVGForeignObjectElement': {
+     'weakReferenceable': True,
 +    'cx': ['X', 'Y', 'Width', 'Height'],
-+},
-+
-+'SVGGeometryElement': {
+ },
+ 
+ 'SVGGeometryElement': {
+     'weakReferenceable': True,
 +    'cx': ['IsPointInFill', 'IsPointInStroke', 'GetTotalLength', 'GetPointAtLength', 'PathLength'],
-+},
-+
-+'SVGGradientElement': {
+ },
+ 
+ 'SVGGradientElement': {
+     'weakReferenceable': True,
 +    'cx': ['GradientUnits', 'GradientTransform', 'SpreadMethod', 'Href'],
-+},
-+
-+'SVGGraphicsElement': {
+ },
+ 
+ 'SVGGraphicsElement': {
+     'weakReferenceable': True,
 +    'cx': ['GetBBox', 'GetCTM', 'GetScreenCTM', 'Transform', 'RequiredExtensions', 'SystemLanguage'],
 +},
 +
++# (kweb) The elements Servo doesn't have.
++'SVGAnimateElement': {
++    'weakReferenceable': True,
++},
++
++'SVGAnimateMotionElement': {
++    'weakReferenceable': True,
++},
++
++'SVGAnimateTransformElement': {
++    'weakReferenceable': True,
++},
++
++'SVGDescElement': {
++    'weakReferenceable': True,
++},
++
++'SVGFEFuncAElement': {
++    'weakReferenceable': True,
++},
++
++'SVGFEFuncBElement': {
++    'weakReferenceable': True,
++},
++
++'SVGFEFuncGElement': {
++    'weakReferenceable': True,
++},
++
++'SVGFEFuncRElement': {
++    'weakReferenceable': True,
++},
++
++'SVGMetadataElement': {
++    'weakReferenceable': True,
++},
++
++'SVGSetElement': {
++    'weakReferenceable': True,
++},
++
++'SVGSwitchElement': {
++    'weakReferenceable': True,
++},
++
++'SVGTitleElement': {
++    'weakReferenceable': True,
++},
++
 +'SVGAElement': {
++    'weakReferenceable': True,
 +    'cx': ['Href', 'RelList', 'Target'],
 +    'no_gc': ['Origin', 'Protocol', 'Password', 'Hash', 'Host', 'Hostname', 'Port', 'Pathname', 'Search', 'Username'],
 +},
 +
 +'SVGAnimationElement': {
++    'weakReferenceable': True,
 +    'cx': ['RequiredExtensions', 'SystemLanguage'],
-+},
-+
-+'SVGImageElement': {
+ },
+ 
+ 'SVGImageElement': {
+     'weakReferenceable': True,
 +    'cx': ['Decode', 'X', 'Y', 'Width', 'Height', 'PreserveAspectRatio', 'Href'],
 +},
 +
@@ -739,22 +827,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +},
 +
 +'SVGLineElement': {
++    'weakReferenceable': True,
 +    'cx': ['X1', 'Y1', 'X2', 'Y2'],
-+},
-+
-+'SVGLinearGradientElement': {
+ },
+ 
+ 'SVGLinearGradientElement': {
+     'weakReferenceable': True,
 +    'cx': ['X1', 'Y1', 'X2', 'Y2'],
-+},
-+
+ },
+ 
+-'SVGLineElement': {
 +'SVGMPathElement': {
++    'weakReferenceable': True,
 +    'cx': ['Href'],
 +},
 +
 +'SVGMarkerElement': {
+     'weakReferenceable': True,
 +    'cx': ['SetOrientToAuto', 'SetOrientToAngle', 'RefX', 'RefY', 'MarkerUnits', 'MarkerWidth', 'MarkerHeight', 'OrientType', 'OrientAngle', 'ViewBox', 'PreserveAspectRatio'],
 +},
 +
 +'SVGMaskElement': {
++    'weakReferenceable': True,
 +    'cx': ['MaskUnits', 'MaskContentUnits', 'X', 'Y', 'Width', 'Height'],
 +},
 +
@@ -796,17 +890,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +'SVGRect': {
 +    'cx': ['SetHeight', 'SetWidth', 'SetX', 'SetY'],
-+},
-+
-+'SVGPathElement': {
+ },
+ 
+ 'SVGPathElement': {
+     'weakReferenceable': True,
 +    'cx': ['GetPathSegmentAtLength', 'GetPathData', 'SetPathData'],
 +},
 +
 +'SVGPathSegment': {
 +    'cx': ['GetValues', 'SetType', 'SetValues'],
-+},
-+
-+'SVGPatternElement': {
+ },
+ 
+ 'SVGPatternElement': {
+     'weakReferenceable': True,
 +    'cx': ['PatternUnits', 'PatternContentUnits', 'PatternTransform', 'X', 'Y', 'Width', 'Height', 'ViewBox', 'PreserveAspectRatio', 'Href'],
 +},
 +
@@ -816,78 +912,103 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +'SVGPointList': {
 +    'cx': ['Clear', 'Initialize', 'GetItem', 'IndexedGetter', 'IndexedSetter', 'InsertItemBefore', 'ReplaceItem', 'RemoveItem', 'AppendItem'],
-+},
-+
-+'SVGPolygonElement': {
+ },
+ 
+ 'SVGPolygonElement': {
+     'weakReferenceable': True,
 +    'cx': ['Points', 'AnimatedPoints'],
-+},
-+
-+'SVGPolylineElement': {
+ },
+ 
+ 'SVGPolylineElement': {
+     'weakReferenceable': True,
 +    'cx': ['Points', 'AnimatedPoints'],
-+},
-+
-+'SVGRadialGradientElement': {
+ },
+ 
+ 'SVGRadialGradientElement': {
+     'weakReferenceable': True,
 +    'cx': ['Cx', 'Cy', 'R', 'Fx', 'Fy', 'Fr'],
-+},
-+
-+'SVGRectElement': {
+ },
+ 
+ 'SVGRectElement': {
+     'weakReferenceable': True,
 +    'cx': ['X', 'Y', 'Width', 'Height', 'Rx', 'Ry'],
-+},
-+
+ },
+ 
+-'SVGStopElement': {
 +'SVGSVGElement': {
+     'weakReferenceable': True,
 +    'cx': ['SuspendRedraw', 'UnsuspendRedraw', 'UnsuspendRedrawAll', 'ForceRedraw', 'PauseAnimations', 'UnpauseAnimations', 'AnimationsPaused', 'GetCurrentTime', 'SetCurrentTime', 'DeselectAll', 'CreateSVGNumber', 'CreateSVGLength', 'CreateSVGAngle', 'CreateSVGPoint', 'CreateSVGMatrix', 'CreateSVGRect', 'CreateSVGTransform', 'CreateSVGTransformFromMatrix', 'GetElementById', 'X', 'Y', 'Width', 'Height', 'CurrentTranslate', 'ViewBox', 'PreserveAspectRatio'],
-+},
-+
+ },
+ 
+-'SVGSVGElement': {
 +'SVGScriptElement': {
+     'weakReferenceable': True,
 +    'cx': ['Href'],
 +},
 +
 +'SVGStopElement': {
++    'weakReferenceable': True,
 +    'cx': ['Offset'],
 +},
 +
 +'SVGStringList': {
 +    'cx': ['Clear', 'Initialize', 'IndexedSetter', 'InsertItemBefore', 'ReplaceItem', 'RemoveItem', 'AppendItem'],
-+},
-+
-+'SVGSymbolElement': {
+ },
+ 
+ 'SVGSymbolElement': {
+     'weakReferenceable': True,
 +    'cx': ['ViewBox', 'PreserveAspectRatio', 'RequiredExtensions', 'SystemLanguage'],
-+},
-+
-+'SVGTextContentElement': {
+ },
+ 
+ 'SVGTextContentElement': {
+     'weakReferenceable': True,
 +    'cx': ['GetComputedTextLength', 'GetSubStringLength', 'GetStartPositionOfChar', 'GetEndPositionOfChar', 'GetExtentOfChar', 'GetRotationOfChar', 'GetCharNumAtPosition', 'SelectSubString', 'TextLength', 'LengthAdjust'],
-+},
-+
+ },
+ 
+-'SVGTextElement': {
 +'SVGTextPathElement': {
+     'weakReferenceable': True,
 +    'cx': ['StartOffset', 'Method', 'Spacing', 'Side', 'Href'],
-+},
-+
-+'SVGTextPositioningElement': {
+ },
+ 
+ 'SVGTextPositioningElement': {
+     'weakReferenceable': True,
 +    'cx': ['X', 'Y', 'Dx', 'Dy', 'Rotate'],
-+},
-+
+ },
+ 
+-'SVGTSpanElement': {
+-    'weakReferenceable': True,
 +'SVGTransform': {
 +    'cx': ['Matrix', 'SetMatrix', 'SetTranslate', 'SetScale', 'SetRotate', 'SetSkewX', 'SetSkewY'],
-+},
-+
+ },
+ 
+-'SVGUseElement': {
+-    'weakReferenceable': True,
 +'SVGTransformList': {
 +    'cx': ['Clear', 'Initialize', 'GetItem', 'IndexedGetter', 'IndexedSetter', 'InsertItemBefore', 'ReplaceItem', 'RemoveItem', 'AppendItem', 'CreateSVGTransformFromMatrix', 'Consolidate'],
-+},
-+
+ },
+ 
+-'WakeLock': {
+-    'realm': ['Request'],
 +'SVGUseElement': {
++    'weakReferenceable': True,
 +    'cx': ['X', 'Y', 'Width', 'Height', 'Href'],
-+},
-+
+ },
+ 
+-'Node': {
+-    'cx': ['AppendChild', 'ChildNodes', 'CloneNode', 'InsertBefore', 'Normalize', 'RemoveChild', 'ReplaceChild', 'SetNodeValue', 'SetTextContent'],
+-    'no_gc': ['CompareDocumentPosition'],
 +'SVGViewElement': {
++    'weakReferenceable': True,
 +    'cx': ['ViewBox', 'PreserveAspectRatio'],
-+},
-+
+ },
+ 
  'NodeIterator': {
 +    'weakReferenceable': True,
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1048,12 +1632,36 @@
+@@ -1402,6 +2012,18 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -906,12 +1027,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'PerformancePaintTiming': {
      'cx': ['PaintTime', 'GetPresentationTime'],
  },
+@@ -1413,16 +2035,30 @@
+         'DomainLookupEnd',
+         'DomainLookupStart',
+         'FetchStart',
++        'FinalResponseHeadersStart',
+         'RedirectEnd',
+         'RedirectStart',
+         'RequestStart',
+         'ResponseEnd',
+         'ResponseStart',
+         'SecureConnectionStart',
++        'ServerTiming',
+         'WorkerStart',
+     ],
+ },
  
- 'PerformanceResourceTiming': {
--    'cx': ['DomainLookupStart', 'DomainLookupEnd', 'SecureConnectionStart', 'RequestStart', 'RedirectStart', 'RedirectEnd', 'ResponseStart', 'FetchStart', 'ConnectStart', 'ConnectEnd', 'ResponseEnd'],
-+    'cx': ['DomainLookupStart', 'DomainLookupEnd', 'SecureConnectionStart', 'RequestStart', 'RedirectStart', 'RedirectEnd', 'ResponseStart', 'FetchStart', 'ConnectStart', 'ConnectEnd', 'ResponseEnd', 'FinalResponseHeadersStart', 'ServerTiming'],
-+},
-+
 +'MediaCapabilities': {
 +    'cx': ['DecodingInfo', 'EncodingInfo'],
 +},
@@ -922,10 +1053,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +'ScreenOrientation': {
 +    'cx': ['Lock'],
- },
- 
++},
++
  'Permissions': {
-@@ -1071,6 +1679,10 @@
+     'realm': ['Query', 'Request', 'Revoke'],
+ },
+@@ -1438,6 +2074,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -936,7 +1069,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1100,14 +1712,38 @@
+@@ -1467,14 +2107,38 @@
      'cx': ['CreateFromJson', 'Clone', 'Error', 'Redirect', 'Text', 'Blob', 'FormData', 'Json', 'ArrayBuffer', 'Bytes', 'Headers', 'TextStream'],
  },
  
@@ -978,7 +1111,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Sanitizer': {
-@@ -1128,6 +1764,7 @@
+@@ -1495,6 +2159,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -986,15 +1119,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1180,6 +1817,7 @@
-         'SetInnerHTML',
-         'StyleSheets',
-     ],
-+    'no_gc': ['ElementFromPoint', 'ElementsFromPoint'],
- },
- 
- 'StaticRange': {
-@@ -1187,7 +1825,32 @@
+@@ -1556,7 +2221,32 @@
  },
  
  'StorageManager': {
@@ -1028,21 +1153,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'StyleSheet': {
-@@ -1204,8 +1867,12 @@
+@@ -1573,17 +2263,16 @@
      'cx': ['Supports', 'Supports_'],
  },
  
+-'SVGElement': {
+-    'weakReferenceable': True,
+-    'cx': ['Blur', 'Dataset', 'Focus', 'Style'],
 +'SourceBuffer': {
 +    'cx': ['AppendBuffer', 'GetBuffered', 'Abort', 'Remove'],
-+},
-+
- 'SVGElement': {
--    'cx': ['Blur', 'Focus', 'Style'],
-+    'cx': ['Blur', 'Focus', 'Style', 'AttributeStyleMap', 'Dataset', 'ClassName'],
  },
  
+-"SVGAElement": {
++'SVGElement': {
+     'weakReferenceable': True,
+-    "cx": ['RelList'],
+-    'no_gc': ['Href', 'Origin', 'Protocol', 'Password', 'Hash', 'Host', 'Hostname', 'Port', 'Pathname', 'Search', 'Username'],
++    'cx': ['Blur', 'Dataset', 'Focus', 'Style', 'AttributeStyleMap', 'ClassName'],
+ },
+ 
++
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
-@@ -1370,7 +2037,18 @@
+ 'TestBinding': {
+     'additionalTraits': ['crate::interfaces::TestBindingHelpers'],
+@@ -1782,7 +2471,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -1061,7 +1195,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1454,10 +2132,16 @@
+@@ -1801,9 +2501,7 @@
+         'GetSyncParameter',
+         'GetSamplerParameter',
+         'CreateTransformFeedback',
+-        'GetBufferParameter',
+         'GetParameter',
+-        'GetTexParameter',
+         'BindBuffer',
+         'BufferData_',
+         'BufferData',
+@@ -1870,10 +2568,18 @@
      'cx': ['Focus', 'Navigate'],
  },
  
@@ -1074,11 +1218,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
      'cx': [
 +        'Navigation',
++        'ScrollMaxX',
++        'ScrollMaxY',
 +        'Print',
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1472,6 +2156,7 @@
+@@ -1888,6 +2594,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -1086,7 +1232,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1492,12 +2177,25 @@
+@@ -1912,12 +2619,25 @@
          'SetInterval',
          'SetOpener',
          'SetTimeout',
@@ -1112,13 +1258,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1516,12 +2214,12 @@
- },
- 
- 'WorkerGlobalScope': {
--    'cx': ['Caches', 'Crypto', 'ImportScripts', 'ReportError', 'SetInterval', 'SetTimeout', 'TrustedTypes', 'StructuredClone', 'IndexedDB', 'QueueMicrotask', 'Location', 'Navigator', 'Performance'],
-+    'cx': ['Caches', 'Crypto', 'Fonts', 'ImportScripts', 'ReportError', 'SetInterval', 'SetTimeout', 'TrustedTypes', 'StructuredClone', 'IndexedDB', 'QueueMicrotask', 'Location', 'Navigator', 'Performance'],
-     'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'Fetch'],
+@@ -1941,7 +2661,7 @@
  },
  
  'WorkerNavigator': {
@@ -1127,7 +1267,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
-@@ -1607,7 +2305,11 @@
+@@ -2027,7 +2747,11 @@
  
  'ReadableStream': {
      'realm': ['PipeTo', 'PipeThrough'],
@@ -1140,7 +1280,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  "ReadableStreamDefaultController": {
-@@ -1681,6 +2383,38 @@
+@@ -2105,6 +2829,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -1176,10 +1316,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    'derives': ['Clone'],
 +},
 +
- 'CSPViolationReportBody': {
+ 'CookieListItem': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -1807,6 +2541,26 @@
+@@ -2239,6 +2995,26 @@
  }
  
  Unions = {
@@ -1209,35 +1349,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/codegen.py b/servo-script-bindings/codegen/codegen.py
 --- a/servo-script-bindings/codegen/codegen.py
 +++ b/servo-script-bindings/codegen/codegen.py
-@@ -521,7 +521,7 @@
+@@ -535,7 +535,7 @@
              if requiredArgs > 0:
                  code = (
                      f"if argc < {requiredArgs} {{\n"
--                    f"    throw_type_error(cx, c\"Not enough arguments to {methodName}.\");\n"
+-                    f'    throw_type_error(cx, c"Not enough arguments to {methodName}.");\n'
 +                    f"    {tooFewArguments(methodName, requiredArgs)}\n"
                      "    return false;\n"
-                     "}")
-                 self.cgRoot.prepend(
-@@ -569,7 +569,8 @@
+                     "}"
+                 )
+@@ -585,9 +585,10 @@
+             # they all have the same types up to that point; just use
              # possibleSignatures[0]
              caseBody: list[CGThing] = [
-                 CGArgumentConverter(possibleSignatures[0][1][i],
--                                    i, "args", "argc", descriptor)
+-                CGArgumentConverter(possibleSignatures[0][1][i], i, "args", "argc", descriptor)
+-                for i in range(0, distinguishingIndex)
+-            ]
++                CGArgumentConverter(possibleSignatures[0][1][i],
 +                                    i, "args", "argc", descriptor,
 +                                    methodName=errorContextName(methodName))
-                 for i in range(0, distinguishingIndex)]
++                for i in range(0, distinguishingIndex)]
  
              # Select the right overload from our set.
-@@ -712,7 +713,7 @@
-         overloadCGThings.append(
-             CGSwitch("argcount",
-                      argCountCases,
--                     CGGeneric(f"throw_type_error(cx, c\"Not enough arguments to {methodName}.\");\n"
-+                     CGGeneric(f"{invalidOverloadArgCount(methodName)}\n"
-                                "return false;")))
+             distinguishingArg = f"HandleValue::from_raw(args.get({distinguishingIndex}))"
+@@ -737,7 +738,7 @@
+             CGSwitch(
+                 "argcount",
+                 argCountCases,
+-                CGGeneric(f'throw_type_error(cx, c"Not enough arguments to {methodName}.");\nreturn false;'),
++                CGGeneric(f"{invalidOverloadArgCount(methodName)}\nreturn false;"),
+             )
+         )
          # XXXjdm Avoid unreachable statement warnings
-         # overloadCGThings.append(
-@@ -762,6 +763,41 @@
+@@ -758,6 +759,41 @@
  
  # Unfortunately, .capitalize() on a string will lowercase things inside the
  # string, which we do not want.
@@ -1279,18 +1423,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  def firstCap(string: str) -> str:
      return f"{string[0].upper()}{string[1:]}"
  
-@@ -799,7 +835,8 @@
-                                 defaultValue: IDLValue | None = None,
-                                 exceptionCode: str | None = None,
-                                 allowTreatNonObjectAsNull: bool = False,
--                                sourceDescription: str = "value") -> JSToNativeConversionInfo:
+@@ -787,20 +823,17 @@
+         self.declType = declType
+ 
+ 
+-def getJSToNativeConversionInfo(
+-    type: IDLType,
+-    descriptorProvider: DescriptorProvider,
+-    failureCode: str | None = None,
+-    isDefinitelyObject: bool = False,
+-    isMember: bool | str = False,
+-    isArgument: bool = False,
+-    isAutoRooted: bool = False,
+-    invalidEnumValueFatal: bool = True,
+-    defaultValue: IDLValue | None = None,
+-    exceptionCode: str | None = None,
+-    allowTreatNonObjectAsNull: bool = False,
+-    sourceDescription: str = "value",
+-) -> JSToNativeConversionInfo:
++def getJSToNativeConversionInfo(type: IDLType, descriptorProvider: DescriptorProvider, failureCode: str | None = None,
++                                isDefinitelyObject: bool = False,
++                                isMember: bool | str = False,
++                                isArgument: bool = False,
++                                isAutoRooted: bool = False,
++                                invalidEnumValueFatal: bool = True,
++                                defaultValue: IDLValue | None = None,
++                                exceptionCode: str | None = None,
++                                allowTreatNonObjectAsNull: bool = False,
 +                                sourceDescription: str = "value",
 +                                enumErrorContext: tuple[str, int] | tuple[str, str] | None = None) -> JSToNativeConversionInfo:
      """
      Get a template for converting a JS value to a native object based on the
      given type and descriptor.  If failureCode is given, then we're actually
-@@ -1236,7 +1273,25 @@
-                             "yet")
+@@ -1220,7 +1253,25 @@
+             raise TypeError("We don't support nullable enumerated arguments yet")
          # pyrefly: ignore  # missing-attribute
          enum = type.inner.identifier.name
 -        if invalidEnumValueFatal:
@@ -1316,7 +1482,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              handleInvalidEnumValueCode = failureCode or f"throw_type_error(cx, error.as_ref()); {exceptionCode}"
          else:
              handleInvalidEnumValueCode = "return true;"
-@@ -1399,6 +1454,13 @@
+@@ -1369,6 +1420,13 @@
      if type.nullable():
          declType = CGWrapper(declType, pre="Option<", post=">")
  
@@ -1330,35 +1496,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      template = fromJSValTemplate(conversionBehavior, failOrPropagate, exceptionCode)
  
      if defaultValue is not None:
-@@ -1486,7 +1548,7 @@
+@@ -1463,16 +1521,8 @@
      """
+ 
      converter: CGThing
-     def __init__(self, argument: IDLArgument | FakeArgument, index: int, args: str, argc: str, descriptorProvider: DescriptorProvider,
--                 invalidEnumValueFatal: bool=True) -> None:
+-
+-    def __init__(
+-        self,
+-        argument: IDLArgument | FakeArgument,
+-        index: int,
+-        args: str,
+-        argc: str,
+-        descriptorProvider: DescriptorProvider,
+-        invalidEnumValueFatal: bool = True,
+-    ) -> None:
++    def __init__(self, argument: IDLArgument | FakeArgument, index: int, args: str, argc: str, descriptorProvider: DescriptorProvider,
 +                 invalidEnumValueFatal: bool=True, methodName: str | None = None, setter: bool = False) -> None:
          CGThing.__init__(self)
          assert not argument.defaultValue or argument.optional
  
-@@ -1501,7 +1563,14 @@
-             defaultValue=argument.defaultValue,
+@@ -1488,6 +1538,13 @@
              isMember="Variadic" if argument.variadic else False,
              isAutoRooted=type_needs_auto_root(argument.type),
--            allowTreatNonObjectAsNull=argument.allowTreatNonCallableAsNull())
-+            allowTreatNonObjectAsNull=argument.allowTreatNonCallableAsNull(),
+             allowTreatNonObjectAsNull=argument.allowTreatNonCallableAsNull(),
 +            # (kweb) In Firefox's words: "Node.appendChild: Argument 1 is not an object.",
 +            # "HTMLMediaElement.currentTime setter: Value being assigned is not …".
 +            sourceDescription=(
 +                "value" if not methodName
 +                else f"{methodName} setter: Value being assigned" if setter
 +                else f"{methodName}: Argument {index + 1}"),
-+            enumErrorContext=(methodName, index + 1) if methodName else None)
++            enumErrorContext=(methodName, index + 1) if methodName else None,
+         )
          template = info.template
          default = info.default
-         declType = info.declType
-@@ -1529,6 +1598,19 @@
+@@ -1510,8 +1567,21 @@
+             arg = f"arg{index}"
+ 
              self.converter = instantiateJSToNativeConversionTemplate(
-                 template, replacementVariables, declType, arg,
-                 needsAutoRoot=type_needs_auto_root(argument.type))
+-                template, replacementVariables, declType, arg, needsAutoRoot=type_needs_auto_root(argument.type)
+-            )
++                template, replacementVariables, declType, arg,
++                needsAutoRoot=type_needs_auto_root(argument.type))
 +            # (kweb) An `object` argument is a bare `*mut JSObject` (the TODO in
 +            # getJSToNativeConversionInfo, servo/servo#6382), and the arguments after it
 +            # are converted before the call: a dictionary's getters run script, and
@@ -1375,7 +1553,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          else:
              assert argument.optional
-@@ -3079,6 +3161,9 @@
+@@ -3066,6 +3136,9 @@
                  valuetype = fixupInterfaceTypeReferences(
                      getRetvalDeclarationForType(iterableDecl.valueType, descriptor).define()
                  )
@@ -1385,7 +1563,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  traits += [f"crate::like::Maplike<Key={keytype}, Value={valuetype}>"]
              if iterableDecl.isSetlike():
                  keytype = fixupInterfaceTypeReferences(
-@@ -3353,6 +3438,13 @@
+@@ -3348,6 +3421,13 @@
              assert isinstance(func, list) and len(func) == 1
              conditions.append(f"D::{func[0]}(cx, aObj)")
  
@@ -1399,7 +1577,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          secure = iface.getExtendedAttribute("SecureContext")
          if secure:
              conditions.append("""
-@@ -3828,17 +3920,34 @@
+@@ -3476,6 +3556,7 @@
+                     class: {c},
+                     proto_object_fn: {proto_object_fn},
+                     has_legacy_unforgeable_members: {python_bool_to_rust(self.descriptor.hasLegacyUnforgeableMembers)},
++                    emulates_undefined: {python_bool_to_rust(self.descriptor.name == 'HTMLAllCollection')},
+                 }};
+ 
+                 crate::wrap::wrap::<_, D>(cx, scope, given_proto, Root::new(MaybeUnreflectedDom::from_{"rc" if self.descriptor.weakReferenceable else "box"}(object)), init)
+@@ -3857,17 +3938,34 @@
                """
          interface = self.descriptor.interface
          for m in interface.members:
@@ -1410,7 +1596,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    m.type.isAny() and m.identifier.name == "serverTiming")):
                  name = m.identifier.name
                  conditions = MemberCondition(None, None, m.exposureSet, None)
-                 ret_conditions = f'&[{", ".join(conditions)}]'
+-                ret_conditions = f"&[{', '.join(conditions)}]"
++                ret_conditions = f'&[{", ".join(conditions)}]'
 +                # (kweb) And the member's own Pref and Func, all of them: an attribute that
 +                # is not there for the page was still in toJSON's object.
 +                own = []
@@ -1435,17 +1622,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                             global.handle()));
                      if is_satisfied {
                        rooted!(&in(cx) let mut temp = UndefinedValue());
-@@ -3850,7 +3959,8 @@
-                       }
-                     }
-                     """,
--                    name=name, nameAsArray=str_to_cstr(name), conditions=ret_conditions)
-+                    name=name, nameAsArray=str_to_cstr(name), conditions=ret_conditions,
-+                    own_conditions=own_conditions)
-         ret += 'true\n'
+@@ -3882,6 +3980,7 @@
+                     name=name,
+                     nameAsArray=str_to_cstr(name),
+                     conditions=ret_conditions,
++                    own_conditions=own_conditions,
+                 )
+         ret += "true\n"
          return CGGeneric(ret)
- 
-@@ -3927,6 +4037,8 @@
+@@ -3962,6 +4061,8 @@
                  protoGetter = "InitType::RealmErrorPrototype"
              elif self.descriptor.interface.isIteratorInterface():
                  protoGetter = "InitType::RealmIteratorPrototype"
@@ -1454,10 +1639,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              else:
                  protoGetter = "InitType::RealmObjectPrototype"
          else:
-@@ -3981,6 +4093,18 @@
+@@ -4012,8 +4113,19 @@
+                     // Safety rooting
                      rooted!(&in(cx) let mut prototype = ptr::null_mut::<JSObject>());
                      prototype.set(create_interface::<D>(cx, init, global, cache));
-                     """)]
+-                    """)
+-        ]
++                    """)]
 +        if self.descriptor.isGlobal():
 +            # (kweb) A global's members are on the global object, so its prototype gets
 +            # none of them; but browsers give it its Symbol.toStringTag
@@ -1471,9 +1659,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +assert!(JS_DefinePropertyById2(cx, prototype.handle(), tag_id.handle(), tag_value.handle(), JSPROP_READONLY as u32));
 +"""))
          if self.descriptor.hasNamedPropertiesObject():
-                  assert not self.haveUnscopables
+             assert not self.haveUnscopables
  
-@@ -4035,8 +4159,16 @@
+@@ -4078,8 +4190,16 @@
                      defineFn = "JS_DefinePropertyById2"
                      prop = "iteratorId.handle()"
                      enumFlags = "0 as u32"  # Not enumerable, per spec.
@@ -1491,22 +1679,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  else:
                      getSymbolJSID = None
                      defineFn = "JS_DefineProperty"
-@@ -4478,9 +4610,13 @@
+@@ -4546,6 +4666,7 @@
          self.arguments = arguments
          self.argCount = len(arguments)
          cgThings: list[CGThing] = []
 +        memberName = idlNode.identifier.name if idlNode.identifier else ""
-         cgThings.extend([CGArgumentConverter(arguments[i], i, self.getArgs(),
-                                              self.getArgc(), self.descriptor,
--                                             invalidEnumValueFatal=not setter) for
-+                                             invalidEnumValueFatal=not setter,
-+                                             setter=setter,
-+                                             methodName=errorContextName(
-+                                                 f"{descriptor.interface.identifier.name}.{memberName}")) for
-                          i in range(argConversionStartsAt, self.argCount)])
- 
-         errorResult = None
-@@ -4519,7 +4655,7 @@
+         cgThings.extend(
+             [
+                 CGArgumentConverter(
+@@ -4555,6 +4676,8 @@
+                     self.getArgc(),
+                     self.descriptor,
+                     invalidEnumValueFatal=methodType != MethodType.Setter,
++                    setter=methodType == MethodType.Setter,
++                    methodName=errorContextName(f"{descriptor.interface.identifier.name}.{memberName}"),
+                 )
+                 for i in range(argConversionStartsAt, self.argCount)
+             ]
+@@ -4605,7 +4728,7 @@
          return "argc"
  
      def getArguments(self) -> list[tuple[IDLArgument | FakeArgument, str]]:
@@ -1514,18 +1704,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        return [(a, process_arg(rooted_object_argument(f"arg{i}", a), a)) for (i, a) in enumerate(self.arguments)]
  
      def isFallible(self) -> bool:
-         return 'infallible' not in self.extendedAttributes
-@@ -4743,7 +4879,8 @@
+         return "infallible" not in self.extendedAttributes
+@@ -4864,10 +4987,10 @@
              let cx = &mut cx;
              return exception_to_promise(cx, (*args).rval());
              """,
--            methodName=self.method.identifier.name,
+-                methodName=self.method.identifier.name,
+-                args=", ".join(arg.name for arg in self.args),
+-            )
+-        )
 +            # (kweb: the specialized method of a Rust keyword, `return`, is named with "_".)
 +            methodName=self.method.identifier.name + ("_" if self.method.identifier.name in RUST_KEYWORDS else ""),
-             args=", ".join(arg.name for arg in self.args),
-         ))
++            args=", ".join(arg.name for arg in self.args),
++        ))
  
-@@ -5784,7 +5921,7 @@
+     @staticmethod
+     def makeNativeName(descriptor: Descriptor, m: IDLMethod) -> str:
+@@ -5989,7 +6112,7 @@
              Err(_) => Err(()),
              Ok((None, search)) => {{
                  Ok(ConversionResult::Failure(
@@ -1534,33 +1729,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ))
              }}
              Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
-@@ -8030,7 +8167,9 @@
-                                          descriptorProvider,
-                                          isMember="Dictionary",
-                                          defaultValue=member.defaultValue,
--                                         exceptionCode="return Err(());\n"))
-+                                         exceptionCode="return Err(());\n",
-+                                         # (kweb)
-+                                         enumErrorContext=(dictionary.identifier.name, member.identifier.name)))
-             for member in dictionary.members]
- 
-     def define(self) -> str:
-@@ -8266,7 +8405,9 @@
+@@ -8295,6 +8418,8 @@
+                     isMember="Dictionary",
+                     defaultValue=member.defaultValue,
+                     exceptionCode="return Err(());\n",
++                    # (kweb)
++                    enumErrorContext=(dictionary.identifier.name, member.identifier.name),
+                 ),
+             )
+             for member in dictionary.members
+@@ -8554,8 +8679,10 @@
          assert (member.defaultValue is None) == (default is None)
          if not member.optional:
              assert default is None
--            default = (f'throw_type_error(cx, c"Missing required member \\"{member.identifier.name}\\".");\n'
 +            # (kweb) As Firefox says it (which also names the method that was called).
-+            default = (f'throw_type_error(cx, c"Missing required \'{member.identifier.name}\' member of '
-+                       f'{self.dictionary.identifier.name}.");\n'
-                        "return Err(());")
+             default = (
+-                f'throw_type_error(cx, c"Missing required member \\"{member.identifier.name}\\".");\nreturn Err(());'
++                f'throw_type_error(cx, c"Missing required \'{member.identifier.name}\' member of '
++                       f'{self.dictionary.identifier.name}.");\nreturn Err(());'
+             )
          elif not default:
              default = "None"
-@@ -9441,7 +9582,17 @@
+@@ -9800,15 +9927,21 @@
+                 // Returns itself per https://webidl.spec.whatwg.org/#es-set-add
+                 let result = this;
                  """,
-                 trt=trait,
-                 method=methodName))
+-                    trt=trait,
+-                    method=methodName,
+-                ),
+-            )
 -        elif methodName in ["has", "delete", "get"]:  # one argument
+-            CGGeneric.__init__(
+-                self,
+-                fill(
+-                    """
++                trt=trait,
++                method=methodName))
 +        elif methodName == "get":  # (kweb) `undefined` for a key that isn't there; it was `null`.
 +            CGGeneric.__init__(self, fill(
 +                """
@@ -1572,10 +1776,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                trt=trait,
 +                method=methodName))
 +        elif methodName in ["has", "delete"]:  # one argument
-             CGGeneric.__init__(self, fill(
-                 """
++            CGGeneric.__init__(self, fill(
++                """
                  let result = ${trt}::${method}(this, cx, arg0);
-@@ -9525,6 +9676,22 @@
+                 """,
+                     trt=trait,
+@@ -9905,6 +10038,22 @@
      return "_".join(m.group(0).upper() for m in re.finditer("[A-Z][a-z]*", s))
  
  
@@ -1598,7 +1804,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  def process_arg(expr: str, arg: IDLArgument | FakeArgument) -> str:
      if arg.type.isGeckoInterface() and not arg.type.unroll().inner.isCallback():
          if arg.variadic or arg.type.isSequence():
-@@ -9779,12 +9946,12 @@
+@@ -10197,12 +10346,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
@@ -1664,7 +1870,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/conversions.rs b/servo-script-bindings/conversions.rs
 --- a/servo-script-bindings/conversions.rs
 +++ b/servo-script-bindings/conversions.rs
-@@ -427,10 +427,11 @@
+@@ -434,10 +434,11 @@
          };
          match Finite::new(result) {
              Some(v) => Ok(ConversionResult::Success(v)),
@@ -1680,7 +1886,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -536,7 +537,9 @@
+@@ -543,7 +544,9 @@
      };
  
      unsafe {
@@ -1757,8 +1963,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) use crate::conversions::native_from_handlevalue;
      pub(crate) use crate::conversions::{
          StringificationBehavior, is_array_like, jsid_to_string, native_from_object_static,
-@@ -122,7 +123,7 @@
-     pub(crate) use crate::mem::malloc_size_of_including_raw_self;
+@@ -124,7 +125,7 @@
+     };
      pub(crate) use crate::namespace::NamespaceObjectClass;
      pub(crate) use crate::proxyhandler::{get_expando_object, set_property_descriptor};
 -    #[cfg(feature = "testbinding")]
@@ -2039,10 +2245,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/reflector.rs b/servo-script-bindings/reflector.rs
 --- a/servo-script-bindings/reflector.rs
 +++ b/servo-script-bindings/reflector.rs
-@@ -49,6 +49,11 @@
+@@ -50,6 +50,11 @@
      size: T,
      /// Cached prototype ID for fast type checks.
-     proto_id: Cell<u16>,
+     proto_id: u16,
 +    /// (kweb) The DOM class of the JS object, cached when it is made (`wrap`): the
 +    /// generated `type_id()` (what kind of node it is, which `vtable_for` and many a
 +    /// check ask at every node) read it from the JS object, its shape and class.
@@ -2051,8 +2257,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  unsafe impl<T> js::gc::Traceable for Reflector<T> {
-@@ -85,6 +90,18 @@
-         self.proto_id.set(id);
+@@ -80,6 +85,18 @@
+         self.proto_id
      }
  
 +    /// (kweb) The cached DOM class, if the object was made by `wrap`.
@@ -2070,10 +2276,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Initialize the reflector. (May be called only once.)
      ///
      /// # Safety
-@@ -112,6 +129,7 @@
+@@ -107,6 +124,7 @@
          Reflector {
              object: Heap::default(),
-             proto_id: Cell::new(u16::MAX),
+             proto_id: u16::MAX,
 +            dom_class: Cell::new(None),
              size: T::default(),
          }
@@ -2093,7 +2299,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          unsafe fn add_to_root_list(object: *const dyn JSTraceable) -> *const RootCollection {
              assert_in_script();
              STACK_ROOTS.with(|root_list| {
-@@ -394,6 +398,8 @@
+@@ -398,6 +402,8 @@
  /// [cstack]: https://developer.mozilla.org/en-US/docs/Mozilla/Projects/SpiderMonkey/Internals/GC/Exact_Stack_Rooting
  pub struct RootCollection {
      roots: UnsafeCell<Vec<*const dyn JSTraceable>>,
@@ -2102,10 +2308,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl RootCollection {
-@@ -402,22 +408,67 @@
-     pub const fn new() -> RootCollection {
+@@ -406,22 +412,67 @@
+     pub fn new() -> RootCollection {
          RootCollection {
-             roots: UnsafeCell::new(vec![]),
+             roots: UnsafeCell::new(Vec::with_capacity(256)),
 +            last_removed: std::cell::Cell::new(0),
          }
      }
@@ -2239,7 +2445,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return if EXCEPTION_TO_REJECTION {
                  exception_to_promise(cx, args.rval())
              } else {
-@@ -592,9 +601,123 @@
+@@ -592,9 +601,114 @@
          //  || cross_origin_operation == false && this_class_cross_origin == false]
      }
  
@@ -2273,20 +2479,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// The line and column of the script that is running, if it is one that is asked for.
 +    pub(super) fn caller(cx: &mut JSContext, wanted: &str) -> Option<String> {
-+        let mut file = vec![0u8; 1024];
-+        let (mut line, mut column) = (0, 0);
-+        let known = unsafe {
-+            js::rust::wrappers2::DescribeScriptedCaller(
-+                cx,
-+                file.as_mut_ptr().cast(),
-+                file.len(),
-+                &mut line,
-+                &mut column,
-+            )
-+        };
-+        let end = file.iter().position(|byte| *byte == 0).unwrap_or(0);
-+        let file = String::from_utf8_lossy(&file[..end]);
-+        (known && file.contains(wanted)).then(|| format!("{line}:{column}"))
++        let caller = js::rust::describe_scripted_caller(cx).ok()?;
++        caller
++            .filename
++            .contains(wanted)
++            .then(|| format!("{}:{}", caller.line, caller.col))
 +    }
 +
 +    pub(super) unsafe fn name_of(cx: &mut JSContext, vp: *mut JSVal, argc: u32) -> String {
@@ -2363,7 +2560,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  /// Generic method of IDL interface.
  ///
  /// # Safety
-@@ -867,6 +990,12 @@
+@@ -867,6 +981,12 @@
              (interface.define)(&mut cx, Handle::from_raw(obj));
              *rval = true;
          } else {
@@ -2920,18 +3117,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    Promise<undefined> writeText(DOMString data);
  };
  
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Console.webidl b/servo-script-bindings/webidls/Console.webidl
---- a/servo-script-bindings/webidls/Console.webidl
-+++ b/servo-script-bindings/webidls/Console.webidl
-@@ -18,7 +18,7 @@
-   undefined trace(any... data);
-   undefined warn(any... messages);
-   undefined dir(optional any item, optional object? options);
--  // undefined dirxml(any... data);
-+  undefined dirxml(any... data);
- 
-   // Counting
-   undefined count(optional DOMString label = "default");
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ContentVisibilityAutoStateChangeEvent.webidl b/servo-script-bindings/webidls/ContentVisibilityAutoStateChangeEvent.webidl
 --- a/servo-script-bindings/webidls/ContentVisibilityAutoStateChangeEvent.webidl
 +++ b/servo-script-bindings/webidls/ContentVisibilityAutoStateChangeEvent.webidl
@@ -3159,12 +3344,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CSSKeyframesRule.webidl b/servo-script-bindings/webidls/CSSKeyframesRule.webidl
 --- a/servo-script-bindings/webidls/CSSKeyframesRule.webidl
 +++ b/servo-script-bindings/webidls/CSSKeyframesRule.webidl
-@@ -8,6 +8,9 @@
+@@ -8,7 +8,9 @@
    [SetterThrows]
             attribute DOMString   name;
    readonly attribute CSSRuleList cssRules;
 +  // (kweb)
-+  readonly attribute unsigned long length;
+   readonly attribute unsigned long length;
 +  getter CSSKeyframeRule (unsigned long index);
  
    undefined            appendRule(DOMString rule);
@@ -4284,6 +4469,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  readonly attribute AudioParam attack;
 +  readonly attribute AudioParam release;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ElementContentEditable.webidl b/servo-script-bindings/webidls/ElementContentEditable.webidl
+--- a/servo-script-bindings/webidls/ElementContentEditable.webidl
++++ b/servo-script-bindings/webidls/ElementContentEditable.webidl
+@@ -8,6 +8,5 @@
+   [CEReactions, SetterThrows]
+   attribute DOMString contentEditable;
+   readonly attribute boolean isContentEditable;
+-  [CEReactions]
+-  attribute DOMString inputMode;
++  // (kweb: inputMode is in HTMLElement.webidl, where Firefox has it in the order.)
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl b/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl
 --- a/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl
 +++ b/servo-script-bindings/webidls/ElementCSSInlineStyle.webidl
@@ -4333,15 +4529,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // https://html.spec.whatwg.org/multipage/#dom-parsing-and-serialization
-@@ -152,6 +168,35 @@
- // https://fullscreen.spec.whatwg.org/#api
- partial interface Element {
-   Promise<undefined> requestFullscreen();
-+  // (kweb)
-+  attribute EventHandler onfullscreenchange;
-+  attribute EventHandler onfullscreenerror;
-+};
-+
+@@ -172,6 +188,32 @@
+   attribute EventHandler onfullscreenerror;
+ };
+ 
 +// (kweb) https://w3c.github.io/pointerlock/#extensions-to-the-element-interface
 +partial interface Element {
 +  Promise<undefined> requestPointerLock(optional PointerLockOptions options = {});
@@ -4366,9 +4557,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Func="Window::under_firefox_identity"] Promise<undefined> mozRequestFullScreen();
 +  [Func="Window::under_firefox_identity"] undefined setCapture(optional boolean retargetToElement = false);
 +  [Func="Window::under_firefox_identity"] undefined releaseCapture();
- };
- 
++};
++
  // https://w3c.github.io/pointerevents/#extensions-to-the-element-interface
+ partial interface Element {
+   [Throws] undefined setPointerCapture(long pointerId);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EncryptedMediaExtensions.webidl b/servo-script-bindings/webidls/EncryptedMediaExtensions.webidl
 --- a/servo-script-bindings/webidls/EncryptedMediaExtensions.webidl
 +++ b/servo-script-bindings/webidls/EncryptedMediaExtensions.webidl
@@ -4573,17 +4766,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTColorBufferFloat.webidl b/servo-script-bindings/webidls/EXTColorBufferFloat.webidl
 --- a/servo-script-bindings/webidls/EXTColorBufferFloat.webidl
 +++ b/servo-script-bindings/webidls/EXTColorBufferFloat.webidl
-@@ -0,0 +1,10 @@
-+/* This Source Code Form is subject to the terms of the Mozilla Public
-+ * License, v. 2.0. If a copy of the MPL was not distributed with this
-+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
-+
-+// skip-unless CARGO_FEATURE_WEBGL
-+
-+// (kweb) https://registry.khronos.org/webgl/extensions/EXT_color_buffer_float/
+@@ -7,6 +7,7 @@
+  * https://www.khronos.org/registry/webgl/extensions/EXT_color_buffer_float/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++// (kweb) In workers too, as the contexts are.
 +[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
-+interface EXTColorBufferFloat {
-+};
+ interface EXTColorBufferFloat {
+ }; // interface EXT_color_buffer_float
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTColorBufferHalfFloat.webidl b/servo-script-bindings/webidls/EXTColorBufferHalfFloat.webidl
 --- a/servo-script-bindings/webidls/EXTColorBufferHalfFloat.webidl
 +++ b/servo-script-bindings/webidls/EXTColorBufferHalfFloat.webidl
@@ -4947,18 +5138,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FontFaceSet.webidl b/servo-script-bindings/webidls/FontFaceSet.webidl
 --- a/servo-script-bindings/webidls/FontFaceSet.webidl
 +++ b/servo-script-bindings/webidls/FontFaceSet.webidl
-@@ -2,24 +2,21 @@
-  * License, v. 2.0. If a copy of the MPL was not distributed with this
-  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
- 
--/*
-+// (kweb)
- dictionary FontFaceSetLoadEventInit : EventInit {
-   sequence<FontFace> fontfaces = [];
- };
- 
--[Exposed=(Window,Worker)]
-+[Exposed=(Window,Worker), Pref="dom_fontface_enabled"]
+@@ -10,9 +10,7 @@
+ [Exposed=(Window,Worker), Pref="dom_fontface_enabled"]
  interface FontFaceSetLoadEvent : Event {
    constructor(DOMString type, optional FontFaceSetLoadEventInit eventInitDict = {});
 -  // WebIDL needs to support FrozenArray & SameObject
@@ -4968,28 +5149,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  enum FontFaceSetLoadStatus { "loading" , "loaded" };
--*/
- 
- // https://drafts.csswg.org/css-font-loading/#FontFaceSet-interface
--[Exposed=(Window /*, Worker */)]
-+[Exposed=(Window,Worker)]
- interface FontFaceSet : EventTarget {
-   // constructor(sequence<FontFace> initialFaces);
- 
-@@ -33,9 +30,9 @@
-   undefined clear();
- 
-   // events for when loading state changes
--  // attribute EventHandler onloading;
--  // attribute EventHandler onloadingdone;
--  // attribute EventHandler onloadingerror;
-+  attribute EventHandler onloading;
-+  attribute EventHandler onloadingdone;
-+  attribute EventHandler onloadingerror;
- 
-   // check and start loads if appropriate
-   // and fulfill promise when all loads complete
-@@ -44,11 +41,12 @@
+@@ -46,7 +44,8 @@
  
    // return whether all fonts in the fontlist are loaded
    // (does not initiate load if not available)
@@ -4999,24 +5159,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    // async notification that font loading and layout operations are done
    readonly attribute Promise<FontFaceSet> ready;
- 
-   // loading state, "loading" while one or more fonts loading, "loaded" otherwise
--  // readonly attribute FontFaceSetLoadStatus status;
-+  readonly attribute FontFaceSetLoadStatus status;
- };
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FontFaceSource.webidl b/servo-script-bindings/webidls/FontFaceSource.webidl
---- a/servo-script-bindings/webidls/FontFaceSource.webidl
-+++ b/servo-script-bindings/webidls/FontFaceSource.webidl
-@@ -8,4 +8,4 @@
- };
- 
- Document includes FontFaceSource;
--// WorkerGlobalScope includes FontFaceSource;
-+WorkerGlobalScope includes FontFaceSource;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FontFace.webidl b/servo-script-bindings/webidls/FontFace.webidl
 --- a/servo-script-bindings/webidls/FontFace.webidl
 +++ b/servo-script-bindings/webidls/FontFace.webidl
-@@ -10,18 +10,21 @@
+@@ -10,12 +10,15 @@
    CSSOMString width;
    CSSOMString stretch = "normal";  // alias for width, sets the same attribute
    CSSOMString unicodeRange = "U+0-10FFFF";
@@ -5032,13 +5178,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  enum FontFaceLoadStatus { "unloaded", "loading", "loaded", "error" };
- 
- // https://drafts.csswg.org/css-font-loading/#fontface-interface
--[Exposed=(Window /*, Worker */), Pref="dom_fontface_enabled"] // TODO: Add support for FontFace in Workers.
-+[Exposed=(Window,Worker), Pref="dom_fontface_enabled"]
- interface FontFace {
-   constructor(CSSOMString family, (CSSOMString or BufferSource) source,
-                 optional FontFaceDescriptors descriptors = {});
 @@ -35,6 +38,10 @@
    attribute CSSOMString width;
    [SetterThrows]
@@ -5302,22 +5441,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  // (kweb) reflected, as the standard has it
 +  [CEReactions] attribute DOMString clear;
  };
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLButtonElement.webidl b/servo-script-bindings/webidls/HTMLButtonElement.webidl
---- a/servo-script-bindings/webidls/HTMLButtonElement.webidl
-+++ b/servo-script-bindings/webidls/HTMLButtonElement.webidl
-@@ -40,4 +40,8 @@
-   undefined setCustomValidity(DOMString error);
- 
-   readonly attribute NodeList labels;
-+
-+  // (kweb) https://html.spec.whatwg.org/multipage/#popovertargetattributes
-+  [CEReactions] attribute Element? popoverTargetElement;
-+  [CEReactions] attribute DOMString popoverTargetAction;
- };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLCanvasElement.webidl b/servo-script-bindings/webidls/HTMLCanvasElement.webidl
 --- a/servo-script-bindings/webidls/HTMLCanvasElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLCanvasElement.webidl
-@@ -32,7 +32,7 @@
+@@ -35,7 +35,7 @@
  };
  
  partial interface HTMLCanvasElement {
@@ -5341,15 +5468,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLElement.webidl b/servo-script-bindings/webidls/HTMLElement.webidl
 --- a/servo-script-bindings/webidls/HTMLElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLElement.webidl
-@@ -12,7 +12,6 @@
-   [CEReactions] attribute DOMString lang;
-   [CEReactions] attribute boolean translate;
-   [CEReactions] attribute DOMString dir;
--  readonly attribute DOMStringMap dataset;
- 
-   [Pref="dom_microdata_testing_enabled"]
-   sequence<DOMString>? propertyNames();
-@@ -25,39 +24,43 @@
+@@ -24,11 +24,15 @@
    undefined click();
    [CEReactions] attribute DOMString accessKey;
    readonly attribute DOMString accessKeyLabel;
@@ -5369,19 +5488,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    [CEReactions] attribute [LegacyNullToEmptyString] DOMString innerText;
    [CEReactions, Throws] attribute [LegacyNullToEmptyString] DOMString outerText;
- 
-   [Throws] ElementInternals attachInternals();
- 
--  // The popover API
--  // undefined showPopover(optional ShowPopoverOptions options = {});
--  // undefined hidePopover();
--  // boolean togglePopover(optional (TogglePopoverOptions or boolean) options = {});
--  // [CEReactions] attribute DOMString? popover;
-+  // The popover API (kweb: dom/html/popover.rs)
-+  [Throws] undefined showPopover(optional ShowPopoverOptions options = {});
-+  [Throws] undefined hidePopover();
-+  [Throws] boolean togglePopover(optional (TogglePopoverOptions or boolean) options = {});
-+  [CEReactions] attribute DOMString? popover;
+@@ -41,8 +45,8 @@
+   [Throws] boolean togglePopover(optional (TogglePopoverOptions or boolean) options = {});
+   [CEReactions] attribute DOMString? popover;
  
 -  // [CEReactions, Reflect, ReflectRange=(0, 8)] attribute unsigned long headingOffset;
 -  // [CEReactions, Reflect] attribute boolean headingReset;
@@ -5389,21 +5498,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [CEReactions] attribute boolean headingReset;
  };
  
--// dictionary ShowPopoverOptions {
--//   HTMLElement source;
--// };
--//
--// dictionary TogglePopoverOptions : ShowPopoverOptions {
--//   boolean force;
--// };
-+dictionary ShowPopoverOptions {
-+  HTMLElement source;
-+};
-+
-+dictionary TogglePopoverOptions : ShowPopoverOptions {
-+  boolean force;
-+};
- 
+ dictionary ShowPopoverOptions {
+@@ -56,7 +60,7 @@
  // http://dev.w3.org/csswg/cssom-view/#extensions-to-the-htmlelement-interface
  partial interface HTMLElement {
    // CSSOM things are not [Pure] because they can flush
@@ -5582,23 +5678,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [CEReactions]
             attribute boolean defaultChecked;
             attribute boolean checked;
-@@ -106,17 +106,26 @@
+@@ -106,6 +106,7 @@
    [Throws]
             undefined setSelectionRange(unsigned long start, unsigned long end, optional DOMString direction);
  
 +  // (kweb) https://html.spec.whatwg.org/multipage/#dom-input-showpicker
-+  [Throws] undefined showPicker();
-+
-   // also has obsolete members
+   [Throws] undefined showPicker();
  
-   // Select with file-system paths for testing purpose
-   [Pref="dom_testing_html_input_element_select_files_enabled"]
-   undefined selectFiles(sequence<DOMString> path);
-+
-+  // (kweb) https://html.spec.whatwg.org/multipage/#popovertargetattributes
-+  [CEReactions] attribute Element? popoverTargetElement;
-+  [CEReactions] attribute DOMString popoverTargetAction;
- };
+   // also has obsolete members
+@@ -118,10 +119,12 @@
  
  // https://html.spec.whatwg.org/multipage/#HTMLInputElement-partial
  partial interface HTMLInputElement {
@@ -5612,6 +5700,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [CEReactions, Func="Window::not_under_firefox_identity"] attribute unsigned long hspace;
 +  [CEReactions, Func="Window::not_under_firefox_identity"] attribute unsigned long vspace;
  };
+ 
+ // https://wicg.github.io/entries-api/#html-forms
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLLegendElement.webidl b/servo-script-bindings/webidls/HTMLLegendElement.webidl
 --- a/servo-script-bindings/webidls/HTMLLegendElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLLegendElement.webidl
@@ -5646,7 +5736,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -  [SameObject, PutForwards=value] readonly attribute DOMTokenList blocking;
 +  [SameObject, PutForwards=value, Func="Window::not_under_firefox_identity"] readonly attribute DOMTokenList blocking;
    [CEReactions] attribute boolean disabled;
-   // [CEReactions] attribute DOMString fetchPriority;
+   [CEReactions] attribute DOMString fetchPriority;
  
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLMediaElement.webidl b/servo-script-bindings/webidls/HTMLMediaElement.webidl
 --- a/servo-script-bindings/webidls/HTMLMediaElement.webidl
@@ -5783,18 +5873,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  // (kweb) reflected, as the standard has it
 +  [CEReactions] attribute boolean compact;
  };
-diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLOrSVGOrMathMLElement.webidl b/servo-script-bindings/webidls/HTMLOrSVGOrMathMLElement.webidl
---- a/servo-script-bindings/webidls/HTMLOrSVGOrMathMLElement.webidl
-+++ b/servo-script-bindings/webidls/HTMLOrSVGOrMathMLElement.webidl
-@@ -15,7 +15,7 @@
- };
- 
- interface mixin HTMLOrSVGOrMathMLElement {
--  // [SameObject] readonly attribute DOMStringMap dataset;
-+  [SameObject] readonly attribute DOMStringMap dataset;
-   attribute DOMString nonce; // intentionally no [CEReactions]
- 
-   [CEReactions] attribute boolean autofocus;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLParamElement.webidl b/servo-script-bindings/webidls/HTMLParamElement.webidl
 --- a/servo-script-bindings/webidls/HTMLParamElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLParamElement.webidl
@@ -7439,7 +7517,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PerformanceResourceTiming.webidl b/servo-script-bindings/webidls/PerformanceResourceTiming.webidl
 --- a/servo-script-bindings/webidls/PerformanceResourceTiming.webidl
 +++ b/servo-script-bindings/webidls/PerformanceResourceTiming.webidl
-@@ -9,9 +9,11 @@
+@@ -9,7 +9,9 @@
  // https://w3c.github.io/resource-timing/#sec-performanceresourcetiming
  [Exposed=(Window,Worker)]
  interface PerformanceResourceTiming : PerformanceEntry {
@@ -7447,11 +7525,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      readonly attribute DOMString           initiatorType;
 +    readonly attribute DOMString           deliveryType;
      readonly attribute DOMString           nextHopProtocol;
--    // readonly attribute DOMHighResTimeStamp workerStart;
-+    readonly attribute DOMHighResTimeStamp workerStart;
+     readonly attribute DOMHighResTimeStamp workerStart;
      readonly attribute DOMHighResTimeStamp redirectStart;
-     readonly attribute DOMHighResTimeStamp redirectEnd;
-     readonly attribute DOMHighResTimeStamp fetchStart;
 @@ -21,10 +23,16 @@
      readonly attribute DOMHighResTimeStamp connectEnd;
      readonly attribute DOMHighResTimeStamp secureConnectionStart;
@@ -8726,19 +8801,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -  //[SameObject] readonly attribute SVGAnimatedString target;
 -  //attribute DOMString download;
 -  //attribute USVString ping;
--  //attribute DOMString rel;
--  //[SameObject, PutForwards=value] readonly attribute DOMTokenList relList;
--  //attribute DOMString hreflang;
--  //attribute DOMString type;
 +  [SameObject] readonly attribute SVGAnimatedString target;
 +  attribute DOMString download;
 +  attribute DOMString ping;
-+  attribute DOMString rel;
+   attribute DOMString rel;
 +  attribute DOMString referrerPolicy;
-+  [SameObject, PutForwards=value] readonly attribute DOMTokenList relList;
- 
--  //attribute DOMString referrerPolicy;
--};
+   [SameObject, PutForwards=value] readonly attribute DOMTokenList relList;
++
 +  // HTMLHyperlinkElementUtils, but for `href`.
 +  readonly attribute USVString origin;
 +  attribute USVString protocol;
@@ -8751,13 +8820,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  attribute USVString search;
 +  attribute USVString hash;
 +
-+  attribute DOMString hreflang;
-+  attribute DOMString type;
+   attribute DOMString hreflang;
+   attribute DOMString type;
  
--// SVGAElement includes SVGURIReference;
--// SVGAElement includes HTMLHyperlinkElementUtils;
+-  attribute DOMString referrerPolicy;
 +  [SameObject] readonly attribute SVGAnimatedString href;
-+};
+ };
+-
+-// SVGAElement includes SVGURIReference;
+-SVGAElement includes HTMLHyperlinkElementUtils;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGAngle.webidl b/servo-script-bindings/webidls/SVGAngle.webidl
 --- a/servo-script-bindings/webidls/SVGAngle.webidl
 +++ b/servo-script-bindings/webidls/SVGAngle.webidl
@@ -9101,7 +9172,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SVGElement.webidl b/servo-script-bindings/webidls/SVGElement.webidl
 --- a/servo-script-bindings/webidls/SVGElement.webidl
 +++ b/servo-script-bindings/webidls/SVGElement.webidl
-@@ -5,20 +5,22 @@
+@@ -5,18 +5,22 @@
  // https://svgwg.org/svg2-draft/types.html#InterfaceSVGElement
  [Exposed=Window]
  interface SVGElement : Element {
@@ -9112,8 +9183,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  readonly attribute SVGSVGElement? ownerSVGElement;
 +  readonly attribute SVGElement? viewportElement;
  
--  //[SameObject] readonly attribute DOMStringMap dataset;
--
 -  //readonly attribute SVGSVGElement? ownerSVGElement;
 -  //readonly attribute SVGElement? viewportElement;
 -
@@ -11835,15 +11904,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use js::jsval::{PrivateValue, UndefinedValue};
  use js::rust::wrappers2::{
      JS_InitializePropertiesFromCompatibleNativeObject, JS_WrapObject, NewProxyObject,
-@@ -58,10 +62,31 @@
+@@ -34,6 +38,8 @@
+     // this function has to be more general because we do not have the correct type for globalscope.
+     pub(crate) proto_object_fn: ProtoObjectFn,
+     pub(crate) has_legacy_unforgeable_members: bool,
++    /// (kweb) See [`EMULATES_UNDEFINED_PROXY_CLASS`].
++    pub(crate) emulates_undefined: bool,
+ }
+ 
+ #[cfg_attr(crown, allow(crown::unrooted_must_root))]
+@@ -54,10 +60,32 @@
+             &config,
+             obj.handle_mut(),
          );
-         let root = raw.reflect_with(obj.get());
-         root.reflector().set_proto_id(config.prototype_id as u16);
+-        raw.reflect_with(obj.get())
++        let root = raw.reflect_with(obj.get());
 +        // (kweb) See `Reflector::dom_class`.
 +        if let Ok(class) = crate::conversions::get_dom_class(obj.get()) {
 +            root.reflector().set_dom_class(class);
 +        }
-         root
++        root
      }
  }
  
@@ -11867,16 +11947,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  // `wrap` is instantiated many times, so we move most of the code into this non-generic helper.
  unsafe fn wrap_object(
      cx: &mut JSContext,
-@@ -93,12 +118,18 @@
+@@ -89,12 +117,17 @@
                      true,
                  ));
              } else {
-+                let class: *const JSClass =
-+                    if config.prototype_id == PrototypeList::ID::HTMLAllCollection {
-+                        &EMULATES_UNDEFINED_PROXY_CLASS
-+                    } else {
-+                        ptr::null()
-+                    };
++                let class: *const JSClass = if config.emulates_undefined {
++                    &EMULATES_UNDEFINED_PROXY_CLASS
++                } else {
++                    ptr::null()
++                };
                  rval.set(NewProxyObject(
                      cx,
                      handler,
