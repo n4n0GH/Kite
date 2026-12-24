@@ -1244,7 +1244,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/lib.rs b/servo-pixels/lib.rs
 --- a/servo-pixels/lib.rs
 +++ b/servo-pixels/lib.rs
-@@ -2,7 +2,11 @@
+@@ -2,7 +2,12 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
@@ -1252,11 +1252,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  mod decoding;
 +pub mod discard;
 +pub mod foreign;
++pub mod placeholder;
 +pub mod stream;
  mod snapshot;
  
  use std::borrow::Cow;
-@@ -21,6 +25,8 @@
+@@ -21,6 +26,8 @@
  use servo_base::cross_process_instant::CrossProcessInstant;
  use servo_base::generic_channel::GenericSharedMemory;
  pub use snapshot::*;
@@ -1265,7 +1266,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  use webrender_api::units::DeviceIntSize;
  use webrender_api::{
      ImageDescriptor, ImageDescriptorFlags, ImageFormat as WebRenderImageFormat, ImageKey,
-@@ -297,6 +303,158 @@
+@@ -297,6 +304,158 @@
      pub is_opaque: bool,
  }
  
@@ -1424,7 +1425,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  #[derive(Clone, MallocSizeOf)]
  pub struct RasterImage {
      pub metadata: ImageMetadata,
-@@ -304,8 +462,8 @@
+@@ -304,8 +463,8 @@
      pub id: Option<ImageKey>,
      pub cors_status: CorsStatus,
      pub load_time: Option<CrossProcessInstant>,
@@ -1435,7 +1436,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      pub frames: Vec<ImageFrame>,
      /// Whether or not all of the frames of this image are opaque.
      pub is_opaque: bool,
-@@ -344,12 +502,14 @@
+@@ -344,12 +503,14 @@
      }
  }
  
@@ -1452,7 +1453,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  impl ImageFrameView<'_> {
-@@ -366,9 +526,13 @@
+@@ -366,9 +527,13 @@
      fn frame_view<'image>(&'image self, frame: &ImageFrame) -> ImageFrameView<'image> {
          ImageFrameView {
              delay: frame.delay,
@@ -1467,7 +1468,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          }
      }
  
-@@ -399,7 +563,7 @@
+@@ -399,7 +564,7 @@
              size.cast(),
              format,
              alpha_mode,
@@ -1476,7 +1477,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              self.frames[0].byte_range.clone(),
          )
      }
-@@ -424,16 +588,19 @@
+@@ -424,16 +589,19 @@
          let (format, data, should_animate) = match self.format {
              PixelFormat::BGRA8 => (
                  WebRenderImageFormat::BGRA8,
@@ -1500,7 +1501,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
                  let mut bytes = Vec::with_capacity(frame_bytes.len() / 3 * 4);
                  for rgb in frame_bytes.chunks(3) {
                      bytes.extend_from_slice(&[rgb[2], rgb[1], rgb[0], 0xff]);
-@@ -503,7 +670,7 @@
+@@ -503,7 +671,7 @@
              format: self.format,
              id: self.id,
              cors_status: self.cors_status,
@@ -1509,7 +1510,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              frames: self.frames.clone(),
              is_opaque: self.is_opaque,
          })
-@@ -524,6 +691,14 @@
+@@ -524,6 +692,14 @@
  pub struct ImageMetadata {
      pub width: u32,
      pub height: u32,
@@ -1524,7 +1525,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  // FIXME: Images must not be copied every frame. Instead we should atomically
-@@ -546,10 +721,21 @@
+@@ -546,10 +722,21 @@
                  return None;
              };
  
@@ -1547,7 +1548,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              }
          },
      }
-@@ -569,6 +755,9 @@
+@@ -569,6 +756,9 @@
          Ok(ImageFormat::Bmp)
      } else if is_ico(buffer) {
          Ok(ImageFormat::Ico)
@@ -1557,6 +1558,226 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      } else {
          Err("Image Format Not Supported")
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/placeholder.rs b/servo-pixels/placeholder.rs
+--- a/servo-pixels/placeholder.rs
++++ b/servo-pixels/placeholder.rs
+@@ -0,0 +1,216 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Canvas elements that show what an `OffscreenCanvas` draws.
++//!
++//! `canvas.transferControlToOffscreen()` makes the element a placeholder: from then on it
++//! shows the frames of the offscreen canvas, which most pages hand to a worker. The two
++//! know each other by a number only ([`PlaceholderId`]), which goes with the offscreen
++//! canvas wherever it is handed to; what belongs to the number is kept here.
++//!
++//! The offscreen canvas commits a frame at each rendering step of its own event loop,
++//! from the thread that draws (the canvas thread, the WebGL thread, or a script thread).
++//! The frame goes to the renderer straight from there, so it is on the screen also while
++//! the page's own script is busy. The element is told only of what it has to act on: a
++//! frame of another size, or every frame while something captures them. It never sees a
++//! frame half drawn: reading it (`drawImage`, `toDataURL`) reads the last one committed.
++//!
++//! The numbers hold within the process, which is where workers are. An offscreen canvas
++//! that ends up in another process draws, and nothing shows it.
++
++use std::collections::HashMap;
++use std::sync::atomic::{AtomicU64, Ordering};
++use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
++
++use euclid::default::Size2D;
++use malloc_size_of_derive::MallocSizeOf;
++use serde::{Deserialize, Serialize};
++use servo_base::generic_channel::GenericSharedMemory;
++use webrender_api::units::DeviceIntSize;
++use webrender_api::{ExternalImageData, ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey};
++
++use crate::{SharedSnapshot, Snapshot, SnapshotAlphaMode, SnapshotPixelFormat};
++
++/// What a placeholder and its offscreen canvas know each other by.
++#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize)]
++pub struct PlaceholderId(u64);
++
++/// What the renderer is given of a frame.
++pub enum Shown {
++    Raw(GenericSharedMemory),
++    External(ExternalImageData),
++}
++
++/// Reads the pixels of a frame that is a surface of the graphics card.
++pub type Read = Arc<dyn Fn() -> Option<Snapshot> + Send + Sync>;
++
++#[derive(Clone)]
++enum Picture {
++    /// Nothing is drawn: a canvas without an area, or a bitmap context given `null`.
++    Nothing,
++    Pixels(SharedSnapshot),
++    Surface(Read),
++}
++
++/// A frame as the offscreen canvas committed it.
++#[derive(Clone)]
++pub struct Frame {
++    /// The offscreen canvas's size when it was committed, which becomes the element's.
++    size: Size2D<u32>,
++    origin_clean: bool,
++    picture: Picture,
++}
++
++impl Frame {
++    pub fn size(&self) -> Size2D<u32> {
++        self.size
++    }
++
++    pub fn origin_is_clean(&self) -> bool {
++        self.origin_clean
++    }
++
++    /// Its pixels, `None` where the canvas has no area. May wait for the thread that drew
++    /// the frame, so not to be called from there.
++    pub fn read(&self) -> Option<Snapshot> {
++        let pixels = match &self.picture {
++            Picture::Nothing => None,
++            Picture::Pixels(snapshot) => Some(snapshot.to_owned()),
++            Picture::Surface(read) => read(),
++        };
++        pixels.or_else(|| (!self.size.is_empty()).then(|| Snapshot::cleared(self.size)))
++    }
++}
++
++/// The element's side.
++pub struct Element {
++    pub image_key: ImageKey,
++    pub size: Size2D<u32>,
++    /// Gives the renderer a picture for the element's image key.
++    pub show: Box<dyn Fn(ImageKey, ImageDescriptor, Shown) + Send>,
++    /// Tells the element that there is a frame it has to look at.
++    pub tell: Box<dyn Fn(PlaceholderId) + Send>,
++}
++
++struct Entry {
++    element: Element,
++    frame: Option<Frame>,
++    /// Whether the element wants to hear of every frame.
++    watched: bool,
++}
++
++static ENTRIES: LazyLock<Mutex<HashMap<PlaceholderId, Entry>>> = LazyLock::new(Default::default);
++static LAST_ID: AtomicU64 = AtomicU64::new(0);
++
++fn entries() -> MutexGuard<'static, HashMap<PlaceholderId, Entry>> {
++    ENTRIES.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// A picture of one transparent dot, for a canvas that nothing was drawn to.
++pub fn nothing() -> (ImageDescriptor, GenericSharedMemory) {
++    (
++        descriptor(Size2D::new(1, 1), ImageFormat::RGBA8, false),
++        GenericSharedMemory::from_byte(0, 4),
++    )
++}
++
++fn descriptor(size: Size2D<u32>, format: ImageFormat, opaque: bool) -> ImageDescriptor {
++    let mut flags = ImageDescriptorFlags::empty();
++    flags.set(ImageDescriptorFlags::IS_OPAQUE, opaque);
++    ImageDescriptor {
++        size: DeviceIntSize::new(size.width as i32, size.height as i32),
++        stride: None,
++        format,
++        offset: 0,
++        flags,
++    }
++}
++
++/// An element became a placeholder. The renderer has a picture for its key already.
++pub fn register(element: Element) -> PlaceholderId {
++    let id = PlaceholderId(LAST_ID.fetch_add(1, Ordering::Relaxed) + 1);
++    entries().insert(id, Entry { element, frame: None, watched: false });
++    id
++}
++
++/// The element is gone: nothing gives the renderer a picture for its key after this.
++pub fn unregister(id: PlaceholderId) {
++    let entry = entries().remove(&id);
++    // (Not under the lock: a frame may hold a channel's last sender.)
++    drop(entry);
++}
++
++pub fn is_there(id: PlaceholderId) -> bool {
++    entries().contains_key(&id)
++}
++
++/// The last frame committed.
++pub fn frame(id: PlaceholderId) -> Option<Frame> {
++    entries().get(&id)?.frame.clone()
++}
++
++/// Whether the element is to hear of every frame.
++pub fn watch(id: PlaceholderId, watched: bool) {
++    if let Some(entry) = entries().get_mut(&id) {
++        entry.watched = watched;
++    }
++}
++
++/// A frame of pixels, premultiplied in what the renderer gets of it. `None`: nothing is drawn.
++pub fn commit(id: PlaceholderId, size: Size2D<u32>, origin_clean: bool, pixels: Option<Snapshot>) {
++    let pixels = pixels.filter(|pixels| !pixels.size().is_empty() && !size.is_empty());
++    let Some(mut pixels) = pixels else {
++        let (descriptor, data) = nothing();
++        return commit_frame(id, Frame { size, origin_clean, picture: Picture::Nothing }, descriptor, Shown::Raw(data));
++    };
++    let opaque = !matches!(pixels.alpha_mode(), SnapshotAlphaMode::Transparent { .. });
++    if !opaque {
++        let format = pixels.format();
++        pixels.transform(SnapshotAlphaMode::Transparent { premultiplied: true }, format);
++    }
++    let format = match pixels.format() {
++        SnapshotPixelFormat::RGBA => ImageFormat::RGBA8,
++        SnapshotPixelFormat::BGRA => ImageFormat::BGRA8,
++    };
++    let descriptor = descriptor(pixels.size(), format, opaque);
++    // (The pixels are shared from here on, with the renderer too: no copy is made.)
++    let pixels = pixels.into_shared();
++    let whole = pixels.shared_memory();
++    let data = if whole.len() == pixels.data().len() {
++        whole
++    } else {
++        GenericSharedMemory::from_bytes(pixels.data())
++    };
++    commit_frame(id, Frame { size, origin_clean, picture: Picture::Pixels(pixels) }, descriptor, Shown::Raw(data));
++}
++
++/// A frame that is a surface of the graphics card, which `read` reads.
++pub fn commit_surface(
++    id: PlaceholderId,
++    size: Size2D<u32>,
++    origin_clean: bool,
++    descriptor: ImageDescriptor,
++    image: ExternalImageData,
++    read: Read,
++) {
++    let picture = if size.is_empty() { Picture::Nothing } else { Picture::Surface(read) };
++    commit_frame(id, Frame { size, origin_clean, picture }, descriptor, Shown::External(image));
++}
++
++fn commit_frame(id: PlaceholderId, frame: Frame, descriptor: ImageDescriptor, shown: Shown) {
++    let mut entries = entries();
++    let Some(entry) = entries.get_mut(&id) else {
++        return;
++    };
++    // (Under the lock, so that the key is still the element's: it lets go of it only after
++    // it has unregistered.)
++    (entry.element.show)(entry.element.image_key, descriptor, shown);
++    let resized = std::mem::replace(&mut entry.element.size, frame.size) != frame.size;
++    let last = entry.frame.replace(frame);
++    if resized || entry.watched {
++        (entry.element.tell)(id);
++    }
++    std::mem::drop(entries);
++    drop(last);
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/stream.rs b/servo-pixels/stream.rs
 --- a/servo-pixels/stream.rs
 +++ b/servo-pixels/stream.rs

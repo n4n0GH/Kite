@@ -13,7 +13,72 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas/canvas_data.rs b/servo-canvas/canvas_data.rs
 --- a/servo-canvas/canvas_data.rs
 +++ b/servo-canvas/canvas_data.rs
-@@ -129,10 +129,29 @@
+@@ -5,10 +5,11 @@
+ use euclid::default::{Point2D, Rect, Size2D, Transform2D};
+ use malloc_size_of::MallocSizeOfOps;
+ use paint_api::CrossProcessPaintApi;
+-use pixels::Snapshot;
++use pixels::{Snapshot, SnapshotAlphaMode};
+ use profile_traits::mem::Report;
+ use servo_base::Epoch;
+ use servo_canvas_traits::canvas::*;
++use style::color::AbsoluteColor;
+ use webrender_api::ImageKey;
+ 
+ use crate::backend::GenericDrawTarget;
+@@ -27,6 +28,9 @@
+     draw_target: DrawTarget,
+     paint_api: CrossProcessPaintApi,
+     image_key: Option<ImageKey>,
++    /// (kweb) `getContext("2d", { alpha: false })`: the bitmap is black where nothing is drawn,
++    /// and never anything but opaque.
++    opaque: bool,
+ }
+ 
+ impl<DrawTarget: GenericDrawTarget> CanvasData<DrawTarget> {
+@@ -38,6 +42,41 @@
+             draw_target: DrawTarget::new(size.max(MIN_WR_IMAGE_SIZE).cast()),
+             paint_api,
+             image_key: None,
++            opaque: false,
++        }
++    }
++
++    pub(crate) fn set_opaque(&mut self) {
++        self.opaque = true;
++        self.fill_black(None, CompositionStyle::SourceOver);
++    }
++
++    /// (kweb) A rectangle on the canvas, or all of it (in the clip).
++    fn fill_black(
++        &mut self,
++        rect: Option<(&Rect<f32>, Transform2D<f64>)>,
++        composition_style: CompositionStyle,
++    ) {
++        let whole = Rect::from_size(self.draw_target.get_size().to_f32());
++        let (rect, transform) = rect.unwrap_or((&whole, Transform2D::identity()));
++        self.draw_target.fill_rect(
++            rect,
++            FillOrStrokeStyle::Color(AbsoluteColor::BLACK),
++            CompositionOptions {
++                alpha: 1.0,
++                composition_operation: CompositionOrBlending::Composition(composition_style),
++            },
++            transform,
++        );
++    }
++
++    /// (kweb) After something was drawn: only drawing over what is there leaves an opaque
++    /// canvas opaque. What came to be clear shows black.
++    pub(crate) fn stay_opaque(&mut self, composition_options: CompositionOptions) {
++        if self.opaque &&
++            composition_options.composition_operation != CompositionOrBlending::default()
++        {
++            self.fill_black(None, CompositionStyle::DestinationOver);
+         }
+     }
+ 
+@@ -129,10 +168,29 @@
          text_bounds: Rect<f64>,
          text_runs: Vec<TextRun>,
          fill_or_stroke_style: FillOrStrokeStyle,
@@ -44,7 +109,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          self.maybe_bound_shape_with_pattern(
              fill_or_stroke_style,
              composition_options,
-@@ -152,10 +171,31 @@
+@@ -152,10 +210,31 @@
          text_runs: Vec<TextRun>,
          fill_or_stroke_style: FillOrStrokeStyle,
          line_options: LineOptions,
@@ -77,7 +142,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          self.maybe_bound_shape_with_pattern(
              fill_or_stroke_style,
              composition_options,
-@@ -228,8 +268,11 @@
+@@ -211,6 +290,15 @@
+     }
+ 
+     pub(crate) fn clear_rect(&mut self, rect: &Rect<f32>, transform: Transform2D<f64>) {
++        if self.opaque {
++            let whole = Rect::from_size(self.draw_target.get_size().to_f32());
++            if transform == Transform2D::identity() && rect.contains_rect(&whole) {
++                // (Nothing of what waits to be drawn is seen any more.)
++                self.draw_target.clear_rect(rect, transform);
++            }
++            self.fill_black(Some((rect, transform)), CompositionStyle::SourceOver);
++            return;
++        }
+         self.draw_target.clear_rect(rect, transform);
+     }
+ 
+@@ -228,8 +316,11 @@
          }
  
          if shadow_options.need_to_draw_shadow() {
@@ -90,7 +171,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
                  shadow_options,
                  composition_options,
                  transform,
-@@ -267,7 +310,7 @@
+@@ -267,7 +358,7 @@
          path: &Path,
          fill_rule: FillRule,
          style: FillOrStrokeStyle,
@@ -99,7 +180,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          composition_options: CompositionOptions,
          transform: Transform2D<f64>,
      ) {
-@@ -275,6 +318,21 @@
+@@ -275,6 +366,21 @@
              return; // Paint nothing if gradient size is zero.
          }
  
@@ -121,7 +202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          self.maybe_bound_shape_with_pattern(
              style,
              composition_options,
-@@ -293,7 +351,7 @@
+@@ -293,7 +399,7 @@
          path: &Path,
          style: FillOrStrokeStyle,
          line_options: LineOptions,
@@ -130,7 +211,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          composition_options: CompositionOptions,
          transform: Transform2D<f64>,
      ) {
-@@ -301,6 +359,22 @@
+@@ -301,6 +407,22 @@
              return; // Paint nothing if gradient size is zero.
          }
  
@@ -153,7 +234,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          self.maybe_bound_shape_with_pattern(
              style,
              composition_options,
-@@ -375,7 +449,7 @@
+@@ -333,6 +455,9 @@
+         self.draw_target = self
+             .draw_target
+             .create_similar_draw_target(&Size2D::new(size.width, size.height).cast());
++        if self.opaque {
++            self.fill_black(None, CompositionStyle::SourceOver);
++        }
+ 
+         self.update_image_rendering(None);
+     }
+@@ -354,8 +479,15 @@
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-context-2d-putimagedata>
+-    pub(crate) fn put_image_data(&mut self, snapshot: Snapshot, rect: Rect<u32>) {
++    pub(crate) fn put_image_data(&mut self, mut snapshot: Snapshot, rect: Rect<u32>) {
+         assert_eq!(rect.size, snapshot.size());
++        if self.opaque {
++            let format = snapshot.format();
++            snapshot.transform(SnapshotAlphaMode::Transparent { premultiplied: true }, format);
++            for pixel in snapshot.as_raw_bytes_mut().chunks_exact_mut(4) {
++                pixel[3] = 255;
++            }
++        }
+         let source_surface = self
+             .draw_target
+             .create_source_surface_from_data(snapshot)
+@@ -375,7 +507,7 @@
      }
  
      fn draw_with_shadow<F>(
@@ -162,7 +270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          rect: &Rect<f32>,
          shadow_options: ShadowOptions,
          composition_options: CompositionOptions,
-@@ -384,7 +458,12 @@
+@@ -384,7 +516,12 @@
      ) where
          F: FnOnce(&mut DrawTarget, Transform2D<f64>),
      {
@@ -176,7 +284,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          // Because this comes from the rect on f32 precision, casting it down should be ok.
          let mut new_draw_target = self.create_draw_target_for_shadow(&shadow_src_rect.cast());
          let shadow_transform = transform
-@@ -529,3 +608,35 @@
+@@ -529,3 +666,35 @@
          )
      }
  }
@@ -212,6 +320,78 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
 +        Size2D::new(text_bounds.width() + 2.0 * side, bottom - top + 2.0 * reach),
 +    )
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas/canvas_paint_thread.rs b/servo-canvas/canvas_paint_thread.rs
+--- a/servo-canvas/canvas_paint_thread.rs
++++ b/servo-canvas/canvas_paint_thread.rs
+@@ -128,6 +128,30 @@
+         fields(message = message.to_string())
+     )]
+     fn process_command(&mut self, message: CanvasCommand, canvas_id: CanvasId) {
++        // (kweb) What is drawn on a canvas of a context with `alpha: false`, and how.
++        let drawn = match &message {
++            CanvasCommand::FillText(_, _, _, _, composition_options, _) |
++            CanvasCommand::StrokeText(_, _, _, _, _, composition_options, _) |
++            CanvasCommand::FillRect(_, _, _, composition_options, _) |
++            CanvasCommand::StrokeRect(_, _, _, _, composition_options, _) |
++            CanvasCommand::FillPath(_, _, _, _, composition_options, _) |
++            CanvasCommand::StrokePath(_, _, _, _, composition_options, _) |
++            CanvasCommand::DrawImage(_, _, _, _, _, composition_options, _) |
++            CanvasCommand::DrawEmptyImage(_, _, _, _, composition_options, _) => {
++                Some((canvas_id, *composition_options))
++            },
++            CanvasCommand::DrawImageInOther(other, _, _, _, _, composition_options, _) => {
++                Some((*other, *composition_options))
++            },
++            _ => None,
++        };
++        self.follow_command(message, canvas_id);
++        if let Some((canvas_id, composition_options)) = drawn {
++            self.canvas(canvas_id).stay_opaque(composition_options);
++        }
++    }
++
++    fn follow_command(&mut self, message: CanvasCommand, canvas_id: CanvasId) {
+         match message {
+             CanvasCommand::Recreate(size) => self.canvas(canvas_id).recreate(size),
+             CanvasCommand::Destroy => {
+@@ -313,6 +337,14 @@
+             CanvasCommand::UpdateImage(canvas_epoch) => {
+                 self.canvas(canvas_id).update_image_rendering(canvas_epoch);
+             },
++            // (kweb)
++            CanvasCommand::CommitFrame(placeholder, size, origin_clean) => {
++                if pixels::placeholder::is_there(placeholder) {
++                    let picture = self.canvas(canvas_id).read_pixels(None);
++                    pixels::placeholder::commit(placeholder, size, origin_clean, Some(picture));
++                }
++            },
++            CanvasCommand::SetOpaque => self.canvas(canvas_id).set_opaque(),
+             CanvasCommand::PopClips(clips) => self.canvas(canvas_id).pop_clips(clips),
+             CanvasCommand::ProcessBatchMessages(messages) => {
+                 for message in messages {
+@@ -626,6 +658,22 @@
+         }
+     }
+ 
++    fn stay_opaque(&mut self, composition_options: CompositionOptions) {
++        match self {
++            #[cfg(feature = "vello")]
++            Canvas::Vello(canvas_data) => canvas_data.stay_opaque(composition_options),
++            Canvas::VelloCPU(canvas_data) => canvas_data.stay_opaque(composition_options),
++        }
++    }
++
++    fn set_opaque(&mut self) {
++        match self {
++            #[cfg(feature = "vello")]
++            Canvas::Vello(canvas_data) => canvas_data.set_opaque(),
++            Canvas::VelloCPU(canvas_data) => canvas_data.set_opaque(),
++        }
++    }
++
+     fn recreate(&mut self, size: Option<Size2D<u64>>) {
+         match self {
+             #[cfg(feature = "vello")]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas/Cargo.toml b/servo-canvas/Cargo.toml
 --- a/servo-canvas/Cargo.toml
 +++ b/servo-canvas/Cargo.toml
@@ -294,16 +474,75 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
  #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
  enum State {
      /// Scene is drawing. It will be consumed when rendered.
-@@ -54,6 +100,8 @@
+@@ -52,8 +98,10 @@
+     ctx: vello_cpu::RenderContext,
+     resources: vello_cpu::Resources,
      pixmap: vello_cpu::Pixmap,
-     clips: Vec<(Path, kurbo::Affine)>,
+-    clips: Vec<(Path, kurbo::Affine)>,
++    clips: Vec<(Path, kurbo::Affine, peniko::Fill)>,
      state: State,
 +    /// (kweb) How many `copy_surface` are among what waits to be drawn.
 +    puts_in_scene: u32,
  }
  
  impl VelloCPUDrawTarget {
-@@ -118,6 +166,7 @@
+@@ -68,22 +116,48 @@
+             f(self);
+             return;
+         }
+-        self.ctx.push_blend_layer(composition_operation.convert());
+-        f(self);
++        if self.clips.is_empty() {
++            self.ctx.push_blend_layer(composition_operation.convert());
++            f(self);
++            self.ctx.pop_layer();
++            return;
++        }
++        // (kweb) Within the clip, and with what the canvas has there. The layer has the shape of
++        // the clip (what is pushed is cut to it), so what is drawn in it is not cut again: its
++        // edges would be thinner than the clip's.
++        let transform = *self.ctx.transform();
++        self.ctx.set_transform(kurbo::Affine::IDENTITY);
++        let whole = kurbo::Rect::from_origin_size((0., 0.), self.size().cast());
++        self.ctx.push_layer(
++            Some(&whole.to_path(0.1)),
++            Some(composition_operation.convert()),
++            None,
++            None,
++            None,
++        );
++        self.ignore_clips(|self_| {
++            self_.ctx.set_transform(transform);
++            f(self_);
++        });
+         self.ctx.pop_layer();
+     }
+ 
++    /// (kweb) The clips are paths that everything drawn is cut to, one by one, as in other
++    /// browsers. They were layers with a content of their own, which came on the canvas when
++    /// the clip ended: what goes by the canvas's content (`clearRect`, `destination-out`,
++    /// `multiply` ...) found nothing there, and did nothing.
+     fn ignore_clips(&mut self, f: impl FnOnce(&mut Self)) {
+-        // pop all clip layers
+         for _ in &self.clips {
+-            self.ctx.pop_layer();
++            self.ctx.pop_clip_path();
+         }
+         f(self);
+-        // push all clip layers back
+-        for (path, affine) in &self.clips {
++        let fill_rule = *self.ctx.fill_rule();
++        for (path, affine, fill_rule) in &self.clips {
+             self.ctx.set_transform(*affine);
+-            self.ctx.push_clip_layer(&path.0);
++            self.ctx.set_fill_rule(*fill_rule);
++            self.ctx.push_clip_path(&path.0);
+         }
++        self.ctx.set_fill_rule(fill_rule);
+     }
+ 
+     fn ensure_drawing(&mut self) {
+@@ -118,6 +192,7 @@
                  self_.ctx.render(&mut self_.pixmap, &mut self_.resources);
                  self_.ctx.reset();
                  self_.state = State::Rendered;
@@ -311,7 +550,87 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              });
          }
  
-@@ -176,6 +225,7 @@
+@@ -129,24 +204,66 @@
+     }
+ 
+     fn is_viewport_cleared(&mut self, rect: &Rect<f32>, transform: Transform2D<f64>) -> bool {
+-        let transformed_rect = transform.outer_transformed_rect(&rect.cast());
+-        if transformed_rect.is_empty() {
+-            return false;
+-        }
+-        let viewport: Rect<f64> = Rect::from_size(self.get_size().cast());
+-        let Some(clip) = self.clips.iter().try_fold(viewport, |acc, (path, affine)| {
+-            let mut bez = path.0.clone();
+-            bez.apply_affine(*affine);
+-            acc.intersection(&bez.bounding_box().into())
+-        }) else {
+-            // clip makes no visible side effects
++        // (kweb) Turned rectangles, and clips of any shape, were taken for the boxes around them.
++        let Some(inverse) = transform.inverse() else {
+             return false;
+         };
+-        transformed_rect.cast().contains_rect(&viewport) && // whole viewport is cleared
+-            clip.contains_rect(&viewport) // viewport is not clipped
++        let viewport: Rect<f64> = Rect::from_size(self.get_size().cast());
++        let rect = rect.cast::<f64>();
++        // (A thousandth of a pixel is no pixel's edge.)
++        let slack = 1e-3 / transform.determinant().abs().sqrt();
++        let rect = rect.inflate(slack, slack);
++        let corners = [
++            viewport.origin,
++            Point2D::new(viewport.max_x(), viewport.min_y()),
++            Point2D::new(viewport.max_x(), viewport.max_y()),
++            Point2D::new(viewport.min_x(), viewport.max_y()),
++        ];
++        corners.into_iter().all(|corner| {
++            let corner = inverse.transform_point(corner);
++            (rect.min_x()..=rect.max_x()).contains(&corner.x) &&
++                (rect.min_y()..=rect.max_y()).contains(&corner.y)
++        }) && // whole viewport is cleared
++            self.clips.iter().all(|(path, affine, _)| {
++                upright_rect(&path.0, *affine).is_some_and(|clip| {
++                    Rect::<f64>::from(clip).contains_rect(&viewport)
++                })
++            }) // viewport is not clipped
+     }
+ }
+ 
++/// (kweb) The path on the canvas, if it is one rectangle with its sides along the canvas's.
++fn upright_rect(path: &kurbo::BezPath, affine: kurbo::Affine) -> Option<kurbo::Rect> {
++    let mut points = Vec::with_capacity(5);
++    let mut elements = path.elements().iter().peekable();
++    while let Some(element) = elements.next() {
++        match element {
++            // (`rect()` begins another subpath after its rectangle.)
++            kurbo::PathEl::MoveTo(_) if !points.is_empty() && elements.peek().is_none() => {},
++            kurbo::PathEl::MoveTo(point) if points.is_empty() => points.push(affine * *point),
++            kurbo::PathEl::LineTo(point) if points.len() < 5 => points.push(affine * *point),
++            kurbo::PathEl::ClosePath => {},
++            _ => return None,
++        }
++    }
++    if points.len() == 5 && points[4] == points[0] {
++        points.pop();
++    }
++    let [a, b, c, d] = points[..] else {
++        return None;
++    };
++    let along = |first_is_level: bool| {
++        let (level, upright) = if first_is_level {
++            ([(a, b), (c, d)], [(b, c), (d, a)])
++        } else {
++            ([(b, c), (d, a)], [(a, b), (c, d)])
++        };
++        level.iter().all(|(from, to)| from.y == to.y) &&
++            upright.iter().all(|(from, to)| from.x == to.x)
++    };
++    (along(true) || along(false)).then(|| kurbo::Rect::from_points(a, c))
++}
++
+ fn worker_thread_count(size: &Size2D<u16>) -> u16 {
+     // TODO: Somewhat arbitrary chosen, should be based on a benchmark,
+     // measuring where we start to benefit from multithreading
+@@ -176,6 +293,7 @@
              pixmap: vello_cpu::Pixmap::new(size.width, size.height),
              clips: Vec::new(),
              state: State::Rendered,
@@ -319,7 +638,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          }
      }
  
-@@ -214,21 +264,70 @@
+@@ -200,6 +318,8 @@
+             return;
+         }
+         self.ensure_drawing();
++        // (kweb) The path has the transform: that of what was drawn last was put on top.
++        self.ctx.set_transform(kurbo::Affine::IDENTITY);
+         let rect: kurbo::Rect = rect.cast().into();
+         let mut clip_path = rect.to_path(0.1);
+         clip_path.apply_affine(transform.cast().into());
+@@ -214,21 +334,70 @@
          self.ctx.pop_layer();
      }
  
@@ -398,7 +726,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              self_.ctx.set_paint(vello_cpu::Image {
                  image: vello_cpu::ImageSource::Pixmap(surface),
                  sampler: peniko::ImageSampler {
-@@ -238,9 +337,11 @@
+@@ -238,9 +407,11 @@
                      alpha: 1.0,
                  },
              });
@@ -412,7 +740,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          });
      }
  
-@@ -291,20 +392,86 @@
+@@ -291,20 +462,86 @@
          })
      }
  
@@ -511,7 +839,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
      }
  
      fn fill(
-@@ -351,17 +518,8 @@
+@@ -351,17 +588,8 @@
                      let Some(font) = font_cache.get(identifier) else {
                          return;
                      };
@@ -531,7 +859,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
                  });
              }
          })
-@@ -458,17 +616,8 @@
+@@ -388,16 +616,17 @@
+ 
+     fn pop_clip(&mut self) {
+         if self.clips.pop().is_some() {
+-            self.ctx.pop_layer();
++            self.ctx.pop_clip_path();
+         }
+     }
+ 
+     fn push_clip(&mut self, path: &Path, fill_rule: FillRule, transform: Transform2D<f64>) {
+         let affine = transform.cast().into();
++        let fill_rule = fill_rule.convert();
+         self.ctx.set_transform(affine);
+-        self.ctx.set_fill_rule(fill_rule.convert());
+-        self.ctx.push_clip_layer(&path.0);
+-        self.clips.push((path.clone(), affine));
++        self.ctx.set_fill_rule(fill_rule);
++        self.ctx.push_clip_path(&path.0);
++        self.clips.push((path.clone(), affine, fill_rule));
+         self.ctx.set_fill_rule(peniko::Fill::NonZero);
+     }
+ 
+@@ -458,17 +687,8 @@
                      let Some(font) = font_cache.get(identifier) else {
                          return;
                      };
@@ -551,7 +901,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
                  });
              }
          })
-@@ -619,3 +768,78 @@
+@@ -619,3 +839,78 @@
          }
      }
  }

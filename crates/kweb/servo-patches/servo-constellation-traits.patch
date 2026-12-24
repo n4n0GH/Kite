@@ -148,3 +148,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              ..Default::default()
          };
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/transferable.rs b/servo-constellation-traits/structured_data/transferable.rs
+--- a/servo-constellation-traits/structured_data/transferable.rs
++++ b/servo-constellation-traits/structured_data/transferable.rs
+@@ -195,4 +195,6 @@
+ pub struct TransferableOffscreenCanvas {
+     pub width: u64,
+     pub height: u64,
++    /// (kweb) The canvas element that shows its frames, if there is one.
++    pub placeholder: Option<pixels::placeholder::PlaceholderId>,
+ }

@@ -2376,6 +2376,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              *rval = false;
          }
      }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ANGLEInstancedArrays.webidl b/servo-script-bindings/webidls/ANGLEInstancedArrays.webidl
+--- a/servo-script-bindings/webidls/ANGLEInstancedArrays.webidl
++++ b/servo-script-bindings/webidls/ANGLEInstancedArrays.webidl
+@@ -7,7 +7,7 @@
+  * https://www.khronos.org/registry/webgl/extensions/ANGLE_instanced_arrays/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface ANGLEInstancedArrays {
+     const GLenum VERTEX_ATTRIB_ARRAY_DIVISOR_ANGLE = 0x88FE;
+     undefined drawArraysInstancedANGLE(GLenum mode, GLint first, GLsizei count, GLsizei primcount);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Animatable.webidl b/servo-script-bindings/webidls/Animatable.webidl
 --- a/servo-script-bindings/webidls/Animatable.webidl
 +++ b/servo-script-bindings/webidls/Animatable.webidl
@@ -4525,6 +4537,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // https://w3c.github.io/touch-events/#extensions-to-the-globaleventhandlers-mixin
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTBlendMinmax.webidl b/servo-script-bindings/webidls/EXTBlendMinmax.webidl
+--- a/servo-script-bindings/webidls/EXTBlendMinmax.webidl
++++ b/servo-script-bindings/webidls/EXTBlendMinmax.webidl
+@@ -7,7 +7,7 @@
+  * https://www.khronos.org/registry/webgl/extensions/EXT_blend_minmax/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface EXTBlendMinmax {
+   const GLenum MIN_EXT = 0x8007;
+   const GLenum MAX_EXT = 0x8008;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTClipControl.webidl b/servo-script-bindings/webidls/EXTClipControl.webidl
 --- a/servo-script-bindings/webidls/EXTClipControl.webidl
 +++ b/servo-script-bindings/webidls/EXTClipControl.webidl
@@ -4536,7 +4560,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/EXT_clip_control/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface EXTClipControl {
 +  const GLenum LOWER_LEFT_EXT = 0x8CA1;
 +  const GLenum UPPER_LEFT_EXT = 0x8CA2;
@@ -4557,9 +4581,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/EXT_color_buffer_float/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface EXTColorBufferFloat {
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTColorBufferHalfFloat.webidl b/servo-script-bindings/webidls/EXTColorBufferHalfFloat.webidl
+--- a/servo-script-bindings/webidls/EXTColorBufferHalfFloat.webidl
++++ b/servo-script-bindings/webidls/EXTColorBufferHalfFloat.webidl
+@@ -7,7 +7,7 @@
+  * https://www.khronos.org/registry/webgl/extensions/EXT_color_buffer_half_float/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface EXTColorBufferHalfFloat {
+   const GLenum RGBA16F_EXT = 0x881A;
+   const GLenum RGB16F_EXT = 0x881B;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTDepthClamp.webidl b/servo-script-bindings/webidls/EXTDepthClamp.webidl
 --- a/servo-script-bindings/webidls/EXTDepthClamp.webidl
 +++ b/servo-script-bindings/webidls/EXTDepthClamp.webidl
@@ -4571,7 +4607,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/EXT_depth_clamp/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface EXTDepthClamp {
 +  const GLenum DEPTH_CLAMP_EXT = 0x864F;
 +};
@@ -4601,9 +4637,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/EXT_float_blend/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface EXTFloatBlend {
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTFragDepth.webidl b/servo-script-bindings/webidls/EXTFragDepth.webidl
+--- a/servo-script-bindings/webidls/EXTFragDepth.webidl
++++ b/servo-script-bindings/webidls/EXTFragDepth.webidl
+@@ -7,6 +7,6 @@
+  * https://www.khronos.org/registry/webgl/extensions/EXT_frag_depth/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface EXTFragDepth {
+ }; // interface EXT_frag_depth
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTPolygonOffsetClamp.webidl b/servo-script-bindings/webidls/EXTPolygonOffsetClamp.webidl
 --- a/servo-script-bindings/webidls/EXTPolygonOffsetClamp.webidl
 +++ b/servo-script-bindings/webidls/EXTPolygonOffsetClamp.webidl
@@ -4615,11 +4662,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/EXT_polygon_offset_clamp/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface EXTPolygonOffsetClamp {
 +  const GLenum POLYGON_OFFSET_CLAMP_EXT = 0x8E1B;
 +  undefined polygonOffsetClampEXT(GLfloat factor, GLfloat units, GLfloat clamp);
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTShaderTextureLod.webidl b/servo-script-bindings/webidls/EXTShaderTextureLod.webidl
+--- a/servo-script-bindings/webidls/EXTShaderTextureLod.webidl
++++ b/servo-script-bindings/webidls/EXTShaderTextureLod.webidl
+@@ -7,6 +7,6 @@
+  * https://www.khronos.org/registry/webgl/extensions/EXT_shader_texture_lod/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface EXTShaderTextureLod {
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTsRGB.webidl b/servo-script-bindings/webidls/EXTsRGB.webidl
 --- a/servo-script-bindings/webidls/EXTsRGB.webidl
 +++ b/servo-script-bindings/webidls/EXTsRGB.webidl
@@ -4631,7 +4689,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/EXT_sRGB/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface EXTsRGB {
 +  const GLenum SRGB_EXT = 0x8C40;
 +  const GLenum SRGB_ALPHA_EXT = 0x8C42;
@@ -4652,7 +4710,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + * (kweb) https://registry.khronos.org/webgl/extensions/EXT_texture_compression_bptc/
 + */
 +
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface EXTTextureCompressionBPTC {
 +    const GLenum COMPRESSED_RGBA_BPTC_UNORM_EXT = 0x8e8c;
 +    const GLenum COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT = 0x8e8d;
@@ -4673,13 +4731,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + * (kweb) https://registry.khronos.org/webgl/extensions/EXT_texture_compression_rgtc/
 + */
 +
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface EXTTextureCompressionRGTC {
 +    const GLenum COMPRESSED_RED_RGTC1_EXT = 0x8dbb;
 +    const GLenum COMPRESSED_SIGNED_RED_RGTC1_EXT = 0x8dbc;
 +    const GLenum COMPRESSED_RED_GREEN_RGTC2_EXT = 0x8dbd;
 +    const GLenum COMPRESSED_SIGNED_RED_GREEN_RGTC2_EXT = 0x8dbe;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTTextureFilterAnisotropic.webidl b/servo-script-bindings/webidls/EXTTextureFilterAnisotropic.webidl
+--- a/servo-script-bindings/webidls/EXTTextureFilterAnisotropic.webidl
++++ b/servo-script-bindings/webidls/EXTTextureFilterAnisotropic.webidl
+@@ -7,7 +7,7 @@
+  * https://www.khronos.org/registry/webgl/extensions/EXT_texture_filter_anisotropic/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface EXTTextureFilterAnisotropic {
+   const GLenum TEXTURE_MAX_ANISOTROPY_EXT       = 0x84FE;
+   const GLenum MAX_TEXTURE_MAX_ANISOTROPY_EXT   = 0x84FF;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EXTTextureMirrorClampToEdge.webidl b/servo-script-bindings/webidls/EXTTextureMirrorClampToEdge.webidl
 --- a/servo-script-bindings/webidls/EXTTextureMirrorClampToEdge.webidl
 +++ b/servo-script-bindings/webidls/EXTTextureMirrorClampToEdge.webidl
@@ -4691,7 +4761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/EXT_texture_mirror_clamp_to_edge/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface EXTTextureMirrorClampToEdge {
 +  const GLenum MIRROR_CLAMP_TO_EDGE_EXT = 0x8743;
 +};
@@ -4706,7 +4776,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/EXT_texture_norm16/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface EXTTextureNorm16 {
 +  const GLenum R16_EXT = 0x822A;
 +  const GLenum RG16_EXT = 0x822C;
@@ -7100,7 +7170,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/OES_draw_buffers_indexed/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface OESDrawBuffersIndexed {
 +  undefined enableiOES(GLenum target, GLuint index);
 +  undefined disableiOES(GLenum target, GLuint index);
@@ -7110,6 +7180,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  undefined blendFuncSeparateiOES(GLuint buf, GLenum srcRGB, GLenum dstRGB, GLenum srcAlpha, GLenum dstAlpha);
 +  undefined colorMaskiOES(GLuint buf, GLboolean r, GLboolean g, GLboolean b, GLboolean a);
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OESElementIndexUint.webidl b/servo-script-bindings/webidls/OESElementIndexUint.webidl
+--- a/servo-script-bindings/webidls/OESElementIndexUint.webidl
++++ b/servo-script-bindings/webidls/OESElementIndexUint.webidl
+@@ -7,6 +7,6 @@
+  * https://www.khronos.org/registry/webgl/extensions/OES_element_index_uint/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface OESElementIndexUint {
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OESFboRenderMipmap.webidl b/servo-script-bindings/webidls/OESFboRenderMipmap.webidl
 --- a/servo-script-bindings/webidls/OESFboRenderMipmap.webidl
 +++ b/servo-script-bindings/webidls/OESFboRenderMipmap.webidl
@@ -7121,9 +7202,78 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/OES_fbo_render_mipmap/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface OESFboRenderMipmap {
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OESStandardDerivatives.webidl b/servo-script-bindings/webidls/OESStandardDerivatives.webidl
+--- a/servo-script-bindings/webidls/OESStandardDerivatives.webidl
++++ b/servo-script-bindings/webidls/OESStandardDerivatives.webidl
+@@ -7,7 +7,7 @@
+  * https://www.khronos.org/registry/webgl/extensions/OES_standard_derivatives/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface OESStandardDerivatives {
+     const GLenum FRAGMENT_SHADER_DERIVATIVE_HINT_OES = 0x8B8B;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OESTextureFloatLinear.webidl b/servo-script-bindings/webidls/OESTextureFloatLinear.webidl
+--- a/servo-script-bindings/webidls/OESTextureFloatLinear.webidl
++++ b/servo-script-bindings/webidls/OESTextureFloatLinear.webidl
+@@ -7,6 +7,6 @@
+  * https://www.khronos.org/registry/webgl/extensions/OES_texture_float_linear/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface OESTextureFloatLinear {
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OESTextureFloat.webidl b/servo-script-bindings/webidls/OESTextureFloat.webidl
+--- a/servo-script-bindings/webidls/OESTextureFloat.webidl
++++ b/servo-script-bindings/webidls/OESTextureFloat.webidl
+@@ -7,6 +7,6 @@
+  * https://www.khronos.org/registry/webgl/extensions/OES_texture_float/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface OESTextureFloat {
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OESTextureHalfFloatLinear.webidl b/servo-script-bindings/webidls/OESTextureHalfFloatLinear.webidl
+--- a/servo-script-bindings/webidls/OESTextureHalfFloatLinear.webidl
++++ b/servo-script-bindings/webidls/OESTextureHalfFloatLinear.webidl
+@@ -7,6 +7,6 @@
+  * https://www.khronos.org/registry/webgl/extensions/OES_texture_half_float_linear/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface OESTextureHalfFloatLinear {
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OESTextureHalfFloat.webidl b/servo-script-bindings/webidls/OESTextureHalfFloat.webidl
+--- a/servo-script-bindings/webidls/OESTextureHalfFloat.webidl
++++ b/servo-script-bindings/webidls/OESTextureHalfFloat.webidl
+@@ -7,7 +7,7 @@
+  * https://www.khronos.org/registry/webgl/extensions/OES_texture_half_float/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface OESTextureHalfFloat {
+     const GLenum HALF_FLOAT_OES = 0x8D61;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OESVertexArrayObject.webidl b/servo-script-bindings/webidls/OESVertexArrayObject.webidl
+--- a/servo-script-bindings/webidls/OESVertexArrayObject.webidl
++++ b/servo-script-bindings/webidls/OESVertexArrayObject.webidl
+@@ -7,7 +7,7 @@
+  * https://www.khronos.org/registry/webgl/extensions/OES_vertex_array_object/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface OESVertexArrayObject {
+     const unsigned long VERTEX_ARRAY_BINDING_OES = 0x85B5;
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OffscreenCanvasRenderingContext2D.webidl b/servo-script-bindings/webidls/OffscreenCanvasRenderingContext2D.webidl
 --- a/servo-script-bindings/webidls/OffscreenCanvasRenderingContext2D.webidl
 +++ b/servo-script-bindings/webidls/OffscreenCanvasRenderingContext2D.webidl
@@ -7395,6 +7545,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  attribute EventHandler onenterpictureinpicture;
 +  attribute EventHandler onleavepictureinpicture;
 +  [CEReactions] attribute boolean disablePictureInPicture;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PlaceholderCanvas.webidl b/servo-script-bindings/webidls/PlaceholderCanvas.webidl
+--- a/servo-script-bindings/webidls/PlaceholderCanvas.webidl
++++ b/servo-script-bindings/webidls/PlaceholderCanvas.webidl
+@@ -0,0 +1,9 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) The context of a canvas element that shows an OffscreenCanvas's frames. No page gets
++// to see one: it is an object so that the garbage collector counts the frame with it.
++[LegacyNoInterfaceObject, Exposed=Window]
++interface PlaceholderCanvas {
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PopupBlockedEvent.webidl b/servo-script-bindings/webidls/PopupBlockedEvent.webidl
 --- a/servo-script-bindings/webidls/PopupBlockedEvent.webidl
@@ -10984,6 +11147,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    //void compressedTexImage2D(GLenum target, GLint level, GLenum internalformat, GLsizei width,
    //                          GLsizei height, GLint border, GLsizei imageSize, GLintptr offset);
+@@ -580,7 +582,7 @@
+                   /*[AllowShared]*/ ArrayBufferView dstData, GLuint dstOffset);
+ };
+ 
+-[Exposed=Window, Func="WebGL2RenderingContext::is_webgl2_enabled"]
++[Exposed=(Window,Worker), Func="WebGL2RenderingContext::is_webgl2_enabled"]
+ interface WebGL2RenderingContext
+ {
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLColorBufferFloat.webidl b/servo-script-bindings/webidls/WEBGLColorBufferFloat.webidl
+--- a/servo-script-bindings/webidls/WEBGLColorBufferFloat.webidl
++++ b/servo-script-bindings/webidls/WEBGLColorBufferFloat.webidl
+@@ -8,7 +8,7 @@
+  * https://www.khronos.org/registry/webgl/extensions/WEBGL_color_buffer_float/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface WEBGLColorBufferFloat {
+   const GLenum RGBA32F_EXT = 0x8814;
+   const GLenum FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT = 0x8211;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLCompressedTextureASTC.webidl b/servo-script-bindings/webidls/WEBGLCompressedTextureASTC.webidl
 --- a/servo-script-bindings/webidls/WEBGLCompressedTextureASTC.webidl
 +++ b/servo-script-bindings/webidls/WEBGLCompressedTextureASTC.webidl
@@ -10998,7 +11182,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + * (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_compressed_texture_astc/
 + */
 +
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface WEBGLCompressedTextureASTC {
 +    const GLenum COMPRESSED_RGBA_ASTC_4x4_KHR = 0x93b0;
 +    const GLenum COMPRESSED_RGBA_ASTC_5x4_KHR = 0x93b1;
@@ -11032,6 +11216,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    // https://registry.khronos.org/webgl/extensions/WEBGL_compressed_texture_astc/
 +    sequence<DOMString> getSupportedProfiles();
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLCompressedTextureETC1.webidl b/servo-script-bindings/webidls/WEBGLCompressedTextureETC1.webidl
+--- a/servo-script-bindings/webidls/WEBGLCompressedTextureETC1.webidl
++++ b/servo-script-bindings/webidls/WEBGLCompressedTextureETC1.webidl
+@@ -8,7 +8,7 @@
+  * https://www.khronos.org/registry/webgl/extensions/WEBGL_compressed_texture_etc1/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface WEBGLCompressedTextureETC1 {
+     /* Compressed Texture Format */
+     const GLenum COMPRESSED_RGB_ETC1_WEBGL = 0x8D64;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLCompressedTextureETC.webidl b/servo-script-bindings/webidls/WEBGLCompressedTextureETC.webidl
 --- a/servo-script-bindings/webidls/WEBGLCompressedTextureETC.webidl
 +++ b/servo-script-bindings/webidls/WEBGLCompressedTextureETC.webidl
@@ -11046,7 +11242,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + * (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_compressed_texture_etc/
 + */
 +
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface WEBGLCompressedTextureETC {
 +    const GLenum COMPRESSED_R11_EAC = 0x9270;
 +    const GLenum COMPRESSED_SIGNED_R11_EAC = 0x9271;
@@ -11073,13 +11269,49 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + * (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_compressed_texture_s3tc_srgb/
 + */
 +
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface WEBGLCompressedTextureS3TCsRGB {
 +    const GLenum COMPRESSED_SRGB_S3TC_DXT1_EXT = 0x8c4c;
 +    const GLenum COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT = 0x8c4d;
 +    const GLenum COMPRESSED_SRGB_ALPHA_S3TC_DXT3_EXT = 0x8c4e;
 +    const GLenum COMPRESSED_SRGB_ALPHA_S3TC_DXT5_EXT = 0x8c4f;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLCompressedTextureS3TC.webidl b/servo-script-bindings/webidls/WEBGLCompressedTextureS3TC.webidl
+--- a/servo-script-bindings/webidls/WEBGLCompressedTextureS3TC.webidl
++++ b/servo-script-bindings/webidls/WEBGLCompressedTextureS3TC.webidl
+@@ -8,7 +8,7 @@
+  * https://www.khronos.org/registry/webgl/extensions/WEBGL_compressed_texture_s3tc/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface WEBGLCompressedTextureS3TC {
+     /* Compressed Texture Formats */
+     const GLenum COMPRESSED_RGB_S3TC_DXT1_EXT  = 0x83F0;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGLContextEvent.webidl b/servo-script-bindings/webidls/WebGLContextEvent.webidl
+--- a/servo-script-bindings/webidls/WebGLContextEvent.webidl
++++ b/servo-script-bindings/webidls/WebGLContextEvent.webidl
+@@ -4,7 +4,7 @@
+ // skip-unless CARGO_FEATURE_WEBGL
+ 
+ // https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.15
+-[Exposed=Window]
++[Exposed=(Window,Worker)]
+ interface WebGLContextEvent : Event {
+     [Throws] constructor(DOMString type, optional WebGLContextEventInit eventInit = {});
+     readonly attribute DOMString statusMessage;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLDebugRendererInfo.webidl b/servo-script-bindings/webidls/WEBGLDebugRendererInfo.webidl
+--- a/servo-script-bindings/webidls/WEBGLDebugRendererInfo.webidl
++++ b/servo-script-bindings/webidls/WEBGLDebugRendererInfo.webidl
+@@ -8,7 +8,7 @@
+  * https://www.khronos.org/registry/webgl/extensions/WEBGL_debug_renderer_info/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface WEBGLDebugRendererInfo {
+     const GLenum UNMASKED_VENDOR_WEBGL   = 0x9245;
+     const GLenum UNMASKED_RENDERER_WEBGL = 0x9246;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WEBGLDebugShaders.webidl b/servo-script-bindings/webidls/WEBGLDebugShaders.webidl
 --- a/servo-script-bindings/webidls/WEBGLDebugShaders.webidl
 +++ b/servo-script-bindings/webidls/WEBGLDebugShaders.webidl
@@ -11091,7 +11323,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_debug_shaders/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface WEBGLDebugShaders {
 +  DOMString getTranslatedShaderSource(WebGLShader shader);
 +};
@@ -11106,7 +11338,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_depth_texture/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface WEBGLDepthTexture {
 +  const GLenum UNSIGNED_INT_24_8_WEBGL = 0x84FA;
 +};
@@ -11121,7 +11353,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_draw_buffers/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface WEBGLDrawBuffers {
 +  const GLenum COLOR_ATTACHMENT0_WEBGL = 0x8ce0;
 +  const GLenum COLOR_ATTACHMENT1_WEBGL = 0x8ce1;
@@ -11170,15 +11402,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +// skip-unless CARGO_FEATURE_WEBGL
 +
 +// (kweb) https://registry.khronos.org/webgl/extensions/WEBGL_lose_context/
-+[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
 +interface WEBGLLoseContext {
 +  undefined loseContext();
 +  undefined restoreContext();
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGLQuery.webidl b/servo-script-bindings/webidls/WebGLQuery.webidl
+--- a/servo-script-bindings/webidls/WebGLQuery.webidl
++++ b/servo-script-bindings/webidls/WebGLQuery.webidl
+@@ -8,6 +8,6 @@
+ // https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.8
+ //
+ 
+-[Exposed=Window, Pref="dom_webgl2_enabled"]
++[Exposed=(Window,Worker), Pref="dom_webgl2_enabled"]
+ interface WebGLQuery : WebGLObject {
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGLRenderingContext.webidl b/servo-script-bindings/webidls/WebGLRenderingContext.webidl
 --- a/servo-script-bindings/webidls/WebGLRenderingContext.webidl
 +++ b/servo-script-bindings/webidls/WebGLRenderingContext.webidl
-@@ -42,10 +42,14 @@
+@@ -30,7 +30,9 @@
+          ImageData or
+          HTMLImageElement or
+          HTMLCanvasElement or
+-         HTMLVideoElement) TexImageSource;
++         HTMLVideoElement or
++         // (kweb) It was missing.
++         OffscreenCanvas) TexImageSource;
+ 
+ typedef (/*[AllowShared]*/ Float32Array or sequence<GLfloat>) Float32List;
+ typedef (/*[AllowShared]*/ Int32Array or sequence<GLint>) Int32List;
+@@ -42,10 +44,14 @@
      GLboolean antialias = true;
      GLboolean premultipliedAlpha = true;
      GLboolean preserveDrawingBuffer = false;
@@ -11194,7 +11448,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [Exposed=(Window,Worker)]
  interface mixin WebGLRenderingContextBase
  {
-@@ -422,7 +426,9 @@
+@@ -422,7 +428,9 @@
  
      const GLenum RGBA4                          = 0x8056;
      const GLenum RGB5_A1                        = 0x8057;
@@ -11205,7 +11459,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      const GLenum RGB565                         = 0x8D62;
      const GLenum DEPTH_COMPONENT16              = 0x81A5;
      const GLenum STENCIL_INDEX8                 = 0x8D48;
-@@ -687,6 +693,8 @@
+@@ -687,6 +695,8 @@
  [Exposed=(Window,Worker)]
  interface WebGLRenderingContext
  {
@@ -11214,6 +11468,61 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  WebGLRenderingContext includes WebGLRenderingContextBase;
  WebGLRenderingContext includes WebGLRenderingContextOverloads;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGLSampler.webidl b/servo-script-bindings/webidls/WebGLSampler.webidl
+--- a/servo-script-bindings/webidls/WebGLSampler.webidl
++++ b/servo-script-bindings/webidls/WebGLSampler.webidl
+@@ -8,6 +8,6 @@
+ // https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.8
+ //
+ 
+-[Exposed=Window, Pref="dom_webgl2_enabled"]
++[Exposed=(Window,Worker), Pref="dom_webgl2_enabled"]
+ interface WebGLSampler : WebGLObject {
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGLSync.webidl b/servo-script-bindings/webidls/WebGLSync.webidl
+--- a/servo-script-bindings/webidls/WebGLSync.webidl
++++ b/servo-script-bindings/webidls/WebGLSync.webidl
+@@ -8,6 +8,6 @@
+ // https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.14
+ //
+ 
+-[Exposed=Window, Pref="dom_webgl2_enabled"]
++[Exposed=(Window,Worker), Pref="dom_webgl2_enabled"]
+ interface WebGLSync : WebGLObject {
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGLTransformFeedback.webidl b/servo-script-bindings/webidls/WebGLTransformFeedback.webidl
+--- a/servo-script-bindings/webidls/WebGLTransformFeedback.webidl
++++ b/servo-script-bindings/webidls/WebGLTransformFeedback.webidl
+@@ -7,6 +7,6 @@
+ // https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.15
+ //
+ 
+-[Exposed=(Window), Pref="dom_webgl2_enabled"]
++[Exposed=(Window,Worker), Pref="dom_webgl2_enabled"]
+ interface WebGLTransformFeedback : WebGLObject {
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGLVertexArrayObjectOES.webidl b/servo-script-bindings/webidls/WebGLVertexArrayObjectOES.webidl
+--- a/servo-script-bindings/webidls/WebGLVertexArrayObjectOES.webidl
++++ b/servo-script-bindings/webidls/WebGLVertexArrayObjectOES.webidl
+@@ -7,6 +7,6 @@
+  * https://www.khronos.org/registry/webgl/extensions/OES_vertex_array_object/
+  */
+ 
+-[LegacyNoInterfaceObject, Exposed=Window]
++[LegacyNoInterfaceObject, Exposed=(Window,Worker)]
+ interface WebGLVertexArrayObjectOES: WebGLObject {
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGLVertexArrayObject.webidl b/servo-script-bindings/webidls/WebGLVertexArrayObject.webidl
+--- a/servo-script-bindings/webidls/WebGLVertexArrayObject.webidl
++++ b/servo-script-bindings/webidls/WebGLVertexArrayObject.webidl
+@@ -7,6 +7,6 @@
+ // https://www.khronos.org/registry/webgl/specs/latest/2.0/#4.7.17
+ //
+ 
+-[Exposed=(Window), Pref="dom_webgl2_enabled"]
++[Exposed=(Window,Worker), Pref="dom_webgl2_enabled"]
+ interface WebGLVertexArrayObject : WebGLObject {
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebMIDI.webidl b/servo-script-bindings/webidls/WebMIDI.webidl
 --- a/servo-script-bindings/webidls/WebMIDI.webidl
 +++ b/servo-script-bindings/webidls/WebMIDI.webidl
