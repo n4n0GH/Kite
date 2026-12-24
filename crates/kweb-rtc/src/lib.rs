@@ -2,12 +2,15 @@
 //!
 //! * `sdp`, `codecs`, `jsep`: what the two sides say to each other, and what they agree on.
 //! * `transport`: the connection that comes of it, on a thread of its own.
+//! * `net`: its sockets, which are Kite's process's.
 //! * `media`: the sound and the pictures, packed and unpacked by GStreamer.
 
 pub mod codecs;
 pub mod jsep;
 mod mdns;
 pub mod media;
+mod net;
+pub use net::known;
 pub mod peer;
 pub mod sdp;
 mod stun;

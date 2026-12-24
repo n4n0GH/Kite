@@ -51,6 +51,7 @@ pub mod downloads;
 mod gpu;
 mod locating;
 pub mod page_process;
+mod page_sandbox;
 mod private_storage;
 mod small_window;
 pub use gpu::{QtShare, SharedFrame};
@@ -1163,7 +1164,7 @@ pub fn set_device_salt(salt: [u8; 32]) {
 /// How a camera is reached where its device can't be, in a sandbox ([`kweb_capture::CameraDoor`]).
 /// Once.
 pub fn set_camera_door(door: CameraDoor) {
-    page_process::set_camera_door(door);
+    kweb_capture::set_camera_door(door);
 }
 pub use kweb_capture::CameraDoor;
 
@@ -1653,11 +1654,10 @@ impl Engine {
     /// when a lock its helper threads wait on is destroyed). End it with `_exit()`.
     pub fn shutdown(&self) -> bool {
         let (done, wait) = std::sync::mpsc::channel();
-        if self.tx.send(Cmd::Shutdown(done)).is_err() {
-            // (Its thread is gone already.)
-            return true;
-        }
-        wait.recv_timeout(std::time::Duration::from_secs(5)).is_ok()
+        // (If that fails its thread is gone already.)
+        let ended = self.tx.send(Cmd::Shutdown(done)).is_err() || wait.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+        page_sandbox::clear();
+        ended
     }
 }
 

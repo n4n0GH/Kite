@@ -16,6 +16,26 @@ pub fn question(id: &Id) -> Vec<u8> {
     [&[0, 1, 0, 0], &COOKIE[..], &id[..]].concat()
 }
 
+/// Whether it begins as STUN's messages do.
+pub fn begins(data: &[u8]) -> bool {
+    data.len() >= 20 && data[0] & 0xc0 == 0 && data[3] & 3 == 0 && data[4..8] == COOKIE
+}
+
+/// How long the message is that this begins with, if it is all there.
+pub fn whole(data: &[u8]) -> Option<usize> {
+    let length = begins(data).then(|| 20 + usize::from(u16::from_be_bytes([data[2], data[3]])))?;
+    (data.len() >= length).then_some(length)
+}
+
+/// Whether a packet is a message of STUN's and nothing else.
+pub fn is_one(data: &[u8]) -> bool {
+    whole(data) == Some(data.len())
+}
+
+pub fn id(data: &[u8]) -> Option<Id> {
+    data.get(8..20)?.try_into().ok()
+}
+
 /// The number of the question a packet answers, and the address in it (none if it was refused).
 pub fn answer(packet: &[u8]) -> Option<(Id, Option<SocketAddr>)> {
     if packet.len() < 20 || packet[4..8] != COOKIE || packet[0] & 0xc0 != 0 {

@@ -1,0 +1,17 @@
+[package]
+name = "kweb-sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+description = "What a page process of kweb's may do: its files and system calls"
+
+[dependencies]
+libc = "0.2"
+
+# (Its own `main`: the sandbox is for a process with one thread, for good.)
+[[test]]
+name = "fence"
+harness = false

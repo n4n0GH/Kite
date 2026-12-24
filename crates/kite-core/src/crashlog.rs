@@ -208,8 +208,9 @@ mod tests {
         let out = scramble_urls(line);
         assert!(!out.contains("secret.example") && !out.contains("/a/b") && !out.contains("q=1"), "{out}");
         assert!(out.contains("directive: \"script-src\""), "the rest is kept: {out}");
-        let out = scramble_urls(r#"host Domain("secret.example") and https://secret.example/x?y=1, then data:text/plain,hi."#);
-        assert!(!out.contains("secret") && !out.contains("hi."), "{out}");
+        // (Capitals, which the scrambled words, random ones, have none of.)
+        let out = scramble_urls(r#"host Domain("secret.example") and https://secret.example/x?y=1, then data:text/plain,HI."#);
+        assert!(!out.contains("secret") && !out.contains("HI."), "{out}");
         assert!(out.ends_with('.'), "{out}");
         let out = scramble_urls("Warning at https://secret.example/a.js:3:4 unreachable code");
         assert!(out.starts_with("Warning at url:") && out.ends_with(" unreachable code"), "{out}");

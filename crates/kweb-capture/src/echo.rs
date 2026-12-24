@@ -5,6 +5,7 @@
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app::AppSrc;
+use kweb_bridge::Role;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
@@ -50,11 +51,14 @@ pub(crate) fn listen() -> Option<Listening> {
     pipeline.set_state(gst::State::Playing).ok()?;
     let probe = Arc::new(Mutex::new(Probe { pipeline, mixer, inputs: Vec::new() }));
     *now = Arc::downgrade(&probe);
+    crate::afar::CANCELS.set(true);
     Some(Listening(probe))
 }
 
 impl Drop for Probe {
     fn drop(&mut self) {
+        // (There may be another already.)
+        crate::afar::CANCELS.set(lock(&PROBE_NOW).strong_count() > 0);
         let pipeline = self.pipeline.clone();
         let _ = std::thread::Builder::new().name("echo-end".into()).spawn(move || {
             let _ = pipeline.set_state(gst::State::Null);
@@ -79,6 +83,13 @@ impl Echo {
     }
 
     pub fn push(&self, sample: &gst::Sample) {
+        if kweb_bridge::role() == Role::Page {
+            return crate::afar::play(self.id, sample);
+        }
+        self.push_here(sample);
+    }
+
+    pub(crate) fn push_here(&self, sample: &gst::Sample) {
         let Some(probe) = lock(&PROBE_NOW).upgrade() else { return };
         let mut probe = lock(&probe);
         if !probe.inputs.iter().any(|(id, ..)| *id == self.id) {
@@ -111,6 +122,9 @@ impl Echo {
 
 impl Drop for Echo {
     fn drop(&mut self) {
+        if kweb_bridge::role() == Role::Page {
+            return crate::afar::play_no_more(self.id);
+        }
         let Some(probe) = lock(&PROBE_NOW).upgrade() else { return };
         let mut probe = lock(&probe);
         let Some(at) = probe.inputs.iter().position(|(id, ..)| *id == self.id) else { return };

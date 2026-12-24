@@ -9,6 +9,8 @@ license.workspace = true
 description = "Protected media for kweb (Encrypted Media Extensions): the Clear Key key system, init data, decryption of samples"
 
 [dependencies]
+kweb-bridge = { path = "../kweb-bridge" }
+kweb-files = { path = "../kweb-files" }
 libloading = "0.8"
 aes = "0.9"
 base64 = "0.22"

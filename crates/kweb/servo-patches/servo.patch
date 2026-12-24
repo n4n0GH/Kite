@@ -1,13 +1,15 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/lib.rs b/servo/lib.rs
 --- a/servo/lib.rs
 +++ b/servo/lib.rs
-@@ -116,8 +116,11 @@
+@@ -116,8 +116,13 @@
  pub use crate::geolocation_delegate::{GeolocationDelegate, PositionRequest, PositionWatch};
  pub use crate::network_manager::{CacheEntry, NetworkManager};
  #[cfg(feature = "multiprocess")]
 -pub use crate::servo::run_content_process;
 -pub use crate::servo::{Servo, ServoBuilder};
-+pub use crate::servo::{page_process_panicked, run_content_process};
++pub use crate::servo::{ContentProcess, page_process_panicked, run_content_process};
++/// (kweb) For a content process's sandbox.
++pub use fonts::{known as known_of_fonts, system_font_folders};
 +pub use crate::servo::{Servo, ServoBuilder, set_private_storage_folder};
 +// (kweb) How long a web view keeps the pages of a site it has left (the constellation's).
 +pub use paint_api::view_places;
@@ -191,7 +193,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          time_profiler_chan,
          mem_profiler_chan,
          #[cfg(feature = "webxr")]
-@@ -1419,17 +1500,23 @@
+@@ -1419,33 +1500,61 @@
      }
  }
  
@@ -224,13 +226,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  }
  
  /// Content process entry point.
-@@ -1443,9 +1530,11 @@
-         .send(unprivileged_content_sender)
-         .unwrap();
- 
+ #[cfg(feature = "multiprocess")]
+ pub fn run_content_process(token: String) {
+-    let (unprivileged_content_sender, unprivileged_content_receiver) =
+-        ipc::channel::<UnprivilegedContent>().unwrap();
+-    let connection_bootstrap: IpcSender<IpcSender<UnprivilegedContent>> =
+-        IpcSender::connect(token).unwrap();
+-    connection_bootstrap
+-        .send(unprivileged_content_sender)
+-        .unwrap();
+-
 -    let unprivileged_content = unprivileged_content_receiver.recv().unwrap();
 -    opts::initialize_options(unprivileged_content.opts());
 -    prefs::set(unprivileged_content.prefs().clone());
++    ContentProcess::meet(token).run()
++}
++
++/// (kweb) A content process that has said who it is, and has not begun: from there on it needs
++/// no socket it does not have, and can go into a sandbox.
++#[cfg(feature = "multiprocess")]
++pub struct ContentProcess(ipc::IpcReceiver<UnprivilegedContent>);
++
++#[cfg(feature = "multiprocess")]
++impl ContentProcess {
++    pub fn meet(token: String) -> Self {
++        let (unprivileged_content_sender, unprivileged_content_receiver) =
++            ipc::channel::<UnprivilegedContent>().unwrap();
++        let connection_bootstrap: IpcSender<IpcSender<UnprivilegedContent>> =
++            IpcSender::connect(token).unwrap();
++        connection_bootstrap
++            .send(unprivileged_content_sender)
++            .unwrap();
++        Self(unprivileged_content_receiver)
++    }
++
++    pub fn run(self) {
++        run_met_content_process(self.0)
++    }
++}
++
++#[cfg(feature = "multiprocess")]
++fn run_met_content_process(unprivileged_content_receiver: ipc::IpcReceiver<UnprivilegedContent>) {
 +    let Ok(first) = unprivileged_content_receiver.recv() else {
 +        return;
 +    };
@@ -239,7 +275,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  
      // Enter the sandbox if necessary.
      if opts::get().sandbox {
-@@ -1453,53 +1542,77 @@
+@@ -1453,53 +1562,77 @@
      }
  
      let _js_engine_setup = script::init();
@@ -267,8 +303,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
 +        script_threads.retain(|(script, _)| !script.is_finished());
 +        content = unprivileged_content_receiver.recv().ok();
 +    }
- 
--            set_logger(
++
 +    for (script, background_hang_monitor) in script_threads {
 +        if script.join().is_err() {
 +            warn!("A script thread of a page process panicked.");
@@ -281,7 +316,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
 +    // Shut down the `FetchThread` if it had been started in the course of execution.
 +    FetchThread::exit();
 +}
-+
+ 
+-            set_logger(
 +/// (kweb) One event loop of a page process: its script thread and hang monitor.
 +#[cfg(feature = "multiprocess")]
 +fn start_event_loop(

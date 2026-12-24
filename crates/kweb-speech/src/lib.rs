@@ -3,11 +3,16 @@
 //! over a socket), so no library is needed that may not be there.
 //!
 //! Each window that speaks has a connection of its own: what is said to stop on one is that
-//! window's alone.
+//! window's alone. They are Kite's process's: a page's has none ([`afar`]).
 //!
 //! `SPEECHD_ADDRESS` is the service's own variable for where it listens. If it is set, the
 //! service is not started from here; the tests use it with a stand-in that is silent.
 
+mod afar;
+pub use afar::known;
+
+use kweb_bridge::Role;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Error, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
@@ -18,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// A voice the service has.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Voice {
     pub name: String,
     /// "en-US"
@@ -41,7 +46,7 @@ impl Voice {
 }
 
 /// Something to say. The numbers are those of the page's `SpeechSynthesisUtterance`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Utterance {
     pub text: String,
     /// The name of one of `voices`.
@@ -55,7 +60,7 @@ pub struct Utterance {
 }
 
 /// What the service says of an utterance.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Said {
     Began,
     /// Said to its end, or told to stop.
@@ -99,7 +104,10 @@ pub fn voices(done: impl FnOnce() + Send + 'static) -> Option<Arc<[Voice]>> {
     }
     all.waiting = Some(vec![Box::new(done)]);
     let ask = || {
-        let found = Connection::open().and_then(|mut service| service.voices());
+        let found = match kweb_bridge::role() {
+            Role::Page => Ok(afar::voices()),
+            _ => Connection::open().and_then(|mut service| service.voices()),
+        };
         let mut all = all_voices();
         let waiting = all.waiting.take();
         match found {
@@ -170,24 +178,42 @@ enum Order {
 /// One who speaks, with a connection of its own, which is made at the first word and ends
 /// with the last copy of this.
 #[derive(Clone)]
-pub struct Speaker(Sender<Order>);
+pub struct Speaker(Arc<Who>);
+
+enum Who {
+    Here(Sender<Order>),
+    InKite(afar::Afar),
+}
 
 impl Speaker {
     /// `tell` is called on another thread with an utterance's number and what became of it.
     pub fn new(tell: impl Fn(u64, Said) + Send + Sync + 'static) -> Self {
+        if kweb_bridge::role() == Role::Page {
+            return Self(Arc::new(Who::InKite(afar::Afar::new(Arc::new(tell)))));
+        }
+        Self::here(Arc::new(tell))
+    }
+
+    fn here(tell: Tell) -> Self {
         let (orders, from) = channel();
         // (If there can't be a thread, nobody takes the orders, and nothing is said.)
-        let _ = std::thread::Builder::new().name("kweb-speech".into()).spawn(move || speak(&from, Arc::new(tell)));
-        Self(orders)
+        let _ = std::thread::Builder::new().name("kweb-speech".into()).spawn(move || speak(&from, tell));
+        Self(Arc::new(Who::Here(orders)))
     }
 
     pub fn speak(&self, number: u64, utterance: Utterance) {
-        let _ = self.0.send(Order::Speak(number, utterance));
+        match &*self.0 {
+            Who::Here(orders) => drop(orders.send(Order::Speak(number, utterance))),
+            Who::InKite(afar) => afar.speak(number, utterance),
+        }
     }
 
     /// Stops what is being said, and what waits.
     pub fn cancel(&self) {
-        let _ = self.0.send(Order::Cancel);
+        match &*self.0 {
+            Who::Here(orders) => drop(orders.send(Order::Cancel)),
+            Who::InKite(afar) => afar.cancel(),
+        }
     }
 }
 

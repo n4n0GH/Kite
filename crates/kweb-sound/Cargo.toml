@@ -1,0 +1,20 @@
+[package]
+name = "kweb-sound"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+description = "What a page plays, from its process to the sound server"
+
+[dependencies]
+glib = "0.22"
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-audio = "0.25"
+gstreamer-base = "0.25"
+kweb-bridge = { path = "../kweb-bridge" }
+libc = "0.2"
+log = "0.4"
+serde = { workspace = true }

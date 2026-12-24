@@ -4755,6 +4755,8 @@ dependencies = [
  "kweb-eme",
  "kweb-gamepad",
  "kweb-print",
+ "kweb-sandbox",
+ "kweb-sound",
  "kweb-spelling",
  "libc",
  "log",
@@ -4773,6 +4775,7 @@ dependencies = [
  "stylo_static_prefs",
  "surfman",
  "url",
+ "uuid 1.29.0",
 ]
 
 [[package]]
@@ -4794,6 +4797,9 @@ dependencies = [
  "gstreamer-app",
  "gstreamer-audio",
  "gstreamer-video",
+ "kweb-bridge",
+ "libc",
+ "serde",
  "sha2 0.10.9",
  "zbus",
 ]
@@ -4811,8 +4817,19 @@ dependencies = [
  "cbc",
  "cc",
  "ctr",
+ "kweb-bridge",
+ "kweb-files",
  "libloading",
  "serde_json",
+]
+
+[[package]]
+name = "kweb-files"
+version = "1.1.10"
+dependencies = [
+ "kweb-bridge",
+ "libc",
+ "serde",
 ]
 
 [[package]]
@@ -4862,7 +4879,9 @@ dependencies = [
  "gstreamer-audio",
  "gstreamer-video",
  "if-addrs",
+ "kweb-bridge",
  "kweb-capture",
+ "libc",
  "log",
  "mio",
  "rustls",
@@ -4874,8 +4893,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "kweb-sandbox"
+version = "1.1.10"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "kweb-sound"
+version = "1.1.10"
+dependencies = [
+ "glib",
+ "gstreamer",
+ "gstreamer-app",
+ "gstreamer-audio",
+ "gstreamer-base",
+ "kweb-bridge",
+ "libc",
+ "log",
+ "serde",
+]
+
+[[package]]
 name = "kweb-speech"
 version = "1.1.10"
+dependencies = [
+ "kweb-bridge",
+ "serde",
+]
 
 [[package]]
 name = "kweb-spelling"
@@ -7801,6 +7846,7 @@ dependencies = [
  "icu_locale_core",
  "icu_properties",
  "itertools 0.15.0",
+ "kweb-bridge",
  "libc",
  "log",
  "malloc_size_of_derive",
@@ -8148,9 +8194,11 @@ dependencies = [
  "gstreamer-sys",
  "gstreamer-video",
  "gstreamer-webrtc",
+ "kweb-bridge",
  "kweb-capture",
  "kweb-eme",
  "kweb-mse",
+ "kweb-sound",
  "log",
  "malloc_size_of_derive",
  "servo-base",
@@ -8612,6 +8660,7 @@ dependencies = [
  "kweb-capture",
  "kweb-editing",
  "kweb-eme",
+ "kweb-files",
  "kweb-gamepad",
  "kweb-print",
  "kweb-rtc",

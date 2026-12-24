@@ -4,12 +4,12 @@
 
 use crate::codecs::{self, Codec};
 use crate::jsep::{Line, Plan, Secret};
+use crate::net::{self, Udp};
 use crate::{mdns, stun, Kind};
-use mio::net::{TcpStream, UdpSocket};
 use mio::{Events, Interest, Poll, Token, Waker};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -342,8 +342,12 @@ macro_rules! client {
 }
 
 enum Link {
-    Udp(UdpSocket),
-    Tcp { tcp: TcpStream, tls: Option<Box<rustls::ClientConnection>>, out: Vec<u8>, up: bool },
+    Udp(Udp),
+    /// (Encrypted, if it is to be, from Kite's process on.)
+    Tcp {
+        line: mio::net::UnixStream,
+        out: Vec<u8>,
+    },
 }
 
 struct Relay {
@@ -367,7 +371,7 @@ struct Worker {
     own: Connection,
     poll: Poll,
     base: Instant,
-    sockets: Vec<(UdpSocket, SocketAddr)>,
+    sockets: Vec<Udp>,
     names: Vec<(IpAddr, mdns::Name)>,
     relays: Vec<Relay>,
     questions: Vec<Question>,
@@ -776,21 +780,19 @@ impl Worker {
             }
             return;
         }
-        for address in own_addresses(self.config.hides_addresses) {
-            let made = socket(address).and_then(|mut socket| {
-                let token = Token(self.sockets.len() + 1);
-                self.poll.registry().register(&mut socket, token, Interest::READABLE)?;
-                let local = socket.local_addr()?;
-                Ok((socket, local))
-            });
-            let Ok((socket, local)) = made else { continue };
-            self.sockets.push((socket, local));
+        for address in net::own_addresses(self.config.hides_addresses) {
+            let Ok(socket) = Udp::new(address) else { continue };
+            if socket.register(self.poll.registry(), Token(self.sockets.len() + 1)).is_err() {
+                continue;
+            }
+            let local = socket.local;
+            self.sockets.push(socket);
             if self.config.relays_only {
                 continue;
             }
             if let Ok(candidate) = Candidate::host(local, "udp") {
                 let shown = if self.config.hides_addresses {
-                    let name = mdns::Name::new(local.ip());
+                    let Some(name) = mdns::Name::new(local.ip()) else { continue };
                     let shown = name.0.clone();
                     self.names.push((local.ip(), name));
                     shown
@@ -807,8 +809,7 @@ impl Worker {
             self.lookups += 1;
             let (own, host, port) = (self.own.clone(), server.host.clone(), server.port);
             let _ = std::thread::Builder::new().name("rtc-lookup".into()).spawn(move || {
-                let found = (&*host, port).to_socket_addrs().map(|all| all.collect()).unwrap_or_default();
-                own.order(Order::Found(at, found));
+                own.order(Order::Found(at, net::look_up(&host, port)));
             });
         }
     }
@@ -854,13 +855,13 @@ impl Worker {
         if server.relays {
             for family in [true, false] {
                 let Some(to) = addresses.iter().find(|a| a.is_ipv4() == family) else { continue };
-                let Some(from) = self.sockets.iter().map(|(_, local)| local.ip()).find(|ip| ip.is_ipv4() == family) else { continue };
+                let Some(from) = self.sockets.iter().map(|socket| socket.local.ip()).find(|ip| ip.is_ipv4() == family) else { continue };
                 match Relay::new(&server, *to, from) {
                     Ok(mut relay) => {
                         let token = Token(FIRST_RELAY + self.relays.len());
                         let registered = match &mut relay.link {
-                            Link::Udp(s) => self.poll.registry().register(s, token, Interest::READABLE),
-                            Link::Tcp { tcp, .. } => self.poll.registry().register(tcp, token, Interest::READABLE | Interest::WRITABLE),
+                            Link::Udp(socket) => socket.register(self.poll.registry(), token),
+                            Link::Tcp { line, .. } => self.poll.registry().register(line, token, Interest::READABLE | Interest::WRITABLE),
                         };
                         if registered.is_ok() {
                             self.relays.push(relay);
@@ -873,7 +874,7 @@ impl Worker {
         }
         if !self.config.relays_only && !server.tcp {
             for from in 0..self.sockets.len() {
-                let Some(to) = addresses.iter().find(|a| a.is_ipv4() == self.sockets[from].1.is_ipv4()) else { continue };
+                let Some(to) = addresses.iter().find(|a| a.is_ipv4() == self.sockets[from].local.is_ipv4()) else { continue };
                 self.questions.push(Question { id: stun::new_id(), from, to: *to, url: server.url.clone(), tries: 0, next: Instant::now() });
             }
         }
@@ -891,7 +892,7 @@ impl Worker {
                 q.tries = 99;
                 continue;
             }
-            let _ = self.sockets[q.from].0.send_to(&stun::question(&q.id), q.to);
+            self.sockets[q.from].send_to(&stun::question(&q.id), q.to);
             q.next = now + Duration::from_millis(200 << q.tries);
             q.tries += 1;
         }
@@ -962,8 +963,8 @@ impl Worker {
     // ---- what goes and comes ----
 
     fn transmit(&mut self, t: str0m::net::Transmit) {
-        if let Some((socket, _)) = self.sockets.iter().find(|(_, local)| *local == t.source) {
-            let _ = socket.send_to(&t.contents, t.destination);
+        if let Some(socket) = self.sockets.iter().find(|socket| socket.local == t.source) {
+            socket.send_to(&t.contents, t.destination);
             return;
         }
         let now = self.turn_time();
@@ -997,10 +998,9 @@ impl Worker {
 
     fn read_near(&mut self, at: usize, buffer: &mut [u8]) {
         for _ in 0..512 {
-            let Some((socket, local)) = self.sockets.get(at) else { return };
-            let local = *local;
-            let Ok((length, from)) = socket.recv_from(buffer) else { return };
-            let data = &buffer[..length];
+            let Some(socket) = self.sockets.get(at) else { return };
+            let local = socket.local;
+            let Some((data, from)) = socket.receive(buffer) else { return };
             if let Some((id, seen)) = stun::answer(data) {
                 if let Some(q) = self.questions.iter().position(|q| q.id == id) {
                     self.questions.remove(q);
@@ -1028,10 +1028,9 @@ impl Worker {
         {
             let Some(relay) = self.relays.get_mut(at) else { return };
             if writable {
-                relay.is_writable();
+                relay.write();
             }
-            while let Some(length) = relay.read(buffer) {
-                let data = buffer[..length].to_vec();
+            while let Some(data) = relay.read(buffer) {
                 let transport = if matches!(relay.link, Link::Udp(_)) { TransportType::Udp } else { TransportType::Tcp };
                 let transmit = TurnTransmit { data, transport, from: relay.server, to: relay.local };
                 client!(&mut relay.client, c => {
@@ -1110,20 +1109,12 @@ impl Relay {
             began,
         };
         if !server.tcp {
-            let socket = socket(from)?;
-            let local = socket.local_addr()?;
+            let socket = Udp::new(from)?;
+            let local = socket.local;
             return Ok(new(Client::Udp(TurnClientUdp::allocate(local, to, config)), Link::Udp(socket), local));
         }
-        let tcp = TcpStream::connect(to)?;
-        let local = tcp.local_addr().unwrap_or(SocketAddr::new(from, 1));
-        let tls = if server.tls {
-            let name = server.host.clone().try_into().map_err(|_| io::Error::other("not a name for a secure server"))?;
-            let connection = rustls::ClientConnection::new(tls_config()?, name).map_err(io::Error::other)?;
-            Some(Box::new(connection))
-        } else {
-            None
-        };
-        Ok(new(Client::Tcp(TurnClientTcp::allocate(local, to, config)), Link::Tcp { tcp, tls, out: Vec::new(), up: false }, local))
+        let (line, local) = net::connect(to, server.tls.then(|| server.host.clone()))?;
+        Ok(new(Client::Tcp(TurnClientTcp::allocate(local, to, config)), Link::Tcp { line, out: Vec::new() }, local))
     }
 
     /// The server passes on only what comes from those it is told of.
@@ -1142,115 +1133,28 @@ impl Relay {
 
     fn put(&mut self, data: &[u8]) {
         match &mut self.link {
-            Link::Udp(socket) => drop(socket.send_to(data, self.server)),
-            Link::Tcp { tls: Some(tls), .. } => drop(tls.writer().write_all(data)),
+            Link::Udp(socket) => socket.send_to(data, self.server),
             Link::Tcp { out, .. } => out.extend_from_slice(data),
         }
         self.write();
     }
 
-    fn is_writable(&mut self) {
-        if let Link::Tcp { tcp, up, .. } = &mut self.link {
-            *up |= tcp.peer_addr().is_ok();
-        }
-        self.write();
-    }
-
     fn write(&mut self) {
-        let Link::Tcp { tcp, tls, out, up: true } = &mut self.link else { return };
-        match tls {
-            Some(tls) => {
-                while tls.wants_write() {
-                    if tls.write_tls(tcp).is_err() {
-                        break;
-                    }
-                }
-            }
-            None => {
-                while !out.is_empty() {
-                    match tcp.write(out) {
-                        Ok(n) if n > 0 => drop(out.drain(..n)),
-                        _ => break,
-                    }
-                }
+        let Link::Tcp { line, out } = &mut self.link else { return };
+        while !out.is_empty() {
+            match line.write(out) {
+                Ok(n) if n > 0 => drop(out.drain(..n)),
+                _ => break,
             }
         }
     }
 
-    fn read(&mut self, buffer: &mut [u8]) -> Option<usize> {
+    fn read(&mut self, buffer: &mut [u8]) -> Option<Vec<u8>> {
         match &mut self.link {
-            Link::Udp(socket) => socket.recv_from(buffer).ok().map(|(length, _)| length),
-            Link::Tcp { tcp, tls: None, .. } => tcp.read(buffer).ok().filter(|n| *n > 0),
-            Link::Tcp { tcp, tls: Some(tls), .. } => loop {
-                if let Ok(n @ 1..) = tls.reader().read(buffer) {
-                    return Some(n);
-                }
-                match tls.read_tls(tcp) {
-                    Ok(1..) => {
-                        if let Err(e) = tls.process_new_packets() {
-                            log::warn!("A relay's secure connection: {e}");
-                            self.settled = true;
-                            return None;
-                        }
-                        while tls.wants_write() && tls.write_tls(tcp).is_ok() {}
-                    }
-                    _ => return None,
-                }
-            },
+            Link::Udp(socket) => socket.receive(buffer).map(|(data, _)| data.to_vec()),
+            Link::Tcp { line, .. } => line.read(buffer).ok().filter(|n| *n > 0).map(|n| buffer[..n].to_vec()),
         }
     }
-}
-
-fn tls_config() -> io::Result<Arc<rustls::ClientConfig>> {
-    static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-    if let Some(config) = CONFIG.get() {
-        return Ok(config.clone());
-    }
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let verifier = rustls_platform_verifier::Verifier::new(provider.clone()).map_err(io::Error::other)?;
-    let config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(io::Error::other)?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
-    Ok(CONFIG.get_or_init(|| Arc::new(config)).clone())
-}
-
-fn socket(address: IpAddr) -> io::Result<UdpSocket> {
-    use socket2::{Domain, Protocol, Socket, Type};
-    let to = SocketAddr::new(address, 0);
-    let socket = Socket::new(Domain::for_address(to), Type::DGRAM, Some(Protocol::UDP))?;
-    // (A picture comes in a burst of packets.)
-    let _ = socket.set_recv_buffer_size(1 << 20);
-    let _ = socket.set_send_buffer_size(1 << 20);
-    socket.set_nonblocking(true)?;
-    socket.bind(&to.into())?;
-    Ok(UdpSocket::from_std(socket.into()))
-}
-
-/// Where this computer can be reached: only the address the system itself goes out by (with a
-/// VPN, the VPN's), or all there are.
-fn own_addresses(only_the_usual: bool) -> Vec<IpAddr> {
-    let usual = |to: &str, from: &str| {
-        // (Nothing is sent: the system is asked which way it would go.)
-        let socket = std::net::UdpSocket::bind(from).ok()?;
-        socket.connect(to).ok()?;
-        Some(socket.local_addr().ok()?.ip()).filter(|ip| !ip.is_unspecified() && !ip.is_loopback())
-    };
-    let usual: Vec<IpAddr> = [usual("[2001:db8::1]:9", "[::]:0"), usual("192.0.2.1:9", "0.0.0.0:0")].into_iter().flatten().collect();
-    if only_the_usual {
-        return usual;
-    }
-    let mut all = usual;
-    for address in if_addrs::get_if_addrs().unwrap_or_default() {
-        let ip = address.ip();
-        let is_for_one_wire_only = matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local());
-        if !address.is_loopback() && !is_for_one_wire_only && !all.contains(&ip) {
-            all.push(ip);
-        }
-    }
-    all
 }
 
 // ---- for str0m ----

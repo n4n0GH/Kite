@@ -1,7 +1,9 @@
 //! Names in place of this computer's own addresses: a page that isn't to know them gets
 //! `<random>.local`, and whoever is in the same network can ask what is behind it (multicast DNS,
-//! RFC 6762, as Firefox and Chromium do). One thread for the whole program, once it is needed.
+//! RFC 6762, as Firefox and Chromium do). In Kite's process, for all pages; some threads for the
+//! whole program, once it is needed.
 
+use kweb_bridge::Word;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::HashMap;
 use std::io;
@@ -25,7 +27,8 @@ struct Question {
 
 #[derive(Default)]
 struct Desk {
-    own: HashMap<String, IpAddr>,
+    /// With the page process that has it.
+    own: HashMap<String, (IpAddr, u64)>,
     questions: Vec<Question>,
 }
 
@@ -36,29 +39,66 @@ fn desk() -> MutexGuard<'static, Desk> {
     DESK.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner())
 }
 
+static NEW: kweb_bridge::Question<IpAddr, Option<String>> = kweb_bridge::Question::with("a name for this computer", name_here);
+static OVER: Word<String> = Word::with("a name for this computer is over", |name| {
+    let mut desk = desk();
+    if desk.own.get(&name).is_some_and(|(_, whose)| *whose == asker()) {
+        desk.own.remove(&name);
+    }
+});
+static RESOLVE: kweb_bridge::Question<String, Option<IpAddr>> = kweb_bridge::Question::with_slow("who has a name", |name| {
+    let (tell, told) = std::sync::mpsc::channel();
+    resolve_here(&name, Box::new(move |address| drop(tell.send(address))));
+    told.recv_timeout(PATIENCE * 2).ok().flatten()
+});
+
+pub(crate) fn known(known: &mut kweb_bridge::Known) {
+    known.heard.extend([&NEW as &dyn kweb_bridge::AnyHeard, &OVER, &RESOLVE]);
+}
+
+/// The process of the page that asks.
+fn asker() -> u64 {
+    kweb_bridge::caller().map_or(0, |(number, _)| number)
+}
+
+fn name_here(address: IpAddr) -> Option<String> {
+    // (A name is for an address of this computer, and not for whatever a page process says.)
+    if !crate::net::own_addresses_here(false).contains(&address) {
+        return None;
+    }
+    static CLEARS: std::sync::Once = std::sync::Once::new();
+    CLEARS.call_once(|| kweb_bridge::on_gone(|process| desk().own.retain(|_, (_, whose)| *whose != process)));
+    let name = format!("{}.local", uuid::Uuid::new_v4());
+    desk().own.insert(name.clone(), (address, asker()));
+    sockets();
+    Some(name)
+}
+
 /// A name for the address, until it is dropped.
 pub struct Name(pub String);
 
 impl Name {
-    pub fn new(address: IpAddr) -> Self {
-        let name = format!("{}.local", uuid::Uuid::new_v4());
-        desk().own.insert(name.clone(), address);
-        sockets();
-        Self(name)
+    pub fn new(address: IpAddr) -> Option<Self> {
+        NEW.ask(address).flatten().map(Self)
     }
 }
 
 impl Drop for Name {
     fn drop(&mut self) {
-        desk().own.remove(&self.0);
+        OVER.tell(std::mem::take(&mut self.0));
     }
 }
 
 /// Asks the network who has that name.
 pub fn resolve(name: &str, answer: Answer) {
+    let name = name.to_owned();
+    let _ = std::thread::Builder::new().name("rtc-name".into()).spawn(move || answer(RESOLVE.ask(name).flatten()));
+}
+
+fn resolve_here(name: &str, answer: Answer) {
     let name = name.trim_end_matches('.').to_ascii_lowercase();
     // (Another page here, say.)
-    let own = desk().own.get(&name).copied();
+    let own = desk().own.get(&name).map(|(address, _)| *address);
     if own.is_some() {
         return answer(own);
     }
@@ -168,7 +208,7 @@ fn listen(at: usize) {
             Message::Questions(names) => {
                 let mut packet = vec![0, 0, 0x84, 0, 0, 0, 0, 0, 0, 0, 0, 0];
                 let mut count = 0u8;
-                for (name, address) in desk().own.iter().filter(|(name, _)| names.contains(name)) {
+                for (name, (address, _)) in desk().own.iter().filter(|(name, _)| names.contains(name)) {
                     write_name(&mut packet, name);
                     let (kind, data) = match address {
                         IpAddr::V4(ip) => (1u8, ip.octets().to_vec()),

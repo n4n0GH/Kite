@@ -67,18 +67,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +}
 +
 +fn read_names(origin: &Path) -> Names {
-+    std::fs::read(origin.join("names.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
++    kweb_files::read(&origin.join("names.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 +}
 +
 +fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), Error> {
 +    let fail = || Error::Operation(Some("The cache could not be written".into()));
 +    let tmp = path.with_extension("tmp");
-+    std::fs::write(&tmp, serde_json::to_vec(value).map_err(|_| fail())?).map_err(|_| fail())?;
-+    std::fs::rename(&tmp, path).map_err(|_| fail())
++    kweb_files::write(&tmp, serde_json::to_vec(value).map_err(|_| fail())?).map_err(|_| fail())?;
++    kweb_files::rename(&tmp, path).map_err(|_| fail())
 +}
 +
 +fn read_entries(cache: &Path) -> Vec<Entry> {
-+    std::fs::read(cache.join("entries.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
++    kweb_files::read(&cache.join("entries.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 +}
 +
 +/// The names, in the order the caches were made.
@@ -101,7 +101,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        return Ok(origin.join(folder));
 +    }
 +    let folder = uuid::Uuid::new_v4().simple().to_string();
-+    std::fs::create_dir_all(origin.join(&folder)).map_err(|_| Error::Operation(Some("The cache could not be made".into())))?;
++    kweb_files::create_dir_all(&origin.join(&folder)).map_err(|_| Error::Operation(Some("The cache could not be made".into())))?;
 +    names.caches.push((name.to_owned(), folder.clone()));
 +    write_json(&origin.join("names.json"), &names)?;
 +    Ok(origin.join(folder))
@@ -185,13 +185,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +}
 +
 +pub(crate) fn body(cache: &Path, entry: &Entry) -> Option<Vec<u8>> {
-+    std::fs::read(cache.join(entry.body.as_ref()?)).ok()
++    kweb_files::read(&cache.join(entry.body.as_ref()?)).ok()
 +}
 +
 +/// Puts entries in, each in place of those that match its request (all or none of them).
 +pub(crate) fn put(cache: &Path, new: Vec<(Entry, Option<Vec<u8>>)>) -> Result<(), Error> {
 +    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-+    if !cache.is_dir() {
++    if !kweb_files::is_dir(cache) {
 +        // (A cache deleted meanwhile: its object goes on, with nothing kept.)
 +        return Ok(());
 +    }
@@ -205,14 +205,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        gone.extend(replaced.into_iter().filter_map(|e| e.body));
 +        if let Some(bytes) = bytes {
 +            let file = uuid::Uuid::new_v4().simple().to_string();
-+            std::fs::write(cache.join(&file), bytes).map_err(|_| fail())?;
++            kweb_files::write(&cache.join(&file), bytes).map_err(|_| fail())?;
 +            entry.body = Some(file);
 +        }
 +        entries.push(entry);
 +    }
 +    write_json(&cache.join("entries.json"), &entries)?;
 +    for file in gone {
-+        let _ = std::fs::remove_file(cache.join(file));
++        let _ = kweb_files::remove_file(&cache.join(file));
 +    }
 +    Ok(())
 +}
@@ -227,7 +227,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +    write_json(&cache.join("entries.json"), &kept)?;
 +    for file in gone.into_iter().filter_map(|e| e.body) {
-+        let _ = std::fs::remove_file(cache.join(file));
++        let _ = kweb_files::remove_file(&cache.join(file));
 +    }
 +    Ok(true)
 +}
@@ -521,7 +521,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [dependencies.keyboard-types]
  version = "0.8.3"
  features = [
-@@ -441,12 +447,42 @@
+@@ -441,12 +447,45 @@
  [dependencies.unicode-script]
  version = "0.5"
  
@@ -557,6 +557,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +[dependencies.kweb-spelling]
 +path = "../../../crates/kweb-spelling"
++
++[dependencies.kweb-files]
++path = "../../../crates/kweb-files"
 +
 +[dependencies.kweb-rtc]
 +path = "../../../crates/kweb-rtc"
@@ -55374,7 +55377,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn child(&self, name: &str) -> Result<(PathBuf, Vec<String>), Error> {
 +        crate::opfs::check_name(name)?;
 +        let folder = self.handle.file_path();
-+        if !folder.is_dir() {
++        if !kweb_files::is_dir(&folder) {
 +            return Err(Error::NotFound(None));
 +        }
 +        let mut path = self.handle.path().to_vec();
@@ -55412,11 +55415,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// <https://fs.spec.whatwg.org/#dom-filesystemdirectoryhandle-getfilehandle>
 +    fn GetFileHandle(&self, realm: &mut CurrentRealm, name: USVString, options: &FileSystemGetFileOptions) -> RootedPromise {
 +        let found = self.child(&name.0).and_then(|(at, path)| {
-+            match std::fs::metadata(&at) {
++            match kweb_files::metadata(&at) {
 +                Ok(meta) if meta.is_dir() => return Err(Error::TypeMismatch(None)),
 +                Ok(_) => {},
 +                Err(error) if error.kind() == std::io::ErrorKind::NotFound && options.create => {
-+                    std::fs::File::create(&at).map_err(|e| io_error(&e))?;
++                    kweb_files::write(&at, b"").map_err(|e| io_error(&e))?;
 +                },
 +                Err(error) => return Err(io_error(&error)),
 +            }
@@ -55435,11 +55438,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        options: &FileSystemGetDirectoryOptions,
 +    ) -> RootedPromise {
 +        let found = self.child(&name.0).and_then(|(at, path)| {
-+            match std::fs::metadata(&at) {
++            match kweb_files::metadata(&at) {
 +                Ok(meta) if !meta.is_dir() => return Err(Error::TypeMismatch(None)),
 +                Ok(_) => {},
 +                Err(error) if error.kind() == std::io::ErrorKind::NotFound && options.create => {
-+                    std::fs::create_dir(&at).map_err(|e| io_error(&e))?;
++                    kweb_files::create_dir(&at).map_err(|e| io_error(&e))?;
 +                },
 +                Err(error) => return Err(io_error(&error)),
 +            }
@@ -55453,18 +55456,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// <https://fs.spec.whatwg.org/#dom-filesystemdirectoryhandle-removeentry>
 +    fn RemoveEntry(&self, realm: &mut CurrentRealm, name: USVString, options: &FileSystemRemoveOptions) -> RootedPromise {
 +        let removed = self.child(&name.0).and_then(|(at, _)| {
-+            let meta = std::fs::metadata(&at).map_err(|e| io_error(&e))?;
++            let meta = kweb_files::metadata(&at).map_err(|e| io_error(&e))?;
 +            if crate::opfs::Lock::held_in(&at) {
 +                return Err(Error::NoModificationAllowed(None));
 +            }
 +            if meta.is_dir() {
-+                let empty = std::fs::read_dir(&at).map_err(|e| io_error(&e))?.next().is_none();
++                let empty = kweb_files::names(&at).map_err(|e| io_error(&e))?.is_empty();
 +                if !empty && !options.recursive {
 +                    return Err(Error::InvalidModification(None));
 +                }
-+                std::fs::remove_dir_all(&at).map_err(|e| io_error(&e))
++                kweb_files::remove_dir_all(&at).map_err(|e| io_error(&e))
 +            } else {
-+                std::fs::remove_file(&at).map_err(|e| io_error(&e))
++                kweb_files::remove_file(&at).map_err(|e| io_error(&e))
 +            }
 +        });
 +        Self::settle(realm, removed)
@@ -55482,7 +55485,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/opfs/filesystemdirectoryiterator.rs b/servo-script/dom/opfs/filesystemdirectoryiterator.rs
 --- a/servo-script/dom/opfs/filesystemdirectoryiterator.rs
 +++ b/servo-script/dom/opfs/filesystemdirectoryiterator.rs
-@@ -0,0 +1,125 @@
+@@ -0,0 +1,123 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -55551,9 +55554,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // (The names are read at the first step, as the spec's iterator does.)
 +        let mut names = self.names.borrow_mut();
 +        let names = names.get_or_insert_with(|| {
-+            let mut found: Vec<String> = std::fs::read_dir(&folder)
-+                .map(|entries| entries.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect())
-+                .unwrap_or_default();
++            let mut found = kweb_files::names(&folder).unwrap_or_default();
 +            found.sort();
 +            found.into()
 +        });
@@ -55561,7 +55562,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let origin = self.directory.handle().origin().clone();
 +        let mut next = None;
 +        while let Some(name) = names.pop_front() {
-+            let Ok(meta) = std::fs::metadata(folder.join(&name)) else { continue };
++            let Ok(meta) = kweb_files::metadata(&folder.join(&name)) else { continue };
 +            let mut path = self.directory.handle().path().to_vec();
 +            path.push(name.clone());
 +            next = Some((name, meta.is_dir(), path));
@@ -55611,7 +55612,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/opfs/filesystemfilehandle.rs b/servo-script/dom/opfs/filesystemfilehandle.rs
 --- a/servo-script/dom/opfs/filesystemfilehandle.rs
 +++ b/servo-script/dom/opfs/filesystemfilehandle.rs
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,117 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -55658,9 +55659,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn GetFile(&self, realm: &mut CurrentRealm) -> RootedPromise {
 +        let promise = Promise::new_in_realm(realm);
 +        let at = self.handle.file_path();
-+        let read = std::fs::metadata(&at)
++        let read = kweb_files::metadata(&at)
 +            .and_then(|meta| if meta.is_file() { Ok(meta) } else { Err(std::io::ErrorKind::NotFound.into()) })
-+            .and_then(|meta| Ok((std::fs::read(&at)?, meta.modified().ok())));
++            .and_then(|meta| Ok((kweb_files::read(&at)?, meta.modified())));
 +        match read {
 +            Ok((bytes, modified)) => {
 +                let name = self.handle.path().last().cloned().unwrap_or_default();
@@ -55678,7 +55679,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn CreateWritable(&self, realm: &mut CurrentRealm, options: &FileSystemCreateWritableOptions) -> RootedPromise {
 +        let promise = Promise::new_in_realm(realm);
 +        let at = self.handle.file_path();
-+        if !at.is_file() {
++        if !kweb_files::is_file(&at) {
 +            promise.reject_error(realm, Error::NotFound(None));
 +            return promise;
 +        }
@@ -55688,15 +55689,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        };
 +        let opened = crate::opfs::swap_file(self.handle.origin()).ok_or(Error::InvalidState(None)).and_then(|swap| {
 +            if options.keepExistingData {
-+                std::fs::copy(&at, &swap).map_err(|e| io_error(&e))?;
++                kweb_files::copy(&at, &swap).map_err(|e| io_error(&e))?;
 +            }
-+            let file = std::fs::OpenOptions::new()
-+                .read(true)
-+                .write(true)
-+                .create(true)
-+                .truncate(false)
-+                .open(&swap)
-+                .map_err(|e| io_error(&e))?;
++            let how = kweb_files::How { read: true, write: true, create: true, truncate: false };
++            let file = kweb_files::open(&swap, how).map_err(|e| io_error(&e))?;
 +            Ok((file, swap))
 +        });
 +        match opened {
@@ -55716,7 +55712,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn CreateSyncAccessHandle(&self, realm: &mut CurrentRealm) -> RootedPromise {
 +        let promise = Promise::new_in_realm(realm);
 +        let at = self.handle.file_path();
-+        if !at.is_file() {
++        if !kweb_files::is_file(&at) {
 +            promise.reject_error(realm, Error::NotFound(None));
 +            return promise;
 +        }
@@ -55724,7 +55720,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            promise.reject_error(realm, Error::NoModificationAllowed(None));
 +            return promise;
 +        };
-+        match std::fs::OpenOptions::new().read(true).write(true).open(&at) {
++        match kweb_files::open(&at, kweb_files::How { read: true, write: true, ..Default::default() }) {
 +            Ok(file) => {
 +                let handle = FileSystemSyncAccessHandle::new(realm, &self.global(), file, lock);
 +                promise.resolve_native(realm, &handle);
@@ -56095,13 +56091,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            .with_swap(|file| file.sync_data())
 +            .and_then(|()| {
 +                self.swap.borrow_mut().take();
-+                if !self.target.is_file() {
++                if !kweb_files::is_file(&self.target) {
 +                    return Err(Error::NotFound(None));
 +                }
-+                std::fs::rename(&self.swap_path, &self.target).map_err(|e| io_error(&e))
++                kweb_files::rename(&self.swap_path, &self.target).map_err(|e| io_error(&e))
 +            });
 +        self.lock.borrow_mut().take();
-+        let _ = std::fs::remove_file(&self.swap_path);
++        let _ = kweb_files::remove_file(&self.swap_path);
 +        match done {
 +            Ok(()) => Promise::new_resolved(cx, global, ()),
 +            Err(error) => {
@@ -56116,7 +56112,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    pub(crate) fn sink_abort(&self, cx: &mut JSContext, global: &GlobalScope) -> RootedPromise {
 +        self.swap.borrow_mut().take();
 +        self.lock.borrow_mut().take();
-+        let _ = std::fs::remove_file(&self.swap_path);
++        let _ = kweb_files::remove_file(&self.swap_path);
 +        Promise::new_resolved(cx, global, ())
 +    }
 +
@@ -102805,13 +102801,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
  
-@@ -63,3 +104,62 @@
+@@ -63,3 +104,66 @@
  pub use crate::dom::serviceworker::serviceworker_manager::ServiceWorkerManager;
  pub use crate::engine::handle::JSEngineSetup;
  pub use crate::engine::init::init;
 +
 +/// (kweb) What a page process has of this crate.
 +pub fn known(known: &mut kweb_bridge::Known) {
++    kweb_rtc::known(known);
++    kweb_files::known(known);
++    kweb_eme::widevine::known(known);
++    kweb_speech::known(known);
 +    known.settings.extend([
 +        &pickers::FORMATS as &dyn kweb_bridge::AnySetting,
 +        &picture_in_picture::AVAILABLE,
@@ -103314,7 +103314,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/opfs.rs b/servo-script/opfs.rs
 --- a/servo-script/opfs.rs
 +++ b/servo-script/opfs.rs
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,292 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -103363,6 +103363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            crate::cache_api::tidy(&container.path().join("caches"));
 +        }
 +    }
++    kweb_files::set_check(is_theirs);
 +    ROOT.set(root);
 +}
 +
@@ -103392,9 +103393,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        Some(container) if !private => container_folder(&root, &container),
 +        _ => root,
 +    };
-+    let folder = base.join(kind).join(origin.immutable().ascii_serialization().replace(['/', '\\'], "_"));
-+    std::fs::create_dir_all(&folder).map_err(|_| ())?;
++    let folder = base.join(kind);
++    if kind == "opfs" && kweb_bridge::role() != kweb_bridge::Role::Page {
++        let _ = std::fs::create_dir_all(folder.join(".swap"));
++    }
++    let folder = folder.join(origin.immutable().ascii_serialization().replace(['/', '\\'], "_"));
++    kweb_files::create_dir_all(&folder).map_err(|_| ())?;
 +    Ok(folder)
++}
++
++/// Whether a file or folder is one that pages of a process may have: of their site, in the
++/// container they are in (`kind_folder`, `swap_file`).
++fn is_theirs(path: &Path, whose: &kweb_bridge::Whose) -> bool {
++    if whose.site.is_empty() || whose.sandboxed {
++        return false;
++    }
++    let base = match (&ROOT.get().flatten(), &PRIVATE_ROOT.get().flatten()) {
++        (_, Some(private)) if whose.private => private.clone(),
++        (Some(root), _) if !whose.private && whose.container.is_empty() => root.clone(),
++        (Some(root), _) if !whose.private => container_folder(root, &whose.container),
++        _ => return false,
++    };
++    let Ok(inside) = path.strip_prefix(&base) else { return false };
++    let parts: Option<Vec<&str>> = inside.components().map(|part| part.as_os_str().to_str()).collect();
++    match parts.as_deref() {
++        // (The names in it, which nobody else could guess, are told to nobody. The folder is
++        // made here, as it is not a page process's to make.)
++        Some(["opfs", ".swap", name]) => {
++            let may = !whose.private && uuid::Uuid::parse_str(name).is_ok();
++            may && std::fs::create_dir_all(base.join("opfs/.swap")).is_ok()
++        },
++        Some([kind, origin, ..]) => KINDS.contains(kind) && (!whose.private || *kind == "caches") && site_of_folder(origin).as_ref() == Some(&whose.site),
++        _ => false,
++    }
++}
++
++/// The site of an origin's folder ("https:__www.example.com" is of "example.com").
++fn site_of_folder(name: &str) -> Option<String> {
++    let (scheme, rest) = name.split_once(":__")?;
++    let url = servo_url::ServoUrl::parse(&format!("{scheme}://{rest}")).ok()?;
++    net_traits::pub_domains::registered_domain_name(&url).map(|host| host.to_string())
 +}
 +
 +/// A container's folder in the profile (as `kweb::Engine::container_dir` names it).
@@ -103440,11 +103478,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +}
 +
 +/// Where a file being written is kept until it is closed: beside the origins' folders, on the
-+/// same file system, so that putting it in place is a rename.
++/// same file system, so that putting it in place is a rename. (The folder is made with the
++/// origins'.)
 +pub(crate) fn swap_file(origin_folder: &Path) -> Option<PathBuf> {
-+    let swap = origin_folder.parent()?.join(".swap");
-+    std::fs::create_dir_all(&swap).ok()?;
-+    Some(swap.join(uuid::Uuid::new_v4().to_string()))
++    Some(origin_folder.parent()?.join(".swap").join(uuid::Uuid::new_v4().to_string()))
 +}
 +
 +/// <https://fs.spec.whatwg.org/#valid-file-name>
@@ -103506,7 +103543,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +#[cfg(test)]
 +mod tests {
++    use embedder_traits::resources::{Resource, ResourceBytes, ResourceReaderMethods};
++
 +    use super::*;
++
++    /// The public suffixes the test below needs.
++    struct Suffixes;
++
++    impl ResourceReaderMethods for Suffixes {
++        fn read(&self, _: Resource) -> ResourceBytes {
++            ResourceBytes::from_static(b"uk\nco.uk\n")
++        }
++        fn sandbox_access_files(&self) -> Vec<PathBuf> {
++            vec![]
++        }
++        fn sandbox_access_files_dirs(&self) -> Vec<PathBuf> {
++            vec![]
++        }
++    }
++
++    embedder_traits::submit_resource_reader!(&Suffixes);
++
++    #[test]
++    fn whose_files() {
++        let root = std::env::temp_dir().join(format!("kweb-opfs-{}", std::process::id()));
++        ROOT.set(Some(root.join("p")));
++        PRIVATE_ROOT.set(Some(root.join("tmp/private")));
++        let of = |site: &str| kweb_bridge::Whose { site: site.into(), ..Default::default() };
++        let (example, local) = (of("example.co.uk"), of("127.0.0.1"));
++        let swap = format!("/p/opfs/.swap/{}", uuid::Uuid::new_v4());
++        let may = |path: &str, whose: &kweb_bridge::Whose| is_theirs(&root.join(&path[1..]), whose);
++        for path in ["/p/opfs/https:__www.example.co.uk", "/p/caches/http:__example.co.uk:8000/a/b", "/p/widevine/https:__example.co.uk/x", &swap] {
++            assert!(may(path, &example), "{path}");
++            assert!(!may(path, &kweb_bridge::Whose { sandboxed: true, ..example.clone() }), "{path}");
++            assert!(!may(path, &kweb_bridge::Whose { container: "work".into(), ..example.clone() }), "{path}");
++            assert!(!may(path, &kweb_bridge::Whose { private: true, ..example.clone() }), "{path}");
++        }
++        assert!(may("/p/opfs/http:__127.0.0.1:8000/a", &local));
++        assert!(may("/p/containers/work/opfs/https:__example.co.uk/a", &kweb_bridge::Whose { container: "work".into(), ..example.clone() }));
++        assert!(may("/tmp/private/caches/https:__example.co.uk/a", &kweb_bridge::Whose { private: true, ..example.clone() }));
++        for path in ["/p/opfs/https:__other.co.uk/a", "/p/opfs", "/p/opfs/.swap", "/p/opfs/.swap/a", "/p/logins.json", "/p/cookies/https:__example.co.uk", "/etc/passwd",
++            "/p/containers/work/opfs/https:__example.co.uk/a", "/p/opfs/example.co.uk"] {
++            assert!(!may(path, &example), "{path}");
++        }
++        assert!(!may("/p/opfs/https:__example.co.uk/a", &of("")));
++        assert!(!is_theirs(Path::new("/etc/passwd"), &example));
++        let _ = std::fs::remove_dir_all(&root);
++    }
 +
 +    #[test]
 +    fn locks() {

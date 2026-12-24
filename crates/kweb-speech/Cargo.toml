@@ -7,3 +7,7 @@ repository.workspace = true
 homepage.workspace = true
 license.workspace = true
 description = "Text to speech for kweb's pages, by speech-dispatcher"
+
+[dependencies]
+kweb-bridge = { path = "../kweb-bridge" }
+serde = { workspace = true }

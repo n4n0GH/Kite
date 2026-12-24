@@ -23,11 +23,12 @@ use kweb_bridge::{Bytes, Handed, Known, Question, Role, Setting, Word};
 /// handler too: Kite's process has it from there ([`on_report`]). (A panic hook then calls
 /// [`crate::report_panic`], as in Kite's process.)
 pub fn be_one_if_asked(begins: fn(RawFd)) {
-    let mut arguments = std::env::args().skip(1);
-    if arguments.next().as_deref() != Some("--content-process") {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next().is_none_or(|first| first != "--content-process") {
         return;
     }
-    let (Some(token), Some(door)) = (arguments.next(), arguments.next()) else {
+    let mut text = || arguments.next()?.into_string().ok();
+    let (Some(token), Some(door)) = (text(), text()) else {
         eprintln!("kweb: a page process needs to be told whose it is");
         end(2);
     };
@@ -35,6 +36,9 @@ pub fn be_one_if_asked(begins: fn(RawFd)) {
         eprintln!("kweb: a page process without its bridge");
         end(2);
     };
+    // Before there is any other thread, and before anything of a page's is here.
+    let process = servo::ContentProcess::meet(token);
+    let fence = crate::page_sandbox::enter(arguments);
     // (With Kite gone, whatever a page still does is for nobody.)
     if let Err(error) = kweb_bridge::enter(door, &known(), || end(0)) {
         eprintln!("kweb: a page process heard nothing: {error}");
@@ -42,12 +46,13 @@ pub fn be_one_if_asked(begins: fn(RawFd)) {
     }
     log_to_kite();
     begin_report(begins);
+    crate::page_sandbox::say(fence);
     set_style_switches();
     pixels::foreign::set_painter(Some(std::sync::Arc::new(|xhtml, width, height, scale| {
         let (width, height, pixels) = PAINT_FOREIGN.ask((xhtml.to_owned(), width, height, scale)).flatten()?;
         Some(pixels::foreign::Painted { width, height, pixels: pixels.0 })
     })));
-    servo::run_content_process(token);
+    process.run();
     kweb_bridge::flush();
     end(0);
 }
@@ -62,6 +67,7 @@ fn end(code: i32) -> ! {
 /// In Kite's process, before the engine is built.
 pub(crate) fn pages_elsewhere() {
     kweb_bridge::pages_elsewhere(&known());
+    kweb_bridge::tell_at_start(crate::page_sandbox::arguments);
     // (A page process begins with the preferences its first page came with, and one that is
     // there hears of what changes.)
     struct Changed;
@@ -93,7 +99,6 @@ fn known() -> Known {
         &WIDEVINE,
         &WIDEVINE_FOLDER,
         &DEVICE_SALT,
-        &CAMERA_DOOR,
     ]);
     known.heard.push(&kweb_bridge::CATCH_UP);
     known.heard.push(&LOGGED);
@@ -101,6 +106,10 @@ fn known() -> Known {
     known.heard.push(&REPORTED);
     kweb_gamepad::known(&mut known);
     kweb_print::known(&mut known);
+    kweb_sound::known(&mut known);
+    #[cfg(feature = "media")]
+    servo_media_gstreamer::known(&mut known);
+    kweb_capture::known(&mut known);
     kweb_spelling::known(&mut known);
     pixels::discard::known(&mut known);
     pixels::placeholder::known(&mut known);
@@ -108,6 +117,7 @@ fn known() -> Known {
     net_traits::user_agents::known(&mut known);
     paint_api::known(&mut known);
     script::known(&mut known);
+    servo::known_of_fonts(&mut known);
     known
 }
 
@@ -132,35 +142,6 @@ pub(crate) static HARDWARE_VIDEO: Setting<bool> = Setting::everywhere("hardware 
 pub(crate) static WIDEVINE: Setting<bool> = Setting::everywhere("widevine", |allowed| kweb_eme::widevine::set_allowed(*allowed));
 pub(crate) static WIDEVINE_FOLDER: Setting<PathBuf> = Setting::everywhere("widevine's folder", |folder| kweb_eme::widevine::set_folder(folder.clone()));
 pub(crate) static DEVICE_SALT: Setting<[u8; 32]> = Setting::everywhere("device salt", |salt| kweb_capture::set_salt(*salt));
-
-/// The camera of the desktop's (`kweb_capture::CameraDoor`): Kite's to open, for a page process
-/// too.
-pub(crate) static CAMERA_DOOR: Setting<()> = Setting::with("camera door", |()| {
-    if kweb_bridge::role() == Role::Page {
-        kweb_capture::set_camera_door(kweb_capture::CameraDoor {
-            present: Box::new(|| CAMERA_PRESENT.ask(()).unwrap_or(false)),
-            open: Box::new(|| CAMERA_OPEN.ask(()).unwrap_or_else(|| Err("Kite did not answer".into())).map(|handed| handed.0)),
-        });
-    }
-});
-static CAMERA_PRESENT: Question<(), bool> = Question::slow("is there a camera");
-static CAMERA_OPEN: Question<(), Result<Handed, String>> = Question::slow("open the camera");
-
-pub(crate) fn set_camera_door(door: kweb_capture::CameraDoor) {
-    let door = std::sync::Arc::new(door);
-    let own = door.clone();
-    CAMERA_PRESENT.answer(move |()| (own.present)());
-    let own = door.clone();
-    CAMERA_OPEN.answer(move |()| (own.open)().map(Handed));
-    kweb_capture::set_camera_door(kweb_capture::CameraDoor {
-        present: Box::new({
-            let door = door.clone();
-            move || (door.present)()
-        }),
-        open: Box::new(move || (door.open)()),
-    });
-    CAMERA_DOOR.set(());
-}
 
 /// What a page process has the `<foreignObject>`s of SVG pictures painted by (`foreign.rs`).
 static PAINT_FOREIGN: Question<(String, f32, f32, f32), Option<(u32, u32, Bytes)>> = Question::slow("paint a foreignObject");

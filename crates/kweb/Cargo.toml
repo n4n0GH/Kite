@@ -50,9 +50,12 @@ servo-net = "0.9.0"
 servo-base = "0.9.0"
 # (The processes pages run in, and what Kite's says to them: `page_process.rs`.)
 kweb-bridge = { path = "../kweb-bridge" }
+kweb-sandbox = { path = "../kweb-sandbox" }
+uuid = { version = "1", features = ["v4"] }
 servo-config = "0.9.0"
 servo-paint-api = "0.9.0"
 kweb-capture = { path = "../kweb-capture" }
+kweb-sound = { path = "../kweb-sound" }
 # (Pages as PDF files, for printing.)
 # (A page process passes on what it logs: `page_process.rs`.)
 env_logger = "0.11"

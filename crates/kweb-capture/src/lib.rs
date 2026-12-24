@@ -1,11 +1,14 @@
 //! The camera and the microphone, for pages the user lets have them
 //! (`navigator.mediaDevices`). A device is opened once, however many tracks of however many
 //! pages are of it, and what it gives goes to all that listen, as it is: raw pictures and
-//! sound. With the last track it is let go, and its light goes out.
+//! sound. With the last track it is let go, and its light goes out. All of that in Kite's process:
+//! a page's has no devices ([`afar`]).
 //!
 //! `KWEB_TEST_CAPTURE` puts made-up devices in the place of the real ones, for tests: none is
 //! ever opened then. ("none": there are none; "busy": they can't be opened.)
 
+mod afar;
+pub use afar::known;
 mod echo;
 pub use echo::Echo;
 mod modes;
@@ -17,21 +20,24 @@ pub use modes::Range;
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_app::{AppSink, AppSinkCallbacks, AppSrc};
+use kweb_bridge::Role;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::os::fd::{IntoRawFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     Camera,
     Microphone,
 }
 
 /// A device there is.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Device {
     pub kind: Kind,
     /// The system's name for it, the same after a restart. Not for pages: it says too much.
@@ -43,7 +49,7 @@ pub struct Device {
 }
 
 /// What a page would like of a device.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Wish {
     /// `Device::id`; None: the system's choice.
     pub device: Option<String>,
@@ -57,7 +63,7 @@ pub struct Wish {
 
 /// What is done to a microphone's sound: echoes of what is played taken out, noise taken out,
 /// and the loudness kept even. All on unless a page says otherwise, as in Firefox.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Processing {
     pub echo: bool,
     pub noise: bool,
@@ -75,7 +81,7 @@ impl Processing {
 }
 
 /// What it got.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub device: String,
     pub label: String,
@@ -127,6 +133,9 @@ fn test() -> Option<String> {
 
 /// The devices there are. (It takes a while: not for a page's thread.)
 pub fn devices() -> Vec<Device> {
+    if kweb_bridge::role() == Role::Page {
+        return afar::devices();
+    }
     if let Some(test) = test() {
         let device = |kind, id: &str, label: &str, is_default| Device { kind, id: id.into(), label: label.into(), is_default };
         return if test == "none" {
@@ -181,6 +190,11 @@ impl Drop for Watch {
     }
 }
 
+fn tell_curious() {
+    let curious: Vec<_> = lock(&CURIOUS).iter().map(|(_, tell)| tell.clone()).collect();
+    curious.iter().for_each(|tell| lock(tell)());
+}
+
 /// A sound server lets one who records go on with another microphone when his is gone: it is not
 /// what the page was given, nor what the user has allowed it.
 fn watch(on: bool) {
@@ -215,8 +229,7 @@ fn watch(on: bool) {
                     let open: Vec<_> = lock(&OPEN).iter().flatten().filter(|((_, id, _), _)| *id == gone).filter_map(|(_, source)| source.upgrade()).collect();
                     open.iter().for_each(|source| source.gone());
                 }
-                let curious: Vec<_> = lock(&CURIOUS).iter().map(|(_, tell)| tell.clone()).collect();
-                curious.iter().for_each(|tell| lock(tell)());
+                afar::OTHERS.give(());
             });
             gst::BusSyncReply::Drop
         });
@@ -296,11 +309,19 @@ pub fn page_name(origin: &str, private: bool, device: &str) -> String {
 
 type Listeners = Mutex<Vec<Ear>>;
 
+/// Where what a track gives goes.
+#[derive(Clone)]
+enum To {
+    Pipeline(AppSrc),
+    /// To a page process.
+    Line(Arc<afar::Line>),
+}
+
 /// One that plays or hears a track, in a pipeline of its own with its own time.
 struct Ear {
     id: u64,
     track: Weak<TrackInner>,
-    to: AppSrc,
+    to: To,
     /// What it was given last was for this time.
     last: gst::ClockTime,
     /// What it was told the pictures are like: those of a `Feed` change.
@@ -312,10 +333,14 @@ struct Ear {
 
 impl Ear {
     fn give(&mut self, mut buffer: gst::Buffer, caps: Option<&gst::CapsRef>) {
-        let time = match self.to.current_state() {
+        let to = match &self.to {
+            To::Pipeline(to) => to,
+            To::Line(line) => return line.put(buffer, caps),
+        };
+        let time = match to.current_state() {
             gst::State::Playing => {
                 self.rests = false;
-                let Some(now) = self.to.current_running_time() else { return };
+                let Some(now) = to.current_running_time() else { return };
                 now.max(self.last + gst::ClockTime::from_useconds(1))
             }
             gst::State::Paused if !self.rests => {
@@ -327,12 +352,12 @@ impl Ear {
         self.last = time;
         if let Some(caps) = caps.filter(|caps| self.caps.as_deref() != Some(caps)) {
             self.caps = Some(caps.to_owned());
-            self.to.set_caps(self.caps.as_ref());
+            to.set_caps(self.caps.as_ref());
         }
         let b = buffer.make_mut();
         b.set_pts(time);
         b.set_dts(None);
-        let _ = self.to.push_buffer(buffer);
+        let _ = to.push_buffer(buffer);
     }
 }
 
@@ -425,6 +450,8 @@ struct Source {
     _echo: Option<echo::Listening>,
     /// (A shared screen's: ends the portal's session when it closes.)
     session: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// (In a page process: it is Kite's, which is told here when it is over.)
+    line: Mutex<Option<UnixStream>>,
 }
 
 /// The devices that are open, by kind and name.
@@ -433,6 +460,22 @@ static OPEN: Mutex<Option<Open>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 impl Source {
+    /// One of Kite's process.
+    fn from_afar(kind: Kind, settings: Settings, caps: gst::Caps, line: UnixStream) -> Arc<Self> {
+        Arc::new(Source {
+            session: Mutex::new(None),
+            _echo: None,
+            key: (kind, settings.device.clone(), settings.processing),
+            pipeline: Mutex::new(None),
+            caps: Some(caps),
+            settings: Mutex::new(settings),
+            listeners: Arc::default(),
+            tracks: Mutex::default(),
+            closed: AtomicBool::new(false),
+            line: Mutex::new(Some(line)),
+        })
+    }
+
     fn open(kind: Kind, wish: &Wish) -> Result<Arc<Self>, Trouble> {
         gst::init().map_err(|e| Trouble::Unreadable(e.to_string()))?;
         let made = if let Some(test) = test() { Self::test_elements(kind, wish, &test)? } else { Self::elements(kind, wish)? };
@@ -550,6 +593,7 @@ impl Source {
         settings.surface = surface.unwrap_or_default();
         let source = Arc::new(Source {
             session: Mutex::new(session),
+            line: Mutex::new(None),
             _echo: echo,
             key: key.clone(),
             pipeline: Mutex::new(Some(pipeline)),
@@ -644,6 +688,9 @@ impl Source {
                 open.remove(&self.key);
             }
         }
+        if let Some(line) = lock(&self.line).take() {
+            let _ = line.shutdown(std::net::Shutdown::Both);
+        }
         // (Not on a thread of the pipeline's own, nor on a page's: it waits for the device.)
         let session = lock(&self.session).take();
         let Some(pipeline) = lock(&self.pipeline).take() else { return };
@@ -694,7 +741,7 @@ impl TrackInner {
         if self.ended.swap(true, Ordering::AcqRel) {
             return;
         }
-        let mine: Vec<AppSrc> = {
+        let mine: Vec<To> = {
             let mut listeners = lock(&self.source.listeners);
             let is_mine = |ear: &Ear| std::ptr::eq(ear.track.as_ptr(), self);
             let mine = listeners.iter().filter(|ear| is_mine(ear)).map(|ear| ear.to.clone()).collect();
@@ -702,7 +749,10 @@ impl TrackInner {
             mine
         };
         for to in mine {
-            let _ = to.end_of_stream();
+            match to {
+                To::Pipeline(to) => drop(to.end_of_stream()),
+                To::Line(line) => line.end(),
+            }
         }
         // (Not kept: what it tells may well keep this track.)
         let tell = lock(&self.on_end).take();
@@ -731,6 +781,9 @@ fn has_processing() -> bool {
 }
 
 pub fn open(kind: Kind, wish: &Wish) -> Result<Track, Trouble> {
+    if kweb_bridge::role() == Role::Page {
+        return afar::open(afar::Wanted::Device(kind, wish.clone()));
+    }
     Source::open(kind, wish).map(Track::of)
 }
 
@@ -754,6 +807,7 @@ impl Track {
         let listeners: Arc<Listeners> = Arc::default();
         let source = Arc::new(Source {
             session: Mutex::new(None),
+            line: Mutex::new(None),
             _echo: None,
             key: (kind, settings.device.clone(), Processing::NONE),
             pipeline: Mutex::new(None),
@@ -858,7 +912,7 @@ impl Track {
         lock(&self.0.source.listeners).push(Ear {
             id,
             track: Arc::downgrade(&self.0),
-            to: to.clone(),
+            to: To::Pipeline(to.clone()),
             last: gst::ClockTime::ZERO,
             rests: false,
             caps: self.0.source.caps.clone(),
@@ -867,6 +921,17 @@ impl Track {
             let _ = to.end_of_stream();
         }
         (to, Listener { id, listeners: Arc::downgrade(&self.0.source.listeners) })
+    }
+
+    /// Has it go to a page process.
+    fn listen_by_line(&self, line: Arc<afar::Line>) -> Listener {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let ear = Ear { id, track: Arc::downgrade(&self.0), to: To::Line(line.clone()), last: gst::ClockTime::ZERO, rests: false, caps: None };
+        lock(&self.0.source.listeners).push(ear);
+        if self.ended() {
+            line.end();
+        }
+        Listener { id, listeners: Arc::downgrade(&self.0.source.listeners) }
     }
 }
 

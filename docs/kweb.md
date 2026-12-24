@@ -67,6 +67,9 @@ which these are: what can go upstream is a report of each fault with a test page
 | `crates/kweb-capture/` | The camera and the microphone: which there are, opening one, and what it gives for all who want it at once, by GStreamer |
 | `crates/kweb-print/` | A page's drawing list as a PDF file, for printing, with the krilla library ("Printing" below) |
 | `crates/kweb-bridge/` | What Kite's process and the page processes tell each other ("A process for each site" below) |
+| `crates/kweb-sandbox/` | The sandbox a page process goes into, with Linux's Landlock and seccomp; can also only say what it would refuse |
+| `crates/kweb-sound/` | Sound out of a sandbox: a GStreamer sink in the page process, a pipeline to the sound server in Kite's |
+| `crates/kweb-files/` | Files a page process works on through Kite's: `std::fs`'s functions, for what sites store |
 | `crates/kweb-spelling/` | Which words of a text no dictionary knows, and what they might have been: the system's Hunspell dictionaries, read with the `spellbook` library ("Spelling" below) |
 | `crates/kite/src/kwebview.rs` | kweb for C++: one engine for the process, views as handles, events as JSON, Qt's keys turned into the web's. Hooks up Kite's content blocker and the clipboard. |
 | `crates/kite/cpp/kwebview.h`, `.cpp` | `KwebView`, the Qt Quick item: shows the newest picture, sends pointer, wheel and keys. Its properties and methods carry `WebEngineView`'s names. |
@@ -1934,7 +1937,7 @@ walk through `WebTab.qml`):
 | Web Locks (`navigator.locks`) | Done (2026-12-20, work.txt): pages and workers of a site share their locks across tabs (a private window's and a container's are apart); `shared`, `ifAvailable`, `steal`, `signal` and `query()`. What a page or worker held is free once it is gone; a page with a lock is not kept for Back. The 16 checks of `site/weblocks1.html` come out as in Firefox. `weblocks.rs` and `dom/weblocks/` in servo-script. Test `kwebt/weblocks.py`. |
 | A page in a tab that is hidden | Since 2026-12-20 it knows: `document.hidden`, `visibilityState` and `visibilitychange` follow the tab, for frames and for tabs opened behind too. Servo slowed a hidden page's timers and told it nothing, so that pages which rest in the background did not. Test `kwebt/visible.py`, the same in QtWebEngine. |
 | GPU painting | Done on Wayland (textures shared with the window); on X11 the graphics card paints and each picture is copied to the window. |
-| A sandbox | Being made (since 2026-12-24): the pages of each site can run in a process of their own, which is what a sandbox can then be put around. It is there to be tried (`KWEB_PROCESSES=1`) and off otherwise: see "A process for each site" below. Until then pages run inside Kite's own process, without a sandbox. |
+| A sandbox | Being made (since 2026-12-24): the pages of each site can run in a process of their own, in a sandbox. It is there to be tried (`KWEB_PROCESSES=1`) and off otherwise: see "A process for each site" below. Until then pages run inside Kite's own process, without a sandbox. |
 
 ### A process for each site
 
@@ -1945,9 +1948,10 @@ sites know. The steps:
 
 1. **Processes, with everything working in them.** Done.
 2. **A sandbox around each:** no files but the ones it needs to run, no network, no sound
-   server. *Not there yet*, so a page process can do today what Kite can.
+   server, no other program. Done: "The sandbox" below.
 3. **Kite looks at what a process asks for:** the cookies of its own site and no others.
-   *Not there yet:* Servo's channels answer whatever is asked.
+   *Not there yet:* Servo's channels answer whatever is asked. So a page that has taken over
+   its process cannot reach the user's files, but can still ask Kite for another site's cookies.
 4. **On by default**, with a setting.
 
 How it is now:
@@ -1977,12 +1981,55 @@ How it is now:
   has to log is in Kite's log.
 - **What it costs** (2026-12-24, optimised build, a small page): 73 ms instead of 43 ms until a
   page is there that needs a new process, and 12 to 16 MB for each process. Kite needs some 66
-  more open files for each, and raises its own limit for them.
+  more open files for each, and raises its own limit for them. The sandbox adds nothing that
+  could be measured.
 - **Left:** what a crashed process had drawn on canvases stays in Kite's memory until the
   engine ends.
 
-Tests: `kwebt/procs.py` (the engine alone), `kwebt/procskite.py` (in Kite); all others with
-`KWEB_PROCESSES=1`.
+#### The sandbox
+
+A page process goes into it before anything else, while it has one thread
+(`kweb/src/page_sandbox.rs`; `crates/kweb-sandbox`). Two things of Linux's make it, which need
+no rights and no helper program, and work inside a Flatpak:
+
+- **Landlock** (Linux 5.13) for files. It can read programs and libraries (`/usr`, `/app`), the
+  folders fonts are in, GStreamer's list of plugins, and what the computer is (`/proc/cpuinfo`).
+  It can write to one folder of its own (`~/.cache/kite-pages/…`), for the part of a video that
+  is there already; it goes with the process. No signals to processes outside.
+- **seccomp** for all else: a list of the calls the engine makes. What is not on it fails: any
+  socket but a pair, other programs and processes, other processes' memory. The list is in
+  `kweb-sandbox/src/calls.rs`, with what each is for.
+
+If the kernel has no Landlock, files can only be opened to be read, and Kite's log says so.
+
+What a page needs from outside, Kite's process does for it, asked over `kweb-bridge`:
+
+| What | How | Where |
+|---|---|---|
+| Sound out | The samples through a socket pair, 120 ms ahead; Kite plays them, and says what is heard by now | `kweb-sound` |
+| Microphone, camera, screen | Kite opens them and sends samples and pictures the same way. The echo canceller, in Kite, is told what is played | `kweb-capture/src/afar.rs` |
+| Calls (WebRTC) | Kite has the sockets. Only STUN goes to and from an address until it has answered with STUN, so that it is no way into the local network | `kweb-rtc/src/net.rs` |
+| Fonts | Kite looks for the family; the process reads the file | `servo-fonts` |
+| What sites store in files (OPFS, `caches`) | Kite reads and writes, and only in the folders of that process's site | `kweb-files`, `servo-script`: `opfs.rs` |
+| Speech | Kite speaks with Speech Dispatcher | `kweb-speech/src/afar.rs` |
+| Widevine | Kite finds or loads it; the process reads its folder | `kweb-eme` |
+
+*The graphics card:* with "Decode video on the graphics card" on, a page process has the card's
+render node, since GStreamer decodes in it. That is the largest hole left: the driver is a lot
+of code. A process of its own for decoding would close it. With the setting off it has no
+device but `/dev/null`.
+
+To see what the sandbox would refuse: `KWEB_SANDBOX=log`, each thing once on the standard
+error. `KWEB_SANDBOX=0` leaves it out. *Rules that came out of faults:*
+
+- A library that is refused a folder may give up something else without a word (GStreamer its
+  buffer for downloads, then seeking), so what is refused is looked at, not only what fails.
+- Sound for a live stream must start by itself: a sink that waits for its buffer to be full
+  waits for ever if the buffer is longer than what is sent ahead.
+
+Tests: `crates/kweb-sandbox/tests/fence.rs` (a process in it tries what a page that has taken it
+over would), `kwebt/procs.py` (the engine alone), `kwebt/procskite.py` (in Kite); all others
+with `KWEB_PROCESSES=1`.
 
 ### Script worlds: extensions, plugins and Kite's own page scripts
 

@@ -1,0 +1,14 @@
+[package]
+name = "kweb-files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+description = "What sites keep on disk, for page processes that cannot get at it"
+
+[dependencies]
+kweb-bridge = { path = "../kweb-bridge" }
+libc = "0.2"
+serde = { workspace = true }

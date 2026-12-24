@@ -270,7 +270,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/Cargo.toml b/servo-fonts/Cargo.toml
 --- a/servo-fonts/Cargo.toml
 +++ b/servo-fonts/Cargo.toml
-@@ -188,6 +188,9 @@
+@@ -108,6 +108,10 @@
+ [dependencies.libc]
+ version = "0.2"
+ 
++# (kweb) What a page process asks Kite's of.
++[dependencies.kweb-bridge]
++path = "../../../crates/kweb-bridge"
++
+ [dependencies.log]
+ version = "0.4.32"
+ 
+@@ -188,6 +192,9 @@
  [dependencies.stylo_atoms]
  version = "0.25.0"
  
@@ -2236,7 +2247,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  pub use font_context::{
      CspViolationHandler, FontContext, FontContextWebFontMethods, NetworkTimingHandler,
      WebFontDocumentContext,
-@@ -27,7 +31,12 @@
+@@ -27,9 +31,14 @@
  pub use font_store::FontTemplates;
  pub use fonts_traits::*;
  pub(crate) use glyph::*;
@@ -2248,8 +2259,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +    is_set_apart_from_ideographs,
 +};
  use icu_locale_core::subtags::Language;
- pub use platform::font_list::fallback_font_families;
+-pub use platform::font_list::fallback_font_families;
++pub use platform::font_list::{fallback_font_families, known, system_font_folders};
  pub(crate) use shapers::*;
+ pub use system_font_service::SystemFontService;
+ pub use system_font_service_proxy::SystemFontServiceProxy;
 @@ -93,6 +102,34 @@
              language,
          }
@@ -2801,7 +2815,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      FcChar8, FcConfigGetCurrent, FcConfigGetFonts, FcConfigSubstitute, FcDefaultSubstitute,
      FcFontMatch, FcFontSetDestroy, FcFontSetList, FcMatchPattern, FcNameParse, FcObjectSetAdd,
      FcObjectSetCreate, FcObjectSetDestroy, FcPattern, FcPatternAddString, FcPatternCreate,
-@@ -78,6 +80,60 @@
+@@ -35,6 +37,34 @@
+     LowercaseFontFamilyName,
+ };
+ 
++/// (kweb) The folders the system's fonts are in: where the files really are, links followed.
++pub fn system_font_folders() -> Vec<std::path::PathBuf> {
++    use std::os::unix::ffi::OsStrExt;
++    let mut folders = std::collections::BTreeSet::new();
++    // SAFETY: fontconfig's own list of patterns, which it keeps; the names in them are strings
++    // that end with a zero and live as long.
++    unsafe {
++        let fonts = FcConfigGetFonts(FcConfigGetCurrent(), FcSetSystem);
++        if fonts.is_null() {
++            return Vec::new();
++        }
++        for i in 0..(*fonts).nfont as isize {
++            let mut file: *mut FcChar8 = ptr::null_mut();
++            let font = *(*fonts).fonts.offset(i);
++            if FcPatternGetString(font, FC_FILE.as_ptr() as *mut c_char, 0, &mut file) != FcResultMatch {
++                continue;
++            }
++            let file = std::ffi::OsStr::from_bytes(CStr::from_ptr(file as *const c_char).to_bytes());
++            let known = std::path::Path::new(file).parent().is_some_and(|folder| folders.contains(folder));
++            let link = std::fs::symlink_metadata(file).is_ok_and(|about| about.is_symlink());
++            if (!known || link) && let Ok(file) = std::fs::canonicalize(file) && let Some(folder) = file.parent() {
++                folders.insert(folder.to_owned());
++            }
++        }
++    }
++    folders.into_iter().collect()
++}
++
+ pub(crate) fn for_each_available_family<F>(mut callback: F)
+ where
+     F: FnMut(&str),
+@@ -78,6 +108,60 @@
      }
  }
  
@@ -2862,7 +2911,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  pub(crate) fn for_each_variation<F>(family_name: &str, mut callback: F)
  where
      F: FnMut(FontTemplate),
-@@ -209,6 +265,14 @@
+@@ -209,6 +293,14 @@
          }
      }
  
@@ -2877,29 +2926,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      families.push("DejaVu Serif");
      families.push("FreeSerif");
      families.push("DejaVu Sans");
-@@ -220,9 +284,137 @@
+@@ -220,9 +312,152 @@
      families
  }
  
-+/// (kweb) The family of the font that fontconfig thinks best for a character, if that
-+/// font has the character. The answers are kept, and the names live as long as the
-+/// process does (there are no more of them than families installed).
-+fn family_with_character(character: char) -> Option<&'static str> {
-+    use std::collections::HashMap;
-+    use std::sync::{Mutex, OnceLock};
++/// A page asks which family has a character.
++static FAMILY_WITH: kweb_bridge::Question<char, Option<String>> =
++    kweb_bridge::Question::with("a font with a character", family_fontconfig_gives);
 +
-+    #[derive(Default)]
-+    struct Known {
-+        by_character: HashMap<char, Option<&'static str>>,
-+        names: HashMap<String, &'static str>,
-+    }
-+    static KNOWN: OnceLock<Mutex<Known>> = OnceLock::new();
-+    let mut known = KNOWN.get_or_init(Default::default).lock().ok()?;
-+    if let Some(family) = known.by_character.get(&character) {
-+        return *family;
-+    }
++/// (kweb) What page processes ask of the system's fonts.
++pub fn known(known: &mut kweb_bridge::Known) {
++    known.heard.push(&FAMILY_WITH);
++}
 +
-+    let found = unsafe {
++fn family_fontconfig_gives(character: char) -> Option<String> {
++    // SAFETY: fontconfig's own objects, made here and destroyed here.
++    unsafe {
 +        let pattern = FcPatternCreate();
 +        let charset = FcCharSetCreate();
 +        let mut found = None;
@@ -2938,7 +2980,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +            FcPatternDestroy(pattern);
 +        }
 +        found
-+    };
++    }
++}
++
++/// (kweb) The family of the font that fontconfig thinks best for a character, if that
++/// font has the character. The answers are kept, and the names live as long as the
++/// process does (there are no more of them than families installed).
++fn family_with_character(character: char) -> Option<&'static str> {
++    use std::collections::HashMap;
++    use std::sync::{Mutex, OnceLock};
++
++    #[derive(Default)]
++    struct Known {
++        by_character: HashMap<char, Option<&'static str>>,
++        names: HashMap<String, &'static str>,
++    }
++    static KNOWN: OnceLock<Mutex<Known>> = OnceLock::new();
++    let mut known = KNOWN.get_or_init(Default::default).lock().ok()?;
++    if let Some(family) = known.by_character.get(&character) {
++        return *family;
++    }
++
++    // (Kite's process looks: a page process has no fontconfig.)
++    let found = FAMILY_WITH.ask(character).flatten();
 +    let family = found.map(|name| match known.names.get(&name) {
 +        Some(family) => *family,
 +        None => {
@@ -3015,7 +3079,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      let generic_string = match generic {
          GenericFontFamily::None | GenericFontFamily::Serif => c"serif",
          GenericFontFamily::SansSerif => c"sans-serif",
-@@ -230,6 +422,7 @@
+@@ -230,6 +465,7 @@
          GenericFontFamily::Cursive => c"cursive",
          GenericFontFamily::Fantasy => c"fantasy",
          GenericFontFamily::SystemUi => c"sans-serif",
@@ -3023,7 +3087,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      };
  
      let generic_name_ptr = generic_string.as_ptr();
-@@ -271,6 +464,7 @@
+@@ -271,6 +507,7 @@
          GenericFontFamily::Cursive => "Comic Sans MS",
          GenericFontFamily::Fantasy => "Impact",
          GenericFontFamily::SystemUi => "Noto Sans",

@@ -94,6 +94,25 @@ pub fn set_folder(folder: PathBuf) {
 /// The CDM's library: `KWEB_WIDEVINE`, else the newest of those Chromium, Chrome and Firefox
 /// downloaded for themselves (where QtWebEngine borrows one too) and the embedder's own.
 pub fn library() -> Option<PathBuf> {
+    // (A page process cannot look: Kite's does, and lets it read that folder, `folders`.)
+    LIBRARY.ask(()).flatten()
+}
+
+static LIBRARY: kweb_bridge::Question<(), Option<PathBuf>> = kweb_bridge::Question::with_slow("where the CDM is", |()| library_here());
+
+pub fn known(known: &mut kweb_bridge::Known) {
+    known.heard.push(&LIBRARY);
+}
+
+/// The folders a page process has to read for a CDM: that of the one there is, and the one it
+/// would be downloaded to.
+pub fn folders() -> Vec<PathBuf> {
+    let own = FOLDER.lock().unwrap_or_else(|e| e.into_inner()).clone().filter(|own| std::fs::create_dir_all(own).is_ok());
+    let there = library_here().and_then(|path| std::fs::canonicalize(path).ok()?.parent().map(Path::to_owned));
+    own.into_iter().chain(there).collect()
+}
+
+fn library_here() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("KWEB_WIDEVINE") {
         let path = PathBuf::from(path);
         return path.is_file().then_some(path);
@@ -968,7 +987,7 @@ unsafe extern "C" fn kweb_cdm_file_load(owner: *mut c_void, name: *const c_char,
     let bytes = match &instance.storage {
         Storage::None => return false,
         Storage::Memory => instance.files.get(&name).cloned().unwrap_or_default(),
-        Storage::Folder(folder) => std::fs::read(folder.join(&name)).unwrap_or_default(),
+        Storage::Folder(folder) => kweb_files::read(&folder.join(&name)).unwrap_or_default(),
     };
     let bytes = bytes.into_boxed_slice();
     // SAFETY: the host's out pointers; the bytes are given back with `kweb_cdm_free`.
@@ -1001,7 +1020,7 @@ unsafe extern "C" fn kweb_cdm_file_store(owner: *mut c_void, name: *const c_char
         Storage::Folder(folder) => {
             let path = folder.join(&name);
             let part = folder.join(format!(".{name}.part"));
-            std::fs::create_dir_all(folder).is_ok() && std::fs::write(&part, &bytes).is_ok() && std::fs::rename(&part, &path).is_ok()
+            kweb_files::create_dir_all(folder).is_ok() && kweb_files::write(&part, &bytes).is_ok() && kweb_files::rename(&part, &path).is_ok()
         }
     }
 }

@@ -7,7 +7,7 @@ use gstreamer_audio as audio;
 use gstreamer_video as video;
 
 /// A number a page would like: what it may be, and what would be best.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Range {
     pub min: Option<f64>,
     pub max: Option<f64>,

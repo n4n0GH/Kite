@@ -55,6 +55,9 @@ fn request(
 /// Shares what the user picks: a track of its pictures. (It takes as long as the user does: not
 /// for a page's thread.)
 pub fn share(wish: &Wish) -> Result<Track, Trouble> {
+    if kweb_bridge::role() == kweb_bridge::Role::Page {
+        return crate::afar::open(crate::afar::Wanted::Screen(wish.clone()));
+    }
     gst::init().map_err(unreadable)?;
     if let Ok(test) = std::env::var("KWEB_TEST_SCREEN") {
         return made_up(&test, wish);

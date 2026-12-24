@@ -134,18 +134,30 @@ pub struct Door {
 
 impl Door {
     /// Has the program `command` starts begin with this end of the bridge open, and its
-    /// number as the last argument (see [`enter`]). The door has to stay until it is started,
+    /// number as an argument (see [`enter`]), followed by what [`tell_at_start`] has for it. The door has to stay until it is started,
     /// and to be dropped then: it is by nobody having this end that its end is noticed.
     pub fn hand_to(&self, command: &mut std::process::Command) {
         use std::os::fd::{AsRawFd, BorrowedFd};
         use std::os::unix::process::CommandExt;
         let fd = self.child.as_raw_fd();
         command.arg(fd.to_string());
+        if let Some(more) = *AT_START.read().unwrap_or_else(|e| e.into_inner()) {
+            command.args(more(self.number));
+        }
         // SAFETY: between fork and exec only a system call, on a file descriptor that is open.
         unsafe {
             command.pre_exec(move || Ok(rustix::io::fcntl_setfd(BorrowedFd::borrow_raw(fd), rustix::io::FdFlags::empty())?));
         }
     }
+}
+
+type AtStart = fn(u64) -> Vec<std::ffi::OsString>;
+static AT_START: RwLock<Option<AtStart>> = RwLock::new(None);
+
+/// More arguments for a page process: what it has to know before it has heard anything over
+/// the bridge. (`more` is given its number.)
+pub fn tell_at_start(more: AtStart) {
+    *AT_START.write().unwrap_or_else(|e| e.into_inner()) = Some(more);
 }
 
 /// The end of the bridge a page process was given by [`Door::hand_to`]. Once.
