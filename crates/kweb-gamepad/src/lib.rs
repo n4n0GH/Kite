@@ -11,15 +11,17 @@
 
 mod device;
 mod layout;
+mod shared;
 
 use device::{Device, Found};
+pub use shared::known;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 /// A controller as it is now.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct Pad {
     /// Another one for each time that one is plugged in; the same for one that stayed while
     /// nobody watched.
@@ -33,8 +35,10 @@ pub struct Pad {
     /// From -1 to 1.
     pub axes: Vec<f64>,
     /// When it last said something.
+    #[serde(with = "shared::moment")]
     pub changed: Instant,
     /// When someone last pressed a button or pushed a stick well out of its middle.
+    #[serde(with = "shared::maybe_moment")]
     pub used: Option<Instant>,
 }
 
@@ -74,7 +78,9 @@ pub fn watch(changed: impl Fn() + Send + Sync + 'static) -> Watch {
     hub.next += 1;
     let id = hub.next;
     hub.watches.push((id, Arc::new(changed)));
-    if hub.thread.is_none() {
+    if kweb_bridge::role() == kweb_bridge::Role::Page {
+        shared::watch(hub.watches.len() == 1);
+    } else if hub.thread.is_none() {
         // SAFETY: no memory is passed; what comes back is ours if it is one.
         let wake = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
         if wake >= 0 {
@@ -95,6 +101,9 @@ impl Drop for Watch {
         hub.watches.retain(|(id, _)| *id != self.0);
         if hub.watches.is_empty() {
             hub.pads.clear();
+            if kweb_bridge::role() == kweb_bridge::Role::Page {
+                shared::stop();
+            }
             // (The thread sees that it is no longer the one that is known, and ends.)
             if let Some(wake) = hub.thread.take() {
                 let one = 1u64.to_ne_bytes();

@@ -4750,8 +4750,10 @@ dependencies = [
  "glow",
  "http",
  "image",
+ "kweb-bridge",
  "kweb-capture",
  "kweb-eme",
+ "kweb-gamepad",
  "kweb-print",
  "kweb-spelling",
  "libc",
@@ -4761,14 +4763,27 @@ dependencies = [
  "serde_json",
  "servo",
  "servo-base",
+ "servo-config",
  "servo-media-gstreamer",
  "servo-net",
  "servo-net-traits",
+ "servo-paint-api",
  "servo-pixels",
  "servo-script",
  "stylo_static_prefs",
  "surfman",
  "url",
+]
+
+[[package]]
+name = "kweb-bridge"
+version = "1.1.10"
+dependencies = [
+ "log",
+ "postcard",
+ "rustix",
+ "serde",
+ "siphasher",
 ]
 
 [[package]]
@@ -4804,7 +4819,9 @@ dependencies = [
 name = "kweb-gamepad"
 version = "1.1.10"
 dependencies = [
+ "kweb-bridge",
  "libc",
+ "serde",
 ]
 
 [[package]]
@@ -4826,7 +4843,10 @@ name = "kweb-print"
 version = "1.1.10"
 dependencies = [
  "euclid",
+ "image",
  "krilla",
+ "kweb-bridge",
+ "resvg",
  "serde",
  "usvg",
  "webrender_api",
@@ -4862,6 +4882,7 @@ name = "kweb-spelling"
 version = "1.1.10"
 dependencies = [
  "encoding_rs",
+ "kweb-bridge",
  "log",
  "spellbook",
  "unicode-script",
@@ -7631,6 +7652,7 @@ dependencies = [
  "gaol",
  "ipc-channel",
  "keyboard-types",
+ "kweb-bridge",
  "log",
  "parking_lot",
  "rand 0.10.4",
@@ -7650,6 +7672,7 @@ dependencies = [
  "servo-net",
  "servo-net-traits",
  "servo-paint-api",
+ "servo-pixels",
  "servo-profile-traits",
  "servo-script-traits",
  "servo-storage-traits",
@@ -7657,6 +7680,7 @@ dependencies = [
  "servo-url",
  "servo-webxr-api",
  "stylo",
+ "webrender_api",
 ]
 
 [[package]]
@@ -7669,6 +7693,7 @@ dependencies = [
  "encoding_rs",
  "euclid",
  "http",
+ "kweb-bridge",
  "log",
  "malloc_size_of_derive",
  "rustc-hash",
@@ -8391,6 +8416,7 @@ dependencies = [
  "http",
  "hyper-util",
  "ipc-channel",
+ "kweb-bridge",
  "log",
  "malloc_size_of_derive",
  "mime",
@@ -8469,6 +8495,7 @@ dependencies = [
  "gleam",
  "glow",
  "image",
+ "kweb-bridge",
  "log",
  "malloc_size_of_derive",
  "parking_lot",
@@ -8497,6 +8524,7 @@ version = "0.9.0"
 dependencies = [
  "euclid",
  "image",
+ "kweb-bridge",
  "log",
  "malloc_size_of_derive",
  "mp4parse",
@@ -8580,6 +8608,7 @@ dependencies = [
  "jiff 1.0.3",
  "keyboard-types",
  "kurbo",
+ "kweb-bridge",
  "kweb-capture",
  "kweb-editing",
  "kweb-eme",

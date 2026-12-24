@@ -6,6 +6,8 @@
 //! such a word what it might have been ([`suggestions`]). Nothing leaves the computer. The
 //! dictionaries are read once something is to be checked, on a thread of its own, since a
 //! large one takes a moment; until then there is no answer, and it is asked again.
+//!
+//! They are read once, in the browser's own process: pages in processes of their own ask there.
 
 pub mod dictionaries;
 mod words;
@@ -18,6 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use dictionaries::Dictionary;
+use kweb_bridge::{role, Known, Question, Role, Setting};
 
 /// What is checked, and by what.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,10 +55,30 @@ fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// What a page process has of this.
+pub fn known(known: &mut Known) {
+    known.settings.push(&GENERATION_NOW);
+    known.heard.push(&MISSPELLED);
+}
+
+/// [`GENERATION`], for page processes.
+static GENERATION_NOW: Setting<u64> = Setting::with("spelling", |generation| {
+    if role() == Role::Page {
+        new_generation(state(), *generation);
+    }
+});
+static MISSPELLED: Question<String, Option<Vec<Range<u32>>>> = Question::with_slow("misspelled words", |text| misspelled(&text));
+
 /// The answers may be others from now on: whoever waits for that is told.
-fn answers_changed(mut state: MutexGuard<State>) {
+fn answers_changed(state: MutexGuard<State>) {
     let next = LAST_GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-    GENERATION.store(if state.settings.is_some() { next } else { 0 }, Ordering::Release);
+    let generation = if state.settings.is_some() { next } else { 0 };
+    new_generation(state, generation);
+    GENERATION_NOW.set(generation);
+}
+
+fn new_generation(mut state: MutexGuard<State>, generation: u64) {
+    GENERATION.store(generation, Ordering::Release);
     let waiting = std::mem::take(&mut state.waiting);
     // (Told may be to ask at once.)
     drop(state);
@@ -108,6 +131,9 @@ pub fn forget(who: u64) {
 /// The words of a text that are not known: from which character to which. `None` while the
 /// dictionaries are being read: [`generation`] is another once they are.
 pub fn misspelled(text: &str) -> Option<Vec<Range<u32>>> {
+    if role() == Role::Page {
+        return MISSPELLED.ask(text.to_owned()).flatten();
+    }
     match checker()? {
         Some(checker) => Some(checker.misspelled(text)),
         None => Some(vec![]),

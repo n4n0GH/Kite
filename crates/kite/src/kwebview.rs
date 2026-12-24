@@ -437,6 +437,8 @@ fn engine() -> &'static kweb::Engine {
             // (PDF documents with pdf.js, as QtWebEngine shows them with its own viewer:
             // Settings → "PDF documents: Show in the tab".)
             pdf_viewer_off: !a.shared.settings().get_bool("web.pdfViewer"),
+            // (Not ready yet: work.txt, 2026-12-20. `KWEB_PROCESSES=1` turns it on.)
+            page_processes: false,
         });
         kweb::set_site_scripts(site_scripts);
         // (Settings → Privacy → Certificate Exceptions, as QtWebEngine's pages have them.)

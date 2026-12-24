@@ -1,8 +1,6 @@
 //! The small window a page's video is shown in (picture-in-picture): the page's wishes for
 //! the embedder ([`Event::SmallWindow`]), and the video's frames as pictures of about the
-//! window's size, made on a thread of their own.
-
-use std::sync::{Condvar, Mutex, Once};
+//! window's size.
 
 use script::picture_in_picture::{self as engine, Wish};
 pub use script::picture_in_picture::{Command as VideoCommand, State as VideoState};
@@ -33,64 +31,31 @@ pub struct VideoPicture {
     pub pixels: Vec<u8>,
 }
 
-/// Whose frame is to be made a picture, and how large the window's is, in its own pixels.
-#[derive(Default)]
-struct Work {
-    of: Option<servo::WebViewId>,
-    size: (u32, u32),
-}
-
-static WORK: (Mutex<Work>, Condvar) = (Mutex::new(Work { of: None, size: (0, 0) }), Condvar::new());
-
-fn work() -> std::sync::MutexGuard<'static, Work> {
-    WORK.0.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 pub(crate) fn install() {
-    engine::set_sink(Box::new(|id, wish| {
-        let Some(shared) = crate::downloads::view(id) else {
-            engine::refused(id, "The page is not shown");
-            return;
-        };
-        match wish {
-            Wish::Open { width, height } => {
-                static STARTED: Once = Once::new();
-                STARTED.call_once(|| {
-                    let _ = std::thread::Builder::new().name("kweb video window".into()).spawn(make_pictures);
-                });
-                shared.push(Event::SmallWindow(SmallWindow::Open { width, height }));
+    engine::set_sink(
+        Box::new(|id, wish| {
+            let Some(shared) = crate::downloads::view(id) else {
+                engine::refused(id, "The page is not shown");
+                return;
+            };
+            match wish {
+                Wish::Open { width, height } => shared.push(Event::SmallWindow(SmallWindow::Open { width, height })),
+                Wish::State(state) => shared.push(Event::SmallWindow(SmallWindow::State(state))),
+                Wish::Close => {
+                    *shared.video_picture.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    shared.push(Event::SmallWindow(SmallWindow::Close));
+                }
             }
-            Wish::Frame => {
-                work().of = Some(id);
-                WORK.1.notify_one();
+        }),
+        Box::new(|id, width, height, pixels| {
+            let Some(shared) = crate::downloads::view(id) else { return };
+            let picture = VideoPicture { width, height, pixels };
+            let untaken = shared.video_picture.lock().unwrap_or_else(|e| e.into_inner()).replace(picture).is_some();
+            if !untaken {
+                shared.push(Event::SmallWindow(SmallWindow::Picture));
             }
-            Wish::State(state) => shared.push(Event::SmallWindow(SmallWindow::State(state))),
-            Wish::Close => {
-                *shared.video_picture.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                shared.push(Event::SmallWindow(SmallWindow::Close));
-            }
-        }
-    }));
-}
-
-fn make_pictures() {
-    loop {
-        let (id, size) = {
-            let mut work = WORK.1.wait_while(work(), |work| work.of.is_none()).unwrap_or_else(|e| e.into_inner());
-            (work.of.take(), work.size)
-        };
-        let Some((id, frame)) = id.and_then(|id| Some((id, engine::take_frame(id)?))) else {
-            continue;
-        };
-        let (Some((width, height, pixels)), Some(shared)) = (frame.to_small_bgra(size.0, size.1), crate::downloads::view(id)) else {
-            continue;
-        };
-        let picture = VideoPicture { width, height, pixels };
-        let untaken = shared.video_picture.lock().unwrap_or_else(|e| e.into_inner()).replace(picture).is_some();
-        if !untaken {
-            shared.push(Event::SmallWindow(SmallWindow::Picture));
-        }
-    }
+        }),
+    );
 }
 
 /// Whether there is a small window for pages' videos (`document.pictureInPictureEnabled`):
@@ -104,8 +69,8 @@ impl View {
     /// picture in it, in CSS pixels, and how many of the screen's a CSS pixel has.
     pub fn small_window_sized(&self, width: i32, height: i32, scale: f32) {
         if let Some(id) = self.shared.webview_id.get() {
-            work().size = ((width.max(0) as f32 * scale).ceil() as u32, (height.max(0) as f32 * scale).ceil() as u32);
-            engine::opened(*id, width, height);
+            let pixels = ((width.max(0) as f32 * scale).ceil() as u32, (height.max(0) as f32 * scale).ceil() as u32);
+            engine::opened(*id, width, height, pixels);
         }
     }
     /// It is closed, and the video with it (`pause`), or back in the page.

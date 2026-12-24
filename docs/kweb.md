@@ -29,8 +29,7 @@ What kweb takes from each:
 - **From Ladybird:** the shape of the boundary. The browser never touches the engine's
   types; it talks to a small interface of its own, and the engine runs apart from the
   user interface so neither waits for the other. Ladybird goes further (a process per
-  site, the interface over IPC). kweb's interface is written so it can go there too:
-  everything that crosses it is a message or plain data.
+  site), and kweb is on its way there: see "A process for each site" below.
 
 Nothing ties Kite to Servo beyond `crates/kweb/src/engine.rs`. A part of Servo that
 has to be replaced can be, behind the same interface.
@@ -67,6 +66,7 @@ which these are: what can go upstream is a report of each fault with a test page
 | `crates/kweb-rtc/` | Calls and data between browsers (WebRTC): what two sides agree on (JSEP), the connection (by `str0m`), names in place of addresses, sound and pictures packed and unpacked by GStreamer |
 | `crates/kweb-capture/` | The camera and the microphone: which there are, opening one, and what it gives for all who want it at once, by GStreamer |
 | `crates/kweb-print/` | A page's drawing list as a PDF file, for printing, with the krilla library ("Printing" below) |
+| `crates/kweb-bridge/` | What Kite's process and the page processes tell each other ("A process for each site" below) |
 | `crates/kweb-spelling/` | Which words of a text no dictionary knows, and what they might have been: the system's Hunspell dictionaries, read with the `spellbook` library ("Spelling" below) |
 | `crates/kite/src/kwebview.rs` | kweb for C++: one engine for the process, views as handles, events as JSON, Qt's keys turned into the web's. Hooks up Kite's content blocker and the clipboard. |
 | `crates/kite/cpp/kwebview.h`, `.cpp` | `KwebView`, the Qt Quick item: shows the newest picture, sends pointer, wheel and keys. Its properties and methods carry `WebEngineView`'s names. |
@@ -1934,7 +1934,55 @@ walk through `WebTab.qml`):
 | Web Locks (`navigator.locks`) | Done (2026-12-20, work.txt): pages and workers of a site share their locks across tabs (a private window's and a container's are apart); `shared`, `ifAvailable`, `steal`, `signal` and `query()`. What a page or worker held is free once it is gone; a page with a lock is not kept for Back. The 16 checks of `site/weblocks1.html` come out as in Firefox. `weblocks.rs` and `dom/weblocks/` in servo-script. Test `kwebt/weblocks.py`. |
 | A page in a tab that is hidden | Since 2026-12-20 it knows: `document.hidden`, `visibilityState` and `visibilitychange` follow the tab, for frames and for tabs opened behind too. Servo slowed a hidden page's timers and told it nothing, so that pages which rest in the background did not. Test `kwebt/visible.py`, the same in QtWebEngine. |
 | GPU painting | Done on Wayland (textures shared with the window); on X11 the graphics card paints and each picture is copied to the window. |
-| A sandbox | Servo's is unmaintained. Pages run inside Kite's own process. |
+| A sandbox | Being made (since 2026-12-24): the pages of each site can run in a process of their own, which is what a sandbox can then be put around. It is there to be tried (`KWEB_PROCESSES=1`) and off otherwise: see "A process for each site" below. Until then pages run inside Kite's own process, without a sandbox. |
+
+### A process for each site
+
+*Being made; off unless `KWEB_PROCESSES=1` is set (`Config::page_processes`).* The user's
+decision of 2026-12-24 (work.txt), for the time when kweb is the engine Kite starts with: a
+page that takes over the engine must not have Kite's process, the user's files or what other
+sites know. The steps:
+
+1. **Processes, with everything working in them.** Done.
+2. **A sandbox around each:** no files but the ones it needs to run, no network, no sound
+   server. *Not there yet*, so a page process can do today what Kite can.
+3. **Kite looks at what a process asks for:** the cookies of its own site and no others.
+   *Not there yet:* Servo's channels answer whatever is asked.
+4. **On by default**, with a setting.
+
+How it is now:
+
+- **Which pages share one:** the pages and frames of a site (`example.org`, with all its
+  subdomains), in all tabs. A private window's and a container's are apart, and so are
+  sandboxed frames. A frame of another site is in that site's process, so what it holds never
+  reaches the process of the page around it. Kite's own pages (`kite:`) have one, too. A
+  process ends five seconds after its last page.
+- **What stays in Kite's process:** the network, cookies and storage, painting, WebGL, the
+  list of tabs and their history, and all that asks the user or the desktop something.
+- **What they are:** the `kite` program itself, started as `kite-page`. It becomes a page
+  process before it has touched Qt (`kweb::page_process::be_one_if_asked`).
+- **How they speak with Kite:** what Servo has channels for goes through those. What kweb adds
+  goes through `kweb-bridge`, in four shapes, each a `static` in its module: a `Word` (a page
+  tells Kite something), a `Question` (it waits for the answer), an `Order` (Kite tells the
+  pages) and a `Setting` (kept by Kite, known to all). With one process they are plain calls,
+  so there is one code for both. *Rules that came out of faults:* whoever handles an `Order`
+  or a `Setting` must not ask a `Question`. What Kite must know before a message on one of
+  Servo's channels is a `Question`, not a `Word`. After an answer on one of Servo's channels,
+  what Kite said over the bridge before it is there for certain only after
+  `kweb_bridge::catch_up()`.
+- **When one crashes:** the tabs that show a page of that site have crashed, and no others;
+  Kite goes on. If only a frame was in it, the frame says so ("This part of the page has
+  crashed.") and the page around it goes on. A page kept for Back is loaded again. The report
+  is in Kite's `crash.txt` ("a process for pages"), with the backtrace, and what the process
+  has to log is in Kite's log.
+- **What it costs** (2026-12-24, optimised build, a small page): 73 ms instead of 43 ms until a
+  page is there that needs a new process, and 12 to 16 MB for each process. Kite needs some 66
+  more open files for each, and raises its own limit for them.
+- **Left:** what a crashed process had drawn on canvases stays in Kite's memory until the
+  engine ends.
+
+Tests: `kwebt/procs.py` (the engine alone), `kwebt/procskite.py` (in Kite); all others with
+`KWEB_PROCESSES=1`.
 
 ### Script worlds: extensions, plugins and Kite's own page scripts
 

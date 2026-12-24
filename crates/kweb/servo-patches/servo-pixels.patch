@@ -346,7 +346,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/Cargo.toml b/servo-pixels/Cargo.toml
 --- a/servo-pixels/Cargo.toml
 +++ b/servo-pixels/Cargo.toml
-@@ -54,6 +54,9 @@
+@@ -51,9 +51,15 @@
+ path = "benches/unmultiply_inplace.rs"
+ harness = false
+ 
++[dependencies.kweb-bridge]
++path = "../../../crates/kweb-bridge"
++
  [dependencies.euclid]
  version = "0.22"
  
@@ -356,7 +362,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  [dependencies.image]
  version = "0.25"
  features = [
-@@ -67,6 +70,14 @@
+@@ -67,6 +73,14 @@
  ]
  default-features = false
  
@@ -740,7 +746,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/discard.rs b/servo-pixels/discard.rs
 --- a/servo-pixels/discard.rs
 +++ b/servo-pixels/discard.rs
-@@ -0,0 +1,457 @@
+@@ -0,0 +1,510 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -766,9 +772,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +//! of: what was scrolled past a while ago on a long page (an endless feed keeps a
 +//! budget's worth of it decoded otherwise, for as long as the page is open).
 +
++//!
++//! With pages in processes of their own, the pictures are registered where they are
++//! decoded, and the painter's side passes on what is drawn and hidden to the process that
++//! the pipeline is in ([`set_home`]).
++
 +use std::collections::{HashMap, HashSet};
 +use std::sync::{Arc, LazyLock, Mutex, Weak};
 +
++use kweb_bridge::{Order, Role, role};
 +use webrender_api::ImageKey;
 +
 +use crate::{ImagePixels, PixelsInner};
@@ -853,8 +865,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    look_at_idle_later();
 +}
 +
++/// The page process each owner (a pipeline) is in.
++static HOMES: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Default::default);
++
++pub fn set_home(owner: u64, process: u64) {
++    HOMES.lock().unwrap_or_else(|e| e.into_inner()).insert(owner, process);
++}
++
++/// The page process is no more. (Nor are its pipelines.)
++pub fn forget_home(process: u64) {
++    HOMES.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, of| *of != process);
++}
++
++fn home(owner: u64) -> Option<u64> {
++    HOMES.lock().unwrap_or_else(|e| e.into_inner()).get(&owner).copied()
++}
++
++static DRAWN: Order<(u64, HashSet<ImageKey>)> =
++    Order::new("pictures drawn", |(owner, keys)| set_drawn(owner, keys));
++static HIDDEN: Order<(Vec<u64>, bool)> =
++    Order::new("pictures hidden", |(owners, hidden)| set_hidden(&owners, hidden));
++
++/// What a page process has of this.
++pub fn known(known: &mut kweb_bridge::Known) {
++    known.orders.push(&DRAWN);
++    known.orders.push(&HIDDEN);
++}
++
 +/// The keys that a display list owner (a pipeline) draws now; none when it is gone.
 +pub fn set_drawn(owner: u64, keys: HashSet<ImageKey>) {
++    if role() == Role::Kite && let Some(home) = home(owner) {
++        let changed = match registry().drawn.get(&owner) {
++            Some(before) => *before != keys,
++            None => !keys.is_empty(),
++        };
++        if changed {
++            DRAWN.give_to(home, (owner, keys.clone()));
++        }
++    }
 +    let mut went_idle = false;
 +    let hooks = {
 +        let mut registry = registry();
@@ -1007,6 +1055,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +/// was open, as Chromium does not); shown again, its pictures are decoded and put back
 +/// (they show a moment later).
 +pub fn set_hidden(owners: &[u64], hidden: bool) {
++    if role() == Role::Kite {
++        let mut by_home: HashMap<u64, Vec<u64>> = HashMap::new();
++        for owner in owners {
++            if let Some(home) = home(*owner) {
++                by_home.entry(home).or_default().push(*owner);
++            }
++        }
++        for (home, owners) in by_home {
++            HIDDEN.give_to(home, (owners, hidden));
++        }
++    }
 +    let mut newly_hidden = false;
 +    let hooks = {
 +        let mut registry = registry();
@@ -1561,7 +1620,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/placeholder.rs b/servo-pixels/placeholder.rs
 --- a/servo-pixels/placeholder.rs
 +++ b/servo-pixels/placeholder.rs
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,338 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -1580,14 +1639,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +//! frame of another size, or every frame while something captures them. It never sees a
 +//! frame half drawn: reading it (`drawImage`, `toDataURL`) reads the last one committed.
 +//!
-+//! The numbers hold within the process, which is where workers are. An offscreen canvas
-+//! that ends up in another process draws, and nothing shows it.
++//! With pages in processes of their own, all of this is in Kite's process, where the canvas
++//! and WebGL threads are; a page process only has the elements' side that is told
++//! ([`Element::tell`]), and asks for the rest.
 +
 +use std::collections::HashMap;
-+use std::sync::atomic::{AtomicU64, Ordering};
-+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
++use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 +
 +use euclid::default::Size2D;
++use kweb_bridge::{Bytes, Order, Question, Role, role};
 +use malloc_size_of_derive::MallocSizeOf;
 +use serde::{Deserialize, Serialize};
 +use servo_base::generic_channel::GenericSharedMemory;
@@ -1665,10 +1725,105 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +}
 +
 +static ENTRIES: LazyLock<Mutex<HashMap<PlaceholderId, Entry>>> = LazyLock::new(Default::default);
-+static LAST_ID: AtomicU64 = AtomicU64::new(0);
 +
 +fn entries() -> MutexGuard<'static, HashMap<PlaceholderId, Entry>> {
 +    ENTRIES.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// How Kite's process gives the renderer a picture for the key of an element elsewhere.
++type Show = Box<dyn Fn(ImageKey, ImageDescriptor, Shown) + Send + Sync>;
++static RENDERER: OnceLock<Show> = OnceLock::new();
++
++pub fn set_renderer(show: Show) {
++    let _ = RENDERER.set(show);
++    kweb_bridge::on_gone(|gone| {
++        let lost: Vec<_> = entries()
++            .extract_if(|id, _| kweb_bridge::process_of(id.0) == gone)
++            .collect();
++        drop(lost);
++    });
++}
++
++/// Pixels on their way between processes.
++#[derive(Deserialize, Serialize)]
++struct Carried {
++    size: Size2D<u32>,
++    format: SnapshotPixelFormat,
++    alpha_mode: SnapshotAlphaMode,
++    data: Bytes,
++}
++
++impl Carried {
++    fn of(snapshot: &Snapshot) -> Self {
++        Carried {
++            size: snapshot.size(),
++            format: snapshot.format(),
++            alpha_mode: snapshot.alpha_mode(),
++            data: Bytes(snapshot.as_raw_bytes().to_vec()),
++        }
++    }
++
++    fn snapshot(self) -> Option<Snapshot> {
++        let whole = self.size.cast::<usize>();
++        let length = whole.width.checked_mul(whole.height)?.checked_mul(4)?;
++        (self.data.0.len() == length)
++            .then(|| Snapshot::from_vec(self.size, self.format, self.alpha_mode, self.data.0))
++    }
++}
++
++/// (Questions, so that what the page does next by other channels finds it done.)
++static REGISTER: Question<(PlaceholderId, ImageKey, Size2D<u32>), ()> =
++    Question::with("placeholder canvas", |(id, image_key, size)| {
++        let element = Element {
++            image_key,
++            size,
++            show: Box::new(|key, descriptor, shown| {
++                if let Some(show) = RENDERER.get() {
++                    show(key, descriptor, shown);
++                }
++            }),
++            tell: Box::new(|id| TOLD.give_to_owner_of(id.0, id)),
++        };
++        entries().insert(id, Entry { element, frame: None, watched: false });
++    });
++static UNREGISTER: Question<PlaceholderId, ()> =
++    Question::with("placeholder canvas gone", unregister);
++static WATCH: Question<(PlaceholderId, bool), ()> =
++    Question::with("watch placeholder canvas", |(id, watched)| watch(id, watched));
++/// The size of the last frame, whether script may read it, and whether anything is drawn.
++static FRAME: Question<PlaceholderId, Option<(Size2D<u32>, bool, bool)>> =
++    Question::with("placeholder canvas's frame", |id| {
++        let frame = frame(id)?;
++        let drawn = !matches!(frame.picture, Picture::Nothing);
++        Some((frame.size, frame.origin_clean, drawn))
++    });
++/// The pixels of the last frame, if it is of this size still.
++static READ: Question<(PlaceholderId, Size2D<u32>), Option<Carried>> =
++    Question::with_slow("read placeholder canvas", |(id, size)| {
++        let frame = frame(id).filter(|frame| frame.size == size)?;
++        frame.read().as_ref().map(Carried::of)
++    });
++static COMMIT: Question<(PlaceholderId, Size2D<u32>, bool, Option<Carried>), ()> =
++    Question::with("offscreen canvas's frame", |(id, size, origin_clean, pixels)| {
++        commit(id, size, origin_clean, pixels.and_then(Carried::snapshot))
++    });
++static TOLD: Order<PlaceholderId> = Order::new("placeholder canvas told", |id| {
++    if let Some(entry) = entries().get(&id) {
++        (entry.element.tell)(id);
++    }
++});
++
++/// What a page process has of this.
++pub fn known(known: &mut kweb_bridge::Known) {
++    known.orders.push(&TOLD);
++    known.heard.extend([
++        &REGISTER as &dyn kweb_bridge::AnyHeard,
++        &UNREGISTER,
++        &WATCH,
++        &FRAME,
++        &READ,
++        &COMMIT,
++    ]);
 +}
 +
 +/// A picture of one transparent dot, for a canvas that nothing was drawn to.
@@ -1693,8 +1848,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +
 +/// An element became a placeholder. The renderer has a picture for its key already.
 +pub fn register(element: Element) -> PlaceholderId {
-+    let id = PlaceholderId(LAST_ID.fetch_add(1, Ordering::Relaxed) + 1);
++    let id = PlaceholderId(kweb_bridge::next_id());
++    let (image_key, size) = (element.image_key, element.size);
 +    entries().insert(id, Entry { element, frame: None, watched: false });
++    if role() == Role::Page {
++        REGISTER.ask((id, image_key, size));
++    }
 +    id
 +}
 +
@@ -1703,6 +1862,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    let entry = entries().remove(&id);
 +    // (Not under the lock: a frame may hold a channel's last sender.)
 +    drop(entry);
++    if role() == Role::Page {
++        UNREGISTER.ask(id);
++    }
 +}
 +
 +pub fn is_there(id: PlaceholderId) -> bool {
@@ -1711,11 +1873,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +
 +/// The last frame committed.
 +pub fn frame(id: PlaceholderId) -> Option<Frame> {
++    if role() == Role::Page {
++        let (size, origin_clean, drawn) = FRAME.ask(id).flatten()?;
++        let picture = if drawn {
++            Picture::Surface(Arc::new(move || {
++                READ.ask((id, size)).flatten().and_then(Carried::snapshot)
++            }))
++        } else {
++            Picture::Nothing
++        };
++        return Some(Frame { size, origin_clean, picture });
++    }
 +    entries().get(&id)?.frame.clone()
 +}
 +
 +/// Whether the element is to hear of every frame.
 +pub fn watch(id: PlaceholderId, watched: bool) {
++    if role() == Role::Page {
++        WATCH.ask((id, watched));
++        return;
++    }
 +    if let Some(entry) = entries().get_mut(&id) {
 +        entry.watched = watched;
 +    }
@@ -1724,6 +1901,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +/// A frame of pixels, premultiplied in what the renderer gets of it. `None`: nothing is drawn.
 +pub fn commit(id: PlaceholderId, size: Size2D<u32>, origin_clean: bool, pixels: Option<Snapshot>) {
 +    let pixels = pixels.filter(|pixels| !pixels.size().is_empty() && !size.is_empty());
++    if role() == Role::Page {
++        COMMIT.ask((id, size, origin_clean, pixels.as_ref().map(Carried::of)));
++        return;
++    }
 +    let Some(mut pixels) = pixels else {
 +        let (descriptor, data) = nothing();
 +        return commit_frame(id, Frame { size, origin_clean, picture: Picture::Nothing }, descriptor, Shown::Raw(data));

@@ -1,3 +1,16 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/Cargo.toml b/servo-net-traits/Cargo.toml
+--- a/servo-net-traits/Cargo.toml
++++ b/servo-net-traits/Cargo.toml
+@@ -101,6 +101,9 @@
+ [dependencies.ipc-channel]
+ version = "0.23"
+ 
++[dependencies.kweb-bridge]
++path = "../../../crates/kweb-bridge"
++
+ [dependencies.log]
+ version = "0.4.32"
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/filemanager_thread.rs b/servo-net-traits/filemanager_thread.rs
 --- a/servo-net-traits/filemanager_thread.rs
 +++ b/servo-net-traits/filemanager_thread.rs
@@ -100,7 +113,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              let _ = self.send(WebSocketNetworkEvent::Fail);
          }
      }
-@@ -625,6 +630,26 @@
+@@ -582,6 +587,26 @@
+ /// Handle to a resource thread
+ pub type CoreResourceThread = GenericSender<CoreResourceMsg>;
+ 
++/// (kweb) The network's thread for the pages of a webview, in Kite's process: by whether they
++/// are private, and their container.
++static CORE_THREADS: std::sync::Mutex<Vec<((bool, Option<String>), CoreResourceThread)>> =
++    std::sync::Mutex::new(Vec::new());
++
++pub fn note_core_thread(private: bool, container: Option<String>, core: CoreResourceThread) {
++    let mut threads = CORE_THREADS.lock().unwrap_or_else(|e| e.into_inner());
++    let whose = (private, container);
++    threads.retain(|(of, _)| *of != whose);
++    threads.push((whose, core));
++}
++
++pub fn core_thread_of(webview: servo_base::id::WebViewId) -> Option<CoreResourceThread> {
++    let private = site_rules::is_private_webview(webview);
++    let container = site_rules::container_of_webview(webview).filter(|_| !private);
++    let threads = CORE_THREADS.lock().unwrap_or_else(|e| e.into_inner());
++    let whose = (private, container);
++    threads.iter().find(|(of, _)| *of == whose).map(|(_, core)| core.clone())
++}
++
+ // FIXME: Originally we will construct an Arc<ResourceThread> from ResourceThread
+ // in script_thread to avoid some performance pitfall. Now we decide to deal with
+ // the "Arc" hack implicitly in future.
+@@ -625,6 +650,26 @@
          receiver.recv().unwrap()
      }
  
@@ -127,7 +167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      pub fn clear_cookies_for_sites(&self, sites: &[&str]) {
          let sites = sites.iter().map(|site| site.to_string()).collect();
          let (sender, receiver) = generic_channel::channel().unwrap();
-@@ -856,6 +881,11 @@
+@@ -856,6 +901,11 @@
      ),
      RemoveCookieListener(CookieStoreId),
      ListCookies(GenericSender<Vec<SiteDescriptor>>),
@@ -139,7 +179,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Get a history state by a given history state id
      GetHistoryState(HistoryStateId, GenericSender<Option<Vec<u8>>>),
      /// Set a history state for a given history state id
-@@ -892,6 +922,22 @@
+@@ -892,6 +942,22 @@
      pub new_token_sender: GenericSender<Uuid>,
  }
  
@@ -162,7 +202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  #[derive(Clone, Debug, Deserialize, Serialize)]
  pub struct SiteDescriptor {
      pub name: String,
-@@ -1396,7 +1442,21 @@
+@@ -1396,7 +1462,21 @@
      }
  
      pub fn from_hyper_error(error: &HyperError, certificate: Option<CertificateDer>) -> Self {
@@ -185,7 +225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          match certificate {
              Some(certificate) => NetworkError::SslValidation(error_string, certificate.to_vec()),
              _ => NetworkError::HttpError(error_string),
-@@ -1458,6 +1518,11 @@
+@@ -1458,6 +1538,11 @@
          return;
      }
  
@@ -440,7 +480,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_rules.rs b/servo-net-traits/site_rules.rs
 --- a/servo-net-traits/site_rules.rs
 +++ b/servo-net-traits/site_rules.rs
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,289 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -452,14 +492,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +//!
 +//! A cookie is a third party's when its site isn't the site of the page shown at the
 +//! top of its webview, which the network side notes as each top-level page loads.
-+//! Plain statics: kweb runs Servo in one process.
++//! What only the network side asks for is a plain static of Kite's process; what pages ask
++//! for goes over `kweb_bridge`, as they may be in processes of their own ([`known`]).
 +
-+use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
 +use std::sync::atomic::{AtomicBool, Ordering};
 +use std::sync::{Arc, LazyLock, RwLock};
 +
++use kweb_bridge::{Known, Question, Setting};
 +use servo_base::id::WebViewId;
 +use servo_url::ServoUrl;
++
++/// What a page process has of this.
++pub fn known(known: &mut Known) {
++    known.settings.extend([
++        &LANGUAGES as &dyn kweb_bridge::AnySetting,
++        &ISOLATION,
++        &FORCED_DARK,
++        &LOCAL_STORAGE,
++        &SCRIPTS,
++        &PRIVATE_WEBVIEWS,
++        &CONTAINER_WEBVIEWS,
++    ]);
++    known.heard.extend([
++        &TOP_HOST as &dyn kweb_bridge::AnyHeard,
++        &COOKIES_ALLOWED,
++        &FINGERPRINT_SEED,
++    ]);
++}
 +
 +/// Names whose servers are looked for under other names, each `(name, instead)`.
 +static CONNECT_NAMES: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
@@ -506,8 +566,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +
 +/// That host, if one is known.
 +pub fn top_level_host(webview: WebViewId) -> Option<String> {
-+    TOP_HOSTS.read().unwrap().get(&webview).cloned()
++    TOP_HOST.ask(webview).flatten()
 +}
++
++static TOP_HOST: Question<WebViewId, Option<String>> =
++    Question::with("top host", |webview| TOP_HOSTS.read().unwrap().get(&webview).cloned());
 +
 +/// Whether `url` is of another site than the page `webview` shows at the top.
 +pub fn is_third_party(webview: Option<WebViewId>, url: &ServoUrl) -> bool {
@@ -518,6 +581,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +
 +/// Whether cookies may be kept from or sent with `url`, in a page of `webview`.
 +pub fn cookies_allowed(webview: Option<WebViewId>, url: &ServoUrl) -> bool {
++    if kweb_bridge::role() == kweb_bridge::Role::Page {
++        // (As by whoever is asked and does not answer: no.)
++        return COOKIES_ALLOWED.ask((webview, url.clone())).unwrap_or(false);
++    }
 +    let Some(filter) = COOKIES.read().unwrap().clone() else {
 +        return true;
 +    };
@@ -529,6 +596,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    filter(host, third_party)
 +}
 +
++static COOKIES_ALLOWED: Question<(Option<WebViewId>, ServoUrl), bool> =
++    Question::with("cookies allowed", |(webview, url)| cookies_allowed(webview, &url));
++
 +/// Whether requests send the `Referer` header (the embedder's setting; on by default).
 +pub fn set_send_referer(send: bool) {
 +    SEND_REFERER.store(send, Ordering::Relaxed);
@@ -538,36 +608,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    SEND_REFERER.load(Ordering::Relaxed)
 +}
 +
-+static LANGUAGES: RwLock<Option<(Vec<String>, http::HeaderValue)>> = RwLock::new(None);
++static LANGUAGES: Setting<Option<(Vec<String>, String)>> = Setting::new("languages");
 +
 +/// The languages pages are asked for in (the embedder's list, most wanted first) and the
 +/// `Accept-Language` header that says them; None: the system's one language.
 +pub fn set_languages(languages: Option<(Vec<String>, String)>) {
-+    *LANGUAGES.write().unwrap() = languages
-+        .filter(|(list, _)| !list.is_empty())
-+        .and_then(|(list, header)| Some((list, http::HeaderValue::from_str(&header).ok()?)));
++    LANGUAGES.set(
++        languages.filter(|(list, header)| !list.is_empty() && http::HeaderValue::from_str(header).is_ok()),
++    );
 +}
 +
 +/// The embedder's languages, if it set them (`navigator.languages`).
 +pub fn languages() -> Option<Vec<String>> {
-+    LANGUAGES.read().unwrap().as_ref().map(|(list, _)| list.clone())
++    LANGUAGES.read(|languages| languages?.as_ref().map(|(list, _)| list.clone()))
 +}
 +
 +/// The embedder's `Accept-Language`, if it set one.
 +pub fn accept_language() -> Option<http::HeaderValue> {
-+    LANGUAGES.read().unwrap().as_ref().map(|(_, header)| header.clone())
++    LANGUAGES.read(|languages| http::HeaderValue::from_str(&languages?.as_ref()?.1).ok())
 +}
 +
 +/// (kweb) Whether a page that asks for it is cross-origin isolated: see
 +/// `GlobalScope::set_cross_origin_isolated` in script.
-+static ISOLATION_OFF: AtomicBool = AtomicBool::new(false);
++static ISOLATION: Setting<bool> = Setting::new("isolation");
 +
 +pub fn set_cross_origin_isolation(on: bool) {
-+    ISOLATION_OFF.store(!on, std::sync::atomic::Ordering::Relaxed);
++    ISOLATION.set(on);
 +}
 +
 +pub fn cross_origin_isolation() -> bool {
-+    !ISOLATION_OFF.load(std::sync::atomic::Ordering::Relaxed)
++    ISOLATION.get().unwrap_or(true)
 +}
 +
 +/// DNS over HTTPS (the embedder's): "auto" asks the server first and the system when it
@@ -600,90 +670,110 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +}
 +
 +pub fn fingerprint_seed(host: &str) -> Option<u32> {
-+    FINGERPRINT_SITES.read().unwrap_or_else(|e| e.into_inner()).get(host).copied()
++    FINGERPRINT_SEED.ask(host.to_owned()).flatten()
 +}
 +
-+static FORCED_DARK: LazyLock<RwLock<std::collections::HashSet<WebViewId>>> = LazyLock::new(Default::default);
++static FINGERPRINT_SEED: Question<String, Option<u32>> = Question::with("fingerprint seed", |host| {
++    FINGERPRINT_SITES.read().unwrap_or_else(|e| e.into_inner()).get(&host).copied()
++});
++
++static FORCED_DARK: Setting<HashSet<WebViewId>> = Setting::new("forced dark");
 +
 +/// (kweb) Forced dark mode for a view's pages (the embedder's "force dark", as Chromium's):
 +/// their light backgrounds and dark text are painted the other way round (servo-layout's display
 +/// list). Set by `WebView::set_forced_dark`, which has the view's documents painted anew.
 +pub fn set_forced_dark(webview: WebViewId, on: bool) {
-+    let mut set = FORCED_DARK.write().unwrap_or_else(|e| e.into_inner());
-+    if on {
-+        set.insert(webview);
-+    } else {
-+        set.remove(&webview);
++    if is_forced_dark(webview) == on {
++        return;
 +    }
++    FORCED_DARK.change(|set| {
++        if on {
++            set.insert(webview);
++        } else {
++            set.remove(&webview);
++        }
++    });
 +}
 +
 +pub fn is_forced_dark(webview: WebViewId) -> bool {
-+    FORCED_DARK.read().unwrap_or_else(|e| e.into_inner()).contains(&webview)
++    FORCED_DARK.read(|set| set.is_some_and(|set| set.contains(&webview)))
 +}
 +
-+static LOCAL_STORAGE_OFF: AtomicBool = AtomicBool::new(false);
++static LOCAL_STORAGE: Setting<bool> = Setting::new("local storage");
 +
 +/// Whether pages may keep data in `localStorage` (the embedder's "local storage" switch; on
 +/// by default): off, `window.localStorage` is `null`, as in Firefox and Chromium with it off.
 +pub fn set_local_storage(enabled: bool) {
-+    LOCAL_STORAGE_OFF.store(!enabled, Ordering::Relaxed);
++    LOCAL_STORAGE.set(enabled);
 +}
 +
 +pub fn local_storage() -> bool {
-+    !LOCAL_STORAGE_OFF.load(Ordering::Relaxed)
++    LOCAL_STORAGE.get().unwrap_or(true)
 +}
 +
-+static SCRIPTS_OFF: AtomicBool = AtomicBool::new(false);
++static SCRIPTS: Setting<bool> = Setting::new("scripts");
 +
 +/// Whether pages' own scripts run (the embedder's "JavaScript" switch; on by default):
 +/// off, documents are as without scripting (HTML's "scripting is disabled", the way a
 +/// sandboxed frame without `allow-scripts` is), `<noscript>` included.
 +pub fn set_scripts_enabled(enabled: bool) {
-+    SCRIPTS_OFF.store(!enabled, Ordering::Relaxed);
++    SCRIPTS.set(enabled);
 +}
 +
 +pub fn scripts_enabled() -> bool {
-+    !SCRIPTS_OFF.load(Ordering::Relaxed)
++    SCRIPTS.get().unwrap_or(true)
 +}
 +
-+static PRIVATE_WEBVIEWS: LazyLock<RwLock<std::collections::HashSet<WebViewId>>> = LazyLock::new(Default::default);
++static PRIVATE_WEBVIEWS: Setting<HashSet<WebViewId>> = Setting::new("private views");
 +
 +/// A webview the embedder made private (`WebViewBuilder::private`): its pages keep their
 +/// cookies, storage and cache in Servo's private, in-memory set, never on disk. Told
 +/// before the constellation hears of the webview, which asks `is_private_webview`.
 +pub fn set_private_webview(webview: WebViewId) {
-+    PRIVATE_WEBVIEWS.write().unwrap().insert(webview);
++    PRIVATE_WEBVIEWS.change(|set| {
++        set.insert(webview);
++    });
 +}
 +
 +pub fn is_private_webview(webview: WebViewId) -> bool {
-+    PRIVATE_WEBVIEWS.read().unwrap().contains(&webview)
++    PRIVATE_WEBVIEWS.read(|set| set.is_some_and(|set| set.contains(&webview)))
 +}
 +
 +/// A webview is gone.
 +pub fn forget_private_webview(webview: WebViewId) {
-+    PRIVATE_WEBVIEWS.write().unwrap().remove(&webview);
++    if is_private_webview(webview) {
++        PRIVATE_WEBVIEWS.change(|set| {
++            set.remove(&webview);
++        });
++    }
 +}
 +
-+static CONTAINER_WEBVIEWS: LazyLock<RwLock<HashMap<WebViewId, String>>> = LazyLock::new(Default::default);
++static CONTAINER_WEBVIEWS: Setting<HashMap<WebViewId, String>> = Setting::new("container views");
 +
 +/// A webview of a container (`WebViewBuilder::container`): its pages, and those they
 +/// open, have the container's own cookies, storage and cache (the constellation's
 +/// threads for it). Told before the constellation hears of the webview.
 +pub fn set_container_webview(webview: WebViewId, container: &str) {
-+    CONTAINER_WEBVIEWS.write().unwrap().insert(webview, container.to_owned());
++    CONTAINER_WEBVIEWS.change(|views| {
++        views.insert(webview, container.to_owned());
++    });
 +}
 +
 +pub fn container_of_webview(webview: WebViewId) -> Option<String> {
-+    CONTAINER_WEBVIEWS.read().unwrap().get(&webview).cloned()
++    CONTAINER_WEBVIEWS.read(|views| views?.get(&webview).cloned())
 +}
 +
 +pub fn forget_container_webview(webview: WebViewId) {
-+    CONTAINER_WEBVIEWS.write().unwrap().remove(&webview);
++    if container_of_webview(webview).is_some() {
++        CONTAINER_WEBVIEWS.change(|views| {
++            views.remove(&webview);
++        });
++    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/user_agents.rs b/servo-net-traits/user_agents.rs
 --- a/servo-net-traits/user_agents.rs
 +++ b/servo-net-traits/user_agents.rs
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,158 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -701,17 +791,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +//! A page keeps the one it was loaded with, and gives it back to its webview when it is
 +//! shown again from the back/forward cache (which makes no request).
 +//!
-+//! Plain statics: kweb runs Servo in one process.
++//! Kept in Kite's process, which the pages ask where they are in others.
 +
 +use std::collections::HashMap;
 +use std::sync::{Arc, LazyLock, RwLock};
 +
++use kweb_bridge::{Known, Question, Role, Setting, role};
 +use servo_base::id::WebViewId;
 +
 +type SiteUserAgents = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 +
 +static SITES: RwLock<Option<SiteUserAgents>> = RwLock::new(None);
 +static WEBVIEWS: LazyLock<RwLock<HashMap<WebViewId, String>>> = LazyLock::new(Default::default);
++
++/// What a page process has of this.
++pub fn known(known: &mut Known) {
++    known.settings.push(&DEVICES);
++    known.heard.push(&OF_DOCUMENT);
++    known.heard.push(&OF_WEBVIEW);
++}
 +
 +/// The embedder's choice of user agent by host (None: the preference).
 +pub fn set_site_user_agents(sites: Option<SiteUserAgents>) {
@@ -729,6 +827,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +
 +/// Makes `user_agent` the webview's (a top-level page loading, or shown again).
 +pub fn set_webview_user_agent(webview: WebViewId, user_agent: String) {
++    if role() == Role::Page {
++        // (A question, so that it is so for whatever the page asks the network for next.)
++        OF_WEBVIEW.ask((webview, user_agent));
++        return;
++    }
 +    let mut webviews = WEBVIEWS.write().unwrap();
 +    if user_agent == servo_config::pref!(user_agent) {
 +        webviews.remove(&webview);
@@ -736,6 +839,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        webviews.insert(webview, user_agent);
 +    }
 +}
++
++static OF_WEBVIEW: Question<(WebViewId, String), ()> = Question::with(
++    "the view's user agent",
++    |(webview, user_agent)| set_webview_user_agent(webview, user_agent),
++);
 +
 +/// The webview's user agent (the preference for none, or one without a choice).
 +pub fn user_agent_for_webview(webview: Option<WebViewId>) -> String {
@@ -749,10 +857,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +/// the embedder's for that host, so that a site's player or sign-in inside another site's
 +/// page says what it says on its own pages; else the preference.
 +pub fn user_agent_for_document(webview: Option<WebViewId>, host: &str) -> String {
++    if role() == Role::Page {
++        return OF_DOCUMENT
++            .ask((webview, host.to_owned()))
++            .unwrap_or_else(|| servo_config::pref!(user_agent));
++    }
 +    webview
 +        .and_then(|webview| WEBVIEWS.read().unwrap().get(&webview).cloned())
 +        .unwrap_or_else(|| user_agent_for_site(host))
 +}
++
++static OF_DOCUMENT: Question<(Option<WebViewId>, String), String> =
++    Question::with("user agent", |(webview, host)| user_agent_for_document(webview, &host));
 +
 +/// [`user_agent_for_document`] by an origin; `address` is for one without a host (a
 +/// sandboxed frame's).
@@ -769,40 +885,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +/// A webview is gone.
 +pub fn forget_webview(webview: WebViewId) {
 +    WEBVIEWS.write().unwrap().remove(&webview);
-+    DEVICES.write().unwrap().remove(&webview);
++    set_device(webview, None);
 +}
 +
 +/// (kweb) A device the embedder has a webview stand in for (developer tools' device
 +/// sizes): its user agent, in place of the site's or the preference, and whether it
 +/// has a touch screen in place of a mouse (`navigator.maxTouchPoints`, the `pointer`
 +/// and `hover` media features). Taken up by the next page the webview loads.
-+#[derive(Clone, Debug, Default, PartialEq)]
++#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
 +pub struct Device {
 +    pub user_agent: Option<String>,
 +    pub touch: bool,
 +}
 +
-+static DEVICES: LazyLock<RwLock<HashMap<WebViewId, Device>>> = LazyLock::new(Default::default);
++static DEVICES: Setting<HashMap<WebViewId, Device>> = Setting::new("devices");
 +
 +/// The device a webview stands in for; None: none, it is what it is.
 +pub fn set_device(webview: WebViewId, device: Option<Device>) {
-+    let mut devices = DEVICES.write().unwrap();
-+    match device.filter(|device| *device != Device::default()) {
-+        Some(device) => devices.insert(webview, device),
-+        None => devices.remove(&webview),
-+    };
++    let device = device.filter(|device| *device != Device::default());
++    if DEVICES.read(|devices| devices.and_then(|devices| devices.get(&webview)) == device.as_ref()) {
++        return;
++    }
++    DEVICES.change(|devices| {
++        match device {
++            Some(device) => devices.insert(webview, device),
++            None => devices.remove(&webview),
++        };
++    });
 +}
 +
 +/// The user agent of the device a webview stands in for, where it has one of its own.
 +pub fn device_user_agent(webview: WebViewId) -> Option<String> {
-+    let devices = DEVICES.read().unwrap();
-+    let user_agent = devices.get(&webview)?.user_agent.as_ref()?;
-+    (!user_agent.trim().is_empty() && user_agent.parse::<http::HeaderValue>().is_ok()).then(|| user_agent.clone())
++    let user_agent = DEVICES.read(|devices| devices?.get(&webview)?.user_agent.clone())?;
++    (!user_agent.trim().is_empty() && user_agent.parse::<http::HeaderValue>().is_ok()).then_some(user_agent)
 +}
 +
 +/// Whether a webview stands in for a device with a touch screen.
 +pub fn device_has_touch(webview: Option<WebViewId>) -> bool {
-+    webview.is_some_and(|webview| DEVICES.read().unwrap().get(&webview).is_some_and(|device| device.touch))
++    webview.is_some_and(|webview| {
++        DEVICES.read(|devices| devices.and_then(|devices| devices.get(&webview)).is_some_and(|device| device.touch))
++    })
 +}
 +
 +/// Which browser a user agent names, for the values that follow it (`navigator`'s, and

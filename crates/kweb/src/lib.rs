@@ -50,6 +50,7 @@ mod clock;
 pub mod downloads;
 mod gpu;
 mod locating;
+pub mod page_process;
 mod private_storage;
 mod small_window;
 pub use gpu::{QtShare, SharedFrame};
@@ -273,6 +274,9 @@ pub struct Config {
     /// PDF documents are not shown with pdf.js (`pdf.rs`), as before: they show as content
     /// of an unknown type.
     pub pdf_viewer_off: bool,
+    /// The pages of each site run in a process of their own. The program has to call
+    /// [`page_process::be_one_if_asked`] first of all then.
+    pub page_processes: bool,
 }
 
 /// What pages are painted with.
@@ -751,7 +755,7 @@ pub struct PickRequest {
 /// style sheet of a page's wins over it). To be called before the engine starts; later
 /// calls change nothing. `KWEB_CONTROLS_CSS` names a file to take instead.
 pub fn set_control_styles(css: String) {
-    script::set_embedder_stylesheet(css)
+    page_process::CONTROL_STYLES.set(css)
 }
 
 pub use script::pickers::DateFormats;
@@ -1121,6 +1125,9 @@ pub fn report_panic(message: &str) {
     if !std::thread::panicking() {
         return;
     }
+    if kweb_bridge::role() == kweb_bridge::Role::Page {
+        return page_process::panicked(message);
+    }
     let name = std::thread::current().name().unwrap_or("").to_owned();
     if let Some((thread, painter)) = name.split_once('#').filter(|(thread, _)| thread.starts_with("WR")) {
         // (Its other threads end over the first one's end: told once.)
@@ -1150,13 +1157,13 @@ pub(crate) fn next_id() -> u64 {
 /// What names pages have for the camera and the microphone are made with: 32 random bytes of
 /// the profile's, the same each time. Once, before the engine is started.
 pub fn set_device_salt(salt: [u8; 32]) {
-    kweb_capture::set_salt(salt);
+    page_process::DEVICE_SALT.set(salt);
 }
 
 /// How a camera is reached where its device can't be, in a sandbox ([`kweb_capture::CameraDoor`]).
 /// Once.
 pub fn set_camera_door(door: CameraDoor) {
-    kweb_capture::set_camera_door(door);
+    page_process::set_camera_door(door);
 }
 pub use kweb_capture::CameraDoor;
 
@@ -1241,7 +1248,7 @@ pub enum When {
 /// source. Can be called at any time, from any thread.
 pub fn set_idle_video_release(after_secs: Option<u64>) {
     #[cfg(feature = "media")]
-    servo_media_gstreamer::player::set_idle_release_secs(after_secs.unwrap_or(0));
+    page_process::IDLE_RELEASE.set(after_secs.unwrap_or(0));
     #[cfg(not(feature = "media"))]
     let _ = after_secs;
 }
@@ -1250,7 +1257,7 @@ pub fn set_idle_video_release(after_secs: Option<u64>) {
 /// eighth of the memory (a gigabyte at most), or decode them anew at each loop (off). See
 /// servo-pixels' `stream`.
 pub fn set_keep_animation_frames(keep: bool) {
-    pixels::stream::set_keep_frames(keep);
+    page_process::KEEP_FRAMES.set(keep);
 }
 
 /// Whether video is decoded on the graphics card where it can be (VA-API, through
@@ -1258,7 +1265,7 @@ pub fn set_keep_animation_frames(keep: bool) {
 /// Holds for videos started from then on; can be called at any time, from any thread.
 pub fn set_hardware_video_decoding(on: bool) {
     #[cfg(feature = "media")]
-    servo_media_gstreamer::set_hardware_video_decoding(on);
+    page_process::HARDWARE_VIDEO.set(on);
     #[cfg(not(feature = "media"))]
     let _ = on;
 }
@@ -1267,14 +1274,14 @@ pub fn set_hardware_video_decoding(on: bool) {
 /// downloaded or that is in the embedder's folder (`kweb_eme::widevine`). On at the start.
 /// Holds for `requestMediaKeySystemAccess` from then on.
 pub fn set_widevine(allowed: bool) {
-    kweb_eme::widevine::set_allowed(allowed);
+    page_process::WIDEVINE.set(allowed);
 }
 
 /// Where the embedder keeps the Widevine CDMs it downloaded (`<folder>/<version>/
 /// libwidevinecdm.so`). To be called again when one was put there or taken away; pages
 /// loaded from then on have it.
 pub fn set_widevine_folder(folder: std::path::PathBuf) {
-    kweb_eme::widevine::set_folder(folder);
+    page_process::WIDEVINE_FOLDER.set(folder);
 }
 
 /// The Widevine CDM that is used, wherever it is from.
@@ -1329,7 +1336,7 @@ pub fn set_cross_origin_isolation(on: bool) {
 /// `scrollTo({behavior: "smooth"})`, a link to a place in such a page), or a jump like
 /// every other. On unless said otherwise. Can be called at any time, from any thread.
 pub fn set_smooth_scrolling(on: bool) {
-    script::set_smooth_scrolling(on)
+    page_process::SMOOTH_SCROLLING.set(on)
 }
 
 /// The user's Do Not Track and Global Privacy Control: `navigator.doNotTrack` ("1" or
@@ -1397,7 +1404,7 @@ pub fn set_storage_key(key: Option<[u8; 32]>, seal: bool) {
 }
 
 pub fn set_privacy_signals(do_not_track: bool, global_privacy_control: bool) {
-    script::set_privacy_signals(do_not_track, global_privacy_control);
+    page_process::PRIVACY_SIGNALS.set((do_not_track, global_privacy_control));
     net::http_loader::set_privacy_headers(do_not_track, global_privacy_control);
 }
 
@@ -1503,7 +1510,7 @@ impl Engine {
         script::rich_clipboard::set_desktop(config.clipboard.clone().map(|c| Arc::new(RichClipboard(c)) as Arc<dyn script::rich_clipboard::DesktopClipboard>));
         let tx = engine::spawn(config);
         // SVG pictures' `<foreignObject>`s are painted in views of the engine's own.
-        pixels::foreign::set_painter(Some(foreign::painter(tx.clone())));
+        page_process::set_foreign_painter(foreign::painter(tx.clone()));
         engine::start_net_log();
         Engine { tx }
     }

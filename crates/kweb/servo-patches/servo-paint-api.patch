@@ -1,3 +1,16 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint-api/Cargo.toml b/servo-paint-api/Cargo.toml
+--- a/servo-paint-api/Cargo.toml
++++ b/servo-paint-api/Cargo.toml
+@@ -75,6 +75,9 @@
+ ]
+ default-features = false
+ 
++[dependencies.kweb-bridge]
++path = "../../../crates/kweb-bridge"
++
+ [dependencies.log]
+ version = "0.4.32"
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint-api/display_list.rs b/servo-paint-api/display_list.rs
 --- a/servo-paint-api/display_list.rs
 +++ b/servo-paint-api/display_list.rs
@@ -120,48 +133,178 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              }),
          );
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint-api/left_behind.rs b/servo-paint-api/left_behind.rs
+--- a/servo-paint-api/left_behind.rs
++++ b/servo-paint-api/left_behind.rs
+@@ -0,0 +1,122 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Which pictures and fonts of the renderer's are a page process's: one that crashes
++//! takes none of them back, and they would stay for as long as the browser runs.
++
++use std::collections::{HashMap, HashSet};
++use std::sync::{Mutex, MutexGuard, OnceLock};
++
++use kweb_bridge::{Role, Word, role};
++use serde::{Deserialize, Serialize};
++use servo_base::id::PainterId;
++use webrender_api::{FontInstanceKey, FontKey, ImageKey};
++
++use crate::{CrossProcessPaintApi, ImageUpdate};
++
++#[derive(Deserialize, Serialize)]
++pub(crate) enum Holds {
++    Image(ImageKey),
++    Snapshot(ImageKey),
++    NoImage(ImageKey),
++    NoSnapshot(ImageKey),
++    Font(FontKey),
++    FontInstance(FontInstanceKey),
++    NoFonts(Vec<FontKey>, Vec<FontInstanceKey>),
++}
++
++#[derive(Default)]
++struct Held {
++    images: HashSet<ImageKey>,
++    snapshots: HashSet<ImageKey>,
++    fonts: HashSet<FontKey>,
++    instances: HashSet<FontInstanceKey>,
++}
++
++fn held() -> MutexGuard<'static, HashMap<u64, Held>> {
++    static HELD: OnceLock<Mutex<HashMap<u64, Held>>> = OnceLock::new();
++    HELD.get_or_init(Default::default)
++        .lock()
++        .unwrap_or_else(|e| e.into_inner())
++}
++
++pub(crate) static HOLDS: Word<Holds> = Word::with("holds in the renderer", |holds| {
++    let Some((process, _)) = kweb_bridge::caller() else {
++        return;
++    };
++    let mut held = held();
++    let held = held.entry(process).or_default();
++    match holds {
++        Holds::Image(key) => {
++            held.images.insert(key);
++        },
++        Holds::Snapshot(key) => {
++            held.snapshots.insert(key);
++        },
++        Holds::NoImage(key) => {
++            held.images.remove(&key);
++        },
++        Holds::NoSnapshot(key) => {
++            held.snapshots.remove(&key);
++        },
++        Holds::Font(key) => {
++            held.fonts.insert(key);
++        },
++        Holds::FontInstance(key) => {
++            held.instances.insert(key);
++        },
++        Holds::NoFonts(fonts, instances) => {
++            held.fonts.retain(|font| !fonts.contains(font));
++            held.instances.retain(|instance| !instances.contains(instance));
++        },
++    }
++});
++
++pub(crate) fn tell(holds: impl FnOnce() -> Holds) {
++    if role() == Role::Page {
++        HOLDS.tell(holds());
++    }
++}
++
++pub(crate) fn tell_of_update(update: &ImageUpdate) {
++    tell_if(match update {
++        ImageUpdate::AddImage(key, ..) | ImageUpdate::PutBackImage(key, ..) => {
++            Some(Holds::Image(*key))
++        },
++        ImageUpdate::DeleteImage(key) => Some(Holds::NoImage(*key)),
++        ImageUpdate::AddSnapshotImage(key) => Some(Holds::Snapshot(*key)),
++        ImageUpdate::DeleteSnapshotImage(key) => Some(Holds::NoSnapshot(*key)),
++        _ => None,
++    });
++}
++
++fn tell_if(holds: Option<Holds>) {
++    if let Some(holds) = holds {
++        tell(|| holds);
++    }
++}
++
++/// In the browser's process: page process `number` is no more, and what it still had in the
++/// renderer goes.
++pub fn clean_up(number: u64, api: &CrossProcessPaintApi) {
++    let Some(left) = held().remove(&number) else {
++        return;
++    };
++    for key in left.images {
++        api.delete_image(key);
++    }
++    for key in left.snapshots {
++        api.update_images(key.into(), [ImageUpdate::DeleteSnapshotImage(key)].into());
++    }
++    let mut fonts: HashMap<PainterId, (Vec<FontKey>, Vec<FontInstanceKey>)> = HashMap::new();
++    for key in left.fonts {
++        fonts.entry(key.into()).or_default().0.push(key);
++    }
++    for key in left.instances {
++        fonts.entry(key.into()).or_default().1.push(key);
++    }
++    for (painter, (fonts, instances)) in fonts {
++        api.remove_unused_font_resources(painter, fonts, instances);
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint-api/lib.rs b/servo-paint-api/lib.rs
 --- a/servo-paint-api/lib.rs
 +++ b/servo-paint-api/lib.rs
-@@ -23,6 +23,102 @@
+@@ -23,6 +23,130 @@
  use webrender_api::{DocumentId, FontInstancePlatformOptions, FontVariation};
  
  pub mod display_list;
++pub mod left_behind;
 +
 +/// (kweb) Where each view's top left corner is on its screen, in device pixels, for the
 +/// `screenX` and `screenY` of mouse events: Servo gave the point in the frame for them,
 +/// so a click in a frame claimed to be at the screen's top left, which is what a click
 +/// made by an automation tool looks like and what bot checks look for. The embedder
 +/// says where a view is (`set`), a document's script thread reads it with every mouse
-+/// event (`get`). One record for the process: Kite runs Servo's threads in one.
++/// event (`get`).
 +pub mod view_places {
-+    use std::sync::Mutex;
-+
++    use kweb_bridge::Setting;
 +    use servo_base::id::WebViewId;
 +
-+    static PLACES: Mutex<Vec<(WebViewId, f32, f32)>> = Mutex::new(Vec::new());
++    pub(super) static PLACES: Setting<Vec<(WebViewId, f32, f32)>> = Setting::new("view places");
 +
 +    /// The view's top left corner is here on its screen.
 +    pub fn set(webview_id: WebViewId, x: f32, y: f32) {
-+        let mut places = PLACES.lock().unwrap();
-+        match places.iter_mut().find(|place| place.0 == webview_id) {
-+            Some(place) => *place = (webview_id, x, y),
-+            None => places.push((webview_id, x, y)),
++        if PLACES.read(|places| places.is_some_and(|places| places.contains(&(webview_id, x, y)))) {
++            return;
 +        }
++        PLACES.change(|places| {
++            places.retain(|place| place.0 != webview_id);
++            places.push((webview_id, x, y));
++        });
 +    }
 +
 +    /// Where the view's top left corner is; the screen's own where nobody said.
 +    pub fn get(webview_id: WebViewId) -> (f32, f32) {
-+        let places = PLACES.lock().unwrap();
-+        places
-+            .iter()
-+            .find(|place| place.0 == webview_id)
-+            .map_or((0.0, 0.0), |place| (place.1, place.2))
++        PLACES.read(|places| {
++            places
++                .into_iter()
++                .flatten()
++                .find(|place| place.0 == webview_id)
++                .map_or((0.0, 0.0), |place| (place.1, place.2))
++        })
 +    }
 +
 +    /// The view is gone.
 +    pub fn forget(webview_id: WebViewId) {
-+        PLACES.lock().unwrap().retain(|place| place.0 != webview_id);
++        PLACES.change(|places| places.retain(|place| place.0 != webview_id));
 +    }
 +}
 +
@@ -170,10 +313,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +/// loads the others anew, at their top. A document's script thread notes the place when
 +/// the document goes (`left`), the constellation says which new document is the old one
 +/// loaded again (`loads_again`), and that one's script thread takes the place when it
-+/// has loaded (`take`). One record for the process: Kite runs Servo's threads in one.
++/// has loaded (`take`). One record, in Kite's process.
 +pub mod scroll_places {
 +    use std::sync::Mutex;
 +
++    use kweb_bridge::{Question, Word};
 +    use servo_base::id::PipelineId;
 +
 +    /// The documents remembered at most; the oldest are forgotten first.
@@ -191,6 +335,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +
 +    /// A page's document goes, scrolled to this place.
 +    pub fn left(pipeline_id: PipelineId, x: f32, y: f32) {
++        LEFT.tell((pipeline_id, x, y));
++    }
++
++    pub(super) static LEFT: Word<(PipelineId, f32, f32)> =
++        Word::with("scroll place left", |(pipeline_id, x, y)| note(pipeline_id, x, y));
++
++    fn note(pipeline_id: PipelineId, x: f32, y: f32) {
 +        let mut places = PLACES.lock().unwrap();
 +        places.retain(|place| place.pipeline_id != pipeline_id);
 +        if places.len() >= KEPT {
@@ -215,6 +366,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +
 +    /// Where the document is to be scrolled to, if it is one loaded again. Once.
 +    pub fn take(pipeline_id: PipelineId) -> Option<(f32, f32)> {
++        TAKE.ask(pipeline_id).flatten()
++    }
++
++    pub(super) static TAKE: Question<PipelineId, Option<(f32, f32)>> =
++        Question::with("scroll place", take_here);
++
++    fn take_here(pipeline_id: PipelineId) -> Option<(f32, f32)> {
 +        let mut places = PLACES.lock().unwrap();
 +        let index = places
 +            .iter()
@@ -223,10 +381,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +        Some((place.x, place.y))
 +    }
 +}
++
++/// (kweb) What a page process has of this.
++pub fn known(known: &mut kweb_bridge::Known) {
++    known.settings.push(&view_places::PLACES);
++    known.heard.push(&scroll_places::LEFT);
++    known.heard.push(&scroll_places::TAKE);
++    known.heard.push(&left_behind::HOLDS);
++}
++
  pub mod rendering_context;
  pub mod viewport_description;
  
-@@ -82,6 +178,31 @@
+@@ -82,6 +206,31 @@
      }
  }
  
@@ -258,7 +425,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  /// Messages from (or via) the constellation thread to `Paint`.
  #[derive(Deserialize, IntoStaticStr, Serialize)]
  pub enum PaintMessage {
-@@ -91,6 +212,11 @@
+@@ -91,6 +240,11 @@
      SetFrameTreeForWebView(WebViewId, SendableFrameTree),
      /// Set whether to use less resources by stopping animations.
      SetThrottled(WebViewId, PipelineId, bool),
@@ -270,7 +437,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// WebRender has produced a new frame. This message informs `Paint` that
      /// the frame is ready. It contains a bool to indicate if it needs to composite, the
      /// `DocumentId` of the new frame and the `PainterId` of the associated painter.
-@@ -115,6 +241,8 @@
+@@ -115,6 +269,8 @@
      /// in the pinch zoom viewport if possible and the remaining delta will be used
      /// to scroll the root layer.
      ScrollViewportByDelta(WebViewId, LayoutVector2D),
@@ -279,7 +446,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update the rendering epoch of the given `Pipeline`.
      UpdateEpoch {
          /// The [`WebViewId`] that this display list belongs to.
-@@ -124,6 +252,14 @@
+@@ -124,6 +280,14 @@
          /// The new [`Epoch`] value.
          epoch: Epoch,
      },
@@ -294,7 +461,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Inform WebRender of a new display list for the given pipeline.
      SendDisplayList {
          /// The [`WebViewId`] that this display list belongs to.
-@@ -279,6 +415,24 @@
+@@ -279,6 +443,24 @@
          }
      }
  
@@ -319,7 +486,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Scroll the WebView's viewport by the given delta. This will also do panning
      /// in the pinch zoom viewport if possible and the remaining delta will be used
      /// to scroll the root layer.
-@@ -361,6 +515,24 @@
+@@ -361,6 +543,24 @@
          }
      }
  
@@ -344,7 +511,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Ask the Servo renderer to generate a new frame after having new display lists.
      pub fn generate_frame(&self, painter_ids: Vec<PainterId>) {
          if let Err(error) = self.0.send(PaintMessage::GenerateFrame(painter_ids)) {
-@@ -499,6 +671,13 @@
+@@ -427,6 +627,7 @@
+ 
+     /// Perform an image resource update operation.
+     pub fn update_images(&self, painter_id: PainterId, updates: SmallVec<[ImageUpdate; 1]>) {
++        updates.iter().for_each(left_behind::tell_of_update);
+         if let Err(e) = self.0.send(PaintMessage::UpdateImages(painter_id, updates)) {
+             warn!("error sending image updates: {}", e);
+         }
+@@ -441,6 +642,7 @@
+         if keys.is_empty() && instance_keys.is_empty() {
+             return;
+         }
++        left_behind::tell(|| left_behind::Holds::NoFonts(keys.clone(), instance_keys.clone()));
+         let _ = self
+             .0
+             .send(PaintMessage::RemoveFonts(painter_id, keys, instance_keys));
+@@ -455,6 +657,7 @@
+         options: FontInstancePlatformOptions,
+         variations: Vec<FontVariation>,
+     ) {
++        left_behind::tell(|| left_behind::Holds::FontInstance(font_instance_key));
+         let _x = self.0.send(PaintMessage::AddFontInstance(
+             font_key.into(),
+             font_instance_key,
+@@ -467,6 +670,7 @@
+     }
+ 
+     pub fn add_font(&self, font_key: FontKey, data: Arc<GenericSharedMemory>, index: u32) {
++        left_behind::tell(|| left_behind::Holds::Font(font_key));
+         let _ = self.0.send(PaintMessage::AddFont(
+             font_key.into(),
+             font_key,
+@@ -499,6 +703,13 @@
          receiver.recv().unwrap()
      }
  
@@ -358,7 +557,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub fn viewport(&self, webview_id: WebViewId, description: ViewportDescription) {
          let _ = self.0.send(PaintMessage::Viewport(webview_id, description));
      }
-@@ -713,6 +892,12 @@
+@@ -713,6 +924,12 @@
      ),
      /// Delete a previously registered image registration.
      DeleteImage(ImageKey),
@@ -371,7 +570,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update an existing image registration.
      UpdateImage(
          ImageKey,
-@@ -723,6 +908,16 @@
+@@ -723,6 +940,16 @@
      /// Update an [`ImageDescriptor`] for an existing image. This is used primarily
      /// to modify the data offset for image animations.
      UpdateImageForAnimation(ImageKey, ImageDescriptor),
@@ -388,7 +587,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  }
  
  impl Debug for ImageUpdate {
-@@ -735,6 +930,13 @@
+@@ -735,6 +962,13 @@
                  .field(is_animated_image)
                  .finish(),
              Self::DeleteImage(image_key) => f.debug_tuple("DeleteImage").field(image_key).finish(),
@@ -402,7 +601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              Self::UpdateImage(image_key, image_desc, _, epoch) => f
                  .debug_tuple("UpdateImage")
                  .field(image_key)
-@@ -746,6 +948,21 @@
+@@ -746,6 +980,21 @@
                  .field(image_key)
                  .field(image_desc)
                  .finish(),

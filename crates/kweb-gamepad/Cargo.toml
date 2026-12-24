@@ -9,4 +9,6 @@ license.workspace = true
 description = "Game controllers for kweb's pages, from the kernel's input devices"
 
 [dependencies]
+kweb-bridge = { path = "../kweb-bridge" }
 libc = "0.2"
+serde.workspace = true

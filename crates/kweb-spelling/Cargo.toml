@@ -9,6 +9,7 @@ license.workspace = true
 description = "Spelling in what is typed in kweb's pages, by the system's Hunspell dictionaries"
 
 [dependencies]
+kweb-bridge = { path = "../kweb-bridge" }
 # (As old as many dictionaries are, they are in the encodings of their time.)
 encoding_rs = "0.8"
 log = "0.4"

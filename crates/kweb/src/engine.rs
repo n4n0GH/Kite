@@ -68,16 +68,6 @@ pub(crate) fn spawn(config: Config) -> Sender<Cmd> {
 /// In the numbers of questions about the camera and the microphone.
 const CAPTURE_QUESTIONS: u64 = 1 << 62;
 
-/// A notification's icon, as the browser takes it.
-fn icon_of(image: &pixels::RasterImage) -> Option<Frame> {
-    if image.frames.is_empty() || !matches!(image.format, pixels::PixelFormat::BGRA8 | pixels::PixelFormat::RGBA8) {
-        return None;
-    }
-    let mut picture = image.as_snapshot();
-    picture.transform(pixels::SnapshotAlphaMode::Transparent { premultiplied: false }, pixels::SnapshotPixelFormat::RGBA);
-    Some(Frame { width: image.metadata.width, height: image.metadata.height, pixels: picture.as_raw_bytes().to_vec() })
-}
-
 fn words_of(fault: &(dyn std::any::Any + Send)) -> String {
     fault.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| fault.downcast_ref::<String>().cloned()).unwrap_or_else(|| "no words for it".into())
 }
@@ -151,6 +141,15 @@ impl servo::ServoDelegate for OfNoView {
 }
 
 fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
+    // (`KWEB_PROCESSES=1` or `0`: a test hook.)
+    let page_processes = match std::env::var("KWEB_PROCESSES") {
+        Ok(value) => value == "1",
+        Err(_) => config.page_processes,
+    };
+    if page_processes {
+        crate::page_process::allow_open_files();
+        crate::page_process::pages_elsewhere();
+    }
     // Servo's network stack wants the process's TLS provider chosen before its first use.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
@@ -168,6 +167,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         // A page whose thread panicked is shown as crashed (`Event::Crashed`); Servo's
         // default is to end the whole process, for its test runners.
         hard_fail: false,
+        multiprocess: page_processes,
         ..Default::default()
     };
     let mut preferences = Preferences::default();
@@ -262,7 +262,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     }
     // What is seen of a damaged picture's unread rows is the named browser's: white in
     // Firefox (and for Servo's own name), nothing in Chromium and Safari.
-    pixels::set_unread_rows_white(!preferences.user_agent.contains("AppleWebKit/"));
+    crate::page_process::UNREAD_ROWS_WHITE.set(!preferences.user_agent.contains("AppleWebKit/"));
     net_traits::user_agents::set_site_user_agents(config.site_user_agent.clone());
     net_traits::site_rules::set_cookie_filter(config.cookie_filter.clone());
     // The proxy (Servo's connector, servo-net/connector.rs: HTTP CONNECT or SOCKS5).
@@ -282,7 +282,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     preferences.network_http_proxy_uri = http;
     preferences.network_https_proxy_uri = https;
     preferences.network_http_no_proxy = no;
-    script::set_acid3_rules(config.acid3_rules);
+    crate::page_process::ACID3_RULES.set(config.acid3_rules);
     // Downloads (`downloads.rs`), on their way in the profile's folder for them.
     if let Some(profile) = &config.profile_dir {
         crate::downloads::set_folder(profile.join("downloads-on-their-way"));
@@ -302,7 +302,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     }));
     // (For trying out a style sheet of form controls: see `set_control_styles`.)
     if let Some(css) = std::env::var_os("KWEB_CONTROLS_CSS").and_then(|path| std::fs::read_to_string(path).ok()) {
-        script::set_embedder_stylesheet(css);
+        crate::page_process::CONTROL_STYLES.set(css);
     }
     // The pickers of date and time inputs (a colour input's comes as one of Servo's
     // own controls, `show_embedder_control`).
@@ -374,7 +374,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     origin: notice.origin,
                     title: notice.title,
                     body: notice.body,
-                    icon: notice.icon.as_deref().and_then(icon_of),
+                    icon: notice.icon.map(|icon| Frame { width: icon.width, height: icon.height, pixels: icon.pixels }),
                     stays: notice.stays,
                     silent: notice.silent,
                     buttons: notice.buttons,
@@ -460,137 +460,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         shared.push(Event::Tooltip(text));
     }));
 
-    // CSS masks (`mask-image`): Servo's style engine has them behind a switch that Servo
-    // itself never sets. kweb's patch to Servo's layout paints them.
-    stylo_static_prefs::set_pref!("layout.css.masking.enabled", true);
-    // `background-clip: text` and `-webkit-text-fill-color`, together: a heading in a gradient
-    // has the one for its colours and the other to be clear itself. Painted by kweb's patch too.
-    stylo_static_prefs::set_pref!("layout.css.background-clip.text.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.webkit-text-fill-color.enabled", true);
-    // `:has()` and `:nth-child(… of …)`: also behind switches Servo never sets. A style
-    // rule with a selector the engine does not know is dropped whole, with all its
-    // other selectors: YouTube's rule for the space between suggested videos went that
-    // way. kweb's patch to Servo's script crate restyles what a `:has()` hangs on when
-    // the page changes below it.
-    stylo_static_prefs::set_pref!("layout.css.has-selector.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.nth-child-of.enabled", true);
-    // `@scope` and `@starting-style`: the style engine's own work, behind switches too.
-    // `text-overflow` and `line-clamp`: known to the style engine and left off because
-    // Servo's layout did nothing with them. kweb's patch to the layout does: a line that
-    // is cut short ends with an ellipsis.
-    stylo_static_prefs::set_pref!("layout.css.text-overflow.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.line-clamp.enabled", true);
-    // `text-indent: hanging` and `each-line`: kweb's patch to the layout indents the
-    // lines they say (`text_indent_for_line`).
-    stylo_static_prefs::set_pref!("layout.css.text-indent-keywords.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.zoom.enabled", true);
-    // `text-underline-offset` and `text-underline-position`: kweb's patch to the layout
-    // moves the line (`under`, and by a length; `from-font` and `left`/`right` are as
-    // `auto`).
-    stylo_static_prefs::set_pref!("layout.css.text-underline-position.enabled", true);
-    // CSS counters: the properties are in the style engine, switched off because
-    // Servo's layout wrote 0 for every `counter()`. kweb's patch to the layout counts.
-    stylo_static_prefs::set_pref!("layout.css.counters.enabled", true);
-    // `scrollbar-width` and `scrollbar-color`: the engine draws no scroll bars, the
-    // embedder does, and is told what a page's root element has (Kite's handle over a
-    // page follows it, js/kweb_scroll.js).
-    stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);
-    // `scroll-behavior`: kweb's patch to the script side scrolls smoothly
-    // (`Window::perform_a_scroll`), unless `set_smooth_scrolling(false)` says not to.
-    stylo_static_prefs::set_pref!("layout.css.scroll-behavior.enabled", true);
-    // `contain`: kweb's patch to the layout reads it (`ComputedValuesExt::containment`).
-    stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
-    // `word-break: break-word`, the old way to say `overflow-wrap: anywhere`: kweb's
-    // patch to the layout breaks a word too long for a line (`overflow-wrap`).
-    stylo_static_prefs::set_pref!("layout.css.word-break.break-word.enabled", true);
-    // What has no effect here, by the standards' own words: there is no forced colours
-    // mode, and nothing reads the text that `content` gives for its pictures aloud.
-    stylo_static_prefs::set_pref!("layout.css.forced-color-adjust.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.content.alt-text.enabled", true);
-    // (The rules in an `@page` rule for a page's margins: read like the rule itself.
-    // Nothing is printed here.)
-    stylo_static_prefs::set_pref!("layout.css.margin-rules.enabled", true);
-    // Animations that a scroll moves (`animation-timeline`, `scroll()`, `view()`): script
-    // says where the scroll is, see `scroll_driven.rs` in the patched Servo.
-    stylo_static_prefs::set_pref!("layout.css.scroll-driven-animations.enabled", true);
-    // `view-transition-name`: the parts of a page that a view transition moves from
-    // where they were to where they are (`dom/viewtransition.rs` in the patched Servo).
-    stylo_static_prefs::set_pref!("layout.css.view-transitions.enabled", true);
-    // Anchor positioning: a positioned box that is placed and sized by another box
-    // (`anchor-name`, `anchor()`, `position-area`, `@position-try`; `positioned/anchor.rs`
-    // in the patched layout).
-    stylo_static_prefs::set_pref!("layout.css.anchor-positioning.enabled", true);
-    // Motion path: kweb's layout moves a box along its `offset-path`
-    // (`servo-layout/motion_path.rs`).
-    stylo_static_prefs::set_pref!("layout.css.motion-path.enabled", true);
-    // The font properties that kweb's patches to Servo's font code carry out: all
-    // values of `font-variant-caps` (with the font's own small capitals where it has
-    // them), `font-synthesis` (a slanted face is made of an upright one, and that
-    // can be forbidden), `font-size-adjust` and `font-variant-emoji`.
-    stylo_static_prefs::set_pref!("layout.css.font-variant-caps.all-values.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.font-synthesis.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.font-size-adjust.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.font-variant-emoji.enabled", true);
-    // Container queries of the scroll state (`@container scroll-state(stuck: top)`):
-    // the style engine had the container type behind this switch and no query; the
-    // query and where the state comes from are kweb's (servo-patches/README.md).
-    stylo_static_prefs::set_pref!("layout.css.scroll-state.enabled", true);
-    // MathML: `display: math`, `font-size: math`, `math-depth`, `math-style`,
-    // `math-shift` and the `math` font family, which kweb's layout of formulas
-    // (`servo-layout/mathml`) goes by.
-    stylo_static_prefs::set_pref!("layout.css.math-properties.enabled", true);
-    // `overscroll-behavior`: kweb's scroll chaining stops at a box that keeps its
-    // scrolls (servo-paint-api's scroll tree, and the keyboard's scrolls in script).
-    stylo_static_prefs::set_pref!("layout.css.overscroll-behavior.enabled", true);
-    // `sibling-index()` and `sibling-count()`: all in the style engine.
-    stylo_static_prefs::set_pref!("layout.css.tree-counting-functions.enabled", true);
-    // `text-emphasis`: marks over the characters, drawn by kweb's layout.
-    stylo_static_prefs::set_pref!("layout.css.text-emphasis.enabled", true);
-    // `text-wrap: balance` and `pretty`: kweb's line layout breaks lines earlier so
-    // that they come out alike (`narrowing_for_wrap_style`).
-    stylo_static_prefs::set_pref!("layout.css.text-wrap-style.balance.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.text-wrap-style.pretty.enabled", true);
-    // `dominant-baseline` (with the kinds of `alignment-baseline` that Servo left to
-    // Firefox) and `text-box-trim`, `text-box-edge`: kweb's line layout.
-    stylo_static_prefs::set_pref!("layout.css.baseline-metric.modern.enabled", true);
-    // What an `<svg>` is drawn with, as CSS properties (`fill`, `stroke`, `cx`, ...), and
-    // `transform-box`: kweb's layout and its SVG use both.
-    stylo_static_prefs::set_pref!("layout.css.svg-properties.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.transform-box.enabled", true);
-    // `display: ruby`, `-webkit-box` and `filter: url()`: Servo keeps them for Firefox alone,
-    // kweb lays them out and draws them.
-    stylo_static_prefs::set_pref!("layout.css.display-ruby.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.display-webkit-box.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.filter-urls.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.text-box.enabled", true);
-    // `hyphens`, `hyphenate-character`, `hyphenate-limit-chars`: a line that ends at a
-    // soft hyphen shows a hyphen, and `auto` breaks words by the patterns of their
-    // language, where the system has them.
-    stylo_static_prefs::set_pref!("layout.css.hyphens.enabled", true);
-    // Ruby: `display: ruby` and `ruby-text`, `ruby-position`, `ruby-align`, laid out by
-    // kweb (`ruby.rs` in the layout crate).
-    stylo_static_prefs::set_pref!("layout.css.ruby.enabled", true);
-    // `@font-palette-values` (the `font-palette` property needs no switch): the layers
-    // of a colour font are drawn in the palette's colours
-    // (`servo-layout`'s `display_list/color_glyphs.rs`).
-    stylo_static_prefs::set_pref!("layout.css.font-palette.enabled", true);
-    // `::first-line`: the first line of a block in a style of its own, which kweb's
-    // inline layout does (`flow/inline/first_line.rs`).
-    stylo_static_prefs::set_pref!("layout.css.first-line.enabled", true);
-    // `initial-letter`: a first letter that is sunk into the lines after it or raised
-    // above them, which kweb's layout makes a float of a size it works out.
-    stylo_static_prefs::set_pref!("layout.css.initial-letter.enabled", true);
-    // `appearance`: with `none` a check box or a radio button is not drawn by the
-    // engine's own style sheet (`@-servo-native-appearance` in `servo.css`).
-    stylo_static_prefs::set_pref!("layout.css.appearance.enabled", true);
-    // `offset-path: url(#shape)`: motion along a shape of SVG in the document, which
-    // kweb's layout looks up.
-    stylo_static_prefs::set_pref!("layout.css.motion-path-url.enabled", true);
-    // `text-autospace`: ideographs set a little apart from letters and digits of other
-    // writing beside them, in kweb's shaping.
-    stylo_static_prefs::set_pref!("layout.css.text-autospace.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
-    stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
+    crate::page_process::set_style_switches();
 
     let mut protocols = servo::protocol_handler::ProtocolRegistry::default();
     // PDF documents, with pdf.js (`pdf.rs`).
@@ -599,7 +469,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         if let Err(error) = protocols.register(crate::pdf::SCHEME, OwnScheme(handler)) {
             log::warn!("kweb: the scheme for PDF documents could not be registered: {error:?}");
         } else {
-            script::set_pdf_viewer(Some(crate::pdf::viewer_page()));
+            crate::page_process::PDF_VIEWER.set(Some(crate::pdf::viewer_page()));
         }
     }
     // The documents painted for SVG pictures' `<foreignObject>`s (`foreign.rs`).

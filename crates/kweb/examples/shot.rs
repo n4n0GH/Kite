@@ -38,6 +38,14 @@ impl kweb::Clipboard for FolderClipboard {
 }
 
 fn main() {
+    // (Without the hook, the pages of a thread that panicked would stand still unheard of.)
+    kweb::page_process::be_one_if_asked(|_| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            previous(info);
+            kweb::report_panic(&info.to_string());
+        }));
+    });
     env_logger::init();
     // (KWEB_PTRACE_ANY: any process of the user may attach a debugger to this one, where
     // the system lets only a parent do so otherwise. For looking at a hang.)

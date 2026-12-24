@@ -975,7 +975,7 @@ impl CustomImage for Straight {
 
 /// Whether a file is a JPEG that a PDF shows as the page does: of three colours or gray, and
 /// not turned by what its camera noted (which a PDF does not look at).
-fn is_plain_jpeg(file: &[u8]) -> bool {
+pub(crate) fn is_plain_jpeg(file: &[u8]) -> bool {
     if !file.starts_with(&[0xff, 0xd8]) {
         return false;
     }

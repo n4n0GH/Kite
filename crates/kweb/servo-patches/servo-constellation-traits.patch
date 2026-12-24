@@ -1,3 +1,16 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/Cargo.toml b/servo-constellation-traits/Cargo.toml
+--- a/servo-constellation-traits/Cargo.toml
++++ b/servo-constellation-traits/Cargo.toml
+@@ -128,6 +128,9 @@
+ version = "=0.9.0"
+ package = "servo-storage-traits"
+ 
++[dependencies.kweb-bridge]
++path = "../../../crates/kweb-bridge"
++
+ [dependencies.strum]
+ version = "0.28"
+ features = ["derive"]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/from_script_message.rs b/servo-constellation-traits/from_script_message.rs
 --- a/servo-constellation-traits/from_script_message.rs
 +++ b/servo-constellation-traits/from_script_message.rs
@@ -105,42 +118,200 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// A log entry, with the top-level browsing context id and thread name
      LogEntry(Option<ScriptEventLoopId>, Option<String>, LogEntry),
      /// Create a new top level browsing context.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/for_this_process.rs b/servo-constellation-traits/structured_data/for_this_process.rs
+--- a/servo-constellation-traits/structured_data/for_this_process.rs
++++ b/servo-constellation-traits/structured_data/for_this_process.rs
+@@ -0,0 +1,157 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) What of a message only the process that wrote it can read: see [`ForThisProcess`].
++
++use std::any::Any;
++use std::collections::HashMap;
++use std::sync::atomic::{AtomicU32, Ordering};
++use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
++
++use kweb_bridge::{Order, Role, role};
++use serde::{Deserialize, Deserializer, Serialize, Serializer};
++
++type Kept = Arc<dyn Any + Send + Sync>;
++
++/// What a message holds for a reader in the process that wrote it, and for no other: shared
++/// memory (a `SharedArrayBuffer`'s, a shared WebAssembly memory's) that is named by its
++/// address, and the message's data with it; WebAssembly modules, whose code the reader's
++/// module shares.
++///
++/// It does not leave the process. Where the message goes by way of another one (a message
++/// port's go through the browser's, which knows where the port is), a number that nobody can
++/// guess goes in its place, and brings it back if the message comes to this process again.
++/// Nothing that comes from another process is taken for an address.
++#[derive(Clone, Default)]
++pub struct ForThisProcess(Held);
++
++#[derive(Clone, Default)]
++enum Held {
++    #[default]
++    Nothing,
++    Here(Kept),
++    Elsewhere(Arc<Elsewhere>),
++}
++
++/// In the browser's process: something that a page process keeps.
++struct Elsewhere {
++    process: u64,
++    number: Number,
++    /// How often it has gone back.
++    sent: AtomicU32,
++}
++
++type Number = (u64, u64);
++
++/// (The process, the number, and whether it went by way of the browser's, which then says
++/// when it is needed no more: `FORGET`.)
++#[derive(Deserialize, Serialize)]
++struct Token(u64, Number, bool);
++
++struct Parked {
++    kept: Kept,
++    read: u32,
++    /// How often it is read in all, once that is known.
++    reads: Option<u32>,
++}
++
++fn parked() -> MutexGuard<'static, HashMap<Number, Parked>> {
++    static PARKED: OnceLock<Mutex<HashMap<Number, Parked>>> = OnceLock::new();
++    PARKED
++        .get_or_init(Default::default)
++        .lock()
++        .unwrap_or_else(|e| e.into_inner())
++}
++
++pub static FORGET: Order<(Number, u32)> =
++    Order::new("a message is no more", |(number, reads)| {
++        let mut parked = parked();
++        let done = parked.get_mut(&number).is_some_and(|entry| {
++            entry.reads = Some(reads);
++            entry.read >= reads
++        });
++        let gone = done.then(|| parked.remove(&number));
++        drop(parked);
++        drop(gone);
++    });
++
++impl Drop for Elsewhere {
++    fn drop(&mut self) {
++        FORGET.give_to(
++            self.process,
++            (self.number, self.sent.load(Ordering::Relaxed)),
++        );
++    }
++}
++
++impl ForThisProcess {
++    pub fn new(kept: Option<Kept>) -> Self {
++        Self(kept.map_or(Held::Nothing, Held::Here))
++    }
++
++    /// What it holds, if this is the process that can read it.
++    pub fn take(&mut self) -> Option<Kept> {
++        match std::mem::take(&mut self.0) {
++            Held::Here(kept) => Some(kept),
++            _ => None,
++        }
++    }
++}
++
++impl Serialize for ForThisProcess {
++    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
++        let token = match &self.0 {
++            Held::Nothing => None,
++            Held::Here(kept) => {
++                let number = uuid::Uuid::new_v4().as_u64_pair();
++                let entry = Parked { kept: kept.clone(), read: 0, reads: None };
++                parked().insert(number, entry);
++                Some(Token(kweb_bridge::number(), number, false))
++            },
++            Held::Elsewhere(elsewhere) => {
++                elsewhere.sent.fetch_add(1, Ordering::Relaxed);
++                Some(Token(elsewhere.process, elsewhere.number, true))
++            },
++        };
++        token.serialize(serializer)
++    }
++}
++
++impl<'de> Deserialize<'de> for ForThisProcess {
++    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
++        let Some(Token(process, number, by_the_browser)) = Option::deserialize(deserializer)? else {
++            return Ok(Self::default());
++        };
++        if process != kweb_bridge::number() {
++            return Ok(Self(match role() {
++                Role::Kite => Held::Elsewhere(Arc::new(Elsewhere {
++                    process,
++                    number,
++                    sent: AtomicU32::new(0),
++                })),
++                _ => Held::Nothing,
++            }));
++        }
++        let mut parked = parked();
++        let Some(entry) = parked.get_mut(&number) else {
++            return Ok(Self::default());
++        };
++        entry.read += 1;
++        let kept = entry.kept.clone();
++        if !by_the_browser || entry.reads.is_some_and(|reads| entry.read >= reads) {
++            parked.remove(&number);
++        }
++        Ok(Self(Held::Here(kept)))
++    }
++}
++
++impl std::fmt::Debug for ForThisProcess {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str(match self.0 {
++            Held::Nothing => "ForThisProcess(-)",
++            Held::Here(_) => "ForThisProcess(kept)",
++            Held::Elsewhere(_) => "ForThisProcess(elsewhere)",
++        })
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/mod.rs b/servo-constellation-traits/structured_data/mod.rs
 --- a/servo-constellation-traits/structured_data/mod.rs
 +++ b/servo-constellation-traits/structured_data/mod.rs
-@@ -59,6 +59,31 @@
+@@ -5,9 +5,11 @@
+ //! This module contains implementations of structured data as described in
+ //! <https://html.spec.whatwg.org/multipage/#safe-passing-of-structured-data>
+ 
++mod for_this_process;
+ mod serializable;
+ mod transferable;
+ 
++pub use for_this_process::{FORGET as FORGET_MESSAGE, ForThisProcess};
+ use log::warn;
+ use malloc_size_of_derive::MallocSizeOf;
+ use rustc_hash::{FxBuildHasher, FxHashMap};
+@@ -59,6 +61,16 @@
      pub image_data: Option<FxHashMap<ImageDataId, SerializableImageData>>,
      /// Serialized crypto key objects.
      pub crypto_keys: Option<FxHashMap<CryptoKeyId, SerializableCryptoKey>>,
-+    /// (kweb) See [`ForThisProcess`].
-+    #[serde(skip)]
++    /// (kweb) Of a message written for its own process alone: all of its data, and what that
++    /// names by address, kept from going away before the message is read. (`serialized` is
++    /// empty then.) The one who reads must read such a message as one for this process, and
++    /// may read memory by address from no other.
 +    #[ignore_malloc_size_of = "kept for the one who reads"]
 +    pub for_this_process: ForThisProcess,
 +    /// (kweb) The WebAssembly modules of the message, which its data names by their place:
 +    /// the code itself, which the reader's module shares. None goes to another process.
-+    #[serde(skip)]
 +    #[ignore_malloc_size_of = "Shared with the modules"]
 +    pub wasm_modules: ForThisProcess,
-+}
-+
-+/// (kweb) What a message written for this process alone holds on to: its data names
-+/// memory by its address (a `SharedArrayBuffer`'s, a shared WebAssembly memory's), and
-+/// this keeps that memory from going away before the message is read. `None` for a
-+/// message as it is written otherwise, which holds everything in itself. The one who
-+/// reads must read a message with this as one for this process, and may read memory
-+/// by address from no other; it does not go to another process (a message that did
-+/// would arrive without it, and be refused).
-+#[derive(Clone, Default)]
-+pub struct ForThisProcess(pub Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>);
-+
-+impl std::fmt::Debug for ForThisProcess {
-+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-+        f.write_str(if self.0.is_some() { "ForThisProcess(kept)" } else { "ForThisProcess(-)" })
-+    }
  }
  
  impl StructuredSerializedData {
-@@ -108,6 +133,7 @@
+@@ -108,6 +120,7 @@
  
          let mut cloned = StructuredSerializedData {
              serialized,

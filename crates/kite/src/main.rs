@@ -280,6 +280,9 @@ fn plasma_defaults_in_flatpak() {
 fn main() {
     tune_allocator();
     no_huge_pages();
+    // (A process for a site's pages, which kweb starts with this same program.)
+    #[cfg(feature = "kweb")]
+    kweb::page_process::be_one_if_asked(crash::start_in_page_process);
     crash::init_logging();
     work_in_home();
     let mut profile = kite_core::profiles::DEFAULT.to_owned();

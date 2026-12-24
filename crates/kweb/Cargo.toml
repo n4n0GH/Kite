@@ -18,7 +18,7 @@ media = ["servo/media-gstreamer", "dep:servo-media-gstreamer"]
 [dependencies]
 # (A dropped file's type by its name, as Servo's file manager tells it: the same crate.)
 mime_guess = "2.0.5"
-# Without default features: no multiprocess, developer tools server or clipboard yet.
+# Without default features: no developer tools server or clipboard yet.
 # "bundled" carries Servo's resource files inside the binary.
 # ("subtlecrypto": `crypto.subtle`, hashing, signing and encryption in the page, which
 # sites sign in with and fingerprinting scripts hash what they gather with: CreepJS gave
@@ -28,7 +28,7 @@ mime_guess = "2.0.5"
 # ("aws-lc-rs": the cryptography for TLS, a switch of its own since 0.9.)
 # ("harfrust": what puts text into glyphs, Servo's default since 0.9; "harfbuzz" is the
 # other one.)
-servo = { version = "0.9.0", default-features = false, features = ["aws-lc-rs", "bundled", "gamepad", "harfrust", "js_jit", "subtlecrypto", "webgl"] }
+servo = { version = "0.9.0", default-features = false, features = ["aws-lc-rs", "bundled", "gamepad", "harfrust", "js_jit", "multiprocess", "subtlecrypto", "webgl"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 # (For the record of visited links, which Servo's own interface has no way to yet.)
 servo-script = { version = "0.9.0", default-features = false }
@@ -48,8 +48,15 @@ servo-media-gstreamer = { version = "0.9.0", optional = true }
 # (For what the network says of a request, for developer tools: its `kweb_observer`.)
 servo-net = "0.9.0"
 servo-base = "0.9.0"
+# (The processes pages run in, and what Kite's says to them: `page_process.rs`.)
+kweb-bridge = { path = "../kweb-bridge" }
+servo-config = "0.9.0"
+servo-paint-api = "0.9.0"
 kweb-capture = { path = "../kweb-capture" }
 # (Pages as PDF files, for printing.)
+# (A page process passes on what it logs: `page_process.rs`.)
+env_logger = "0.11"
+kweb-gamepad = { path = "../kweb-gamepad" }
 kweb-print = { path = "../kweb-print" }
 kweb-spelling = { path = "../kweb-spelling" }
 kweb-eme = { path = "../kweb-eme" }
@@ -63,12 +70,10 @@ gleam = "0.15"
 glow = "0.17"
 # (pdf.js, embedded compressed by build.rs, unpacked as it is asked for: `pdf.rs`.)
 flate2 = "1"
+libc = "0.2"
 
 [build-dependencies]
 flate2 = "1"
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
-env_logger = "0.11"
-# (For the shot example: to let a debugger attach to it when it hangs.)
-libc = "0.2"

@@ -13,7 +13,7 @@
 use kite_core::crashlog::{self, LogFile};
 use std::ffi::CString;
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -25,6 +25,9 @@ const EARLY_LINES: usize = 500;
 static DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
 /// `crash.txt`, ready for the signal handler (no allocating there).
 static CRASH_PATH: OnceLock<CString> = OnceLock::new();
+/// In a process for a site's pages (kweb): where a crash is written instead, for Kite's own
+/// process to add to its `crash.txt`. (-1: this is Kite's own.)
+static REPORT_FD: AtomicI32 = AtomicI32::new(-1);
 /// The last run left a report not yet shown.
 static NEW_REPORT: AtomicBool = AtomicBool::new(false);
 /// A `--private` Kite: every address in the log is scrambled.
@@ -169,8 +172,28 @@ pub fn start(profile: &str, private: bool) {
         add_system_view(&dir);
     }
     let _ = DIR.set(dir);
+    #[cfg(feature = "kweb")]
+    kweb::page_process::on_report(add_page_report);
     install_panic_hook();
     install_signal_handlers();
+}
+
+/// The beginning of a process for a site's pages, which has no profile to write to.
+#[cfg(feature = "kweb")]
+pub fn start_in_page_process(report: std::os::fd::RawFd) {
+    REPORT_FD.store(report, Relaxed);
+    install_panic_hook();
+    install_signal_handlers();
+}
+
+/// What such a process wrote of a crash.
+#[cfg(feature = "kweb")]
+fn add_page_report(text: String) {
+    let Some(dir) = DIR.get() else { return };
+    let text = if scrambling() { crashlog::scramble_urls(&text) } else { text };
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(crashlog::CRASH)) {
+        let _ = f.write_all(text.as_bytes());
+    }
 }
 
 /// For a native crash, what systemd-coredump made of it (a backtrace with
@@ -231,15 +254,17 @@ fn install_panic_hook() {
     std::panic::set_hook(Box::new(move |info| {
         let message =
             info.payload().downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| info.payload().downcast_ref::<String>().cloned()).unwrap_or_default();
-        if let Some(dir) = DIR.get() {
+        let page_process = REPORT_FD.load(Relaxed);
+        if DIR.get().is_some() || page_process >= 0 {
             let thread = std::thread::current();
             // (The `backtrace` crate's, not std's: naming the frames reads the program's
             // debug information and keeps it for the next time, a quarter of a gigabyte
             // and more in a build that has any, and std's cannot be told to let go of it.
             // Kite goes on after a panic of a page's thread, so it is let go of below.)
             let text = format!(
-                "Kite {} panicked\nthread: {}\nat: {}\npid: {}\nmessage: {message}\n\nBacktrace:\n{:?}\n",
+                "Kite {} panicked{}\nthread: {}\nat: {}\npid: {}\nmessage: {message}\n\nBacktrace:\n{:?}\n",
                 env!("CARGO_PKG_VERSION"),
+                if page_process >= 0 { " (a process for pages)" } else { "" },
                 thread.name().unwrap_or("unnamed"),
                 info.location().map(|l| l.to_string()).unwrap_or_default(),
                 std::process::id(),
@@ -251,9 +276,12 @@ fn install_panic_hook() {
             // SAFETY: only hands free memory back to the system.
             unsafe { libc::malloc_trim(0) };
             // (Appended: a panic across the C++ boundary aborts, and the signal adds to it.)
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(crashlog::CRASH)) {
+            if page_process >= 0 {
+                write_fd(page_process, text.as_bytes());
+                write_addresses(page_process);
+            } else if let Some(mut f) = DIR.get().and_then(|dir| std::fs::OpenOptions::new().create(true).append(true).open(dir.join(crashlog::CRASH)).ok()) {
                 let _ = f.write_all(text.as_bytes());
-                write_addresses(&f);
+                write_addresses(std::os::fd::AsRawFd::as_raw_fd(&f));
             }
         }
         // A thread of kweb that runs pages: their tabs say that they crashed, and can be
@@ -269,15 +297,14 @@ fn install_panic_hook() {
 /// a native crash's report. A released Kite has no names for its own functions, and the
 /// backtrace above this is a column of `<unknown>` there; a build that has them can
 /// name these places (YouTube's crashed tab, 2026-12-19, could not be traced).
-fn write_addresses(file: &std::fs::File) {
-    use std::os::fd::AsRawFd;
+fn write_addresses(file: libc::c_int) {
     let mut frames = [std::ptr::null_mut(); 128];
-    write_fd(file.as_raw_fd(), b"\nAddresses:\n");
+    write_fd(file, b"\nAddresses:\n");
     // SAFETY: fills `frames`, at most its length, and writes the `n` frames filled to the
     // open file.
     unsafe {
         let n = backtrace(frames.as_mut_ptr(), frames.len() as libc::c_int);
-        backtrace_symbols_fd(frames.as_ptr(), n, file.as_raw_fd());
+        backtrace_symbols_fd(frames.as_ptr(), n, file);
     }
 }
 
@@ -306,7 +333,7 @@ extern "C" {
 /// Install the handlers, or again if something replaced them since (QtWebEngine
 /// starting Chromium): they then pass the signal on to that.
 pub fn install_signal_handlers() {
-    if CRASH_PATH.get().is_none() {
+    if CRASH_PATH.get().is_none() && REPORT_FD.load(Relaxed) < 0 {
         return;
     }
     static ALT_STACK: std::sync::Once = std::sync::Once::new();
@@ -395,32 +422,39 @@ extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, context: *
     // not come back): its file, and how long that was before.
     let mut report: Option<(libc::c_int, libc::off_t)> = None;
     if !IN_HANDLER.swap(true, Relaxed) {
-        if let Some(path) = CRASH_PATH.get() {
+        let page_process = REPORT_FD.load(Relaxed);
+        let fd = match CRASH_PATH.get() {
+            _ if page_process >= 0 => page_process,
             // SAFETY: a NUL-terminated path made before any signal (`CRASH_PATH`).
-            let fd = unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND | libc::O_CLOEXEC, 0o600) };
-            if fd >= 0 {
-                // SAFETY: the descriptor just opened.
-                let before = unsafe { libc::lseek(fd, 0, libc::SEEK_END) }.max(0);
-                let name = SIGNALS.iter().find(|(s, _)| *s == sig).map(|(_, n)| *n).unwrap_or("?");
-                write_fd(fd, concat!("Kite ", env!("CARGO_PKG_VERSION"), " crashed\nsignal: ").as_bytes());
-                write_number(fd, sig as u64);
-                write_fd(fd, b" (");
-                write_fd(fd, name.as_bytes());
-                write_fd(fd, b")\npid: ");
-                // SAFETY: asks this process's id; async-signal-safe.
-                write_number(fd, unsafe { libc::getpid() } as u64);
-                write_fd(fd, b"\nthread: ");
-                // SAFETY: asks this thread's id; async-signal-safe.
-                write_number(fd, unsafe { libc::gettid() } as u64);
-                write_fd(fd, b"\n\nBacktrace (addresses; coredumpctl's below names them, if the system kept the core):\n");
-                let mut frames = [std::ptr::null_mut(); 64];
-                // SAFETY: fills `frames`, at most its length; libgcc was loaded beforehand
-                // (`install_signal_handlers`), so nothing is allocated here.
-                let n = unsafe { backtrace(frames.as_mut_ptr(), frames.len() as libc::c_int) };
-                // SAFETY: the `n` frames just filled, written to the open report.
-                unsafe { backtrace_symbols_fd(frames.as_ptr(), n, fd) };
-                report = Some((fd, before));
+            Some(path) => unsafe { libc::open(path.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND | libc::O_CLOEXEC, 0o600) },
+            None => -1,
+        };
+        if fd >= 0 {
+            // SAFETY: the descriptor just opened.
+            let before = unsafe { libc::lseek(fd, 0, libc::SEEK_END) }.max(0);
+            let name = SIGNALS.iter().find(|(s, _)| *s == sig).map(|(_, n)| *n).unwrap_or("?");
+            write_fd(fd, concat!("Kite ", env!("CARGO_PKG_VERSION"), " crashed").as_bytes());
+            if page_process >= 0 {
+                write_fd(fd, b" (a process for pages)");
             }
+            write_fd(fd, b"\nsignal: ");
+            write_number(fd, sig as u64);
+            write_fd(fd, b" (");
+            write_fd(fd, name.as_bytes());
+            write_fd(fd, b")\npid: ");
+            // SAFETY: asks this process's id; async-signal-safe.
+            write_number(fd, unsafe { libc::getpid() } as u64);
+            write_fd(fd, b"\nthread: ");
+            // SAFETY: asks this thread's id; async-signal-safe.
+            write_number(fd, unsafe { libc::gettid() } as u64);
+            write_fd(fd, b"\n\nBacktrace (addresses; coredumpctl's below names them, if the system kept the core):\n");
+            let mut frames = [std::ptr::null_mut(); 64];
+            // SAFETY: fills `frames`, at most its length; libgcc was loaded beforehand
+            // (`install_signal_handlers`), so nothing is allocated here.
+            let n = unsafe { backtrace(frames.as_mut_ptr(), frames.len() as libc::c_int) };
+            // SAFETY: the `n` frames just filled, written to the open report.
+            unsafe { backtrace_symbols_fd(frames.as_ptr(), n, fd) };
+            report = Some((fd, before));
         }
     }
     // On to the handler from before (std's stack overflow check, Chromium's, the
@@ -455,8 +489,11 @@ extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, context: *
         if at != 0 && resumes_at(context) != at {
             if let Some((fd, before)) = report {
                 libc::ftruncate(fd, before);
-                libc::close(fd);
-                if before == 0 {
+                let page_process = REPORT_FD.load(Relaxed) >= 0;
+                if !page_process {
+                    libc::close(fd);
+                }
+                if before == 0 && !page_process {
                     if let Some(path) = CRASH_PATH.get() {
                         libc::unlink(path.as_ptr());
                     }
@@ -464,9 +501,6 @@ extern "C" fn on_signal(sig: libc::c_int, info: *mut libc::siginfo_t, context: *
                 IN_HANDLER.store(false, Relaxed);
             }
             return;
-        }
-        if let Some((fd, _)) = report {
-            libc::close(fd);
         }
         // A crash: on to the system's handling, so the process ends with a core dump.
         // (Raised now, it's delivered once this returns.)

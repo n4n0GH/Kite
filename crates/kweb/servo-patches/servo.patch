@@ -1,11 +1,13 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/lib.rs b/servo/lib.rs
 --- a/servo/lib.rs
 +++ b/servo/lib.rs
-@@ -117,7 +117,10 @@
+@@ -116,8 +116,11 @@
+ pub use crate::geolocation_delegate::{GeolocationDelegate, PositionRequest, PositionWatch};
  pub use crate::network_manager::{CacheEntry, NetworkManager};
  #[cfg(feature = "multiprocess")]
- pub use crate::servo::run_content_process;
+-pub use crate::servo::run_content_process;
 -pub use crate::servo::{Servo, ServoBuilder};
++pub use crate::servo::{page_process_panicked, run_content_process};
 +pub use crate::servo::{Servo, ServoBuilder, set_private_storage_folder};
 +// (kweb) How long a web view keeps the pages of a site it has left (the constellation's).
 +pub use paint_api::view_places;
@@ -189,6 +191,170 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          time_profiler_chan,
          mem_profiler_chan,
          #[cfg(feature = "webxr")]
+@@ -1419,17 +1500,23 @@
+     }
+ }
+ 
++/// (kweb) What tells the constellation of a panic in a page process. (The embedder has a
++/// logger of its own there.)
+ #[cfg(feature = "multiprocess")]
+-fn set_logger(script_to_constellation_sender: ScriptToConstellationSender) {
+-    let con_logger = FromScriptLogger::new(script_to_constellation_sender);
+-    let env = env_logger::Env::default();
+-    let env_logger = EnvLoggerBuilder::from_env(env).build();
+-
+-    let filter = max(env_logger.filter(), con_logger.filter());
+-    let logger = BothLogger(env_logger, con_logger);
++static PANIC_LOGGER: std::sync::OnceLock<FromScriptLogger> = std::sync::OnceLock::new();
+ 
+-    log::set_boxed_logger(Box::new(logger)).expect("Failed to set logger.");
+-    log::set_max_level(filter);
++/// (kweb) From the panic hook of a page process, on the thread that panics: the pages of that
++/// thread are closed, and their web views told that they crashed.
++#[cfg(feature = "multiprocess")]
++pub fn page_process_panicked(message: &str) {
++    if let Some(logger) = PANIC_LOGGER.get() {
++        logger.log(
++            &Record::builder()
++                .level(log::Level::Error)
++                .args(format_args!("{message}"))
++                .build(),
++        );
++    }
+ }
+ 
+ /// Content process entry point.
+@@ -1443,9 +1530,11 @@
+         .send(unprivileged_content_sender)
+         .unwrap();
+ 
+-    let unprivileged_content = unprivileged_content_receiver.recv().unwrap();
+-    opts::initialize_options(unprivileged_content.opts());
+-    prefs::set(unprivileged_content.prefs().clone());
++    let Ok(first) = unprivileged_content_receiver.recv() else {
++        return;
++    };
++    opts::initialize_options(first.opts());
++    prefs::set(first.prefs().clone());
+ 
+     // Enter the sandbox if necessary.
+     if opts::get().sandbox {
+@@ -1453,53 +1542,77 @@
+     }
+ 
+     let _js_engine_setup = script::init();
++    media_platform::init();
+ 
+-    match unprivileged_content {
+-        UnprivilegedContent::ScriptEventLoop(new_event_loop_info) => {
+-            media_platform::init();
++    // (kweb) All the event loops of the site come here, one after the other, until there will
++    // be no more; Servo's processes had one each.
++    let mut script_threads = Vec::new();
++    let mut content = Some(first);
++    while let Some(unprivileged_content) = content {
++        match unprivileged_content {
++            UnprivilegedContent::ScriptEventLoop(new_event_loop_info) => {
++                script_threads.push(start_event_loop(
++                    new_event_loop_info,
++                    script_threads.is_empty(),
++                ));
++            },
++            UnprivilegedContent::ServiceWorker(content) => {
++                content.start::<ServiceWorkerManager>();
++            },
++        }
++        script_threads.retain(|(script, _)| !script.is_finished());
++        content = unprivileged_content_receiver.recv().ok();
++    }
+ 
+-            set_logger(
++    for (script, background_hang_monitor) in script_threads {
++        if script.join().is_err() {
++            warn!("A script thread of a page process panicked.");
++        }
++        let _ = background_hang_monitor.join();
++    }
++
++    StyleThreadPool::shutdown();
++
++    // Shut down the `FetchThread` if it had been started in the course of execution.
++    FetchThread::exit();
++}
++
++/// (kweb) One event loop of a page process: its script thread and hang monitor.
++#[cfg(feature = "multiprocess")]
++fn start_event_loop(
++    new_event_loop_info: NewScriptEventLoopProcessInfo,
++    is_first: bool,
++) -> (std::thread::JoinHandle<()>, std::thread::JoinHandle<()>) {
++    static LOGGING: std::sync::Once = std::sync::Once::new();
++    if is_first {
++        LOGGING.call_once(|| {
++            let _ = PANIC_LOGGER.set(FromScriptLogger::new(
+                 new_event_loop_info
+                     .initial_script_state
+                     .script_to_constellation_sender
+                     .clone(),
+-            );
+-
++            ));
+             register_system_memory_reporter_for_event_loop(&new_event_loop_info);
++        });
++    }
+ 
+-            let (background_hang_monitor_register, background_hang_monitor_join_handle) =
+-                HangMonitorRegister::init(
+-                    new_event_loop_info.bhm_to_constellation_sender.clone(),
+-                    new_event_loop_info.constellation_to_bhm_receiver,
+-                    opts::get().background_hang_monitor,
+-                );
+-
+-            let layout_factory = Arc::new(LayoutFactoryImpl());
+-            let script_join_handle = script::ScriptThread::create(
+-                new_event_loop_info.initial_script_state,
+-                layout_factory,
+-                Arc::new(ImageCacheFactoryImpl::new(
+-                    new_event_loop_info.broken_image_icon_data,
+-                )),
+-                background_hang_monitor_register,
+-            );
+-
+-            script_join_handle
+-                .join()
+-                .expect("Failed to join on the script thread.");
+-            background_hang_monitor_join_handle
+-                .join()
+-                .expect("Failed to join on the BHM background thread.");
+-
+-            StyleThreadPool::shutdown();
++    let (background_hang_monitor_register, background_hang_monitor_join_handle) =
++        HangMonitorRegister::init(
++            new_event_loop_info.bhm_to_constellation_sender.clone(),
++            new_event_loop_info.constellation_to_bhm_receiver,
++            opts::get().background_hang_monitor,
++        );
+ 
+-            // Shut down the `FetchThread` if it had been started in the course of execution.
+-            FetchThread::exit();
+-        },
+-        UnprivilegedContent::ServiceWorker(content) => {
+-            content.start::<ServiceWorkerManager>();
+-        },
+-    }
++    let layout_factory = Arc::new(LayoutFactoryImpl());
++    let script_join_handle = script::ScriptThread::create(
++        new_event_loop_info.initial_script_state,
++        layout_factory,
++        Arc::new(ImageCacheFactoryImpl::new(
++            new_event_loop_info.broken_image_icon_data,
++        )),
++        background_hang_monitor_register,
++    );
++    (script_join_handle, background_hang_monitor_join_handle)
+ }
+ 
+ #[cfg(all(
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/site_data_manager.rs b/servo/site_data_manager.rs
 --- a/servo/site_data_manager.rs
 +++ b/servo/site_data_manager.rs
