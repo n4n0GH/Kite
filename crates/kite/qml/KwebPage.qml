@@ -16,6 +16,9 @@ KwebView {
     // The WebTab.
     required property var wt
     anchors.fill: parent
+    // (What screen readers find the page in: cpp/access.cpp.)
+    Accessible.role: Accessible.Pane
+    Accessible.name: title
     // Pages are told what the desktop prefers (`prefers-color-scheme`), as QtWebEngine's are:
     // Qt's colour scheme, which KDE's platform theme sets from the colours chosen. A page that
     // names no colour scheme of its own stays light (2026-12-21; Servo turned its text light on
@@ -688,6 +691,8 @@ KwebView {
             // its rows to say how high it is stays empty. Once they are there they say.
             QQC2.ItemDelegate { id: probe; visible: false; text: "X" }
             onOpened: list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+            // (For screen readers: it is no dialog.)
+            onAboutToShow: contentItem.parent.Accessible.role = Accessible.Pane
             width: Math.min(page.width, Math.max(request.width, widest))
             x: Math.max(0, Math.min(request.x, page.width - width))
             // Under the element, or above it where there is no room below.
@@ -714,8 +719,13 @@ KwebView {
                 }
                 Keys.onDownPressed: step(1)
                 Keys.onUpPressed: step(-1)
-                Keys.onReturnPressed: pop.request.multiple ? pop.answer(pop.chosen) : pop.pick(pop.request.rows[currentIndex])
-                Keys.onEnterPressed: pop.request.multiple ? pop.answer(pop.chosen) : pop.pick(pop.request.rows[currentIndex])
+                function take() { if (pop.request.multiple) pop.answer(pop.chosen); else pop.pick(pop.request.rows[currentIndex]) }
+                Keys.onReturnPressed: take()
+                Keys.onEnterPressed: take()
+                // (As in Firefox and Chromium: Tab takes what is marked, and stays there.)
+                Keys.onTabPressed: take()
+                Keys.onBacktabPressed: take()
+                Accessible.role: Accessible.List
                 // (A space while typing is part of what is typed.)
                 Keys.onSpacePressed: pop.typed !== "" ? pop.find(" ") : pop.pick(pop.request.rows[currentIndex])
                 Keys.onEscapePressed: pop.close()
@@ -736,6 +746,14 @@ KwebView {
                     width: list.width - (bar.size < 1 ? bar.width : 0)
                     enabled: !modelData.disabled && !heading
                     highlighted: list.currentIndex === index && !heading
+                    Accessible.name: modelData.label
+                    // (As the tick says it, where several can be chosen. Qt tells no reader when
+                    // something is selected, but when it is checked.)
+                    Accessible.role: heading ? Accessible.StaticText : pop.request.multiple ? Accessible.CheckBox : Accessible.ListItem
+                    Accessible.checkable: !heading && pop.request.multiple
+                    Accessible.checked: checked
+                    // (Qt reads this one, for what is a check box. A click doesn't change it.)
+                    checked: pop.request.multiple && pop.chosen.includes(modelData.option)
                     onHoveredChanged: if (hovered && !heading) list.currentIndex = index
                     onClicked: pop.pick(modelData)
                     contentItem: RowLayout {

@@ -100,12 +100,13 @@ fn main() {
     let builder = if kweb {
         // (The header has the QML type KwebView, for moc.)
         // (And the QML type PixelEdges, for the developer tools' measuring.)
-        builder.cpp_file("cpp/kwebview.h").cpp_file("cpp/kwebview.cpp").cpp_file("cpp/pixeledges.h").cpp_file("cpp/pixeledges.cpp")
+        builder.cpp_file("cpp/kwebview.h").cpp_file("cpp/kwebview.cpp").cpp_file("cpp/pixeledges.h").cpp_file("cpp/pixeledges.cpp").cpp_file("cpp/access.cpp")
     } else {
         builder
     };
     builder
         .qrc_resources(icons)
+        .qt_module("DBus")
         .qt_module("Network")
         .qt_module("Widgets")
         .qt_module("PrintSupport")

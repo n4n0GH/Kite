@@ -70,6 +70,7 @@ which these are: what can go upstream is a report of each fault with a test page
 | `crates/kweb-sandbox/` | The sandbox a page process goes into, with Linux's Landlock and seccomp; can also only say what it would refuse |
 | `crates/kweb-sound/` | Sound out of a sandbox: a GStreamer sink in the page process, a pipeline to the sound server in Kite's |
 | `crates/kweb-files/` | Files a page process works on through Kite's: `std::fs`'s functions, for what sites store |
+| `crates/kweb-access/` | What screen readers are told of pages: the list a page sends, the tree made of it, the events that follow from a change and the answers to AT-SPI's questions ("Screen readers" below) |
 | `crates/kweb-spelling/` | Which words of a text no dictionary knows, and what they might have been: the system's Hunspell dictionaries, read with the `spellbook` library ("Spelling" below) |
 | `crates/kite/src/kwebview.rs` | kweb for C++: one engine for the process, views as handles, events as JSON, Qt's keys turned into the web's. Hooks up Kite's content blocker and the clipboard. |
 | `crates/kite/cpp/kwebview.h`, `.cpp` | `KwebView`, the Qt Quick item: shows the newest picture, sends pointer, wheel and keys. Its properties and methods carry `WebEngineView`'s names. |
@@ -1928,7 +1929,8 @@ walk through `WebTab.qml`):
 | Fonts in workers | Done (2026-12-23, after a game of the user's whose worker letters its signs: `self.fonts` was undefined there). A worker has `FontFace`, `FontFaceSet`, `FontFaceSetLoadEvent` and `self.fonts`, with faces of its own: the page's are not seen in it, nor its in the page (`FontContext::new_for_worker`; Servo handed workers the page's). `ready` is there as soon as none of the worker's faces loads. `font` of a worker's canvas is followed, where all its text came out in 10px: `fonts::CanvasFonts` keeps a small stylist with "10px sans-serif" as the style that relative sizes go by, as the HTML standard has it and Chromium does (Firefox ignores such sizes); a window's offscreen canvases go by it too. Fonts are fetched by the worker's own address and `font-src`. What came out in pages while comparing, all as in Firefox and Chromium now: a face taken out of the set with `delete()` or `clear()` draws no more, and `clear()` leaves the style sheets' faces; a face added but not loaded is fetched when text is drawn that it is meant for (`want_unloaded_faces`) and by `document.fonts.load()`, which takes the face of the nearest weight, style and width, and heeds `unicodeRange`; its attributes hold after loading too, `sizeAdjust` is there, and a family name that is no name is taken as a string; a face with a source that is none keeps its attributes; `ready` and `loadingdone` wait for the face's own "loaded"; `document.fonts` lists the faces in the order of the style sheets; `font` of a canvas refuses `inherit` and `var()` and says `oblique`, light weights and widths. And in every page's text: a face that its rule calls bold is not emboldened further whatever its file calls itself, several rules for one file each keep their own weight, style and scale (the first one drawn decided for all), and a variable font goes no further than its rule's range. `kwebt/workerfonts.py`, 719 answers beside Firefox's. Left: service workers don't run in kweb, so their fonts were not tried. |
 | Servo 0.9 | Done (2026-12-24, the user's ask): kweb was built on 0.8. With it come SpiderMonkey 153.8 and the security fixes in the libraries it uses, `random()` in CSS, Servo's own popovers and top layer, and lines of `vertical-rl` that go from right to left. All of `target/kite-test/site` was drawn with the old and the new engine and the pictures compared, and the whole regression set was run; that found what the merge had broken (lists, typed dates, seeking in videos). How it was done, and what to look for the next time: `crates/kweb/servo-patches/README.md`. |
 | Vertical labels and headings (`writing-mode: vertical-rl` in an ordinary page) | Fixed (2026-12-24), found by the comparison above. Such a box had the width of the page for the length of its lines: one line high and as wide as the page, with its text over what came after it. Its lines are as long as its height or its text now, and it is as wide as its lines take, in blocks, inline blocks, floats, positioned boxes, table cells and grids. `site/orthogonal1.html`: 19 boxes with Chromium's sizes, of which the old engine had 3. Left: a flex item with several vertical lines in a container of a fixed height. |
-| Drop-down lists | Since 2026-12-24 a list opens at the press of the button and not when it is let go, as in other browsers (a page can prevent it, for a list of its own); Space, Alt and an arrow, and F4 open it, which no key did; and a click on the element while its list is shown closes it, where it opened again. `kwebt/selopen.py`, the same as in QtWebEngine. |
+| Drop-down lists | Since 2026-12-24 a list opens at the press of the button and not when it is let go, as in other browsers (a page can prevent it, for a list of its own); Space, Alt and an arrow, and F4 open it, which no key did; and a click on the element while its list is shown closes it, where it opened again. `kwebt/selopen.py`, the same as in QtWebEngine. Since 2026-12-25 the arrow keys, Home, End, Page Up and Page Down and typed letters choose without the list being open, as in Firefox (`ax/axselkeys.py`: the same after each of 40 keys), and options that a page hides are not in the list. |
+| Screen readers | Done (2026-12-25, work.txt): see "Screen readers" below. |
 | Links in editable text | Fixed (2026-12-24): a link that can be edited is not followed, and one with `contenteditable=false` is, as in Firefox and Chromium. `site/celink1.html`. |
 | Canvases drawn by a worker (`transferControlToOffscreen()`) | Done (2026-12-24). A page hands a canvas to a worker, which draws it while the page is busy; handing it over threw an InvalidStateError, and even in the page itself such a canvas stayed empty. 2D, WebGL 1 and 2 (which workers did not have at all) and `bitmaprenderer`; not WebGPU, which kweb has not. What a worker draws is a *frame* at its next rendering step, with its `requestAnimationFrame`, and a frame has its size: the element's `width` and `height` follow with it, as in Firefox and Chromium. The page can read the last frame (`drawImage`, `toDataURL`, `createImageBitmap`, a texture). The two sides know each other by a number (`placeholder.rs` in servo-pixels, `dom/canvas/placeholdercanvas.rs` in servo-script), so it doesn't matter through how many workers, ports or frames the canvas went; pixels go to the renderer without a copy, WebGL's stay on the graphics card. Where Firefox and Chromium differ kweb is with Chromium: the last frame stays when the worker has ended, and `captureStream()` works. An `OffscreenCanvas` can be a WebGL texture too. Test `kwebt/workercanvas.py`. |
 | Canvas: clips, `clearRect`, `save()` and `restore()`, `alpha: false` | Fixed (2026-12-24), found while comparing the above: of 289 cases, which Firefox and Chromium paint alike but for four, kweb had 200 wrong. Under a clip nothing worked that goes by what the canvas has there: neither `clearRect` nor any `globalCompositeOperation` but the usual one. `clearRect` with a turned rectangle, or under a round clip, could clear the whole canvas, and was put in the wrong place after something was drawn with a transform. `restore()` took the current path along with the transform (`save(); scale(); arc(); restore(); stroke()`, as ellipses are drawn) and dropped the clips of the outer states. An `evenodd` clip was a plain one after the first frame. A context with `alpha: false` was transparent. Tests `kwebt/canvasclips.py`. |
@@ -2234,6 +2236,74 @@ Tests: `kwebt/reqjudge.py` (an extension that does each of these, in either engi
 - Frames from another site are not reached by code Kite runs later (`runInFrames`);
   user scripts do run in them.
 - Vim keys' hints for links inside frames.
+
+## Screen readers
+
+Since 2026-12-25 (work.txt: "make kweb pages readable for screen readers") Orca and other
+assistive programs read kweb's pages, and work with them, as they do Firefox's. Nothing of it
+costs anything while no such program runs: a page is looked at only once something has asked for
+what is in it.
+
+On Linux such programs ask over D-Bus (AT-SPI). Kite's own window answers through Qt. An object
+of Qt's for each paragraph of each page would be slow and large, so Kite answers for pages itself:
+
+- **In the page's process** `dom/document/reader/` (servo-script) goes through the document after
+  a layout and makes a list of what a reader is to know of: roles, names and descriptions (by the
+  standards' rules, HTML-AAM and accname), states, values, tables, relations, live regions, and
+  texts with the place of each line and letter, which layout gives (`servo-layout/reader.rs`).
+  Only what has changed since the last time is sent. It is done at most ten times a second, and
+  so that it takes no more than a tenth of the time (sooner when a key has moved the focus or the
+  caret).
+- **In Kite's process** `crates/kweb-access` keeps those lists, a tree for each view with the
+  documents of its frames in their places (which may be of other processes), finds which events
+  follow from a change, and answers the questions. It knows nothing of D-Bus or Qt.
+- **`crates/kite/cpp/access.cpp`** stands on Qt's connection to the accessibility bus. It answers
+  for `/org/a11y/atspi/accessible/web/<view>/<page>/<id>`, says what a page's view has in it, and
+  hands every other question to Qt.
+
+What a program does (press, choose, set a value, put the caret somewhere, select, write into a
+field, scroll) goes back to the page's process as the user's own act: clicks are trusted, the
+focus goes where the caret is put, `beforeinput` and `input` are told, and Undo knows of it.
+
+Orca reads a page aloud once it has loaded. A key interrupts it, and it then puts the caret where
+it had been reading. kweb has acted on the key by then, so for 0.4 s after Tab a caret that is put
+outside what has the focus is not regarded: the first Tab in a page was lost to it.
+
+Pages say `toolkit: Gecko`. By that Orca reads them with what it has for web pages: moving by
+headings, links and form fields, reading by lines, tables, live regions. Its script for programs
+made with Qt knows nothing of those.
+
+Two things in it are for Orca's sake. The document has a `tag`, as Chromium's has; without one the
+arrow keys stop at each block right below it. And what has `role="status"` is told as a section
+marked as live and not as a status bar, whose changes Orca passes over in a program made with Qt.
+
+What came of it for everybody with a keyboard:
+
+- Tab at the last thing of a page goes on to Kite's own controls, and from those back into the
+  page; it ended there (`tab_focus.rs`).
+- What is in a field is selected when Tab comes to it.
+- A closed `<select>` is changed with the arrow keys, Home, End, Page Up and Page Down, and by
+  typing how an option begins. No key but those that open the list did anything.
+- Options with `hidden` or `display: none` are not in the list.
+- In an opened list Tab takes what is marked, as in Firefox and Chromium; it did nothing.
+- `focusin` and `focusout` are told of elements only, not of the window.
+
+**Testing.** `target/kite-test/ax` runs Kite, Firefox and Chromium on a display and an
+accessibility bus of their own, with nothing said aloud (a stand-in takes the place of the speech
+service): `axdump.py` writes down what a page tells, `axevents.py` what it tells of its changes,
+`axact.py` what a reader does and what the page hears of it, `axtabs.py` and `axselkeys.py` the
+keys, `axscale.py` whether the places told are right on a scaled screen and with the page zoomed,
+`axreal.py` the headings, links, buttons and the like of a public page, and `orcall.sh` and
+`orcacmp.py` what Orca itself says key by key, against what it says in Firefox. On five public
+pages with 115 to 669 such things kweb tells the same as Firefox, but for one picture without a
+name and what differs with each load (advertisements, the age of a comment). They showed what
+pages made for testing had not: signs the styles put beside a heading, hidden or with other words
+for reading (`content: "#" / ""`), were in its name. `kwebt/screenreader.py` runs the first six
+and compares with what was approved.
+
+Different from Firefox on purpose: date fields and media controls are kweb's own and are read as
+they are; a list with several choices is one that opens, its rows are check boxes; a misspelled
+word is said to be one. Pages that QtWebEngine shows are read by its own means.
 
 ## Printing
 

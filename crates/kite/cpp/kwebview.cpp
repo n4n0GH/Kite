@@ -1,5 +1,6 @@
 // A page shown by kweb as a Qt Quick item: see kwebview.h.
 #include "kwebview.h"
+#include "access.h"
 
 #include <QElapsedTimer>
 #include <QScreen>
@@ -59,6 +60,7 @@ KwebHandle *kweb_view_new(const char *url, quint32 width, quint32 height, float 
 KwebHandle *kweb_view_adopt(quint64 token, void (*notify)(void *), void *ctx);
 void kweb_view_refuse(quint64 token);
 void kweb_view_free(KwebHandle *view);
+quint64 kweb_view_number(KwebHandle *view);
 KiteBuf kweb_view_events(KwebHandle *view);
 KiteBuf kweb_view_frame(KwebHandle *view, quint32 *width, quint32 *height);
 void kweb_set_gpu_share(void *eglDisplay, void *eglContext);
@@ -495,7 +497,13 @@ KwebView::~KwebView()
     for (const QString &icon : std::as_const(m_notices)) {
         if (!icon.isEmpty()) QFile::remove(icon);
     }
+    KiteAccess::remove(this);
     if (m_view) kweb_view_free(m_view);
+}
+
+quint64 KwebView::number() const
+{
+    return m_view ? kweb_view_number(m_view) : 0;
 }
 
 bool KwebView::available() { return kweb_available() != 0; }
@@ -605,6 +613,7 @@ void KwebView::start()
     if (m_audioMuted) kweb_view_set(m_view, 4, 1);
     if (m_forcedDark) kweb_view_set(m_view, 6, 1);
     kweb_view_set_tab(m_view, m_tabId);
+    KiteAccess::add(this, number());
 }
 
 // The page is on its way to an address whose server has not answered yet (or, with an
@@ -1325,6 +1334,8 @@ void KwebView::pump()
             // (Nobody to ask: nobody.)
             if (isSignalConnected(QMetaMethod::fromSignal(&KwebView::signInRequested))) Q_EMIT signInRequested(e.toVariantMap());
             else answerSignIn(e.value(QLatin1String("id")).toString(), false, QString(), QString());
+        } else if (t == QLatin1String("tabbedOut")) {
+            tabOut(e.value(QLatin1String("forward")).toBool());
         } else if (t == QLatin1String("field")) {
             setTextField(e);
         } else if (t == QLatin1String("dialog")) {
@@ -2031,6 +2042,21 @@ void KwebView::focusInEvent(QFocusEvent *event)
 {
     QQuickItem::focusInEvent(event);
     if (m_view) kweb_view_set(m_view, 0, 1);
+    KiteAccess::setActive(this, true);
+    // With Tab from Kite's own controls: to the first thing of the page, or to its last.
+    if (m_view && (event->reason() == Qt::TabFocusReason || event->reason() == Qt::BacktabFocusReason))
+        kweb_view_set(m_view, 7, event->reason() == Qt::TabFocusReason);
+}
+
+// Tab at the page's end: Kite's next control has the focus then, as after QtWebEngine's pages.
+void KwebView::tabOut(bool forward)
+{
+    // (The user may have gone elsewhere meanwhile.)
+    if (!hasActiveFocus()) return;
+    QQuickItem *next = nextItemInFocusChain(forward);
+    if (next && next != this && !isAncestorOf(next)) next->forceActiveFocus(forward ? Qt::TabFocusReason : Qt::BacktabFocusReason);
+    // (Nothing else to go to: round to the other end of the page.)
+    else if (m_view) kweb_view_set(m_view, 7, forward);
 }
 
 void KwebView::focusOutEvent(QFocusEvent *event)
@@ -2040,6 +2066,8 @@ void KwebView::focusOutEvent(QFocusEvent *event)
     // A menu or list opened for the page takes the keyboard while it is up. The page
     // isn't told: to it that would be the user leaving, and it would take its list back
     // (and many a page closes what it has open when it loses the keyboard).
+    // (A screen reader is: it reads the menu now, and the page's element after it again.)
+    KiteAccess::setActive(this, false);
     if (event->reason() == Qt::PopupFocusReason) return;
     if (m_view) kweb_view_set(m_view, 0, 0);
 }

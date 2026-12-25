@@ -414,6 +414,11 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             });
         }
     }));
+    script::tab_focus::set_leave_sink(Box::new(|id, forward| {
+        if let Some(shared) = crate::downloads::view(id) {
+            shared.push(Event::TabbedOut { forward });
+        }
+    }));
     script::ime::set_field_sink(Box::new(|id, field| {
         if let Some(shared) = crate::downloads::view(id) {
             shared.push(Event::TextField(field.map(|field| crate::TextField {
@@ -958,6 +963,10 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                 Some(url) => webview.load(url),
                 None => webview.reload(),
             }
+        }
+        ViewCmd::TabInto { forward } => {
+            let ask = if forward { script::tab_focus::ENTER_FIRST } else { script::tab_focus::ENTER_LAST };
+            webview.evaluate_javascript(ask, |_| ());
         }
         ViewCmd::Stop => {
             script::stop_busy_script(webview.id(), BUSY_FOR_STOP);
@@ -1635,14 +1644,14 @@ impl WebViewDelegate for Delegate {
     fn request_create_new(&self, parent: WebView, request: CreateNewWebViewRequest) {
         let size = parent.rendering_context().size();
         let Some((context, handoff)) = new_context(size.width, size.height, self.core.config.painting) else { return };
-        let shared = Shared::new();
+        let id = crate::next_id();
+        let shared = Shared::new(id);
         // (At its opener's screen's rate until its own window says.)
         shared.frame_rate.store(self.shared.frame_rate.load(std::sync::atomic::Ordering::Relaxed), std::sync::atomic::Ordering::Relaxed);
         let context = crate::clock::Clocked::wrap(context, shared.clone());
         *shared.gpu.lock().unwrap_or_else(|e| e.into_inner()) = handoff.clone();
         let controls = Controls::default();
         let waits = Waits::default();
-        let id = crate::next_id();
         let delegate = Rc::new(Delegate {
             id,
             core: self.core.clone(),

@@ -1,0 +1,13 @@
+[package]
+name = "kweb-access"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+description = "What kweb's pages say to screen readers: the format pages send it in, and the answers of AT-SPI made of it"
+
+[dependencies]
+serde.workspace = true
+unicode-segmentation = "1"

@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn the_screens_rate_within_the_cap() {
-        let shared = Shared::new();
+        let shared = Shared::new(1);
         assert_eq!(period(&shared), Duration::from_nanos(16_666_666), "60 a second until told");
         shared.frame_rate.store(millihertz(144.0), Ordering::Relaxed);
         assert_eq!(period(&shared), Duration::from_nanos(6_944_444));

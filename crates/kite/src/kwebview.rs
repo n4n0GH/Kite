@@ -1002,6 +1002,15 @@ pub extern "C" fn kweb_view_refuse(token: u64) {
     })
 }
 
+/// The number the engine has for a view.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_number(h: *mut KwebHandle) -> u64 {
+    crate::ffi::guard("kweb_view_number", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.id() }
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_free(h: *mut KwebHandle) {
     crate::ffi::guard("kweb_view_free", || {
@@ -1076,6 +1085,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                         "width": state.width, "height": state.height, "paused": state.paused, "ended": state.ended, "muted": state.muted, "time": state.time,
                         "duration": if state.duration.is_finite() { state.duration } else { -1.0 }}}),
                     kweb::Event::SmallWindow(kweb::SmallWindow::Close) => json!({"t": "smallWindowOver"}),
+                    kweb::Event::TabbedOut { forward } => json!({"t": "tabbedOut", "forward": forward}),
                     kweb::Event::FreePointer => json!({"t": "pointer", "hold": false}),
                     kweb::Event::Load(load) => json!({"t": "load", "state": match load {
                         kweb::Load::Started => "started",
@@ -1438,7 +1448,8 @@ pub unsafe extern "C" fn kweb_view_set_screen(h: *mut KwebHandle, screen: *const
 }
 
 /// 0 focused, 1 visible, 2 dark, 3 smooth scrolling (of every view: whether a scroll
-/// that a page asks to be smooth is), 4 muted, 6 forced dark.
+/// that a page asks to be smooth is), 4 muted, 6 forced dark, 7 the focus comes with Tab (`on`:
+/// forwards).
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_int) {
     crate::ffi::guard("kweb_view_set", || {
@@ -1456,6 +1467,7 @@ pub unsafe extern "C" fn kweb_view_set(h: *mut KwebHandle, what: c_int, on: c_in
                 4 => view.set_muted(on != 0),
                 5 => view.stop_capturing(),
                 6 => view.set_forced_dark(on != 0),
+                7 => view.tab_into(on != 0),
                 _ => {}
             }
         }

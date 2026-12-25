@@ -107,6 +107,8 @@ public:
     bool canGoForward() const { return m_canGoForward; }
     qreal zoomFactor() const { return m_zoom; }
     void setZoomFactor(qreal zoom);
+    // The number the engine has for the view; 0 while there is none.
+    quint64 number() const;
     QUrl icon() const { return m_icon; }
     bool dark() const { return m_dark; }
     bool forcedDark() const { return m_forcedDark; }
@@ -407,6 +409,7 @@ private:
     void button(QMouseEvent *event, bool down);
     // The page's field that takes text, for an input method, and what that composes there.
     void setTextField(const QJsonObject &field);
+    void tabOut(bool forward);
     void finishComposing();
     void typeKey(int key, const QString &text);
     QString m_fieldId;

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kite-core", "crates/kite", "crates/kweb", "crates/kweb-mse", "crates/kweb-capture", "crates/kweb-rtc", "crates/kweb-print", "crates/kweb-spelling", "crates/kweb-editing", "crates/kweb-eme", "crates/kweb-gamepad", "crates/kweb-speech", "crates/kweb-bridge", "crates/kweb-sandbox", "crates/kweb-sound", "crates/kweb-files"]
+members = ["crates/kite-core", "crates/kite", "crates/kweb", "crates/kweb-mse", "crates/kweb-capture", "crates/kweb-rtc", "crates/kweb-print", "crates/kweb-spelling", "crates/kweb-editing", "crates/kweb-eme", "crates/kweb-gamepad", "crates/kweb-speech", "crates/kweb-bridge", "crates/kweb-sandbox", "crates/kweb-sound", "crates/kweb-files", "crates/kweb-access"]
 # (Servo's crates as kweb patches them: dependencies, not parts of Kite.)
 exclude = ["third_party"]
 
@@ -30,6 +30,10 @@ opt-level = 3
 
 # (Small, and it reads whole dictionaries.)
 [profile.dev.package.kweb-spelling]
+opt-level = 3
+
+# (Small, and it goes through whole pages.)
+[profile.dev.package.kweb-access]
 opt-level = 3
 
 # kweb's own changes to Servo (crates/kweb/servo-patches). The crates they touch

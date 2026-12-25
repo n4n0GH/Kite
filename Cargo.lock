@@ -4750,6 +4750,7 @@ dependencies = [
  "glow",
  "http",
  "image",
+ "kweb-access",
  "kweb-bridge",
  "kweb-capture",
  "kweb-eme",
@@ -4776,6 +4777,14 @@ dependencies = [
  "surfman",
  "url",
  "uuid 1.29.0",
+]
+
+[[package]]
+name = "kweb-access"
+version = "1.1.10"
+dependencies = [
+ "serde",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -8026,6 +8035,7 @@ dependencies = [
  "bitflags 2.13.2",
  "euclid",
  "html5ever",
+ "kweb-access",
  "kweb-print",
  "libc",
  "log",
@@ -8654,6 +8664,7 @@ dependencies = [
  "jiff 1.0.3",
  "keyboard-types",
  "kurbo",
+ "kweb-access",
  "kweb-bridge",
  "kweb-capture",
  "kweb-editing",

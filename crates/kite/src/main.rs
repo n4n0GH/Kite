@@ -9,6 +9,8 @@
 //!   plus a thin C++ layer for QtWebEngine hooks (cpp/).
 //! * qml/: the user interface (Kirigami / QtQuick, QtWebEngine views).
 
+#[cfg(feature = "kweb")]
+mod access;
 mod browser;
 mod containers;
 mod crash;

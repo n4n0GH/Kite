@@ -25,6 +25,7 @@
 //! }
 //! ```
 
+pub mod access;
 mod asking;
 mod engine;
 mod foreign;
@@ -448,6 +449,12 @@ pub enum Event {
     /// more): an input method is to be on only while there is one. Told again when the
     /// caret in it moves, once something was composed ([`View::compose`]).
     TextField(Option<TextField>),
+    /// The user pressed Tab (or Shift and Tab: not `forward`) at the last thing of the page that
+    /// can have the focus: the browser's own controls are next. [`View::tab_into`] is the way
+    /// back.
+    TabbedOut {
+        forward: bool,
+    },
     /// The page took back a menu, list or dialog it asked for (it went elsewhere, say): what
     /// is shown for it should close. No answer is wanted any more.
     ControlClosed(u64),
@@ -867,6 +874,8 @@ pub(crate) struct Drags {
 }
 
 pub(crate) struct Shared {
+    /// The view's number ([`View::id`]).
+    pub id: u64,
     /// (kweb) Servo's name for the view, once it is made (for `script::drags`).
     pub webview_id: std::sync::OnceLock<servo::WebViewId>,
     /// (kweb) Drags from and over the view.
@@ -919,8 +928,9 @@ pub struct Screen {
 }
 
 impl Shared {
-    pub fn new() -> Arc<Self> {
+    pub fn new(id: u64) -> Arc<Self> {
         Arc::new(Self {
+            id,
             webview_id: std::sync::OnceLock::new(),
             drags: Mutex::new(Drags::default()),
             video_picture: Mutex::new(None),
@@ -1004,6 +1014,9 @@ pub enum TouchPhase {
 
 pub(crate) enum ViewCmd {
     Load(String),
+    TabInto {
+        forward: bool,
+    },
     Reload,
     Stop,
     GoBack,
@@ -1483,7 +1496,7 @@ pub type Cookie = net_traits::CookieListing;
 /// not focused, nothing loaded but its document and `data:`, no user scripts.
 pub(crate) fn open_foreign_view(tx: &Sender<Cmd>, width: u32, height: u32, scale: f32, url: &str) -> View {
     let id = next_id();
-    let shared = Shared::new();
+    let shared = Shared::new(id);
     let _ = tx.send(Cmd::NewView {
         id,
         shared: shared.clone(),
@@ -1528,7 +1541,7 @@ impl Engine {
             PRIVATE_VIEW_OPENED.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let id = next_id();
-        let shared = Shared::new();
+        let shared = Shared::new(id);
         let _ = self.tx.send(Cmd::NewView {
             id,
             shared: shared.clone(),
@@ -1854,6 +1867,11 @@ impl View {
     pub fn set_forced_dark(&self, on: bool) {
         self.send(ViewCmd::ForcedDark(on))
     }
+    /// The focus comes into the page with Tab from what is around it: to the first thing that
+    /// can have it, or not `forward` to the last.
+    pub fn tab_into(&self, forward: bool) {
+        self.send(ViewCmd::TabInto { forward })
+    }
     /// Whether the network's doings for this view are told ([`Event::Network`]): for
     /// each request that goes out over the network, the headers sent, the answer's
     /// status and headers, its content (the first 4 MiB) and when each step was. For
@@ -2033,6 +2051,7 @@ impl View {
 
 impl Drop for View {
     fn drop(&mut self) {
+        access::forget_view(self.id);
         *self.shared.notify.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.send(ViewCmd::Close);
     }
