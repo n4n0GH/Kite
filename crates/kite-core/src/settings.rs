@@ -177,6 +177,9 @@ pub fn defaults() -> Map<String, Value> {
         "engine.kweb": false,
         // Whether that was switched on for a child's profile (state.rs), which is done once.
         "engine.kwebSetForChild": false,
+        // The pages of each site run in a process of their own, in a sandbox; off: all in
+        // Kite's own. Read when the engine starts.
+        "engine.kwebProcesses": true,
         // kweb follows the older rules that the Acid3 test checks, in the four places
         // where today's standards say otherwise (crates/kweb: Config::acid3_rules).
         "engine.kwebAcid3Rules": true,

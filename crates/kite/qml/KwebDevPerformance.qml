@@ -10,13 +10,14 @@ import "devperf.js" as Perf
 // second, sampled once a second while the part is shown, with the last minute of each
 // as a small graph.
 //
-// kweb runs every page in Kite's own process, so a tab's share is that of its script
-// thread, which runs the page's scripts, its styling and its layout: the page's tools
-// script tells its id (__kwebPerformance, the engine's) and Kite reads the thread's
-// processor time from /proc (Browser.devStats). Pages of the same site in other tabs
-// can share that thread and its JavaScript heap: the part says how many documents do.
-// Not counted for the tab: its workers, decoded pictures, and the painting and styling
-// helpers all tabs share (they are in Kite's own figures beside).
+// All pages of a site run in one process (or all pages in Kite's own, where the user has
+// switched that off), so a tab's share of the processor is that of its script thread, which
+// runs the page's scripts, its styling and its layout: the page's tools script tells its id
+// (__kwebPerformance, the engine's) and Kite reads the thread's processor time from /proc
+// (Browser.devStats). Pages of the same site in other tabs can share that thread and its
+// JavaScript heap: the part says how many documents do. Not counted for the tab: its
+// workers, decoded pictures, and the painting and styling helpers tabs share (they are in
+// the figures of Kite in all).
 FocusScope {
     id: perf
 
@@ -43,11 +44,15 @@ FocusScope {
             out.push("Elements: " + Perf.count(now.nodes))
             out.push("Frames in it: " + Perf.count(now.iframes))
             out.push("Loaded: " + Perf.count(now.resources) + (now.resources === 1 ? " file, " : " files, ") + Perf.bytes(now.transferred) + " over the network")
+            if (now.siteKb) out.push("Memory of its site's process: " + Perf.bytes(now.siteKb * 1024))
             out.push("Kite in all, processor: " + (rateNow ? Perf.percent(rateNow.kite) + " of one core (" + now.cores + " cores)" : "–"))
             out.push("Kite in all, memory: " + Perf.bytes(now.rssKb * 1024))
+            if (now.processes) out.push("Kite in all, processes: " + processesText())
         }
         return out.join("\n")
     }
+
+    function processesText() { return "Kite's own and " + now.processes + " for pages, one for each site" }
 
     // The last sample, the rates since the one before, and the history of each figure.
     property var last: null
@@ -270,6 +275,12 @@ FocusScope {
                     Kirigami.FormData.label: "Loaded:"
                     text: perf.now ? Perf.count(perf.now.resources) + (perf.now.resources === 1 ? " file, " : " files, ") + Perf.bytes(perf.now.transferred) + " over the network" : ""
                 }
+                QQC2.Label {
+                    // (Only where the site has a process of its own.)
+                    visible: !!perf.now && perf.now.siteKb > 0
+                    Kirigami.FormData.label: "Its site's process:"
+                    text: perf.now ? Perf.bytes(perf.now.siteKb * 1024) + " of memory, all of the site's pages" : ""
+                }
                 Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Kite in all" }
                 QQC2.Label {
                     Kirigami.FormData.label: "Processor:"
@@ -278,6 +289,11 @@ FocusScope {
                 QQC2.Label {
                     Kirigami.FormData.label: "Memory:"
                     text: perf.now ? Perf.bytes(perf.now.rssKb * 1024) : ""
+                }
+                QQC2.Label {
+                    visible: !!perf.now && perf.now.processes > 0
+                    Kirigami.FormData.label: "Processes:"
+                    text: perf.now ? perf.processesText() : ""
                 }
                 QQC2.Label {
                     Kirigami.FormData.label: ""

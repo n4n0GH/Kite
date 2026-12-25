@@ -408,6 +408,10 @@ fn engine() -> &'static kweb::Engine {
                 open: Box::new(|| kite_core::camera::open().map_err(|e| e.to_string())),
             });
         }
+        // (Read here: in one statement with another, the second would wait for ever for the
+        // first to let go of the settings.)
+        let pdf_viewer_off = !a.shared.settings().get_bool("web.pdfViewer");
+        let page_processes = a.shared.settings().get_bool("engine.kwebProcesses");
         let engine = kweb::Engine::start(kweb::Config {
             profile_dir: Some(a.shared.profile.root.join("kweb")),
             user_agent,
@@ -436,9 +440,9 @@ fn engine() -> &'static kweb::Engine {
             painting,
             // (PDF documents with pdf.js, as QtWebEngine shows them with its own viewer:
             // Settings → "PDF documents: Show in the tab".)
-            pdf_viewer_off: !a.shared.settings().get_bool("web.pdfViewer"),
-            // (Not ready yet: work.txt, 2026-12-20. `KWEB_PROCESSES=1` turns it on.)
-            page_processes: false,
+            pdf_viewer_off,
+            // (`KWEB_PROCESSES=0` or `1` says otherwise, for tests.)
+            page_processes,
         });
         kweb::set_site_scripts(site_scripts);
         // (Settings → Privacy → Certificate Exceptions, as QtWebEngine's pages have them.)

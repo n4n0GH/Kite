@@ -1000,7 +1000,7 @@ pub mod qobject {
         #[cxx_name = "postScreenGameEnd"]
         fn post_screen_game_end(self: &Browser, session: &QString);
         /// For the performance part of kweb's developer tools: the processor time of
-        /// Kite's thread `thread` (a tab's script thread), Kite's own and its memory, as
+        /// the thread `thread` (a tab's script thread) and of Kite in all, and their memory, as
         /// JSON (devstats.rs).
         #[qinvokable]
         #[cxx_name = "devStats"]
@@ -3382,6 +3382,8 @@ impl qobject::Browser {
         // (First what the QML engine holds of panels that are gone: this is the GUI thread.)
         // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
         unsafe { kite_cpp_release_qml() };
+        #[cfg(feature = "kweb")]
+        kweb::page_process::give_back_memory();
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         {
             use std::sync::atomic::{AtomicBool, Ordering};

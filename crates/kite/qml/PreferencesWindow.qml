@@ -1213,6 +1213,11 @@ ManagerWindow {
             Check { Kirigami.FormData.label: "Engine:"; text: "Show web pages with kweb (experimental)"; key: "engine.kweb" }
             Hint { text: "kweb is Kite's own engine, built on Servo. Many sites don't work in it yet. Its pages follow the proxy, the content blocker, cookie rules, clearing data, Do Not Track, Global Privacy Control, https-only, Safe Browsing, removing tracking parameters, the Referer, languages, user agents, JavaScript, images and local storage settings, fingerprint protection, DNS over HTTPS and forced dark mode, as QtWebEngine's do. Saved logins and addresses are filled in as well, and spelling is checked. Not yet: extensions (but for their content scripts, below). Applies to tabs opened from now on; a single tab is switched with “Switch this tab's engine” in the command palette or the “kweb” mark in the address bar. Private windows use it too, with their cookies, storage and cache kept apart and gone when the last private window closes, and so do container tabs, each container with its own." }
           }
+          SectionHeader { text: "Security" }
+          Form {
+            Check { Kirigami.FormData.label: "Processes:"; text: "Run each site's pages in a sandboxed process of their own"; key: "engine.kwebProcesses" }
+            Hint { text: "A page that takes over the engine through a fault in it then has neither your files nor what other sites know, and a page that crashes takes only the tabs of its site with it. It takes more memory: some 35 to 50 MB for each site. Off: all pages run inside Kite, without a sandbox. Applies when Kite is next started." }
+          }
           SectionHeader { text: "Memory" }
           Form {
             RowLayout {
@@ -1283,7 +1288,7 @@ ManagerWindow {
           Form {
             // ("engine.kwebCrossOriginIsolation", kweb::set_cross_origin_isolation)
             Check { Kirigami.FormData.label: "Isolation:"; text: "Give pages that ask for it precise clocks and shared memory"; key: "engine.kwebCrossOriginIsolation" }
-            Hint { text: "A page can ask to be \"cross-origin isolated\", and every browser then gives it clocks that count in microseconds and memory that its workers share. Checks that tell people from robots ask for it to see whether a real browser answers. kweb runs all pages in one process, so precise clocks make it easier for a page to spy on another by timing; off, such checks may not let you through. Holds for pages loaded from then on." }
+            Hint { text: "A page can ask to be \"cross-origin isolated\", and every browser then gives it clocks that count in microseconds and memory that its workers share. Checks that tell people from robots ask for it to see whether a real browser answers. Precise clocks make it easier for a page to spy by timing on others in its process: those of its own site, or all pages if sites have no processes of their own (above). Off, such checks may not let you through. Holds for pages loaded from then on." }
             Check { Kirigami.FormData.label: "Extensions:"; text: "Let extensions run their scripts in pages"; key: "engine.kwebExtensions" }
             Hint { text: "kweb keeps an extension's script apart from the page's own, but not as firmly as QtWebEngine does: a page built to do so could reach into it. Turn this off for extensions that handle secrets, such as password managers." }
             Check { Kirigami.FormData.label: "Standards:"; text: "Follow the older rules that the Acid3 test checks"; key: "engine.kwebAcid3Rules" }

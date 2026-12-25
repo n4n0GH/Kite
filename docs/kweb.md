@@ -28,8 +28,8 @@ What kweb takes from each:
   (SpiderMonkey), painting (WebRender), networking.
 - **From Ladybird:** the shape of the boundary. The browser never touches the engine's
   types; it talks to a small interface of its own, and the engine runs apart from the
-  user interface so neither waits for the other. Ladybird goes further (a process per
-  site), and kweb is on its way there: see "A process for each site" below.
+  user interface so neither waits for the other. And, since 2026-12-25, a process per site:
+  see "A process for each site" below.
 
 Nothing ties Kite to Servo beyond `crates/kweb/src/engine.rs`. A part of Servo that
 has to be replaced can be, behind the same interface.
@@ -1937,23 +1937,21 @@ walk through `WebTab.qml`):
 | Web Locks (`navigator.locks`) | Done (2026-12-20, work.txt): pages and workers of a site share their locks across tabs (a private window's and a container's are apart); `shared`, `ifAvailable`, `steal`, `signal` and `query()`. What a page or worker held is free once it is gone; a page with a lock is not kept for Back. The 16 checks of `site/weblocks1.html` come out as in Firefox. `weblocks.rs` and `dom/weblocks/` in servo-script. Test `kwebt/weblocks.py`. |
 | A page in a tab that is hidden | Since 2026-12-20 it knows: `document.hidden`, `visibilityState` and `visibilitychange` follow the tab, for frames and for tabs opened behind too. Servo slowed a hidden page's timers and told it nothing, so that pages which rest in the background did not. Test `kwebt/visible.py`, the same in QtWebEngine. |
 | GPU painting | Done on Wayland (textures shared with the window); on X11 the graphics card paints and each picture is copied to the window. |
-| A sandbox | Being made (since 2026-12-24): the pages of each site can run in a process of their own, in a sandbox. It is there to be tried (`KWEB_PROCESSES=1`) and off otherwise: see "A process for each site" below. Until then pages run inside Kite's own process, without a sandbox. |
+| A sandbox | Done (2026-12-25): the pages of each site run in a process of their own, in a sandbox, and Kite looks at what it asks for. Settings → Web Engine → "Run each site's pages in a sandboxed process of their own", on by default; off, all pages run inside Kite's own process, without a sandbox. See "A process for each site" below. |
 
 ### A process for each site
 
-*Being made; off unless `KWEB_PROCESSES=1` is set (`Config::page_processes`).* The user's
-decision of 2026-12-24 (work.txt), for the time when kweb is the engine Kite starts with: a
-page that takes over the engine must not have Kite's process, the user's files or what other
-sites know. The steps:
+The user's decision of 2026-12-24 (work.txt), for the time when kweb is the engine Kite starts
+with: a page that takes over the engine must not have Kite's process, the user's files or what
+other sites know. So the pages of each site have a process of their own. Around each is a
+sandbox (no files but the ones it needs to run, no network, no sound server, no other program:
+"The sandbox" below), and Kite looks at what each asks for (the cookies of its own site and no
+others: "What a process may ask for" below).
 
-1. **Processes, with everything working in them.** Done.
-2. **A sandbox around each:** no files but the ones it needs to run, no network, no sound
-   server, no other program. Done: "The sandbox" below.
-3. **Kite looks at what a process asks for:** the cookies of its own site and no others.
-   Done: "What a process may ask for" below.
-4. **On by default**, with a setting.
-
-How it is now:
+On by default since 2026-12-25: Settings → Web Engine → "Run each site's pages in a sandboxed
+process of their own" (`engine.kwebProcesses`, `Config::page_processes`), read when the engine
+starts. `KWEB_PROCESSES=0` or `1` says otherwise, for tests; without it `shot` has processes,
+too.
 
 - **Which pages share one:** the pages and frames of a site (`example.org`, with all its
   subdomains), in all tabs. A private window's and a container's are apart, and so are
@@ -1978,15 +1976,38 @@ How it is now:
   crashed.") and the page around it goes on. A page kept for Back is loaded again. The report
   is in Kite's `crash.txt` ("a process for pages"), with the backtrace, and what the process
   has to log is in Kite's log.
-- **What it costs** (2026-12-24, optimised build, a small page): 73 ms instead of 43 ms until a
-  page is there that needs a new process, and 12 to 16 MB for each process. Kite needs some 90
-  more open files for each, and raises its own limit for them. The sandbox adds nothing that
-  could be measured.
+- **What it costs** (optimised build): 73 ms instead of 43 ms until a small page is there that
+  needs a new process. Kite needs some 90 more open files for each, and raises its own limit
+  for them. The sandbox adds nothing that could be measured. Speedometer 3.1 comes out 1.4 %
+  lower (2026-12-25, three runs of five each: 16.7 instead of 16.9).
+  *Memory* (2026-12-25, Kite with real sites, `membench`): 35 to 50 MB for each process. Five
+  light pages take 855 MiB instead of 651 (6 processes), nine mixed ones 2.6 GiB instead of 1.9
+  (15 processes, as their frames of other sites have some). A page that is almost empty takes
+  37 MB: half of that is what the dynamic linker writes for each process anew, for Kite itself
+  and for QtWebEngine's and Qt's libraries, which a page process loads and never uses.
+  Processes forked from one that is linked already would share it (Chromium's way); not done.
   What a page asks Kite for has to go there and be looked at, and that is slower than a call in
   the same process: 1000 times `localStorage.getItem` 24 ms instead of 2, `document.cookie` 41
   instead of 4, 100 pictures of a megapixel out of a canvas 360 instead of 92, 30 000 WebGL
   calls and 100 textures of 512×512 194 instead of 15. 300 small fetches take 235 ms instead of
   214, one of 40 MB no longer.
+- **Two faults it brought to light** (2026-12-25), both found while it was made the default.
+  *Pages drawn before their fonts:* what Kite's own threads told the painter (the font service:
+  "here is a font") went over the channel library's one forwarding thread, what a page process
+  told it (a drawing with that font) through the gate and straight there. With the forwarding
+  thread late the painter had a drawing with a font it did not know, and panicked, which takes
+  every tab's picture. Six frames of different sites on two processor cores did it in 23 of 24
+  runs. Now what Kite's process says goes straight there as well
+  (`GenericCallback::new_for_this_process`). `kwebt/fontrace.py`.
+  *A page process of 5 GB:* theverge.com reads its stored values in a thousand IndexedDB
+  transactions at once, and whenever one ended Servo told the page of all others that might
+  commit: 800 000 messages, for each of which the channel library sets 200 KB aside. Without
+  processes it was 1.5 GB for some seconds. A transaction is announced once now, until
+  something about it changes. `kwebt/idbmany.py`: 45 MB instead of 1.4 GB, and done in 3
+  seconds instead of not in 14.
+- **Freed memory goes back:** some seconds after a page has loaded Kite gives the memory that is
+  free in its heaps back to the system, and tells the page processes to do the same
+  (`page_process::give_back_memory`).
 
 #### The sandbox
 
@@ -2030,8 +2051,11 @@ error. `KWEB_SANDBOX=0` leaves it out. *Rules that came out of faults:*
   waits for ever if the buffer is longer than what is sent ahead.
 
 Tests: `crates/kweb-sandbox/tests/fence.rs` (a process in it tries what a page that has taken it
-over would), `kwebt/procs.py` (the engine alone), `kwebt/procskite.py` (in Kite); all others
-with `KWEB_PROCESSES=1`.
+over would), `kwebt/procs.py` (the engine alone), `kwebt/procskite.py` (in Kite),
+`procdefault.py` and `procset.py` (the setting), `ownloader.py` (the AppImage's way to start),
+`modref.py` (what modules import), `flatplay.py` (video in a Flatpak build), and
+`sitesurvey.py` (real sites: refusals, crashes, memory; by hand); all others,
+which have it unless `KWEB_PROCESSES=0` is set.
 
 #### What a process may ask for
 
@@ -2049,7 +2073,7 @@ nothing of this is there.)
 | Cookies | Those of its own site, and never `HttpOnly` ones |
 | Responses | No `Set-Cookie`. What another site has not allowed it to read (CORS) only if it can be shown or run, with the headers that takes: HTML, JSON and XML are withheld (`Shield` in `servo-net-traits/src/theirs.rs`; as Chromium's Cross-Origin Read Blocking). The page cannot tell: a picture or a script made of one of these does nothing either way |
 | Pages | Documents of its own site. What is sent on to another site goes on in that site's process, with what has been sent along the way |
-| Requests | In its own name. That the user asked the browser for it only where that is so; that another site led there only if that is known, or was the style sheet naming it |
+| Requests | In its own name. That the user asked the browser for it only where that is so; that another site led there only if that is known, or was the style sheet naming it; for what a module imports a page may name any (the module's address, or its own `<base>`) |
 | Storage | `localStorage`, IndexedDB, caches, service workers and broadcast channels of its own origins |
 | Tabs and frames | It speaks for its own pages. It may send a frame, the page around it or a window it knows elsewhere, but not into Kite's own pages or the user's files |
 | A frame's load by another site's page | Servo has the page *around* a frame begin what the frame's own page has asked for. That one gets the site it goes to and a number to give back, not the address, the form or what was typed into it (`told_to_page_around`) |
@@ -2068,7 +2092,8 @@ pages and drivers). *Rules that came out of faults:*
   three more seconds (`LAST_WORDS`).
 - What is allowed for a page process is seldom what script does *directly*: a picture nobody
   sees is given up under its number and put back later; workers name no tab; a font in a style
-  sheet of another site is asked for in that sheet's name.
+  sheet of another site is asked for in that sheet's name, and what a module of another site
+  imports in the module's.
 
 *Left:* what is dragged over a tab can be read by any process with a page in it. A process can
 crash Kite with a display list or with shared memory that is not what it says it is. Whether a
@@ -2660,7 +2685,7 @@ pictures of it, in an icon theme of choice.
 | Network | The page's requests: address, method, what for, the answer's status, how long it took, and a timeline (each request's bar from when it started, with the moments the page's DOM was ready and the page had loaded as lines). Filter by address and by any number of kinds. A chosen request opens beside the list with its parts: headers both ways, a preview, the response, what asked for it, and the timing of its steps. The preview (2026-12-08) shows a picture as a picture (SVG too), JSON as a tree to open and close (a small answer open throughout, a large one at the top; Open All, Close All, Copy Value and Copy Path on a value; JSON lines and Google's `)]}'` guard understood), form data as fields, and other text laid out and coloured. The response is the text as it came, with its lines numbered and coloured by KDE's syntax highlighting (`KwebDevCode.qml`, shared with Sources), and "Pretty print" lays it out (JSON, HTML, XML, CSS, JavaScript; on by itself for what came minified or on one line). Markup is laid out by `sourcepretty.js`'s `markup`: an element a line, a little text kept inline, scripts and style sheets inside laid out, `pre` as it came. A click on a column's name sorts by it (up, down, then back to the order the requests came in; the timeline by start), and a column's left edge is dragged to widen it; the widths are kept (`devtools.netColumns`, 2026-12-15). |
 | Storage | localStorage, sessionStorage and the cookies scripts can see, in a sidebar by kind and name (2026-12-08; they were tabs of rows): the one chosen in the middle, its value in an editor (JSON indented, saved back as compactly as it came), saved with a button or Ctrl+S, reverted or deleted; a cookie kept for the session or until a date (at most 400 days, as browsers keep them). Add and remove all by kind. `kwebt/dev/d44.py`. |
 | Sources | The page's markup as it is now, its scripts and style sheets, in a sidebar by kind (Page, Script, Style) and name (2026-12-08; they were a drop-down list): the one chosen in the middle, its lines numbered, coloured by KDE's syntax highlighting (`KwebDevHighlight.qml`, loaded on its own: without the module the text is plain), and laid out where it came minified ("Pretty print": scripts and style sheets by `qml/sourcepretty.js`, tested with node; the markup by the page's tree). `kwebt/dev/d45.py`. Long code is shown in blocks of 250 lines, made and coloured as they come into sight (`KwebDevCode.qml`), so a minified script of a megabyte, laid out, is coloured throughout (2026-12-15). Under "Original" the files a script's source map names, from the map's own text or fetched by their address. |
-| Performance | How much this tab takes, once a second while the part is shown, each with its last minute as a small graph (2026-12-12, the user's ask in work.txt): the processor time of the tab's script thread, which runs its scripts, styling and layout, in per cent of one core; the JavaScript memory of the page (its window's zone: the collector's objects, what they hold in malloc such as arrays' contents, and compiled code), with that of all documents on its script thread beside it; and the pictures of the page painted a second, none while nothing changes. Below: the page's elements, frames and what it has loaded, and Kite's own processor use and memory. kweb runs every page in Kite's process, so a tab's share is its script thread's: the tools' script asks the engine for the thread's id (`__kwebPerformance`, a function of the tools' world), and Kite reads that thread's time from /proc (`devstats.rs`, only for its own threads). Pages of a site in several tabs share a script thread and its time; the part says how many documents do. Not counted for the tab: its workers, decoded pictures, and the painting and styling helpers all tabs share. `kwebt/dev/d55.py` takes pictures of it on an animated page and an idle one. |
+| Performance | How much this tab takes, once a second while the part is shown, each with its last minute as a small graph (2026-12-12, the user's ask in work.txt): the processor time of the tab's script thread, which runs its scripts, styling and layout, in per cent of one core; the JavaScript memory of the page (its window's zone: the collector's objects, what they hold in malloc such as arrays' contents, and compiled code), with that of all documents on its script thread beside it; and the pictures of the page painted a second, none while nothing changes. Below: the page's elements, frames and what it has loaded, and the processor use and memory of Kite with all its page processes. With a process for each site there are also the memory of the page's process, which is that of all the site's pages, and the number of processes. A tab's share of the processor is its script thread's: the tools' script asks the engine for the thread's id (`__kwebPerformance`, a function of the tools' world), and Kite reads that thread's time from /proc (`devstats.rs`, only for threads of its own and of its page processes). Pages of a site in several tabs share a script thread and its time; the part says how many documents do. Not counted for the tab: its workers, decoded pictures, and the painting and styling helpers all tabs share. `kwebt/dev/d55.py` takes pictures of it on an animated page and an idle one. |
 | Rulers and grids | A button of the tools' bar, for checking a layout (2026-12-08): rulers along the top and the left in the page's CSS pixels, which go with the page as it scrolls and zooms and mark where the pointer is; a column grid (Bootstrap 5's 12 columns in the container of each breakpoint, Material Design's 4 · 8 · 12 columns, the 960 Grid's 12 or 16, Tailwind's 12 columns in its two usual frames (since 2026-12-16: `container`, as wide as the breakpoint, with `gap-4`; `max-w-7xl` with `px-4 sm:px-6 lg:px-8` and `gap-8`, Tailwind UI's), or one's own: columns, gutter, margin, widest); a square grid (8 to 100 px, every 80 or 100 px stronger); baseline rows (4 to 24 px); in one of five colours. A line at the bottom says what is drawn ("Bootstrap · container 1140 · 12 × 71 · gutter 24") and where the pointer is. Guides are dragged out of the rulers (down from the top one for a line across, right from the left one for an upright line), dragged again to move them and back onto the ruler to take them away; each says its x or y, goes with the page as it scrolls, and comes to rest on whole pixels, or on a line of a grid that is shown when one is within 5 px on the screen (the square grid's, the baseline rows', the columns' sides). They are this tab's while the tools are open ("Clear Guides" in the menu). Drawn by the tools over the page's picture (`KwebDevGuides.qml`), so the page has no part in it and the pointer goes through, but for the rulers and a strip of 7 px along each guide; the geometry is `designgrid.js` (unit tests). What is on is a setting (`devtools.rulers`, `devtools.columns`, …): the same in every tab, kept from one time to the next, shown while the tools are open. |
 | Measuring | A button of the tools' bar (2026-12-15, as PixelSnap measures on a Mac): what is drawn is measured, in CSS pixels. The pointer shows lines to where the colour around it ends, left, right, up and down, and the width and height between those edges; a box dragged shrinks, when let go, to what is drawn inside it; a click on an element and the pointer on another shows the space between their boxes (from edge to edge where one is in the other). The edges are found in a picture of the page's view taken when measuring starts and again after a scroll (`cpp/pixeledges.cpp`, `KwebDevMeasure.qml`); while it is on the page gets no clicks or hovering. Escape clears, and then ends it. |
 | Device sizes | A button of the tools' bar, for seeing how a layout answers to a device (2026-12-08): the page's view is given a device's size, so the page's width and height, its media queries and its layout are the device's for real, with the device's pixel ratio (`devicePixelRatio`, `srcset`, resolution queries: `KwebView.pixelRatio`) and screen (`screen.width`, `outerWidth`: `KwebView.emulatedScreen`). A bar above the page has the devices (phones, tablets, computers: `devicesizes.js`), the width and height to type, a button that turns it on its side, and the pixel ratio; handles at the page's right and lower edges and their corner drag it to any size ("Responsive"). A page larger than the tab is shown smaller, never larger ("Shown at 71 %"): the picture is scaled, the page's own pixels are not. The size last used is a setting (`devtools.deviceSize`); the mode is the tab's, while its tools are open. A device also has its user agent and its touch screen (the bar's "UA" list and touch button; a device from the list brings its own): the user agent is the device's own browser's (Safari on an iPhone or iPad, Chrome on Android, their versions reckoned from the date), sent with the page's requests and shown by `navigator.userAgent`; with a touch screen the left mouse button is a finger (touch events, a drag pans as a finger does, a tap is a click, the pointer alone is nothing), `navigator.maxTouchPoints` is 5, and `pointer` is `coarse` and `hover` `none` for the page's media queries (`KwebView.deviceUserAgent`, `touchScreen`; `net_traits::user_agents::set_device` in the patches). Both are taken up by a page as it loads, so the page is loaded again when either changes, entering and leaving the device sizes too. What a device's user agent does not change: the rest of `navigator` (`platform`, `vendor`), and how the connection itself looks, which stay kweb's. |
@@ -3235,8 +3260,8 @@ KWEB_ACID3_RULES=1 cargo run -p kweb --example shot -- http://acid3.acidtests.or
    names apart. Content scripts, the extension API in them and plugins' page scripts
    work; passwords and forms do without the wall (above). Left: worlds that are one (a
    view of each object per world, as Chromium and Firefox have).
-6. **What Servo lacks outright:** downloads, find, printing (all three done since), a sandbox, Media Source
-   Extensions. Upstream or in kweb, one by one.
+6. **What Servo lacks outright:** downloads, find, printing, a sandbox, Media Source
+   Extensions (all done since). Upstream or in kweb, one by one.
 7. **Replacing QtWebEngine** when a day's browsing no longer needs the switch back.
 
 Stage 6, and the wall of stage 5, are measured in years of Servo's progress, not in

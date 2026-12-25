@@ -110,6 +110,8 @@ fn main() {
         // (KWEB_CLIPBOARD=<folder>: a clipboard of files there, one a kind, named as the kind
         // with "_" for "/": text_plain, text_html, image_png.)
         clipboard: std::env::var("KWEB_CLIPBOARD").ok().map(|dir| std::sync::Arc::new(FolderClipboard(dir.into())) as std::sync::Arc<dyn kweb::Clipboard>),
+        // (As Kite has it; KWEB_PROCESSES=0: all pages in this process.)
+        page_processes: true,
         ..Default::default()
     });
     kweb::set_certificate_exceptions(Box::new(|_, _| false));

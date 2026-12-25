@@ -786,7 +786,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/theirs.rs b/servo-net-traits/theirs.rs
 --- a/servo-net-traits/theirs.rs
 +++ b/servo-net-traits/theirs.rs
-@@ -0,0 +1,653 @@
+@@ -0,0 +1,664 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -805,8 +805,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +use bytes::{Bytes, BytesMut};
 +use content_security_policy as csp;
 +use headers::{ContentType, HeaderMapExt};
-+use http::HeaderMap;
 +use http::header::{self, HeaderName};
++use http::{HeaderMap, Method};
 +use hyper_serde::Serde;
 +use kweb_bridge::{Whose, theirs};
 +use servo_base::id::{PipelineId, WebViewId};
@@ -815,7 +815,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +use crate::blob_url_store::UrlWithBlobClaim;
 +use crate::pub_domains::registered_domain_name;
 +use crate::request::{
-+    Origin, Referrer, Request, RequestBuilder, RequestMode, ResponseTainting, UserNavigation,
++    Destination, Origin, Referrer, Request, RequestBuilder, RequestMode, ResponseTainting, UserNavigation,
 +    is_cors_safelisted_method, is_cors_safelisted_request_header,
 +};
 +use crate::response::{Response, ResponseInit};
@@ -963,6 +963,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    }
 +}
 +
++/// Whether this may be what a module imports. It is asked for with the address of the module,
++/// or, for a script in the page itself, with the page's `<base>`: any the page likes.
++fn may_be_an_import(request: &RequestBuilder) -> bool {
++    request.method == Method::GET &&
++        matches!(
++            request.destination,
++            Destination::Script | Destination::Json | Destination::Style
++        )
++}
++
 +/// Headers that only the network code gives a request.
 +fn is_the_networks(name: &HeaderName) -> bool {
 +    matches!(
@@ -1044,6 +1054,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            !is_their_page(whose, from) &&
 +            !given &&
 +            !has_sheet_of(&whose.site, &from.origin()) &&
++            !may_be_an_import(request) &&
 +            theirs::refused(
 +                process,
 +                format!("say that {} led there", from.origin().ascii_serialization()),

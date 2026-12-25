@@ -19,6 +19,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-bas
  impl<T> MallocSizeOf for GenericCallback<T>
  where
      T: Serialize + Send + 'static,
+@@ -149,6 +160,17 @@
+         Ok(generic_callback)
+     }
+ 
++    /// (kweb) One for this process only, called at once by whoever sends, also where there are
++    /// page processes: what this process says then keeps its order with what the gate lets
++    /// through from them (the router's thread may be late). It cannot be sent to another process.
++    pub fn new_for_this_process<F: FnMut(Result<T, SendError>) + Send + 'static>(
++        callback: F,
++    ) -> Self {
++        GenericCallback(GenericCallbackVariants::InProcess(Arc::new(Mutex::new(
++            callback,
++        ))))
++    }
++
+     /// Produces a GenericCallback and a channel. You can block on this channel for the result.
+     pub fn new_blocking() -> Result<(Self, GenericReceiver<T>), SendError> {
+         if use_ipc() {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-base/generic_channel/mod.rs b/servo-base/generic_channel/mod.rs
 --- a/servo-base/generic_channel/mod.rs
 +++ b/servo-base/generic_channel/mod.rs

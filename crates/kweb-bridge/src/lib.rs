@@ -16,6 +16,7 @@
 //! through, so that a module is written once for both. With processes, the values go through
 //! a Unix socket ([`wire`]), which can hand over file descriptors as well ([`Handed`]).
 
+mod again;
 mod shared_set;
 pub mod theirs;
 mod wire;
@@ -28,6 +29,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, RwLock};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
+pub use again::this_program;
 pub use shared_set::{SharedSet, SharedSetOfKite};
 pub use wire::{Bytes, Handed};
 use wire::{Kind, Link, Packet};
@@ -124,6 +126,8 @@ pub fn secret_number() -> u64 {
 struct Page {
     whose: Arc<Whose>,
     link: Arc<Link>,
+    /// What the system calls the process, once it runs.
+    system: Option<u32>,
 }
 
 static PAGES: LazyLock<Mutex<HashMap<u64, Page>>> = LazyLock::new(Default::default);
@@ -251,7 +255,7 @@ pub fn open(whose: Whose, gone: impl FnOnce() + Send + 'static) -> std::io::Resu
         }
     }
     link.send(Kind::Ready, "", 0, &[], Vec::new());
-    pages.insert(number, Page { whose, link });
+    pages.insert(number, Page { whose, link, system: None });
     Ok(Door { number, child })
 }
 
@@ -265,6 +269,18 @@ pub fn told_so_far(number: u64) -> u64 {
 /// The numbers of the page processes there are, with whose pages they have.
 pub fn pages() -> Vec<(u64, Arc<Whose>)> {
     locked(&PAGES).iter().map(|(number, page)| (*number, page.whose.clone())).collect()
+}
+
+/// The page process of this number has begun, and the system calls it `system`.
+pub fn has_begun(number: u64, system: u32) {
+    if let Some(page) = locked(&PAGES).get_mut(&number) {
+        page.system = Some(system);
+    }
+}
+
+/// The page processes there are, as the system calls them.
+pub fn in_system() -> Vec<u32> {
+    locked(&PAGES).values().filter_map(|page| page.system).collect()
 }
 
 /// Whose pages the page process of this number has, if it is still there.

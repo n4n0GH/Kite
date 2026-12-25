@@ -58,12 +58,13 @@ if [ "$step" = all ] || [ "$step" = train ]; then
   # (Without a display or sound: `shot` draws into memory. The window is larger than a page's first
   # screen, as Speedometer's frames are. It ends when the page says that it has done, however slow the
   # machine; the counts are written as it ends, each page's to a file of its own. A page that did not end
-  # well is drawn again: a build of an hour is not to fail for one crash as the program ends.)
+  # well is drawn again: a build of an hour is not to fail for one crash as the program ends. In one process:
+  # from inside the sandbox a page process could not write its counts.)
   draw() { # name, address, when it has done, what it did, at most ms
     local try log=$out/$1.log
     for try in 1 2 3; do
       rm -f "$out/raw/$1.profraw"
-      if env -u DISPLAY -u WAYLAND_DISPLAY KWEB_AUDIO_SINK="fakesink sync=true" PIPEWIRE_REMOTE=none RUST_LOG=error \
+      if env -u DISPLAY -u WAYLAND_DISPLAY KWEB_PROCESSES=0 KWEB_AUDIO_SINK="fakesink sync=true" PIPEWIRE_REMOTE=none RUST_LOG=error \
         LLVM_PROFILE_FILE="$out/raw/$1.profraw" KWEB_UNTIL="$3" "$out/gen/release/examples/shot" \
         "http://127.0.0.1:$port/$2" "$out/$1.png" 1280 900 "(($3) ? 'done' : 'not done') + ', ' + ($4)" "$5" > "$log" 2>&1 \
         && grep -aq ' script *"done' "$log" && [ -s "$out/raw/$1.profraw" ]; then

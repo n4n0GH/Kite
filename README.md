@@ -50,16 +50,15 @@ in December 2026 it goes up to 6.10.
 * **kweb, Kite's own web engine (experimental, off by default):** built in Rust on
   [Servo](https://servo.org), beside QtWebEngine. Turned on in Settings → Web Engine, or for one tab
   from the command palette ("Switch this tab's engine"); the address bar shows which engine has the
-  page. It takes Kite's settings, content blocking, extensions (those that block requests, such as
-  uBlock Origin, too), plugins, private windows and containers, saved logins, printing, spell checking
-  and permission questions, shows protected video (Widevine) and does calls (WebRTC), and has its own
-  PDF viewer, WebGL, media controls and developer tools (console with source maps, elements with a
-  font viewer, network, storage, sources, performance, rulers and grids, measuring over the page as
-  PixelSnap does, device sizes).
-  Sites it can't show yet can be left to QtWebEngine. The two keep cookies apart; "Copy
-  QtWebEngine's cookies to kweb" (command palette, or Settings → Privacy → Cookies) logs kweb in
-  to what QtWebEngine is logged in to. What works and what doesn't:
-  [docs/kweb.md](docs/kweb.md).
+  page. Each site's pages run in a sandboxed process of their own. It takes Kite's settings, content
+  blocking, extensions (those that block requests, such as uBlock Origin, too), plugins, private
+  windows and containers, saved logins, printing, spell checking and permission questions, shows
+  protected video (Widevine) and does calls (WebRTC), and has its own PDF viewer, WebGL, media
+  controls and developer tools (console with source maps, elements with a font viewer, network,
+  storage, sources, performance, rulers and grids, measuring over the page as PixelSnap does, device
+  sizes). Sites it can't show yet can be left to QtWebEngine. The two keep cookies apart; "Copy
+  QtWebEngine's cookies to kweb" (command palette, or Settings → Privacy → Cookies) logs kweb in to
+  what QtWebEngine is logged in to. What works and what doesn't: [docs/kweb.md](docs/kweb.md).
 * **Tree-style tabs (optional, for vertical lists):** links open as children of their tab,
   shown nested with guide lines; trees collapse, move and close as a whole, and dragging a tab
   sideways changes its level (Settings or right-click the tab bar).

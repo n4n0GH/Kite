@@ -9,9 +9,10 @@ var KEPT = 60
 
 // One sample: what the page's tools script answered (stats(): thread, page, heap, documents,
 // nodes, frames, resources, transferred), what Kite answered (Browser.devStats: thread
-// and kite processor time in ms, rssKb, cores, at in ms), and the view's frames shown.
+// and kite processor time in ms, rssKb, siteKb, processes, cores, at in ms), and the view's
+// frames shown.
 function sample(page, kite, frames) {
-    return {at: kite.at, threadMs: kite.thread, kiteMs: kite.kite, rssKb: kite.rssKb || 0, cores: kite.cores || 1,
+    return {at: kite.at, threadMs: kite.thread, kiteMs: kite.kite, rssKb: kite.rssKb || 0, siteKb: kite.siteKb || 0, processes: kite.processes || 0, cores: kite.cores || 1,
             frames: frames, thread: page.thread || 0, page: page.page || 0, heap: page.heap || 0, documents: page.documents || 0,
             nodes: page.nodes || 0, iframes: page.frames || 0, resources: page.resources || 0, transferred: page.transferred || 0}
 }

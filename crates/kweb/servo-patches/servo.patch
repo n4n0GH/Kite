@@ -182,7 +182,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
      pub fn create_memory_report(&self, snd: GenericCallback<MemoryReportResult>) {
          self.0
              .constellation_proxy
-@@ -1339,6 +1423,7 @@
+@@ -1309,8 +1393,9 @@
+         event_loop_waker_clone.wake();
+     };
+ 
+-    let generic_callback =
+-        GenericCallback::new(result_callback).expect("Failed to create callback");
++    // (kweb) A page process has one of its own, through the gate (`servo-constellation/gate.rs`),
++    // and what it is told of here, a font say, has to be the painter's before it draws with it.
++    let generic_callback = GenericCallback::new_for_this_process(result_callback);
+     let cross_process_paint_api = CrossProcessPaintApi::new(generic_callback);
+     let paint_proxy = PaintProxy {
+         sender,
+@@ -1339,6 +1424,7 @@
      async_runtime: Box<dyn net_traits::AsyncRuntime>,
      public_storage_threads: StorageThreads,
      private_storage_threads: StorageThreads,
@@ -190,7 +202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  ) {
      // Global configuration options, parsed from the command line.
      let opts = opts::get();
-@@ -1367,6 +1452,7 @@
+@@ -1367,6 +1453,7 @@
          private_resource_threads,
          public_storage_threads,
          private_storage_threads,
@@ -198,7 +210,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          time_profiler_chan,
          mem_profiler_chan,
          #[cfg(feature = "webxr")]
-@@ -1419,33 +1505,61 @@
+@@ -1419,33 +1506,61 @@
      }
  }
  
@@ -280,7 +292,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  
      // Enter the sandbox if necessary.
      if opts::get().sandbox {
-@@ -1453,53 +1567,77 @@
+@@ -1453,53 +1568,77 @@
      }
  
      let _js_engine_setup = script::init();

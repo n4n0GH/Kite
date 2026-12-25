@@ -27,6 +27,8 @@ fn the_c_interface_drives_a_view() {
         .env("XDG_CACHE_HOME", at("cache"))
         .env("XDG_RUNTIME_DIR", at("run"))
         .env("KITE_TEST_WALLET", "none")
+        // (A page process is this program once more, and a program of tests cannot be one.)
+        .env("KWEB_PROCESSES", "0")
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
         .output()
         .unwrap();

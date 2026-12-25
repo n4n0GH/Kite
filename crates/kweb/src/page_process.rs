@@ -11,9 +11,10 @@
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
-use kweb_bridge::{Bytes, Handed, Known, Question, Role, Setting, Word};
+use kweb_bridge::{Bytes, Handed, Known, Order, Question, Role, Setting, Word};
 
 /// For the beginning of `main`, before anything else: if this program was started to be a
 /// page process, this is one, and never returns.
@@ -55,6 +56,40 @@ pub fn be_one_if_asked(begins: fn(RawFd)) {
     process.run();
     kweb_bridge::flush();
     end(0);
+}
+
+/// The page processes there are, as the system calls them; none while all pages are in this one.
+pub fn in_system() -> Vec<u32> {
+    kweb_bridge::in_system()
+}
+
+/// glibc keeps what is freed in the heaps of the threads that had it, and a loaded page has
+/// freed a lot: hundreds of megabytes.
+static GIVE_BACK: Order<()> = Order::new("give back freed memory", |()| {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    // (Not on the thread that hears Kite, which would hear nothing for that long.)
+    let begun = std::thread::Builder::new().name("kweb-trim".into()).spawn(|| {
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        // SAFETY: only hands free memory back to the system.
+        unsafe {
+            libc::malloc_trim(0)
+        };
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+    if begun.is_err() {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+});
+
+/// The page processes give the memory that is free in them back to the system, as Kite does
+/// with its own. (Nothing while all pages are in this process.)
+pub fn give_back_memory() {
+    if kweb_bridge::role() == Role::Kite {
+        GIVE_BACK.give(());
+    }
 }
 
 /// Ends this process at once, with nothing of what a program does at its end: there may be
@@ -104,6 +139,7 @@ fn known() -> Known {
     known.heard.push(&LOGGED);
     known.heard.push(&REPORT_BEGUN);
     known.heard.push(&REPORTED);
+    known.orders.push(&GIVE_BACK);
     kweb_gamepad::known(&mut known);
     kweb_print::known(&mut known);
     kweb_sound::known(&mut known);

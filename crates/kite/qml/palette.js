@@ -41,6 +41,7 @@ const TOGGLES = [
     {page: "browsing", text: "Print backgrounds", key: "web.printBackgrounds"},
     {page: "browsing", prefix: "PDF documents", text: "Show in the tab", key: "web.pdfViewer"},
     {page: "engine", prefix: "Engine", text: "Show web pages with kweb (experimental)", key: "engine.kweb"},
+    {page: "engine", prefix: "kweb", text: "Run each site's pages in a sandboxed process of their own", key: "engine.kwebProcesses"},
     {page: "engine", prefix: "kweb", text: "Follow the older rules that the Acid3 test checks", key: "engine.kwebAcid3Rules"},
     {page: "engine", prefix: "kweb", text: "Use kweb's own name on YouTube", key: "engine.kwebOwnNameOnYouTube"},
     {page: "engine", prefix: "kweb", text: "Let extensions run their scripts in pages", key: "engine.kwebExtensions"},

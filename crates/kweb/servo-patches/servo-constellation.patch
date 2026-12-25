@@ -3764,7 +3764,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/page_processes.rs b/servo-constellation/page_processes.rs
 --- a/servo-constellation/page_processes.rs
 +++ b/servo-constellation/page_processes.rs
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,238 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -3779,8 +3779,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +//! constellation never waits for one. It ends some time after its last event loop has.
 +
 +use std::collections::{HashMap, VecDeque};
-+use std::os::unix::process::CommandExt;
-+use std::process::{Child, Command};
++use std::process::Child;
 +use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 +use std::time::{Duration, Instant};
 +
@@ -3986,14 +3985,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +fn run(feed: &Feed, door: kweb_bridge::Door, whose: &Whose) -> std::io::Result<()> {
 +    let (server, token) = IpcOneShotServer::<IpcSender<UnprivilegedContent>>::new()
 +        .map_err(std::io::Error::other)?;
-+    // (The program that runs, whatever has become of its file: an update may have put
-+    // another in its place.)
-+    let mut command = Command::new("/proc/self/exe");
-+    command.arg0("kite-page");
++    let mut command = kweb_bridge::this_program("kite-page");
 +    command.args(["--content-process", &token]);
 +    door.hand_to(&mut command);
 +    let child = command.spawn()?;
 +    debug!("Page process {} is {}, for {whose:?}", door.number, child.id());
++    kweb_bridge::has_begun(door.number, child.id());
 +    *feed.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
 +    // (Only the new process holds that end now, so that its end is noticed.)
 +    drop(door);

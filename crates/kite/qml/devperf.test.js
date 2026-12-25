@@ -26,6 +26,12 @@ test('rates: none at first, none across another thread, none without time', () =
   assert.strictEqual(P.rates(a, P.sample(page(77), kite(1000, 400, 2000), 10)), null);
 });
 
+test('a sample has the memory of the site\'s process, or none', () => {
+  assert.strictEqual(P.sample(page(77), {at: 1, siteKb: 5000, processes: 3}, 0).siteKb, 5000);
+  assert.strictEqual(P.sample(page(77), {at: 1, siteKb: 5000, processes: 3}, 0).processes, 3);
+  assert.strictEqual(P.sample(page(77), kite(1, 2, 3), 0).siteKb, 0);
+});
+
 test('rates: a thread Kite could not read (gone) gives no figure', () => {
   const a = P.sample(page(77), {at: 1000, thread: null, kite: 10}, 0);
   const b = P.sample(page(77), {at: 2000, thread: null, kite: 20}, 0);
