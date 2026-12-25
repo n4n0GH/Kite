@@ -190,6 +190,22 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   in a box of 24 pixels; with `alt=""` nothing, or an empty box of the size given. A
   picture button says its text, else its value, else "Submit Query". The state behind it
   is `:-moz-broken`, for the engine's own sheets only. `site/alttext1.html`.
+- The frame of a picture: the `border` attribute of `<img>`, `<object>` and picture buttons
+  (2026-12-25; it was known on tables only), solid and in the colour of the text, so blue
+  around a picture in a link. As in Firefox and Chromium what is no number gives a width of 0.
+  `site/imgborder1.html`.
+- Dragging a selection (2026-12-25) goes by all there is on a line, not by its text alone.
+  Over a picture, a video, a canvas or a drawing the selection stood still until the pointer
+  was on text again; now it takes the picture in once the pointer is past its middle. Beside a
+  tall picture, where the pointer is far above the text, it jumped to the beginning of that
+  text. Below the last line it stood still, and goes to the end now. Dragged onto a field it
+  goes as far as the field. The search is `PlaceSearch` in `display_list/hit_test.rs`; what is
+  dragged within a text field goes by the text alone, as before.
+  `document.caretPositionFromPoint()` tells the picture itself, as Firefox does, and for a
+  place in a field the field: it gave pages the text node inside it, which is the browser's
+  own. Alternative text counts as its picture; it isn't drawn as selected.
+  `kwebt/imgsel.py` in Kite; `bg/imgdrag.py` drags 129 selections in Firefox, Chromium and
+  kweb: 120 come out as in one of the two (31 before).
 - The context menu: Kite's own page menu, on a link, a picture, a video or sound,
   selected text, a field and the page. Opening a link in a new tab from it; Play / Pause,
   Loop and Show Controls on a video or sound.

@@ -24556,7 +24556,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-fgcolor>
      fn FgColor(&self) -> DOMString {
          self.get_body_attribute(&local_name!("text"))
-@@ -7192,6 +8264,40 @@
+@@ -7192,6 +8264,66 @@
          )
      }
  
@@ -24580,15 +24580,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if *x < 0.0 || *y < 0.0 || *x > size.width as f64 || *y > size.height as f64 {
 +            return None;
 +        }
++        use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
++        use crate::dom::html::form_controls::htmltextareaelement::HTMLTextAreaElement;
++        use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
 +        let hit = window.hit_test_from_point_in_viewport(
 +            cx,
 +            layout_api::HitTestFlags::IncludeDomPosition,
 +            euclid::Point2D::new(*x as f32, *y as f32),
 +        )?;
-+        let (node, offset) = match hit.dom_position_for_selection {
++        let (mut node, mut offset) = match hit.dom_position_for_selection {
 +            Some(position) => (position.container, position.offset),
-+            None => (hit.node, 0),
++            None => (hit.node.clone(), 0),
 +        };
++        // As in Firefox a place beside a picture is told as the picture, but not where the page
++        // can be edited.
++        if !node.is::<crate::dom::CharacterData>() && !node.is_editable_or_editing_host() {
++            let has_it = |child: &DomRoot<Node>| *child == hit.node;
++            let picture = if node.children().any(|child| has_it(&child)) {
++                Some(hit.node)
++            } else {
++                offset.checked_sub(1).and_then(|before| node.children().nth(before as usize))
++            };
++            if let Some(picture) = picture {
++                (node, offset) = (picture, 0);
++            }
++        }
++        // What a field has in it is not the page's to get hold of: the field is told, with the
++        // place in its value.
++        while node.is_in_ua_widget() {
++            let Some(root) = node.containing_shadow_root() else {
++                break;
++            };
++            node = DomRoot::upcast(root.Host());
++            let is_text_field = node.is::<HTMLInputElement>() || node.is::<HTMLTextAreaElement>();
++            offset = if is_text_field { offset } else { 0 };
++        }
 +        Some(crate::dom::caretposition::CaretPosition::new(
 +            cx, window, &node, offset,
 +        ))
@@ -24597,7 +24623,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(
          &self,
-@@ -7449,6 +8555,20 @@
+@@ -7449,6 +8581,20 @@
          _show_ui: bool,
          value: TrustedHTMLOrString,
      ) -> Fallible<bool> {
@@ -24618,7 +24644,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if command_id == "insertHTML" {
              TrustedHTML::get_trusted_type_compliant_string(
                  cx,
-@@ -7465,17 +8585,25 @@
+@@ -7465,17 +8611,25 @@
              }
          };
  
@@ -24645,7 +24671,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // > When the queryCommandSupported(command) method on the Document interface is invoked,
          // the user agent must return true if command is supported and available
          // within the current script on the current site, and false otherwise.
-@@ -7507,6 +8635,77 @@
+@@ -7507,6 +8661,77 @@
          SetOnfullscreenchange
      );
  
@@ -24723,7 +24749,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreenenabled>
      fn FullscreenEnabled(&self) -> bool {
          // > The fullscreenEnabled getter steps are to return true if this is allowed to use the
-@@ -7658,6 +8857,60 @@
+@@ -7658,6 +8883,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -24784,7 +24810,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  fn update_with_current_instant(marker: &Cell<Option<CrossProcessInstant>>) {
-@@ -7868,3 +9121,15 @@
+@@ -7868,3 +9147,15 @@
          None
      }
  }
@@ -31903,6 +31929,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/element/element.rs b/servo-script/dom/element/element.rs
 --- a/servo-script/dom/element/element.rs
 +++ b/servo-script/dom/element/element.rs
+@@ -49,7 +49,7 @@
+ use selectors::sink::Push;
+ use servo_arc::{Arc as ServoArc, ArcBorrow as ServoArcBorrow};
+ use style::applicable_declarations::ApplicableDeclarationBlock;
+-use style::attr::{AttrValue, LengthOrPercentageOrAuto};
++use style::attr::{AttrValue, LengthOrPercentageOrAuto, parse_unsigned_integer};
+ use style::context::QuirksMode;
+ use style::invalidation::element::restyle_hints::RestyleHint;
+ use style::properties::longhands::{
 @@ -60,13 +60,14 @@
      parse_style_attribute,
  };
@@ -32610,7 +32645,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  specified::Size::LengthPercentage(NonNegative(
                      specified::LengthPercentage::Length(value),
                  )),
-@@ -1585,6 +2143,45 @@
+@@ -1562,6 +2120,28 @@
+             push(PropertyDeclaration::MarginBottom(value));
+         });
+ 
++        // (kweb) https://html.spec.whatwg.org/multipage/#attributes-for-embedded-content-and-images
++        // The frame of a picture, in the colour of the text. As in other browsers what is no
++        // number is none, but the border has a style then too.
++        let takes_border = self.is::<HTMLImageElement>() ||
++            self.is::<HTMLObjectElement>() ||
++            self.downcast::<HTMLInputElement>()
++                .is_some_and(|input| input.is_image_button());
++        if takes_border &&
++            let Some(border) = self.get_attr_val_for_layout(&ns!(), &local_name!("border"))
++        {
++            let width = parse_unsigned_integer(border.chars()).unwrap_or(0);
++            let width = specified::BorderSideWidth::from_px(width as f32);
++            push(PropertyDeclaration::BorderTopWidth(width.clone()));
++            push(PropertyDeclaration::BorderRightWidth(width.clone()));
++            push(PropertyDeclaration::BorderBottomWidth(width.clone()));
++            push(PropertyDeclaration::BorderLeftWidth(width));
++            push(PropertyDeclaration::BorderTopStyle(specified::BorderStyle::Solid));
++            push(PropertyDeclaration::BorderRightStyle(specified::BorderStyle::Solid));
++            push(PropertyDeclaration::BorderBottomStyle(specified::BorderStyle::Solid));
++            push(PropertyDeclaration::BorderLeftStyle(specified::BorderStyle::Solid));
++        }
++
+         if let Some(svg_element) = self.downcast::<SVGElement>() {
+             svg_element.synthesize_presentational_hints(document, &mut push);
+         }
+@@ -1585,6 +2165,45 @@
              push(PropertyDeclaration::AspectRatio(Box::new(aspect_ratio)));
          }
  
@@ -32656,7 +32720,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(table) = self.downcast::<HTMLTableElement>() {
              if let Some(cellspacing) = table.get_cellspacing() {
                  let width_value = specified::Length::from_px(cellspacing as f32);
-@@ -1804,6 +2401,12 @@
+@@ -1804,6 +2423,12 @@
          self.unsafe_get().get_selector_flags()
      }
  
@@ -32669,7 +32733,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[inline]
      #[expect(unsafe_code)]
      pub(crate) fn get_shadow_root_for_layout(self) -> Option<LayoutDom<'dom, ShadowRoot>> {
-@@ -2288,6 +2891,10 @@
+@@ -2288,6 +2913,10 @@
          old_value: Option<&AttrValue>,
          new_value: Option<&AttrValue>,
      ) {
@@ -32680,7 +32744,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. Queue a mutation record of "attributes" for element with attribute’s local name,
          // attribute’s namespace, oldValue, « », « », null, and null.
          let name = attr.local_name().clone();
-@@ -2447,6 +3054,11 @@
+@@ -2447,6 +3076,11 @@
          qname: QualName,
          value: DOMString,
      ) {
@@ -32692,7 +32756,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Don't set if the attribute already exists, so we can handle add_attrs_if_missing
          if self
              .attrs
-@@ -2724,6 +3336,8 @@
+@@ -2724,6 +3358,8 @@
  
              // Step 4. If oldAttr is attr, return attr.
              if &*old_attr == attr {
@@ -32701,7 +32765,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return Ok(Some(DomRoot::from_ref(attr)));
              }
  
-@@ -2790,6 +3404,11 @@
+@@ -2790,6 +3426,11 @@
          {
              return;
          }
@@ -32713,7 +32777,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let global = self.owner_global();
          // Step 1: Let CSP list be element's shadow-including root's policy container's CSP list.
          // Step 2: If CSP list contains a header-delivered Content Security Policy,
-@@ -2974,6 +3593,12 @@
+@@ -2974,6 +3615,12 @@
          markup: DOMString,
          cx: &mut JSContext,
      ) -> Fallible<DomRoot<DocumentFragment>> {
@@ -32726,7 +32790,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Steps 1-2.
          // TODO(#11995): XML case.
          let new_children = ServoParser::parse_html_fragment(cx, self, markup, false);
-@@ -3090,7 +3715,6 @@
+@@ -3090,7 +3737,6 @@
          // > or SVG a element, or is a summary element that is a summary for its parent details;
          // > otherwise -1.
          //
@@ -32734,7 +32798,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if matches!(
              self.upcast::<Node>().type_id(),
              NodeTypeId::Element(ElementTypeId::HTMLElement(
-@@ -3104,7 +3728,8 @@
+@@ -3104,7 +3750,8 @@
                      HTMLElementTypeId::HTMLSelectElement |
                      HTMLElementTypeId::HTMLTextAreaElement
              ))
@@ -32744,7 +32808,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return 0;
          }
          if self
-@@ -3121,6 +3746,10 @@
+@@ -3121,6 +3768,10 @@
      fn insert_selector_flags(&self, flags: ElementSelectorFlags) {
          self.selector_flags
              .fetch_or(flags.bits(), Ordering::Relaxed);
@@ -32755,7 +32819,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -3149,7 +3778,7 @@
+@@ -3149,7 +3800,7 @@
      pub(crate) fn register_current_id_and_name_attribute(&self, cx: &mut JSContext) {
          if let Some(shadow_root) = self.containing_shadow_root() {
              if let Some(ref id) = *self.id_attribute.borrow() {
@@ -32764,7 +32828,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          } else {
              if let Some(ref id) = *self.id_attribute.borrow() {
-@@ -3157,7 +3786,7 @@
+@@ -3157,7 +3808,7 @@
              }
              if let Some(ref name) = self.name_attribute() {
                  self.owner_document_unrooted(cx.no_gc())
@@ -32773,7 +32837,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -3171,15 +3800,15 @@
+@@ -3171,15 +3822,15 @@
                  return;
              }
              if let Some(ref id) = *self.id_attribute.borrow() {
@@ -32792,7 +32856,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -3655,8 +4284,24 @@
+@@ -3655,8 +4306,24 @@
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-getclientrects>
@@ -32817,7 +32881,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let raw_rects = self.upcast::<Node>().border_boxes(cx);
          let rects: Vec<DomRoot<DOMRect>> = raw_rects
              .into_iter()
-@@ -3664,28 +4309,86 @@
+@@ -3664,28 +4331,86 @@
                  DOMRect::new(
                      cx,
                      win.upcast(),
@@ -32912,7 +32976,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          )
      }
  
-@@ -3719,19 +4422,26 @@
+@@ -3719,19 +4444,26 @@
          let delta_top = options.top.unwrap_or(0.0f64);
          let left = self.ScrollLeft(cx);
          let top = self.ScrollTop(cx);
@@ -32939,7 +33003,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-element-scrolltop>
-@@ -4051,6 +4761,16 @@
+@@ -4051,6 +4783,16 @@
          self.client_rect(cx).size.height
      }
  
@@ -32956,7 +33020,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://drafts.csswg.org/cssom-view/#dom-element-currentcsszoom
      fn CurrentCSSZoom(&self, cx: &mut JSContext) -> Finite<f64> {
          let window = self.owner_window();
-@@ -4131,8 +4851,7 @@
+@@ -4131,8 +4873,7 @@
              self.upcast::<Node>()
                  .html_serialize(cx, ChildrenOnly(Some(qname)), false, vec![])
          } else {
@@ -32966,7 +33030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
  
          Ok(TrustedHTMLOrNullIsEmptyString::NullIsEmptyString(result))
-@@ -4192,7 +4911,7 @@
+@@ -4192,7 +4933,7 @@
              self.upcast::<Node>()
                  .html_serialize(cx, IncludeNode, false, vec![])
          } else {
@@ -32975,7 +33039,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
  
          Ok(TrustedHTMLOrNullIsEmptyString::NullIsEmptyString(result))
-@@ -4363,7 +5082,7 @@
+@@ -4363,7 +5104,7 @@
          let Some(selectors) = parse_a_selector(&selectors.str(), &UrlExtraData(url.get_arc()))
          else {
              return Err(Error::Syntax(
@@ -32984,7 +33048,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ));
          };
  
-@@ -4393,7 +5112,9 @@
+@@ -4393,7 +5134,9 @@
          let url = document.url();
          let Some(selectors) = parse_a_selector(&selectors.str(), &UrlExtraData(url.get_arc()))
          else {
@@ -32995,7 +33059,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
  
          // SAFETY: traced_self is unrooted, but we have a reference to "self" so it won't be freed.
-@@ -4653,6 +5374,11 @@
+@@ -4653,6 +5396,11 @@
                      fullscreen_elements.push(container);
                  }
  
@@ -33007,7 +33071,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 13. For each element in fullscreenElements:
                  for element in fullscreen_elements {
                      // Step 13.1. Let doc be element’s node document.
-@@ -4683,6 +5409,9 @@
+@@ -4683,6 +5431,9 @@
                              &element,
                          );
                  }
@@ -33017,7 +33081,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  // Step 14. Depending on the value of options["keyboardLock"]:
                  // > "browser": Set this’s keyboard lock flag.
-@@ -4707,6 +5436,40 @@
+@@ -4707,6 +5458,40 @@
      // https://fullscreen.spec.whatwg.org/#handler-document-onfullscreenerror
      event_handler!(fullscreenerror, GetOnfullscreenerror, SetOnfullscreenerror);
  
@@ -33058,7 +33122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/pointerevents/#dom-element-setpointercapture>
      fn SetPointerCapture(&self, pointer_id: i32) -> ErrorResult {
          let document = self.owner_document();
-@@ -4986,6 +5749,78 @@
+@@ -4986,6 +5771,78 @@
          self.set_nullable_string_attribute(cx, &local_name!("aria-label"), value);
      }
  
@@ -33137,7 +33201,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn GetAriaLevel(&self) -> Option<DOMString> {
          self.get_nullable_string_attribute(&local_name!("aria-level"))
      }
-@@ -5196,6 +6031,21 @@
+@@ -5196,6 +6053,21 @@
          part
      }
  
@@ -33159,7 +33223,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/web-animations-1/#dom-animatable-animate>
      fn Animate(
          &self,
-@@ -5203,6 +6053,10 @@
+@@ -5203,6 +6075,10 @@
          keyframes: *mut JSObject,
          options: UnrestrictedDoubleOrKeyframeAnimationOptions,
      ) -> DomRoot<Animation> {
@@ -33170,7 +33234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let window = self.owner_window();
  
          // Step 1. Let target be the object on which this method was called.
-@@ -5230,18 +6084,32 @@
+@@ -5230,18 +6106,32 @@
          //
          // If the above procedure causes an exception to be thrown, propagate the exception and
          // abort this procedure.
@@ -33205,7 +33269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 4. Construct a new Animation object, animation, in the relevant Realm of target by using
          // the same procedure as the Animation() constructor, passing effect and timeline as arguments of
-@@ -5254,14 +6122,53 @@
+@@ -5254,14 +6144,53 @@
              Some(Some(&timeline)),
          );
  
@@ -33261,7 +33325,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl VirtualMethods for Element {
-@@ -5302,6 +6209,26 @@
+@@ -5302,6 +6231,26 @@
          }
  
          let node = self.upcast::<Node>();
@@ -33288,7 +33352,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *attr.local_name() {
              // https://html.spec.whatwg.org/multipage/#event-handler-attributes:event-handler-content-attributes-3
              // Event handler content attributes are defined on `Element` rather than `HTMLElement`
-@@ -5353,14 +6280,14 @@
+@@ -5353,14 +6302,14 @@
                              if let Some(old_value) = old_value {
                                  let old_value = old_value.as_atom();
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -33306,7 +33370,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  } else {
                                      document.register_element_id(cx, self, &value);
                                  }
-@@ -5369,9 +6296,9 @@
+@@ -5369,9 +6318,9 @@
                          AttributeMutation::Removed => {
                              if value != atom!("") {
                                  if let Some(ref shadow_root) = containing_shadow_root {
@@ -33318,7 +33382,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                  }
                              }
                          },
-@@ -5397,15 +6324,15 @@
+@@ -5397,15 +6346,15 @@
                      match mutation {
                          AttributeMutation::Set(old_value) => {
                              if let Some(old_value) = old_value {
@@ -33337,7 +33401,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              }
                          },
                      }
-@@ -5434,6 +6361,25 @@
+@@ -5434,6 +6383,25 @@
              },
          };
  
@@ -33363,7 +33427,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: This should really only take into account the actual attributes that are used
          // for the content attribute property.
          if self
-@@ -5509,6 +6455,14 @@
+@@ -5509,6 +6477,14 @@
          }
  
          self.register_current_id_and_name_attribute(cx);
@@ -33378,7 +33442,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn unbind_from_tree(&self, cx: &mut JSContext, context: &UnbindContext) {
-@@ -5593,17 +6547,124 @@
+@@ -5593,17 +6569,124 @@
              s.children_changed(cx, mutation);
          }
  
@@ -33504,7 +33568,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      }
                  }
              }
-@@ -5611,6 +6672,9 @@
+@@ -5611,6 +6694,9 @@
                  let Some(child) = mutation.modified_edge_element(cx.no_gc())
              {
                  child.dirty(cx.no_gc(), NodeDamage::Other);
@@ -33514,7 +33578,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -5698,6 +6762,13 @@
+@@ -5698,6 +6784,13 @@
                  let element = self.downcast::<HTMLAreaElement>().unwrap();
                  Some(element as &dyn Activatable)
              },
@@ -33528,7 +33592,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              NodeTypeId::Element(ElementTypeId::HTMLElement(
                  HTMLElementTypeId::HTMLLabelElement,
              )) => {
-@@ -5722,6 +6793,11 @@
+@@ -5722,6 +6815,11 @@
              return Some(l as &dyn StylesheetOwner);
          }
  
@@ -33540,7 +33604,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          None
      }
  
-@@ -5780,6 +6856,8 @@
+@@ -5780,6 +6878,8 @@
                  validatable
                      .validity_state(cx)
                      .perform_validation_and_update(cx, ValidationFlags::all());
@@ -33549,7 +33613,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
              return validatable.is_instance_validatable(cx.no_gc()) &&
                  !validatable.satisfies_constraints();
-@@ -5834,9 +6912,19 @@
+@@ -5834,9 +6934,19 @@
              return;
          }
  
@@ -33570,7 +33634,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let document = self.owner_document_unrooted(no_gc);
              let mut entry = document.ensure_pending_restyle(self);
              if entry.snapshot.is_none() {
-@@ -6052,7 +7140,9 @@
+@@ -6052,7 +7162,9 @@
          // >  - element's node document is not fully active; or
          // >  - element is not an a element and is not connected.
          let document = self.owner_document();
@@ -33581,7 +33645,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn get_computed_role(&self, cx: &mut JSContext) -> Option<DOMString> {
-@@ -6302,3 +7392,25 @@
+@@ -6302,3 +7414,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }
@@ -43003,7 +43067,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-img-decode>
      fn Decode(&self, cx: &mut JSContext) -> RootedPromise {
          // Step 1. Let promise be a new promise.
-@@ -1919,6 +2155,16 @@
+@@ -1919,12 +2155,23 @@
                      self.update_the_image_data(cx);
                  }
              },
@@ -43020,6 +43084,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => {},
          }
      }
+ 
+     fn attribute_affects_presentational_hints(&self, attr: AttrRef<'_>) -> bool {
+         match attr.local_name() {
++            &local_name!("border") |
+             &local_name!("width") |
+             &local_name!("height") |
+             &local_name!("hspace") |
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlmediaelement.rs b/servo-script/dom/html/embedded_content/htmlmediaelement.rs
 --- a/servo-script/dom/html/embedded_content/htmlmediaelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmlmediaelement.rs
@@ -45160,6 +45231,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn parse_plain_attribute(&self, name: &LocalName, value: DOMString) -> AttrValue {
          match *name {
              local_name!("width") |
+@@ -224,6 +727,7 @@
+ 
+     fn attribute_affects_presentational_hints(&self, attr: AttrRef<'_>) -> bool {
+         match attr.local_name() {
++            &local_name!("border") |
+             &local_name!("width") |
+             &local_name!("height") |
+             &local_name!("hspace") |
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlparamelement.rs b/servo-script/dom/html/embedded_content/htmlparamelement.rs
 --- a/servo-script/dom/html/embedded_content/htmlparamelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmlparamelement.rs
@@ -46001,7 +46080,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              pending_webdriver_response: Default::default(),
              has_scheduled_selectionchange_event: Default::default(),
          }
-@@ -1218,7 +1283,10 @@
+@@ -1144,17 +1209,19 @@
+         self.image_button_dimension(&local_name!("vspace"))
+     }
+ 
+-    fn image_button_dimension(self, name: &LocalName) -> LengthOrPercentageOrAuto {
+-        let element = self.upcast::<Element>();
+-        let is_image_button = element
++    /// (kweb) Whether this is an `<input type=image>`.
++    pub(crate) fn is_image_button(self) -> bool {
++        self.upcast::<Element>()
+             .get_attr_val_for_layout(&ns!(), &local_name!("type"))
+-            .is_some_and(|value| value.eq_ignore_ascii_case("image"));
++            .is_some_and(|value| value.eq_ignore_ascii_case("image"))
++    }
+ 
+-        if !is_image_button {
++    fn image_button_dimension(self, name: &LocalName) -> LengthOrPercentageOrAuto {
++        if !self.is_image_button() {
+             return LengthOrPercentageOrAuto::Auto;
+         }
+ 
+-        element
++        self.upcast::<Element>()
+             .get_attr_for_layout(&ns!(), name)
+             .map(AttrValue::as_dimension)
+             .cloned()
+@@ -1218,7 +1285,10 @@
              let enabled = self.is_textual_or_password() && self.upcast::<Element>().focus_state();
  
              let range_remained_equal = selection_range == text_input.previous_selection_range;
@@ -46013,7 +46118,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              }
  
-@@ -1231,6 +1299,14 @@
+@@ -1231,6 +1301,14 @@
              }
  
              let selection = enabled.then(|| text_input.sorted_selection_character_offsets_range());
@@ -46028,7 +46133,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              text_input.previous_selection_range = selection_range;
              text_input.selection_for_layout = selection;
              selection
-@@ -1247,6 +1323,14 @@
+@@ -1247,6 +1325,14 @@
          }
      }
  
@@ -46043,7 +46148,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn is_password_field(&self) -> bool {
          matches!(*self.input_type(), InputType::Password(_))
      }
-@@ -1256,9 +1340,33 @@
+@@ -1256,9 +1342,33 @@
      }
  
      fn value_text(&self) -> DOMString {
@@ -46077,7 +46182,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn is_read_only_or_disabled(&self) -> bool {
          self.is_readonly() || self.is_form_element_disabled()
      }
-@@ -1277,20 +1385,255 @@
+@@ -1277,20 +1387,255 @@
                  self.implicit_submission(cx);
              },
              KeyReaction::DispatchInput(text, input_type) => {
@@ -46334,7 +46439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-input-accept
      make_getter!(Accept, "accept");
  
-@@ -1475,6 +1818,11 @@
+@@ -1475,6 +1820,11 @@
      /// <https://html.spec.whatwg.org/multipage/#dom-input-valueasdate>
      #[expect(unsafe_code)]
      fn GetValueAsDate(&self, cx: &mut JSContext, mut return_value: MutableHandleObject) {
@@ -46346,7 +46451,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(date_time) = self
              .input_type()
              .as_specific()
-@@ -1912,6 +2260,7 @@
+@@ -1912,6 +2262,7 @@
      /// Steps range from 5.1 to 5.10 (specific to HTMLInputElement)
      pub(crate) fn form_datums(
          &self,
@@ -46354,7 +46459,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          submitter: Option<FormSubmitterElement>,
          encoding: Option<&'static Encoding>,
      ) -> (Vec<FormDatum>, bool) {
-@@ -2007,15 +2356,26 @@
+@@ -2007,15 +2358,26 @@
                  // Step 5.2-5.7
                  let name = self.Name();
  
@@ -46385,7 +46490,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          })
                      },
                      // Step 5.8.2: Otherwise, for each file in selected files, create an entry with name and a File object representing the file, and append it to entry list.
-@@ -2253,7 +2613,10 @@
+@@ -2253,7 +2615,10 @@
              self.upcast::<Element>()
                  .set_placeholder_shown_state(no_gc, false);
          } else {
@@ -46397,7 +46502,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let has_value = !self.text_input.borrow().is_empty();
              self.upcast::<Element>()
                  .set_placeholder_shown_state(no_gc, has_placeholder && !has_value);
-@@ -2367,6 +2730,12 @@
+@@ -2367,6 +2732,12 @@
      }
  
      fn update_related_validity_states(&self, cx: &mut JSContext) {
@@ -46410,7 +46515,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *self.input_type() {
              InputType::Radio(_) => {
                  perform_radio_group_validation(cx, self, self.radio_group_name().as_ref())
-@@ -2384,9 +2753,58 @@
+@@ -2384,9 +2755,58 @@
              .set(changed_by_user && self.upcast::<Element>().focus_state());
          self.maybe_update_shared_selection();
          self.update_related_validity_states(cx);
@@ -46449,11 +46554,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let node = self.upcast::<Node>();
 +        if !node.get_flag(NodeFlags::WANTS_UA_WIDGET) {
 +            return;
-+        }
+         }
 +        node.set_flag(NodeFlags::WANTS_UA_WIDGET, false);
 +        if !node.is_connected() {
 +            return;
-         }
++        }
 +        let input_type = self.input_type();
 +        let specific = input_type.as_specific();
 +        specific.update_shadow_tree(cx, self);
@@ -46471,7 +46576,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Fire the events a value change asks for, in spec order.
-@@ -2429,6 +2847,17 @@
+@@ -2429,6 +2849,17 @@
              return;
          }
  
@@ -46489,7 +46594,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 3. Consume user activation given element's relevant global object.
          window.consume_user_activation();
  
-@@ -2453,8 +2882,18 @@
+@@ -2453,8 +2884,18 @@
          cx: &mut JSContext,
          response: Option<RgbColor>,
      ) {
@@ -46510,7 +46615,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2463,8 +2902,16 @@
+@@ -2463,8 +2904,16 @@
          cx: &mut JSContext,
          response: Option<Vec<SelectedFile>>,
      ) {
@@ -46529,7 +46634,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2475,7 +2922,11 @@
+@@ -2475,7 +2924,11 @@
          // This hides the control if the input element has lost focus, but doesn't do this for
          // file selection dialogs, which are often modal dialogs that may be represented as
          // separate windows.
@@ -46542,7 +46647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              document
                  .embedder_controls()
                  .hide_embedder_control_for_element(self.upcast());
-@@ -2687,9 +3138,7 @@
+@@ -2687,9 +3140,7 @@
                  }
  
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -46553,7 +46658,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  self.validity_state(cx)
                      .perform_validation_and_update(cx, ValidationFlags::all());
-@@ -2712,6 +3161,25 @@
+@@ -2712,6 +3163,25 @@
                      .set_content(value);
                  self.update_placeholder_shown_state(cx.no_gc());
              },
@@ -46579,7 +46684,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("maxlength") if self.does_minmaxlength_apply() => match *attr.value() {
                  AttrValue::Int(_, value) => {
                      let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
-@@ -2746,9 +3214,7 @@
+@@ -2746,9 +3216,7 @@
                      }
                  }
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -46590,7 +46695,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              local_name!("readonly") => {
                  if self.input_type().is_textual() {
-@@ -2839,6 +3305,13 @@
+@@ -2839,6 +3307,13 @@
              .as_specific()
              .unbind_from_tree(cx, self, form_owner, context);
  
@@ -46604,7 +46709,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.validity_state(cx)
              .perform_validation_and_update(cx, ValidationFlags::all());
      }
-@@ -2858,6 +3331,8 @@
+@@ -2858,6 +3333,8 @@
              .input_type()
              .as_specific()
              .handle_event(cx, self, event);
@@ -46613,7 +46718,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if event.is::<InputEvent>() {
              self.value_changed(cx, event.IsTrusted());
-@@ -2938,8 +3413,13 @@
+@@ -2898,6 +3375,7 @@
+     fn attribute_affects_presentational_hints(&self, attr: AttrRef<'_>) -> bool {
+         match attr.local_name() {
+             &local_name!("type") => true,
++            &local_name!("border") |
+             &local_name!("width") |
+             &local_name!("height") |
+             &local_name!("hspace") |
+@@ -2938,8 +3416,13 @@
      }
  
      fn validity_state(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
@@ -46629,7 +46742,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn satisfies_constraints(&self) -> bool {
-@@ -2949,6 +3429,12 @@
+@@ -2949,6 +3432,12 @@
          validity_state.invalid_flags().is_empty()
      }
  
@@ -95500,15 +95613,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use html5ever::LocalName;
  use js::context::{JSContext, NoGC};
  use js::conversions::ToJSValConvertible;
-@@ -46,7 +49,7 @@
+@@ -46,8 +49,8 @@
  };
  use layout_api::{
      AccessibilityActionRequest, AxesOverflow, BoxAreaType, CSSPixelRectVec, ContainerTimingRecord,
 -    FragmentType, HitTestFlags, LCPCandidate, Layout, LayoutImageDestination, PendingImage,
+-    PendingImageState, PendingRasterizationImage, PhysicalSides, QueryMsg, ReflowGoal,
 +    FragmentType, HitTestFlags, IFrameSizes, LCPCandidate, Layout, LayoutImageDestination, PendingImage,
-     PendingImageState, PendingRasterizationImage, PhysicalSides, QueryMsg, ReflowGoal,
++    PendingImageState, PendingRasterizationImage, PhysicalSides, PlaceForSelection, QueryMsg, ReflowGoal,
      ReflowPhasesRun, ReflowRequest, ReflowRequestAccessibility, ReflowRequestRestyle,
      ReflowStatistics, RestyleReason, ScrollContainerQueryFlags, ScrollContainerResponse,
+     SegmentGranularity, TrustedNodeAddress, combine_id_with_fragment_type,
 @@ -98,6 +101,7 @@
  use storage_traits::StorageThreads;
  use storage_traits::webstorage_thread::WebStorageType;
@@ -97552,21 +97667,99 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let point_relative_to_initial_containing_block =
              point_in_frame + self.scroll_offset(cx).cast_unit();
-@@ -3527,11 +4997,11 @@
+@@ -3526,18 +4996,86 @@
+             let address = UntrustedNodeAddress(node.0 as *const c_void);
              unsafe { from_untrusted_node_address(address) }
          };
++        let place = result
++            .place_for_selection
++            .map(|(node, place)| (from_opaque_node(node), place));
++        let place_in_text = result.dom_position_for_selection.map(|(node, offset)| {
++            RootedSelectionBoundary::new_with_utf32_offset(from_opaque_node(node), offset)
++        });
          Some(HitTestResult {
 -            node: from_opaque_node(item.node),
-+            node,
-             dom_position_for_selection: result.dom_position_for_selection.map(|(node, offset)| {
-                 RootedSelectionBoundary::new_with_utf32_offset(from_opaque_node(node), offset)
-             }),
+-            dom_position_for_selection: result.dom_position_for_selection.map(|(node, offset)| {
+-                RootedSelectionBoundary::new_with_utf32_offset(from_opaque_node(node), offset)
+-            }),
 -            cursor: item.cursor,
++            node,
++            dom_position_for_selection: match place {
++                Some((node, place)) => self.boundary_for_place(&node, place, point_in_frame, place_in_text),
++                None => place_in_text,
++            },
 +            cursor,
              point_in_node: item.point_in_target,
              point_in_frame,
              point_relative_to_initial_containing_block,
-@@ -3607,6 +5077,13 @@
+         })
+     }
+ 
++    /// (kweb) Where a selection begins or ends for `place` by `node`, which layout found for a
++    /// point: beside a picture it is a place in the picture's parent. What a text field has in it
++    /// goes by `place_in_text`, the closest text alone.
++    fn boundary_for_place(
++        &self,
++        node: &Node,
++        place: PlaceForSelection,
++        point_in_frame: Point2D<f32, CSSPixel>,
++        place_in_text: Option<RootedSelectionBoundary>,
++    ) -> Option<RootedSelectionBoundary> {
++        let beside = |node: &Node, is_after: bool| {
++            let parent = node.GetParentNode()?;
++            let offset = node.index() + is_after as u32;
++            Some(RootedSelectionBoundary::new_with_utf16_offset(parent, offset))
++        };
++
++        use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
++        use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
++
++        use crate::dom::html::embedded_content::htmlmediaelement::HTMLMediaElement;
++        use crate::dom::html::embedded_content::htmlobjectelement::HTMLObjectElement;
++        use crate::dom::html::form_controls::htmlformelement::FormControlElementHelpers;
++        use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
++        use crate::dom::html::form_controls::input_type::InputType;
++        if node.is_in_ua_widget() {
++            // What the browser itself has put into an element: the controls of a video, the
++            // picture of a button. Of the page there is only the element.
++            let mut host = DomRoot::from_ref(node);
++            while host.is_in_ua_widget() {
++                host = DomRoot::upcast(host.containing_shadow_root()?.Host());
++            }
++            let is_picture = host.is::<HTMLMediaElement>() ||
++                host.is::<HTMLObjectElement>() ||
++                host.downcast::<HTMLInputElement>()
++                    .is_some_and(|input| matches!(*input.input_type(), InputType::Image(_)));
++            if !is_picture {
++                return place_in_text;
++            }
++            let area = host.border_box_without_reflow()?;
++            let middle = (area.min_x() + area.max_x()).scale_by(0.5).to_f32_px();
++            return beside(&host, point_in_frame.x >= middle);
++        }
++
++        match place {
++            PlaceForSelection::InText(offset) => Some(RootedSelectionBoundary::new_with_utf32_offset(
++                DomRoot::from_ref(node),
++                Utf32CodeUnitsOrNodeOffset(offset.0),
++            )),
++            PlaceForSelection::Before => beside(node, false),
++            PlaceForSelection::After => beside(node, true),
++            PlaceForSelection::Inside
++                if node
++                    .downcast::<Element>()
++                    .is_some_and(|element| element.as_maybe_form_control().is_some()) =>
++            {
++                place_in_text
++            },
++            PlaceForSelection::Inside => Some(RootedSelectionBoundary::start_of(node)),
++        }
++    }
++
+     pub(crate) fn init_window_proxy(&self, window_proxy: &WindowProxy) {
+         assert!(
+             self.window_proxy
+@@ -3607,6 +5145,13 @@
      /// Handle a potential change to the [`ViewportDetails`] of this [`Window`],
      /// triggering a reflow if any change occurred.
      pub(crate) fn set_viewport_details(&self, viewport_details: ViewportDetails) {
@@ -97580,7 +97773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.viewport_details.set(viewport_details);
          if !self.layout_mut().set_viewport_details(viewport_details) {
              return;
-@@ -3619,6 +5096,66 @@
+@@ -3619,6 +5164,66 @@
          self.viewport_details.get()
      }
  
@@ -97647,7 +97840,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn get_or_init_visual_viewport(
          &self,
          cx: &mut JSContext,
-@@ -3753,6 +5290,96 @@
+@@ -3753,6 +5358,96 @@
          self.parent_info.is_none()
      }
  
@@ -97744,7 +97937,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3868,6 +5495,28 @@
+@@ -3868,6 +5563,28 @@
          self.throttled.get()
      }
  
@@ -97773,7 +97966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3884,6 +5533,11 @@
+@@ -3884,6 +5601,11 @@
          self.navigation_start.get()
      }
  
@@ -97785,7 +97978,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3929,14 +5583,29 @@
+@@ -3929,14 +5651,29 @@
          cx: &mut JSContext,
          changed_web_fonts: WebFontSetDifference,
      ) {
@@ -97817,7 +98010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          if !changed_web_fonts.removed_font_faces.is_empty() ||
-@@ -3949,14 +5618,30 @@
+@@ -3949,14 +5686,30 @@
  
          if !changed_web_fonts.added_font_faces.is_empty() {
              fonts.switch_to_loading(cx);
@@ -97853,7 +98046,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
-@@ -4014,10 +5699,8 @@
+@@ -4014,10 +5767,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -97864,7 +98057,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -4077,12 +5760,112 @@
+@@ -4077,14 +5828,114 @@
              }
          }
  
@@ -97966,9 +98159,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                users.remove(url);
 +                true
 +            },
-+        }
-+    }
-+
+         }
+     }
+ 
 +    pub(crate) fn watch_svg_missing_references(&self, svg: &SVGSVGElement) {
 +        let mut watched = self.svgs_missing_references.borrow_mut();
 +        if watched.iter().any(|other| **other == *svg) {
@@ -97977,12 +98170,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // (A page that refers to ids it never has does not grow this without end.)
 +        if watched.len() >= 1024 {
 +            watched.remove(0);
-         }
++        }
 +        watched.push(Dom::from_ref(svg));
-     }
- 
++    }
++
      #[expect(unsafe_code)]
-@@ -4239,8 +6022,14 @@
+     fn handle_accessibility_actions(
+         &self,
+@@ -4239,8 +6090,14 @@
              script_chan: control_chan,
          };
  
@@ -97997,7 +98192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4276,6 +6065,7 @@
+@@ -4276,6 +6133,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -98005,7 +98200,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4285,7 +6075,15 @@
+@@ -4285,7 +6143,15 @@
              unhandled_resize_event: Default::default(),
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
@@ -98021,7 +98216,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4300,8 +6098,33 @@
+@@ -4300,8 +6166,33 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -98055,7 +98250,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4310,11 +6133,23 @@
+@@ -4310,11 +6201,23 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -98079,7 +98274,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4324,6 +6159,14 @@
+@@ -4324,6 +6227,14 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -98094,7 +98289,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4598,6 +6441,43 @@
+@@ -4598,6 +6509,43 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -98138,7 +98333,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HasOrigin for Window {
-@@ -4605,3 +6485,70 @@
+@@ -4605,3 +6553,70 @@
          Window::origin(self)
      }
  }
@@ -103086,6 +103281,79 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        })
 +        .unwrap_or_default()
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/drag/document_selection_drag.rs b/servo-script/drag/document_selection_drag.rs
+--- a/servo-script/drag/document_selection_drag.rs
++++ b/servo-script/drag/document_selection_drag.rs
+@@ -7,11 +7,17 @@
+ use js::context::{JSContext, NoGC};
+ use layout_api::SegmentGranularity;
+ use rustc_hash::FxHashMap;
++use script_bindings::codegen::GenericBindings::NodeBinding::NodeMethods;
++use script_bindings::codegen::GenericBindings::ShadowRootBinding::ShadowRootMethods;
+ use script_bindings::dom::UnrootedDom;
+ use script_bindings::inheritance::Castable;
+ use script_bindings::root::{Dom, DomRoot};
+ use style::values::computed::UserSelect;
+ 
++use crate::dom::html::form_controls::htmlinputelement::HTMLInputElement;
++use crate::dom::html::form_controls::htmlselectelement::HTMLSelectElement;
++use crate::dom::html::form_controls::htmltextareaelement::HTMLTextAreaElement;
++use crate::dom::html::form_controls::input_type::InputType;
+ use crate::dom::inputevent::HitTestResult;
+ use crate::dom::selection::UsedUserSelect;
+ use crate::dom::selection_range::{RootedSelectionBoundary, SelectionRange};
+@@ -69,7 +75,13 @@
+             return true;
+         };
+ 
+-        let Some(boundary) = hit_test_result.dom_position_for_selection.as_ref() else {
++        let beside_field = field_at(&hit_test_result.node).and_then(|field| {
++            boundary_beside_field(cx.no_gc(), &field, selection.composed_anchor_position()?)
++        });
++        let Some(boundary) = beside_field
++            .as_ref()
++            .or(hit_test_result.dom_position_for_selection.as_ref())
++        else {
+             return true;
+         };
+ 
+@@ -131,6 +143,36 @@
+     }
+ }
+ 
++/// (kweb) The field that `node` is, or is in: something with a value of its own, which a
++/// selection of the page has all of or nothing.
++fn field_at(node: &Node) -> Option<DomRoot<Node>> {
++    let mut node = DomRoot::from_ref(node);
++    while node.is_in_ua_widget() {
++        node = DomRoot::upcast(node.containing_shadow_root()?.Host());
++    }
++    let is_field = node.is::<HTMLSelectElement>() ||
++        node.is::<HTMLTextAreaElement>() ||
++        node.downcast::<HTMLInputElement>()
++            .is_some_and(|input| !matches!(*input.input_type(), InputType::Image(_)));
++    is_field.then_some(node)
++}
++
++/// (kweb) As in other browsers a selection that is dragged onto a field goes as far as the
++/// field, from the side that `anchor` is on, and does not take it in.
++fn boundary_beside_field(
++    no_gc: &NoGC,
++    field: &Node,
++    anchor: RootedSelectionBoundary,
++) -> Option<RootedSelectionBoundary> {
++    let parent = field.GetParentNode()?;
++    let index = field.index();
++    let before = RootedSelectionBoundary::new_with_utf16_offset(parent.clone(), index);
++    if anchor.compare_dom_positions(no_gc, &before) == Some(Ordering::Greater) {
++        return Some(RootedSelectionBoundary::new_with_utf16_offset(parent, index + 1));
++    }
++    Some(before)
++}
++
+ /// Adjust the range boundary for the selection anchor (start of a drag gesture)
+ /// based on [`user-select`] of the container node and of its ancestors.
+ ///
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/drag/drag_data_store.rs b/servo-script/drag/drag_data_store.rs
 --- a/servo-script/drag/drag_data_store.rs
 +++ b/servo-script/drag/drag_data_store.rs

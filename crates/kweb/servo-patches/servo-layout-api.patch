@@ -997,7 +997,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  /// A pending restyle.
-@@ -995,6 +1729,61 @@
+@@ -981,6 +1715,23 @@
+ pub struct HitTestResult {
+     pub items: Vec<HitTestResultItem>,
+     pub dom_position_for_selection: Option<(OpaqueNode, Utf32CodeUnitsOrNodeOffset)>,
++    /// (kweb) The place in the document that the point stands for, not only in text: with
++    /// this script finds where a selection begins and ends that is not in a text field
++    /// (`Window::hit_test_from_point_in_viewport`).
++    pub place_for_selection: Option<(OpaqueNode, PlaceForSelection)>,
++}
++
++/// (kweb) Which place [`HitTestResult::place_for_selection`] means by its node.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum PlaceForSelection {
++    /// In the text node, before the character at this offset.
++    InText(Utf32CodeUnits),
++    /// Before the node: a picture, or a field.
++    Before,
++    /// After the node: a picture, or a field.
++    After,
++    /// In an element with nothing in it that could be selected.
++    Inside,
+ }
+ 
+ /// Describe an item that matched a hit-test query.
+@@ -995,6 +1746,61 @@
      /// The [`Cursor`] that's defined on the item that is hit by this
      /// hit test result.
      pub cursor: Cursor,
@@ -1059,7 +1083,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(Debug, Default, MallocSizeOf)]
-@@ -1117,6 +1906,7 @@
+@@ -1117,6 +1923,7 @@
              metadata: ImageMetadata {
                  width: 100,
                  height: 100,
@@ -1067,7 +1091,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              format: PixelFormat::BGRA8,
              id: None,
-@@ -1159,6 +1949,7 @@
+@@ -1159,6 +1966,7 @@
              metadata: ImageMetadata {
                  width: 100,
                  height: 100,

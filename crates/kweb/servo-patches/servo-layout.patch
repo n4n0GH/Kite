@@ -2280,16 +2280,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/hit_test.rs b/servo-layout/display_list/hit_test.rs
 --- a/servo-layout/display_list/hit_test.rs
 +++ b/servo-layout/display_list/hit_test.rs
-@@ -8,7 +8,7 @@
+@@ -8,18 +8,21 @@
  use embedder_traits::Cursor;
  use euclid::{Box2D, Point2D, Vector2D};
  use kurbo::{Ellipse, Shape};
 -use layout_api::{HitTestFlags, HitTestResult, HitTestResultItem};
-+use layout_api::{HitTestFlags, HitTestResult, HitTestResultItem, HitTestSvg, cursor};
++use layout_api::{
++    HitTestFlags, HitTestResult, HitTestResultItem, HitTestSvg, PlaceForSelection, cursor,
++};
  use rustc_hash::FxHashMap;
  use servo_base::id::ScrollTreeNodeId;
  use servo_base::text::{Utf32CodeUnits, Utf32CodeUnitsOrNodeOffset};
-@@ -18,8 +18,7 @@
+ use servo_geometry::FastLayoutTransform;
+ use style::computed_values::backface_visibility::T as BackfaceVisibility;
++use style::computed_values::direction::T as Direction;
+ use style::computed_values::pointer_events::T as PointerEvents;
++use style::computed_values::position::T as Position;
  use style::computed_values::visibility::T as Visibility;
  use style::dom::OpaqueNode;
  use style::properties::ComputedValues;
@@ -2299,7 +2305,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use style_traits::CSSPixel;
  use webrender_api::BorderRadius;
  use webrender_api::units::{LayoutPoint, LayoutRect, LayoutSize, RectExt};
-@@ -75,7 +74,11 @@
+@@ -75,7 +78,11 @@
              collected_reference_frame_clips: Default::default(),
          };
  
@@ -2312,7 +2318,60 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // PaintTraversal::traverse walks forward through all fragments via the stacking
          // context tree, so results will be in back-to-front order. We want results to be
-@@ -205,6 +208,53 @@
+@@ -92,13 +99,52 @@
+         } else {
+             None
+         };
++        let place_for_selection = if flags.contains(HitTestFlags::IncludeDomPosition) {
++            hit_test.place_for_selection()
++        } else {
++            None
++        };
+ 
+         HitTestResult {
+             dom_position_for_selection,
++            place_for_selection,
+             items: hit_test.items,
+         }
+     }
+ 
++    /// (kweb) The place in the document that the point stands for. (As
++    /// [`Self::dom_position`], which is what a text field goes by.)
++    fn place_for_selection(&self) -> Option<(OpaqueNode, PlaceForSelection)> {
++        let hit = self.dom_position_candidate.as_ref()?;
++        let point_in_target = hit.point_in_target.map(Au::from_f32_px);
++        let point_in_fragment = match &hit.fragment {
++            Fragment::Text(text) => {
++                return text
++                    .character_offset_along(point_in_target.x)
++                    .map(|offset| (hit.node, PlaceForSelection::InText(offset)));
++            },
++            fragment => {
++                let box_fragment = fragment.retrieve_box_fragment()?;
++                if box_fragment.base.flags.is_picture_for_selection() {
++                    let width = box_fragment.border_rect().width();
++                    let place = place_beside_picture(point_in_target.x, width, &box_fragment.style());
++                    return Some((hit.node, place));
++                }
++                self.stacking_context_tree
++                    .offset_in_fragment(fragment, self.point_to_test.map(Au::from_f32_px).cast_unit())?
++            },
++        };
++        let mut search = PlaceSearch::default();
++        search.look_in(&hit.fragment, point_in_fragment, Surroundings::default());
++        Some(
++            search
++                .closest
++                .map_or((hit.node, PlaceForSelection::Inside), |closest| {
++                    (closest.node, closest.place)
++                }),
++        )
++    }
++
+     fn dom_position(&self) -> Option<(OpaqueNode, Utf32CodeUnits)> {
+         let hit = self.dom_position_candidate.as_ref()?;
+         if let Fragment::Text(text_fragment) = &hit.fragment {
+@@ -205,6 +251,53 @@
          }
      }
  
@@ -2366,7 +2425,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn visit_box(&mut self, state: &TraversalState, fragment: &BoxFragmentWithStyle<'_>) {
          Fragment::Box(fragment.box_fragment.clone()).hit_test(state, self);
      }
-@@ -221,8 +271,36 @@
+@@ -221,10 +314,38 @@
  
  impl Clip {
      fn contains(&self, point: LayoutPoint) -> bool {
@@ -2375,9 +2434,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            return polygon_contains_point(&polygon.corners, polygon.evenodd, point);
 +        }
 +        rounded_rect_contains_point(self.rect, &self.radii, point) != self.clip_out
-+    }
-+}
-+
+     }
+ }
+ 
 +/// (kweb) Whether a polygon that is not convex holds the point (a clip path's polygon,
 +/// see `Clip::polygon`): by crossings of a ray to the right.
 +fn polygon_contains_point(corners: &[(f32, f32)], evenodd: bool, point: LayoutPoint) -> bool {
@@ -2391,7 +2450,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                winding += if y1 > y0 { 1 } else { -1 };
 +            }
 +        }
-     }
++    }
 +    if evenodd { winding % 2 != 0 } else { winding != 0 }
 +}
 +
@@ -2401,10 +2460,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    inherited_ui.pointer_events != PointerEvents::None &&
 +        inherited_ui._moz_inert != Inert::Inert &&
 +        inherited_ui.interactivity != Interactivity::Inert
- }
- 
++}
++
  impl Fragment {
-@@ -239,20 +317,19 @@
+     pub(crate) fn hit_test(&self, state: &TraversalState, hit_test: &mut HitTest) -> bool {
+         let Some(tag) = self.tag() else {
+@@ -239,20 +360,19 @@
               fragment_rect: PhysicalRect<Au>,
               border_radius: BorderRadius,
               fragment_flags: FragmentFlags,
@@ -2433,7 +2494,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          return false;
                      }
                  }
-@@ -271,6 +348,7 @@
+@@ -271,6 +391,7 @@
                  }
  
                  let fragment_rect = fragment_rect.translate(state.origin.to_vector());
@@ -2441,7 +2502,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  if is_root_element {
                      let viewport_size = hit_test
                          .stacking_context_tree
-@@ -289,7 +367,18 @@
+@@ -289,7 +410,18 @@
                      &border_radius,
                      point_in_spatial_node,
                  ) {
@@ -2461,7 +2522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  }
  
                  let point_in_target = point_in_spatial_node.cast_unit() -
-@@ -298,11 +387,32 @@
+@@ -298,11 +430,32 @@
                          fragment_rect.origin.y.to_f32_px(),
                      );
  
@@ -2494,7 +2555,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  // Selection boundaries cannot intersect generated content, which is what
                  // the pseudo_element_chain check does here.
-@@ -328,19 +438,26 @@
+@@ -328,19 +481,26 @@
              Fragment::LayoutRoot(layout_root_fragment) => {
                  layout_root_fragment.inner().hit_test(state, hit_test)
              },
@@ -2528,7 +2589,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              ),
              _ => false,
          }
-@@ -393,47 +510,6 @@
+@@ -393,44 +553,203 @@
          check_corner(rect.bottom_left(), &border_radius.bottom_left, false, true)
  }
  
@@ -2570,12 +2631,206 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 -        CursorKind::AllScroll => Cursor::AllScroll,
 -        CursorKind::ZoomIn => Cursor::ZoomIn,
 -        CursorKind::ZoomOut => Cursor::ZoomOut,
--    }
--}
--
- pub(crate) struct ClosestFragment {
-     fragment: Arc<TextFragment>,
-     node: OpaqueNode,
++/// (kweb) Whether a point `x` from the left edge of a picture that is `width` wide stands for
++/// the place before the picture or for that after it.
++fn place_beside_picture(x: Au, width: Au, style: &ComputedValues) -> PlaceForSelection {
++    let is_in_left_half = x <= width.scale_by(0.5);
++    let is_from_left_to_right = style.get_inherited_box().direction == Direction::Ltr;
++    if is_in_left_half == is_from_left_to_right {
++        PlaceForSelection::Before
++    } else {
++        PlaceForSelection::After
++    }
++}
++
++/// (kweb) What is known of the boxes around a fragment, in the search for the place in a
++/// document that a point stands for. Positions are from the fragment's own corner.
++#[derive(Clone, Copy, Default)]
++struct Surroundings {
++    /// The top and the bottom of the line that the fragment is in.
++    line: Option<(Au, Au)>,
++    /// Whether the point is as high as a line that the fragment is in.
++    is_point_in_line: bool,
++    /// Whether a box around it is out of the flow.
++    is_out_of_flow: bool,
++}
++
++impl Surroundings {
++    /// The same, for a fragment in this one whose corner is at `origin`.
++    fn seen_from(&self, origin: Vector2D<Au, CSSPixel>) -> Self {
++        Self {
++            line: self.line.map(|(top, bottom)| (top - origin.y, bottom - origin.y)),
++            ..*self
++        }
++    }
++}
++
++/// (kweb) The search for the place in a document that a point stands for, as other browsers
++/// have it. How high a line is goes by all that is in it: beside a picture the point may be
++/// far above the text of the line, and is still beside that text. What is above every line
++/// is the beginning of the first one, and what is below, the end of the last one.
++#[derive(Default)]
++struct PlaceSearch {
++    closest: Option<ClosestPlace>,
++}
++
++struct ClosestPlace {
++    node: OpaqueNode,
++    place: PlaceForSelection,
++    is_beside: bool,
++    /// How far away it is: to the side if it is beside the point, else up or down.
++    distance: Au,
++}
++
++impl PlaceSearch {
++    /// Something to select, from `top` to `bottom` and `width` wide. `place` is given
++    /// whether the point is above it, beside it or below.
++    fn note(
++        &mut self,
++        node: OpaqueNode,
++        point: Point2D<Au, CSSPixel>,
++        width: Au,
++        (top, bottom): (Au, Au),
++        is_point_in_line: bool,
++        place: impl FnOnce(std::cmp::Ordering) -> Option<PlaceForSelection>,
++    ) {
++        use std::cmp::Ordering;
++        let where_point_is = match () {
++            _ if is_point_in_line => Ordering::Equal,
++            _ if point.y < top => Ordering::Less,
++            _ if point.y > bottom => Ordering::Greater,
++            _ => Ordering::Equal,
++        };
++        let is_beside = where_point_is == Ordering::Equal;
++        let distance = match where_point_is {
++            Ordering::Equal => (-point.x).max(point.x - width).max(Au(0)),
++            Ordering::Less => top - point.y,
++            Ordering::Greater => point.y - bottom,
++        };
++        if let Some(closest) = &self.closest {
++            let is_closer = match (is_beside, closest.is_beside) {
++                (true, false) => true,
++                (false, true) => false,
++                // Of what is in one line, the first if the point is above and the last if not.
++                _ => {
++                    distance < closest.distance ||
++                        (distance == closest.distance && where_point_is != Ordering::Less)
++                },
++            };
++            if !is_closer {
++                return;
++            }
++        }
++        if let Some(place) = place(where_point_is) {
++            self.closest = Some(ClosestPlace {
++                node,
++                place,
++                is_beside,
++                distance,
++            });
++        }
++    }
++
++    fn look_at_text(
++        &mut self,
++        text: &TextFragment,
++        point: Point2D<Au, CSSPixel>,
++        around: &Surroundings,
++    ) {
++        let Some(tag) = text
++            .base
++            .tag
++            .filter(|tag| tag.pseudo_element_chain.is_empty())
++        else {
++            return;
++        };
++        if text.style().get_inherited_box().visibility != Visibility::Visible {
++            return;
++        }
++        let size = text.base.rect().size;
++        let line = around.line.unwrap_or((Au(0), size.height));
++        self.note(tag.node, point, size.width, line, around.is_point_in_line, |point_is| {
++            Some(PlaceForSelection::InText(match point_is {
++                std::cmp::Ordering::Less => text.character_offset_at_edge(false),
++                std::cmp::Ordering::Equal => text.character_offset_along(point.x)?,
++                std::cmp::Ordering::Greater => text.character_offset_at_edge(true),
++            }))
++        });
++    }
++
++    /// Look in `fragment`; `point` is from its corner.
++    fn look_in(
++        &mut self,
++        fragment: &Fragment,
++        point: Point2D<Au, CSSPixel>,
++        mut around: Surroundings,
++    ) {
++        match fragment {
++            Fragment::Text(text) => return self.look_at_text(text, point, &around),
++            Fragment::Positioning(positioning) if positioning.is_line_box() => {
++                let line = (Au(0), positioning.base.rect().height());
++                around.line = Some(line);
++                around.is_point_in_line |= line.0 <= point.y && point.y <= line.1;
++            },
++            _ => {},
++        }
++        let Some(children) = fragment.children() else {
++            return;
++        };
++        // How far above or below a child with all that is in it the point is.
++        let distance_to = |child: &Fragment| {
++            let bounds = child.retrieve_box_fragment()?.bounds_for_hit_test();
++            Some((bounds.min_y() - point.y).max(point.y - bounds.max_y()).max(Au(0)))
++        };
++        // First where the point is. On a long page that spares looking at all the rest.
++        let is_level = |child: &&Fragment| distance_to(child).is_none_or(|distance| distance == Au(0));
++        let level = children.iter().filter(is_level);
++        let others = children.iter().filter(|child| !is_level(child));
++        for child in level.chain(others) {
++            if !around.is_point_in_line &&
++                let Some(closest) = &self.closest &&
++                let Some(distance) = distance_to(child) &&
++                distance > if closest.is_beside { Au(0) } else { closest.distance }
++            {
++                continue;
++            }
++            let Some(base) = child.base() else {
++                continue;
++            };
++            let origin = base.rect().origin.to_vector();
++            let point = point - origin;
++            let mut around = around.seen_from(origin);
++            if let Some(box_fragment) = child.retrieve_box_fragment() {
++                let style = box_fragment.style();
++                around.is_out_of_flow |= matches!(child, Fragment::Float(..)) ||
++                    matches!(style.get_box().position, Position::Absolute | Position::Fixed);
++                if base.flags.is_whole_from_beside() {
++                    let area = box_fragment.border_rect().translate(-origin);
++                    // (What is out of the flow, a picture behind all of a box for one, is met
++                    // only where it is.)
++                    if !around.is_out_of_flow &&
++                        !area.is_empty() &&
++                        style.get_inherited_box().visibility == Visibility::Visible &&
++                        let Some(tag) = base.tag.filter(|tag| tag.pseudo_element_chain.is_empty())
++                    {
++                        let line = around.line.unwrap_or((area.min_y(), area.max_y()));
++                        let point = Point2D::new(point.x - area.min_x(), point.y);
++                        self.note(tag.node, point, area.width(), line, around.is_point_in_line, |point_is| {
++                            Some(match point_is {
++                                std::cmp::Ordering::Less => PlaceForSelection::Before,
++                                std::cmp::Ordering::Equal => place_beside_picture(point.x, area.width(), &style),
++                                std::cmp::Ordering::Greater => PlaceForSelection::After,
++                            })
++                        });
++                    }
++                    continue;
++                }
++            }
++            self.look_in(child, point, around);
++        }
+     }
+ }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/display_list/mask.rs b/servo-layout/display_list/mask.rs
 --- a/servo-layout/display_list/mask.rs
 +++ b/servo-layout/display_list/mask.rs
@@ -15473,7 +15728,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if let Some(element) = node.as_html_element() {
              if element.is_body_element_of_html_element_root() {
-@@ -208,16 +215,19 @@
+@@ -208,21 +215,27 @@
                  },
                  &local_name!("input") => {
                      flags.insert(FragmentFlags::IS_INPUT_ELEMENT);
@@ -15503,7 +15758,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      }
                  },
                  &local_name!("button") => {
-@@ -250,7 +260,7 @@
+                     flags.insert(FragmentFlags::IS_BUTTON);
+                 },
++                &local_name!("img") => {
++                    flags.insert(FragmentFlags::IS_IMG);
++                },
+                 _ => {},
+             }
+ 
+@@ -250,7 +263,7 @@
  bitflags! {
      /// Flags used to track various information about a DOM node during layout.
      #[derive(Clone, Copy, Debug)]
@@ -15512,7 +15775,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          /// Whether or not the node that created this fragment is a `<body>` element on an HTML document.
          const IS_BODY_ELEMENT_OF_HTML_ELEMENT_ROOT = 1 << 0;
          /// Whether or not the node that created this Fragment is a `<br>` element, or a `::before`
-@@ -299,6 +309,10 @@
+@@ -299,17 +312,47 @@
          /// `containertimingignore` attribute, so that it and its descendants do not
          /// contribute to any enclosing container root.
          const IS_CONTAINER_TIMING_IGNORE = 1 << 15;
@@ -15520,10 +15783,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        const IS_DATE_OR_TIME_FIELD = 1 << 16;
 +        /// (kweb) Whether the node that created this fragment is an `<svg>`.
 +        const IS_SVG = 1 << 17;
++        /// (kweb) Whether the node that created this fragment is an `<img>`, which is no
++        /// replaced element while its alternative text is shown.
++        const IS_IMG = 1 << 18;
      }
  }
  
-@@ -309,7 +323,16 @@
+ impl FragmentFlags {
++    /// (kweb) Whether a selection has all or nothing of what created this fragment: it is a
++    /// picture, a video, a drawing.
++    pub(crate) fn is_picture_for_selection(&self) -> bool {
++        self.intersects(Self::IS_REPLACED | Self::IS_IMG)
++    }
++
++    /// (kweb) The same, for a point beside it: of a text field too, though there is text
++    /// in it to be selected by itself. (What a `<button>` says is text of the page.)
++    pub(crate) fn is_whole_from_beside(&self) -> bool {
++        self.is_picture_for_selection() ||
++            self.contains(Self::IS_INPUT_ELEMENT) ||
++            (self.contains(Self::IS_WIDGET) && !self.contains(Self::IS_BUTTON))
++    }
++
+     /// Whether or not this is a compressible replaced element.
+     /// <https://drafts.csswg.org/css-sizing-3/#min-content-zero>
+     ///
      /// TODO: `<marquee>` should also be compressible replaced.
      pub(crate) fn is_compressible_replaced(self) -> bool {
          self.contains(Self::IS_REPLACED) ||
@@ -16458,7 +16741,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.run_data.inline_styles.style.borrow()
      }
  
-@@ -733,6 +973,20 @@
+@@ -540,6 +780,19 @@
+             })
+     }
+ 
++    /// (kweb) The offset in the DOM text for a point that is beside this text or in it, however
++    /// far above or below: only how far along it is counts.
++    pub(crate) fn character_offset_along(&self, x: Au) -> Option<Utf32CodeUnits> {
++        self.character_offset(Point2D::new(x, Au::zero()))
++    }
++
++    /// (kweb) The offset in the DOM text at which this piece of it begins, or ends.
++    pub(crate) fn character_offset_at_edge(&self, end: bool) -> Utf32CodeUnits {
++        let range = &self.character_range_in_dom_node;
++        self.run_data
++            .map_transformed_offset_to_dom_offset(if end { range.end } else { range.start })
++    }
++
+     /// Like [`Self::character_offset`], but returning the character offset in layout text (after
+     /// applying white space collapse and the `text-transform` property), instead of the original DOM
+     /// text.
+@@ -733,6 +986,20 @@
  }
  
  impl FragmentChildren {
