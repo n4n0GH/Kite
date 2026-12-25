@@ -1020,7 +1020,8 @@ QtObject {
                 if (s.name !== "kite:bridge") wanted.push(Object.assign({}, s, {inPrivate: inPrivate.has(s.name)}))
         }
         // (Not "kite:textUnblock": it finds the text under the pointer with
-        // document.caretRangeFromPoint, which kweb's pages don't have.)
+        // document.caretRangeFromPoint, which kweb's pages have since 2026-12-25; it hasn't
+        // been tried in them.)
         // Do Not Track and Global Privacy Control are kweb's own (navigator and headers),
         // not scripts: bot checks tell a scripted getter on navigator from a native one.
         Browser.setKwebSmallWindow(pipAvailable)

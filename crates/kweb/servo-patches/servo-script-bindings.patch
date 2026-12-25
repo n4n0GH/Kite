@@ -202,19 +202,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CustomElementRegistry': {
      'cx': ['Define', 'Get'],
      'realm': ['WhenDefined'],
-@@ -285,7 +403,11 @@
+@@ -285,7 +403,12 @@
  'Document': {
      'additionalTraits': ["crate::interfaces::DocumentHelpers"],
      'cx': [
 +        'GetAnimations',
 +        'CaretPositionFromPoint',
++        'CaretRangeFromPoint',
 +        'StartViewTransition',
          'AdoptNode',
 +        'All',
          'Anchors',
          'Append',
          'Applets',
-@@ -347,13 +469,16 @@
+@@ -347,13 +470,16 @@
          'SetBody',
          'SetDir',
          'SetFgColor',
@@ -232,7 +233,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'DissimilarOriginWindow': {
-@@ -423,6 +548,11 @@
+@@ -423,6 +549,11 @@
  'Element': {
      'weakReferenceable': True,
      'cx': [
@@ -244,7 +245,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'After',
          'Animate',
          'Append',
-@@ -436,6 +566,13 @@
+@@ -436,6 +567,13 @@
          'ClientTop',
          'ClientWidth',
          'CurrentCSSZoom',
@@ -258,7 +259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'GetAttributeNode',
          'GetAttributeNodeNS',
          'GetBoundingClientRect',
-@@ -479,9 +616,10 @@
+@@ -479,9 +617,10 @@
          'SetHTMLUnsafe',
          'ToggleAttribute',
      ],
@@ -270,7 +271,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ExitFormalActivationState',
          'GetAssignedSlot',
      ],
-@@ -492,6 +630,18 @@
+@@ -492,6 +631,18 @@
      'no_gc': ['GetWillValidate'],
  },
  
@@ -289,7 +290,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Event': {
      'cx': ['TimeStamp'],
      'additionalTraits': ["crate::traits::DomEventTrait<Self>"],
-@@ -531,12 +681,12 @@
+@@ -531,12 +682,12 @@
  },
  
  'FontFace': {
@@ -304,7 +305,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'FontFaceSetLoadEvent': {
-@@ -548,12 +698,11 @@
+@@ -548,12 +699,11 @@
  },
  
  'Gamepad': {
@@ -319,7 +320,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'GlobalScope': {
-@@ -702,6 +851,31 @@
+@@ -702,6 +852,31 @@
      'weakReferenceable': True,
  },
  
@@ -351,7 +352,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'HTMLBaseElement': {
      'weakReferenceable': True,
  },
-@@ -766,6 +940,7 @@
+@@ -766,6 +941,7 @@
  'HTMLElement': {
      'weakReferenceable': True,
      'cx': [
@@ -359,7 +360,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -847,15 +1022,15 @@
+@@ -847,15 +1023,15 @@
  
  'HTMLImageElement': {
      'weakReferenceable': True,
@@ -377,7 +378,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'GetValueAsDate',
          'Height',
          'ReportValidity',
-@@ -903,7 +1078,7 @@
+@@ -903,7 +1079,7 @@
  },
  
  'HTMLMediaElement': {
@@ -386,7 +387,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'weakReferenceable': True,
      'cx': ['AddTextTrack', 'AudioTracks', 'Buffered', 'Played', 'Seekable', 'TextTracks', 'Load', 'Pause', 'VideoTracks'],
  },
-@@ -1083,6 +1258,7 @@
+@@ -1083,6 +1259,7 @@
  
  'HTMLVideoElement': {
      'weakReferenceable': True,
@@ -394,7 +395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'IDBCursor': {
-@@ -1127,7 +1303,29 @@
+@@ -1127,7 +1304,29 @@
  },
  
  'KeyframeEffect': {
@@ -425,7 +426,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -1146,11 +1344,11 @@
+@@ -1146,11 +1345,11 @@
  
  'MathMLElement': {
      'weakReferenceable': True,
@@ -439,7 +440,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['EnumerateDevices'],
  },
  
-@@ -1162,12 +1360,40 @@
+@@ -1162,12 +1361,40 @@
      'weakReferenceable': True,
  },
  
@@ -481,7 +482,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaStream': {
-@@ -1183,8 +1409,12 @@
+@@ -1183,8 +1410,12 @@
      'cx': ['Data', 'InitMessageEvent', 'Ports'],
  },
  
@@ -495,7 +496,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MutationRecord': {
-@@ -1211,116 +1441,496 @@
+@@ -1211,116 +1442,496 @@
  },
  
  'Navigator': {
@@ -1008,7 +1009,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1402,6 +2012,18 @@
+@@ -1402,6 +2013,18 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -1027,7 +1028,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'PerformancePaintTiming': {
      'cx': ['PaintTime', 'GetPresentationTime'],
  },
-@@ -1413,16 +2035,30 @@
+@@ -1413,16 +2036,30 @@
          'DomainLookupEnd',
          'DomainLookupStart',
          'FetchStart',
@@ -1058,7 +1059,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Permissions': {
      'realm': ['Query', 'Request', 'Revoke'],
  },
-@@ -1438,6 +2074,10 @@
+@@ -1438,6 +2075,10 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -1069,7 +1070,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1467,14 +2107,38 @@
+@@ -1467,14 +2108,38 @@
      'cx': ['CreateFromJson', 'Clone', 'Error', 'Redirect', 'Text', 'Blob', 'FormData', 'Json', 'ArrayBuffer', 'Bytes', 'Headers', 'TextStream'],
  },
  
@@ -1111,7 +1112,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Sanitizer': {
-@@ -1495,6 +2159,7 @@
+@@ -1495,6 +2160,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -1119,7 +1120,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1556,7 +2221,32 @@
+@@ -1556,7 +2222,32 @@
  },
  
  'StorageManager': {
@@ -1153,7 +1154,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'StyleSheet': {
-@@ -1573,17 +2263,16 @@
+@@ -1573,17 +2264,16 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -1176,7 +1177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
  'TestBinding': {
      'additionalTraits': ['crate::interfaces::TestBindingHelpers'],
-@@ -1782,7 +2471,18 @@
+@@ -1782,7 +2472,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -1195,7 +1196,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1801,9 +2501,7 @@
+@@ -1801,9 +2502,7 @@
          'GetSyncParameter',
          'GetSamplerParameter',
          'CreateTransformFeedback',
@@ -1205,7 +1206,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'BindBuffer',
          'BufferData_',
          'BufferData',
-@@ -1870,10 +2568,18 @@
+@@ -1870,10 +2569,18 @@
      'cx': ['Focus', 'Navigate'],
  },
  
@@ -1224,7 +1225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1888,6 +2594,7 @@
+@@ -1888,6 +2595,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -1232,7 +1233,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1912,12 +2619,25 @@
+@@ -1912,12 +2620,25 @@
          'SetInterval',
          'SetOpener',
          'SetTimeout',
@@ -1258,7 +1259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1941,7 +2661,7 @@
+@@ -1941,7 +2662,7 @@
  },
  
  'WorkerNavigator': {
@@ -1267,7 +1268,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
-@@ -2027,7 +2747,11 @@
+@@ -2027,7 +2748,11 @@
  
  'ReadableStream': {
      'realm': ['PipeTo', 'PipeThrough'],
@@ -1280,7 +1281,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  "ReadableStreamDefaultController": {
-@@ -2105,6 +2829,38 @@
+@@ -2105,6 +2830,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -1319,7 +1320,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CookieListItem': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -2239,6 +2995,26 @@
+@@ -2239,6 +2996,26 @@
  }
  
  Unions = {
@@ -4282,7 +4283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // https://fullscreen.spec.whatwg.org/#api
-@@ -206,19 +211,45 @@
+@@ -206,19 +211,47 @@
  
    attribute EventHandler onfullscreenchange;
    attribute EventHandler onfullscreenerror;
@@ -4320,6 +4321,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -  // CaretPosition? caretPositionFromPoint(double x, double y, optional CaretPositionFromPointOptions options = {});
 +  // (kweb)
 +  CaretPosition? caretPositionFromPoint(double x, double y, optional CaretPositionFromPointOptions options = {});
++  // (Not in the standard: https://github.com/w3c/csswg-drafts/issues/1964. As Firefox has it.)
++  Range? caretRangeFromPoint(optional long x = 0, optional long y = 0);
    readonly attribute Element? scrollingElement;
  };
  
@@ -4332,7 +4335,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  // https://w3c.github.io/selection-api/#dom-document
  partial interface Document {
-@@ -228,12 +259,14 @@
+@@ -228,12 +261,14 @@
  // https://drafts.csswg.org/web-animations-1/#extensions-to-the-document-interface
  partial interface Document {
      readonly attribute DocumentTimeline timeline;

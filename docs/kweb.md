@@ -204,6 +204,11 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   `document.caretPositionFromPoint()` tells the picture itself, as Firefox does, and for a
   place in a field the field: it gave pages the text node inside it, which is the browser's
   own. Alternative text counts as its picture; it isn't drawn as selected.
+  `document.caretRangeFromPoint()` (2026-12-25) gives the same place as a range. Both tell
+  what holds a shadow tree and not what is in it, unless `caretPositionFromPoint()` is given
+  that very root; an empty line is a place of its own; in a frame that isn't shown there is
+  none. `site/caretrange1.html`, which passes in Firefox too. Left: in text that runs from
+  right to left the place is mirrored, for these two and for the mouse.
   `kwebt/imgsel.py` in Kite; `bg/imgdrag.py` drags 129 selections in Firefox, Chromium and
   kweb: 120 come out as in one of the two (31 before).
 - `<object>` (2026-12-25) loads what it names when it comes into a page, however it does: by
@@ -214,11 +219,23 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   page is in another process: a picture is a picture (it was shown as a page is, 300 by 150,
   and the page heard nothing of the mouse on it), an SVG file has its own size, and for a
   file that isn't there, or a damaged picture, the fallback content shows and not the other
-  server's error page. Left: a file that no browser shows (`application/octet-stream`)
-  shows nothing where the fallback content should be; an SVG file with a `viewBox` alone is
-  300 pixels wide, not as wide as there is room; `getComputedStyle` says `inline-block`,
-  and a page's own `display: inline` makes it as wide as there is room.
-  `kwebt/objects.py`, against Firefox's answers.
+  server's error page. The same where the answer is a file that no browser shows
+  (`application/octet-stream`), or none at all (204); it isn't downloaded.
+  An `<object>` or `<embed>` that shows something is itself the box of it, as Firefox has it
+  (`shown_resource.rs`; before, an iframe or a picture in a tree of its own was laid out in
+  it): its `display`, its sizes and an SVG file with a `viewBox` alone come out as in Firefox.
+  The page in it knows its size while it loads (it found a window of 0 by 0), its
+  `frameElement` is the `<object>` or `<embed>`, `focus()` on either goes into the page, and
+  sound is shown with a player. A screen reader hears of a frame, or of a picture, with the
+  `title` as its name. What they name is asked for with Firefox's headers (a file of any
+  kind, `Accept: */*`), and by the rules of the page's Content Security Policy that are
+  meant for them: `object-src` wasn't applied, so that `object-src 'none'` let them all in,
+  and `frame-src`, `child-src` and `img-src` were.
+  Left: `error` is told for a few answers where Firefox tells nothing; a picture is asked
+  for three times if its server doesn't let it be kept (once if it does), as before.
+  `kwebt/objects.py`, against Firefox's answers, and in Kite with mouse, keys and full screen.
+- `getComputedStyle` of a float (2026-12-25) gives the width, height, margins and paddings it
+  has; it said "auto" and percentages. `site/floatcss1.html`.
 - Style sheets in shadow trees that moved to another document (2026-12-25; whatever comes in by
   `innerHTML` or from a `<template>` has moved). A `ShadowRoot` kept the document it was made
   in: a sheet changed after the move wasn't applied, `adoptedStyleSheets` threw a
@@ -312,7 +329,7 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   keeps its scrolls does not hand a scroll it cannot take on to the page behind it,
   by the wheel and by the keyboard. `sibling-index()` and `sibling-count()`
   (`sibling1.html`), also when siblings come and go. `document.caretPositionFromPoint()`
-  with `CaretPosition`.
+  with `CaretPosition`, and `document.caretRangeFromPoint()`.
 - Hyphenation (`hyphens1.html`): a line that ends at a soft hyphen shows a hyphen
   (the one `hyphenate-character` names), `hyphens: none` does not break there, and
   `hyphens: auto` breaks the words of a language the system has hyphenation patterns
@@ -2273,7 +2290,8 @@ Tests: `kwebt/reqjudge.py` (an extension that does each of these, in either engi
   only (style sheets, pictures, fonts that the manifest lets the site load). Unlike
   QtWebEngine's, these loads are held to the page's Content Security Policy.
 - Unblocking text selection on pages that prevent it (`web.unblockSelection`): its
-  script needs `document.caretRangeFromPoint`, which Servo lacks.
+  script needs `document.caretRangeFromPoint`. Pages have that since 2026-12-25; the script
+  isn't given to them yet, and hasn't been tried there.
 - Of `webRequest`, what neither engine has in Kite: blocking in `onHeadersReceived` and the
   later events, `filterResponseData`.
 - `tabs.executeScript` with `allFrames`, as with QtWebEngine: the page only.
@@ -3282,7 +3300,7 @@ in view transitions, filters of SVG, the objects of animations of the style,
 | Subgrids | `grid-template-columns: subgrid` and `grid-template-rows: subgrid` (2026-12-13; Discourse called kweb an unsupported browser for want of them, its check being `CSS.supports("(grid-template-rows: subgrid)")`). Built into Taffy, kweb's grid engine, which had none: the parent grid sizes its tracks with the subgrid's items as its own (those at the subgrid's edges counting its margin, border and padding), then hands the subgrid the tracks of its area, which it lays out on; subgrids in subgrids, in either or both axes, RTL. Firefox's boxes in twelve cases and after changes by script (`cfcheck/site/subgrid1.html`, `subgrid2.html`, `kwebt/subgrid.py`); the resolved value is Firefox's (`subgrid [] [] []`) | The parent's line names are not seen by the subgrid's items, nor is the subgrid's own line-name list used in placing them; a subgrid's own `gap` in a subgridded axis gives way to the parent's; deeper than two subgrids in subgrids their items no longer size the outer grid |
 | Scroll state queries | `container-type: scroll-state` (alone or with a size type), `@container scroll-state(…)` with `stuck`, `scrollable`, `snapped` and `scrolled`, their physical and logical values, `none`, the bare name, and `not`, `and`, `or` inside and around; the root element answers for the viewport | The state is noted when the page is drawn, after the layout, and the page laid out once more if a style changes with it (as the standard has it); a script that asks for a style in between gets the state of the last frame. `scrolled` knows the scrolls with a direction: the user's, the keyboard's and `scrollBy()`. `snapped` is the box at the nearest snap position while a box is scrolled (there are no `scrollsnapchanging` events); `block` and `inline` go by the container's writing mode, not its scroller's. `none` is also true of a box that is not sticky, or does not scroll (as in Chromium; the draft says no value is) |
 | Text, third round | `text-emphasis` and its three properties; `text-wrap-style: balance` and `pretty` (and so `text-wrap`); `dominant-baseline`; `alignment-baseline: alphabetic`, `ideographic`, `central`, `mathematical`, `hanging`; `text-box-trim`, `text-box-edge`, `text-box` | Emphasis marks beside text that runs down the page (they are set over it); they take no room, so a tight line may show them in the line above. `balance` is for blocks of two to six lines, and neither it nor `pretty` works beside floats. Of a box set by a baseline other than the alphabetic one only its extent is known, so `mathematical` takes the box's middle line of formulas to be where its parent's is in proportion. `text-box-trim` is for a block whose lines are its own, not for one whose first or last line is in a block within it; the edges `ideographic` and `ideographic-ink` are taken as `text` |
-| Scrolling and counting | `overscroll-behavior` and its four longhands (`contain` and `none` end a scroll at the box; nothing is drawn for an overscroll here, so the two are alike); `sibling-index()`, `sibling-count()`; `CaretPosition` and `document.caretPositionFromPoint()` | A box with `position: fixed` hands no scroll on to the page in any case (it is no part of what the page scrolls). `caretPositionFromPoint()` does not read the shadow roots its options name |
+| Scrolling and counting | `overscroll-behavior` and its four longhands (`contain` and `none` end a scroll at the box; nothing is drawn for an overscroll here, so the two are alike); `sibling-index()`, `sibling-count()`; `CaretPosition`, `document.caretPositionFromPoint()` and `caretRangeFromPoint()` | A box with `position: fixed` hands no scroll on to the page in any case (it is no part of what the page scrolls). |
 | Hyphenation | `hyphens`, `hyphenate-character`, `hyphenate-limit-chars` | `auto` needs the pattern file of the language on the system; a Flatpak's runtime has none, and there `auto` is as `manual` (which the standard allows: no resource, no hyphenation). Patterns that change a word's spelling at the break are not read. A word in two fonts is not broken by `auto` |
 | Snap events and the first scroll position | `SnapEvent`, `scrollsnapchange`, `scrollsnapchanging` (with the `on…` attributes), `scroll-initial-target` | Block is down and inline is across, as the snapping itself takes it. What a box rests at before its first scroll is worked out when that scroll comes, so a page whose layout changes between the two may get one event too many or too few |
 | Form controls and masks | `accent-color`; `mask-clip` and `mask-origin` (which were read and not done), with `fill-box`, `stroke-box`, `view-box` and `no-clip` | The tick of a checkbox is black or white, whichever is read better on the colour. Masks of whole elements came on 2026-12-22 (below) |

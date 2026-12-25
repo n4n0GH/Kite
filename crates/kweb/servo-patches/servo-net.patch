@@ -1286,7 +1286,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          return false;
      }
  
-@@ -1434,7 +1460,11 @@
+@@ -1389,7 +1415,11 @@
+         // request’s header list if any of the following criteria are met:
+         // * request’s URL is not a potentially trustworthy URL
+         // * request’s URL's host is not a preloadable HSTS host
+-        if !is_url_potentially_trustworthy(&context.protocols, &request.current_url()) ||
++        //
++        // (kweb) Not for what an `<object>` or `<embed>` shows, as in Firefox.
++        if matches!(request.destination, Destination::Object | Destination::Embed) {
++            debug!("No Upgrade-Insecure-Requests header for an object");
++        } else if !is_url_potentially_trustworthy(&context.protocols, &request.current_url()) ||
+             request
+                 .current_url()
+                 .host_str()
+@@ -1434,7 +1464,11 @@
      // Step 1. If settings’ origin is a potentially trustworthy origin,
      // then return "Prohibits Mixed Security Contexts".
      // NOTE: Workers created from a data: url are secure if they were created from secure contexts
