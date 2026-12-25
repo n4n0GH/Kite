@@ -291,6 +291,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  [dependencies.tracing]
  version = "0.1.44"
  optional = true
+@@ -199,6 +206,9 @@
+ [dependencies.unicode-script]
+ version = "0.5"
+ 
++[dependencies.unicode-segmentation]
++version = "1"
++
+ [dependencies.url]
+ version = "2.5"
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/color_glyphs.rs b/servo-fonts/color_glyphs.rs
 --- a/servo-fonts/color_glyphs.rs
 +++ b/servo-fonts/color_glyphs.rs
@@ -1874,29 +1884,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts/glyph.rs b/servo-fonts/glyph.rs
 --- a/servo-fonts/glyph.rs
 +++ b/servo-fonts/glyph.rs
-@@ -15,7 +15,7 @@
+@@ -14,8 +14,9 @@
+ use log::{debug, error};
  use malloc_size_of_derive::MallocSizeOf;
  use servo_base::text::Utf32CodeUnits;
++use unicode_segmentation::UnicodeSegmentation;
  
 -use crate::{GlyphShapingResult, ShapedGlyph, ShapingOptions};
 +use crate::{GlyphShapingResult, ShapedGlyph, ShapingFlags, ShapingOptions};
  
  /// GlyphEntry is a port of Gecko's CompressedGlyph scheme for storing glyph data compactly.
  ///
-@@ -139,6 +139,9 @@
+@@ -139,6 +140,11 @@
      character_count: Utf32CodeUnits,
      /// Whether or not the originating character for this glyph was a word separator
      is_word_separator: bool,
 +    /// (kweb) The character is one that `text-emphasis` sets no mark over: see
 +    /// [`character_takes_no_emphasis_mark`].
 +    takes_no_emphasis_mark: bool,
++    /// (kweb) See [`GlyphInfo::letter_starts`].
++    letter_starts: u32,
  }
  
  // This enum is a proxy that's provided to ShapedText clients when iterating
-@@ -191,6 +194,20 @@
+@@ -191,6 +197,32 @@
              GlyphInfo::Detail(entry) => entry.character_count,
          }
      }
++
++    /// (kweb) Which of the characters of this glyph begin a letter, one bit for each, the
++    /// lowest for the first character: all in `ffi`, the first in a letter with its accents, and
++    /// none if this is an accent of the letter before. A letter (a grapheme cluster) is what a
++    /// caret goes past as a whole.
++    #[inline]
++    pub fn letter_starts(self) -> u32 {
++        match self {
++            GlyphInfo::Simple(..) => 1,
++            GlyphInfo::Detail(entry) => entry.letter_starts,
++        }
++    }
 +
 +    /// (kweb) Whether `text-emphasis` sets a mark over this glyph: it is the first of
 +    /// a character that is no space, no punctuation and no control character.
@@ -1914,7 +1940,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  }
  
  /// Stores the glyph data belonging to a text run.
-@@ -314,6 +331,34 @@
+@@ -274,7 +306,16 @@
+         // Note: Even if we set the `RTL_FLAG` in the options, Harfbuzz may still
+         // give us shaped glyphs in left-to-right order. We need to look at the
+         // actual cluster indices in the shaped run.
+-        let shaped_run_is_rtl = shaped_glyph_data.is_rtl();
++        //
++        // (kweb) A run of one cluster (a word of one letter, a space) has no order, and is what
++        // was asked for.
++        let is_one_cluster = || {
++            let mut clusters = shaped_glyph_data.iter().map(|glyph| glyph.string_byte_offset);
++            let first = clusters.next();
++            clusters.all(|cluster| Some(cluster) == first)
++        };
++        let shaped_run_is_rtl = shaped_glyph_data.is_rtl() ||
++            (options.flags.contains(ShapingFlags::RTL_FLAG) && is_one_cluster());
+         let mut characters = if !shaped_run_is_rtl {
+             Either::Left(text.char_indices())
+         } else {
+@@ -314,6 +355,34 @@
              };
  
              shaped_glyph.adjust_for_character(character, options);
@@ -1949,7 +1993,68 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
              // If the we are working from the end of the string to the start and
              // characters were skipped to produce this glyph, they belong to this
-@@ -356,7 +401,9 @@
+@@ -339,9 +408,60 @@
+             glyph_store.extend_previous_glyph_by_character();
+         }
+ 
++        glyph_store.note_letters(text);
+         glyph_store
+     }
+ 
++    /// (kweb) Finds where letters begin in this text: in a glyph that several characters have
++    /// (`ffi`), and which glyphs belong to a letter before them (accents).
++    fn note_letters(&mut self, text: &str) {
++        // (Nothing goes with the character before it below U+0300.)
++        let has_accents = text.chars().any(|character| character >= '\u{300}');
++        if !has_accents &&
++            !self
++                .detailed_glyphs
++                .iter()
++                .any(|glyph| glyph.character_count.0 > 1)
++        {
++            return;
++        }
++        let mut starts = vec![!has_accents; self.character_count.0 as usize];
++        if has_accents {
++            let mut at = 0;
++            for letter in text.graphemes(true) {
++                if let Some(start) = starts.get_mut(at) {
++                    *start = true;
++                }
++                at += letter.chars().count();
++            }
++        }
++        let mut at = if self.is_rtl { starts.len() } else { 0 };
++        for index in 0..self.glyphs.len() {
++            let entry = &self.glyphs[index];
++            let count = if entry.is_simple() {
++                1
++            } else {
++                self.detailed_glyphs[entry.detailed_glyph_index()].character_count.0 as usize
++            };
++            if self.is_rtl {
++                at -= count;
++            }
++            let of_glyph = &starts[at..at + count];
++            if count > 1 || of_glyph == [false] {
++                let bits = of_glyph
++                    .iter()
++                    .take(u32::BITS as usize)
++                    .enumerate()
++                    .fold(0, |bits, (index, start)| bits | u32::from(*start) << index);
++                let detailed = self.ensure_glyph_is_detailed(index);
++                self.detailed_glyphs[detailed].letter_starts = bits;
++            }
++            if !self.is_rtl {
++                at += count;
++            }
++        }
++    }
++
+     /// Return the number of glyphs stored in this [`ShapedText`].
+     #[inline]
+     pub fn glyph_count(&self) -> usize {
+@@ -356,7 +476,9 @@
      /// Adds glyph that corresponds to a single character (as far we know) in the originating string.
      #[inline]
      pub(crate) fn add_glyph(&mut self, character: char, glyph: &ShapedGlyph) {
@@ -1960,23 +2065,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
              self.add_detailed_glyph(glyph, Some(character), Utf32CodeUnits(1));
              return;
          }
-@@ -391,6 +438,7 @@
+@@ -391,6 +513,8 @@
              offset: shaped_glyph.offset,
              character_count,
              is_word_separator,
 +            takes_no_emphasis_mark: character.is_some_and(character_takes_no_emphasis_mark),
++            letter_starts: 1,
          });
          self.glyphs
              .push(GlyphEntry::complex(self.detailed_glyphs.len() - 1));
-@@ -444,6 +492,7 @@
+@@ -430,10 +554,17 @@
+     /// detailed one. In either case, return the index into [`Self::detailed_glyphs`] for
+     /// the most recently added glyph.
+     fn ensure_last_glyph_is_detailed(&mut self) -> usize {
+-        let last_glyph = self
++        let last = self
+             .glyphs
+-            .last_mut()
++            .len()
++            .checked_sub(1)
+             .expect("Should never call this before any glyphs have been added.");
++        self.ensure_glyph_is_detailed(last)
++    }
++
++    /// (kweb) The same for any glyph.
++    fn ensure_glyph_is_detailed(&mut self, index: usize) -> usize {
++        let last_glyph = &mut self.glyphs[index];
+         if !last_glyph.is_simple() {
+             return last_glyph.detailed_glyph_index();
+         }
+@@ -444,6 +575,8 @@
              offset: Default::default(),
              character_count: Utf32CodeUnits(1),
              is_word_separator: last_glyph.char_is_word_separator(),
 +            takes_no_emphasis_mark: false,
++            letter_starts: 1,
          });
  
          let detailed_glyph_index = self.detailed_glyphs.len() - 1;
-@@ -497,6 +546,91 @@
+@@ -497,6 +630,91 @@
      }
  }
  
@@ -2068,7 +2195,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  fn character_is_word_separator(character: char) -> bool {
      // This list is taken from the non-exhaustive list of word separator characters in
      // the CSS Text Module Level 3 Spec:
-@@ -589,6 +723,11 @@
+@@ -589,6 +807,11 @@
      /// slice during inline line layout.
      trailing_white_space: TrailingWhiteSpace<GlyphCountAndAdvance>,
  
@@ -2080,7 +2207,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Whether or not the text that created this slice was entirely white space.
      all_white_space: bool,
  }
-@@ -608,6 +747,18 @@
+@@ -608,6 +831,18 @@
          self.character_count
      }
  
@@ -2099,7 +2226,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// The total advance of the characters represented by this [`ShapedTextSlice`].
      #[inline]
      pub fn total_advance(&self) -> Au {
-@@ -739,9 +890,88 @@
+@@ -739,9 +974,137 @@
              // white space. Once that changes this should be calculated based on what is
              // split off.
              all_white_space: true,
@@ -2108,66 +2235,115 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  
 +    /// (kweb) `overflow-wrap`: this slice in two, cut within a word: as much of it as is
-+    /// no wider than `available`, and the rest. The cut is before a glyph that begins a
-+    /// character (not within a ligature's or an accent's glyphs) and before the white
-+    /// space this slice ends with. With `at_least_one`, the first part has the first
-+    /// character and its glyphs even where that is wider than `available`: a line takes
-+    /// one character at least. `None` where there is no such cut: nothing fits (without
-+    /// `at_least_one`), everything is one character, or the text runs right to left.
++    /// no wider than `available`, and the rest. The cut is before a letter (not within a
++    /// ligature, nor between a letter and its accents) and before the white space this
++    /// slice ends with. With `at_least_one`, the first part has the first letter even
++    /// where that is wider than `available`: a line takes one at least. `None` where there
++    /// is no such cut: nothing fits (without `at_least_one`), or everything is one letter.
 +    pub fn split_to_fit(&self, available: Au, at_least_one: bool) -> Option<(Arc<Self>, Arc<Self>)> {
-+        if self.shaped_text.is_rtl {
-+            return None;
++        #[derive(Default)]
++        struct Part {
++            glyphs: usize,
++            advance: Au,
++            characters: Utf32CodeUnits,
++            separators: usize,
 +        }
++        impl Part {
++            fn add(&mut self, other: Part) {
++                self.glyphs += other.glyphs;
++                self.advance += other.advance;
++                self.characters += other.characters;
++                self.separators += other.separators;
++            }
++        }
++
++        let is_rtl = self.shaped_text.is_rtl;
 +        let trailing =
 +            self.trailing_white_space.hangable.count + self.trailing_white_space.removable.count;
 +        let most = self.glyph_range.len().checked_sub(trailing)?;
-+        let mut taken = 0;
-+        let (mut advance, mut characters, mut separators) = (Au::zero(), Utf32CodeUnits(0), 0);
-+        // What is counted and not taken yet: the glyphs of a character under way.
-+        let (mut count, mut ahead_advance, mut ahead_characters, mut ahead_separators) =
-+            (0, Au::zero(), Utf32CodeUnits(0), 0);
-+        for glyph in self.shaped_text.glyph_slice(self.glyph_range.clone()).take(most) {
-+            if glyph.character_count() > Utf32CodeUnits(0) && count > taken {
-+                // The glyphs up to here are whole characters: a place to cut.
-+                if advance + ahead_advance <= available || (at_least_one && taken == 0) {
-+                    taken = count;
-+                    advance += ahead_advance;
-+                    characters += ahead_characters;
-+                    separators += ahead_separators;
-+                    (ahead_advance, ahead_characters, ahead_separators) = (Au::zero(), Utf32CodeUnits(0), 0);
++
++        // The glyphs in the order they are read, and of those the ones with the same
++        // characters: these are given to the leftmost of them, the last of them to be read
++        // in text from right to left. With that whether they begin a letter.
++        let glyphs = self.shaped_text.glyph_slice(self.glyph_range.clone());
++        let mut glyphs = if is_rtl {
++            Either::Left(glyphs.rev())
++        } else {
++            Either::Right(glyphs)
++        }
++        .take(most)
++        .peekable();
++        let mut next_part = || {
++            let mut part = Part::default();
++            let mut begins_letter = true;
++            while let Some(glyph) = glyphs.next() {
++                let has_characters = glyph.character_count() > Utf32CodeUnits(0);
++                if has_characters {
++                    begins_letter = glyph.letter_starts() & 1 != 0;
++                }
++                part.add(Part {
++                    glyphs: 1,
++                    advance: glyph.advance(),
++                    characters: glyph.character_count(),
++                    separators: glyph.char_is_word_separator() as usize,
++                });
++                let is_last = if is_rtl {
++                    has_characters
 +                } else {
++                    glyphs
++                        .peek()
++                        .is_some_and(|next| next.character_count() > Utf32CodeUnits(0))
++                };
++                if is_last {
 +                    break;
 +                }
 +            }
-+            count += 1;
-+            ahead_advance += glyph.advance();
-+            ahead_characters += glyph.character_count();
-+            if glyph.char_is_word_separator() {
-+                ahead_separators += 1;
++            (part.glyphs > 0).then_some((part, begins_letter))
++        };
++
++        let mut taken = Part::default();
++        let (mut letter, _) = next_part()?;
++        while let Some((part, begins_letter)) = next_part() {
++            if !begins_letter {
++                letter.add(part);
++                continue;
 +            }
++            if taken.advance + letter.advance > available && !(at_least_one && taken.glyphs == 0) {
++                break;
++            }
++            taken.add(std::mem::replace(&mut letter, part));
 +        }
-+        if taken == 0 {
++        if taken.glyphs == 0 {
 +            return None;
 +        }
++        let (head_glyphs, tail_glyphs) = if is_rtl {
++            let cut = self.glyph_range.end - taken.glyphs;
++            (cut..self.glyph_range.end, self.glyph_range.start..cut)
++        } else {
++            let cut = self.glyph_range.start + taken.glyphs;
++            (self.glyph_range.start..cut, cut..self.glyph_range.end)
++        };
 +        let none = || TrailingWhiteSpace {
 +            hangable: GlyphCountAndAdvance::new(0, Au::zero()),
 +            removable: GlyphCountAndAdvance::new(0, Au::zero()),
 +        };
 +        let head = Self {
 +            shaped_text: self.shaped_text.clone(),
-+            glyph_range: self.glyph_range.start..self.glyph_range.start + taken,
-+            total_advance: advance,
-+            character_count: characters,
-+            total_word_separators: separators,
++            glyph_range: head_glyphs,
++            total_advance: taken.advance,
++            character_count: taken.characters,
++            total_word_separators: taken.separators,
 +            trailing_white_space: none(),
 +            all_white_space: false,
 +            ends_at_hyphenation_point: false,
 +        };
 +        let mut tail = self.clone();
-+        tail.glyph_range = self.glyph_range.start + taken..self.glyph_range.end;
-+        tail.total_advance = self.total_advance - advance;
-+        tail.character_count = self.character_count - characters;
-+        tail.total_word_separators = self.total_word_separators.saturating_sub(separators);
++        tail.glyph_range = tail_glyphs;
++        tail.total_advance = self.total_advance - taken.advance;
++        tail.character_count = self.character_count - taken.characters;
++        tail.total_word_separators = self
++            .total_word_separators
++            .saturating_sub(taken.separators);
 +        Some((Arc::new(head), Arc::new(tail)))
 +    }
 +
@@ -2188,7 +2364,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Produce a new [`ShapedTextSlice`] that includes all of the glyphs that `self`
      /// does except for the removable portion of the slice.
      pub fn without_removable_white_space(&self) -> Arc<Self> {
-@@ -773,6 +1003,23 @@
+@@ -773,6 +1136,23 @@
          }
      }
  
@@ -2212,7 +2388,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      /// Given a desired character offset, consume glyphs until that character offset
      /// is reached (inclusive of glyphs that come from zero characters). Return those
      /// glyphs as a [`ShapedTextSlice`] tagged with the given whitespace-related
-@@ -872,6 +1119,7 @@
+@@ -872,6 +1252,7 @@
                  removable: GlyphCountAndAdvance::new(removable_glyph_count, removable_advance),
              },
              all_white_space,

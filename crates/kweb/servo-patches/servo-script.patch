@@ -22003,7 +22003,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              };
  
-@@ -2529,6 +2595,20 @@
+@@ -2457,6 +2523,15 @@
+         let event = &event.event;
+         if let Some(editing_action) = editing_action_from_keyboard_event(event) {
+             let editing_host = document.editing_context(cx.no_gc(), node);
++            // (kweb) In text from right to left the arrow to the left goes on in the text.
++            let editing_action = if matches!(
++                event.key,
++                Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight)
++            ) {
++                editing_host.turned_as_the_text_goes(cx, editing_action)
++            } else {
++                editing_action
++            };
+             if editing_host.perform_editing_action(cx, editing_action) {
+                 return input_event_result | InputEventResult::Consumed;
+             }
+@@ -2529,6 +2604,20 @@
              if scrolling_box.is_viewport() {
                  break;
              }
@@ -22024,7 +22040,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let parent = scrolling_box.parent(cx).unwrap_or_else(|| {
                  document.viewport_scrolling_box(cx, ScrollContainerQueryFlags::Inclusive)
              });
-@@ -2563,11 +2643,27 @@
+@@ -2563,11 +2652,27 @@
              )
          };
  
@@ -22053,7 +22069,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let (_, delta) = calculate_current_scroll_offset_and_delta(cx);
              self.window
                  .paint_api()
-@@ -2602,7 +2698,39 @@
+@@ -2602,7 +2707,39 @@
          }
  
          let (current_scroll_offset, delta) = calculate_current_scroll_offset_and_delta(cx);
@@ -22094,7 +22110,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Get or create a pointer ID for the given touch identifier.
-@@ -3242,6 +3370,88 @@
+@@ -3242,6 +3379,88 @@
          }
      }
  
@@ -22183,7 +22199,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[cfg_attr(crown, expect(crown::unrooted_must_root))]
      pub(crate) fn install_drag_gesture(&self, drag_gesture: DragGesture) {
          *self.drag_gesture.borrow_mut() = Some(drag_gesture);
-@@ -3249,33 +3459,47 @@
+@@ -3249,33 +3468,47 @@
  
      /// Maybe activate a link in this node or one of its ancestors when it is the target
      /// of an auxiliary click.
@@ -22243,7 +22259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let (browsing_context, window_open_type) = browsing_context.choose_a_navigable(
              cx,
              &DOMString::from_static("_blank"),
-@@ -3291,7 +3515,30 @@
+@@ -3291,7 +3524,30 @@
  
          let target_window = target_document.window();
          let target = Trusted::new(target_window);
@@ -25106,7 +25122,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use layout_api::{QueryMsg, SegmentGranularity};
  use script_bindings::codegen::GenericBindings::DocumentBinding::DocumentMethods;
-@@ -116,8 +115,9 @@
+@@ -24,6 +23,7 @@
+ use script_bindings::root::DomRoot;
+ use script_bindings::str::DOMString;
+ use servo_base::generic_channel::GenericCallback;
++use unicode_bidi::{BidiClass, bidi_class};
+ 
+ use crate::dom::clipboardevent::ClipboardEventType;
+ use crate::dom::event::{EventBubbles, EventCancelable};
+@@ -116,8 +116,9 @@
          let clipboard_event_type = match action {
              ClipboardAction::Copy => ClipboardEventType::Copy,
              ClipboardAction::Cut => ClipboardEventType::Cut,
@@ -25117,7 +25141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // The script_triggered flag is set if the action runs because of a script, e.g. document.execCommand()
          let script_triggered = false;
-@@ -134,7 +134,7 @@
+@@ -134,7 +135,7 @@
  
          // Step 2. Fire a clipboard event
          let event_target = editing_context.event_target();
@@ -25126,7 +25150,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let event = clipboard_event.upcast::<Event>();
          if !event.DefaultPrevented() {
-@@ -145,17 +145,28 @@
+@@ -145,17 +146,28 @@
                      // Implementations should create alternate text/html and text/plain
                      // clipboard formats when content in a web page is selected.
                      if let Some(selection) = editing_context.selection_content(cx) {
@@ -25160,7 +25184,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ClipboardEventType::Cut => {
                      if let Some(selection) = editing_context.selection_content(cx) &&
                          editing_context.cutting_enabled()
-@@ -170,17 +181,15 @@
+@@ -170,17 +182,15 @@
                          // Step 3.1.1. Copy the selected contents, if any, to the clipboard.
                          // Implementations should create alternate text/html and text/plain
                          // clipboard formats when content in a web page is selected.
@@ -25181,7 +25205,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                          // Step 3.1.4. Queue tasks to fire any events that should fire due to
                          // the modification, see §5.3 Integration with other scripts and
-@@ -241,7 +250,7 @@
+@@ -241,7 +251,7 @@
                      }
  
                      // Step 4.2 Fire a clipboard event named clipboardchange
@@ -25190,7 +25214,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  },
                  // Step 4.1 Return false.
                  ClipboardEventType::Paste => (),
-@@ -260,6 +269,7 @@
+@@ -260,6 +270,7 @@
          cx: &mut JSContext,
          target: &EventTarget,
          clipboard_event_type: ClipboardEventType,
@@ -25198,7 +25222,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) -> DomRoot<ClipboardEvent> {
          let clipboard_event = ClipboardEvent::new(
              cx,
-@@ -289,13 +299,29 @@
+@@ -289,13 +300,29 @@
                  drag_data_store.set_mode(Mode::ReadWrite);
              },
              ClipboardEventType::Paste => {
@@ -25235,7 +25259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  // Step 7.1.1
                  drag_data_store.set_mode(Mode::ReadOnly);
-@@ -303,10 +329,30 @@
+@@ -303,10 +330,30 @@
                  if trusted {
                      // Step 7.1.2.1 For each clipboard-part on the OS clipboard:
  
@@ -25269,7 +25293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                      // Step 7.1.2.1.2 TODO If clipboard-part represents file references, then for each file reference
                      // Step 7.1.2.1.3 TODO If clipboard-part contains HTML- or XHTML-formatted text then
-@@ -341,8 +387,40 @@
+@@ -341,8 +388,40 @@
          DomRoot::from(clipboard_event)
      }
  
@@ -25310,7 +25334,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1
          if drag_data_store.list_len() > 0 {
              // Step 1.1 Clear the clipboard.
-@@ -359,7 +437,7 @@
+@@ -359,7 +438,7 @@
                              data.to_string(),
                          ));
                      },
@@ -25319,7 +25343,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          // Step 1.2.2 If data is of a type listed in the mandatory data types list, then
                          // Step 1.2.2.1 Place part on clipboard with the appropriate OS clipboard format description
                          // Step 1.2.3 Else this is left to the implementation
-@@ -394,10 +472,43 @@
+@@ -394,10 +473,43 @@
          // This function does not do any checks for whether or not we are actually inside an
          // editing host, since those checks are performed by exec_command_for_command_id either way.
          let (command, argument) = match editing_action {
@@ -25365,7 +25389,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              EditingAction::SelectAll | EditingAction::Clipboard(_) => {
                  unreachable!("Should have been handled before this point.")
              },
-@@ -434,7 +545,6 @@
+@@ -434,7 +546,6 @@
              // > with value equal to the text the user provided. If the user inserts multiple
              // > characters at once or in quick succession, this specification does not define
              // > whether it is treated as one insertion or several consecutive insertions.
@@ -25373,7 +25397,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              EditingAction::InsertText(text) | EditingAction::InsertCompositionText(text) => (
                  DOMString::from_static("inserttext"),
                  DOMString::from(text.as_str()),
-@@ -451,6 +561,8 @@
+@@ -451,6 +562,8 @@
          hit_test_result: &HitTestResult,
      ) {
          assert_eq!(mouse_event.upcast::<Event>().type_(), atom!("mousedown"));
@@ -25382,7 +25406,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let Some(selection) = self.GetSelection(cx) else {
              return;
-@@ -523,7 +635,7 @@
+@@ -523,7 +636,7 @@
  }
  
  impl TextControlElementEditingContext {
@@ -25391,7 +25415,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match self {
              TextControlElementEditingContext::TextArea(text_area) => &**text_area,
              TextControlElementEditingContext::Input(input) => &**input,
-@@ -606,6 +718,51 @@
+@@ -606,6 +719,51 @@
          }
      }
  
@@ -25443,7 +25467,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn has_uncollapsed_selection(&self) -> bool {
          match self {
              EditingContext::TextControl(element) => {
-@@ -719,6 +876,22 @@
+@@ -719,6 +877,22 @@
          }
      }
  
@@ -25466,7 +25490,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn fire_paste_events(&self, text_content: &str) {
          match self {
              EditingContext::TextControl(element) => {
-@@ -738,9 +911,11 @@
+@@ -738,9 +912,11 @@
                  let Some(selection) = document.GetSelection(cx) else {
                      return;
                  };
@@ -25481,7 +25505,67 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .or_else(|| document.GetDocumentElement().map(DomRoot::upcast::<Node>))
                  {
                      let _ = selection.SelectAllChildren(cx, &node);
-@@ -780,7 +955,13 @@
+@@ -749,6 +925,59 @@
+         }
+     }
+ 
++    /// (kweb) What an arrow key to the left or right does here: `action` is for text from
++    /// left to right, and goes the other way in text from right to left. By the base direction
++    /// of the text, as in Chromium and for `Selection.modify()`; but from selected text to the
++    /// caret, to the side where that text has its end, by its letters.
++    pub(crate) fn turned_as_the_text_goes(
++        &self,
++        cx: &mut JSContext,
++        action: EditingAction,
++    ) -> EditingAction {
++        let EditingAction::MoveCursor(direction, motion, modify_selection) = action else {
++            return action;
++        };
++        // (Outside of what can be edited there is no caret to move.)
++        if let EditingContext::Document(document) = self &&
++            !document
++                .GetSelection(cx)
++                .and_then(|selection| selection.GetFocusNode(cx))
++                .is_some_and(|focus| focus.is_editable_or_editing_host())
++        {
++            return action;
++        }
++        let of_letters = (motion == EditingMotion::Grapheme &&
++            modify_selection == ModifySelection::No)
++            .then(|| self.selection_content(cx))
++            .flatten()
++            .and_then(|text| goes_from_right_to_left(&text));
++        let is_right_to_left = of_letters.unwrap_or_else(|| match self {
++            // (The parts of a date go from left to right anywhere.)
++            EditingContext::TextControl(TextControlElementEditingContext::Input(input))
++                if !input.is_textual_or_password() || input.is_edited_in_parts() =>
++            {
++                false
++            },
++            EditingContext::TextControl(control) => control
++                .text_control_element()
++                .as_element()
++                .style(cx)
++                .is_some_and(|style| {
++                    style.get_inherited_box().direction ==
++                        style::computed_values::direction::T::Rtl
++                }),
++            EditingContext::Document(document) => document
++                .GetSelection(cx)
++                .is_some_and(|selection| selection.focus_is_in_right_to_left_text(cx)),
++        });
++        let direction = match (is_right_to_left, direction) {
++            (false, direction) => direction,
++            (true, EditingDirection::Forward) => EditingDirection::Backward,
++            (true, EditingDirection::Backward) => EditingDirection::Forward,
++        };
++        EditingAction::MoveCursor(direction, motion, modify_selection)
++    }
++
+     pub(crate) fn perform_editing_action(&self, cx: &mut JSContext, action: EditingAction) -> bool {
+         if let Some(node) = self.event_target().downcast::<Node>() {
+             // A previous event listener, such as keydown or beforeinput, might have
+@@ -780,7 +1009,13 @@
              EditingContext::TextControl(element) => element
                  .text_control_element()
                  .perform_editing_action(cx, action),
@@ -25496,7 +25580,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -816,6 +997,14 @@
+@@ -801,6 +1036,17 @@
+     }
+ }
+ 
++/// (kweb) Whether the letters of this text go from right to left, if they all go one way.
++fn goes_from_right_to_left(text: &str) -> Option<bool> {
++    let mut ways = text.chars().filter_map(|character| match bidi_class(character) {
++        BidiClass::L => Some(false),
++        BidiClass::R | BidiClass::AL => Some(true),
++        _ => None,
++    });
++    let first = ways.next()?;
++    ways.all(|way| way == first).then_some(first)
++}
++
+ pub(crate) fn editing_action_from_keyboard_event(
+     event: &KeyboardTypesEvent,
+ ) -> Option<EditingAction> {
+@@ -816,6 +1062,14 @@
          .shortcut(CMD_OR_CONTROL, 'V', || {
              Some(EditingAction::Clipboard(ClipboardAction::Paste))
          })
@@ -25511,7 +25613,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: Figure out if the bit about Option+Enter works and whether or not this
          //       ends up providing the correct behavior on Mac. (i.e. whether or not
          //       Shift should be accepted in addition to Option.)
-@@ -895,6 +1084,22 @@
+@@ -895,6 +1149,22 @@
                  update_selection,
              ))
          })
@@ -25534,7 +25636,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          .shortcut(Modifiers::empty(), Key::Named(NamedKey::Home), || {
              Some(EditingAction::MoveCursor(
                  EditingDirection::Backward,
-@@ -985,10 +1190,150 @@
+@@ -985,10 +1255,150 @@
          .flatten()
  }
  
@@ -46633,7 +46735,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn is_read_only_or_disabled(&self) -> bool {
          self.is_readonly() || self.is_form_element_disabled()
      }
-@@ -1277,20 +1387,255 @@
+@@ -1277,20 +1387,260 @@
                  self.implicit_submission(cx);
              },
              KeyReaction::DispatchInput(text, input_type) => {
@@ -46669,6 +46771,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        };
 +        editor.sync(kind, &value.str(), step);
 +        Some(editor.display())
++    }
++
++    /// (kweb) Whether this is a date or time field, which is typed into part by part.
++    pub(crate) fn is_edited_in_parts(&self) -> bool {
++        self.input_type().as_specific().datetime_editor().is_some()
 +    }
 +
 +    /// (kweb) A key in a date or time field: see `datetime_editor`.
@@ -46890,7 +46997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-input-accept
      make_getter!(Accept, "accept");
  
-@@ -1475,6 +1820,11 @@
+@@ -1475,6 +1825,11 @@
      /// <https://html.spec.whatwg.org/multipage/#dom-input-valueasdate>
      #[expect(unsafe_code)]
      fn GetValueAsDate(&self, cx: &mut JSContext, mut return_value: MutableHandleObject) {
@@ -46902,7 +47009,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(date_time) = self
              .input_type()
              .as_specific()
-@@ -1912,6 +2262,7 @@
+@@ -1912,6 +2267,7 @@
      /// Steps range from 5.1 to 5.10 (specific to HTMLInputElement)
      pub(crate) fn form_datums(
          &self,
@@ -46910,7 +47017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          submitter: Option<FormSubmitterElement>,
          encoding: Option<&'static Encoding>,
      ) -> (Vec<FormDatum>, bool) {
-@@ -2007,15 +2358,26 @@
+@@ -2007,15 +2363,26 @@
                  // Step 5.2-5.7
                  let name = self.Name();
  
@@ -46941,7 +47048,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          })
                      },
                      // Step 5.8.2: Otherwise, for each file in selected files, create an entry with name and a File object representing the file, and append it to entry list.
-@@ -2253,7 +2615,10 @@
+@@ -2253,7 +2620,10 @@
              self.upcast::<Element>()
                  .set_placeholder_shown_state(no_gc, false);
          } else {
@@ -46953,7 +47060,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let has_value = !self.text_input.borrow().is_empty();
              self.upcast::<Element>()
                  .set_placeholder_shown_state(no_gc, has_placeholder && !has_value);
-@@ -2367,6 +2732,12 @@
+@@ -2367,6 +2737,12 @@
      }
  
      fn update_related_validity_states(&self, cx: &mut JSContext) {
@@ -46966,7 +47073,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *self.input_type() {
              InputType::Radio(_) => {
                  perform_radio_group_validation(cx, self, self.radio_group_name().as_ref())
-@@ -2384,9 +2755,58 @@
+@@ -2384,11 +2760,60 @@
              .set(changed_by_user && self.upcast::<Element>().focus_state());
          self.maybe_update_shared_selection();
          self.update_related_validity_states(cx);
@@ -46989,9 +47096,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            } else {
 +                self.input_type().as_specific().update_shadow_tree(cx, self);
 +            }
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// (kweb) Whether this is a text field whose inner tree is not made yet.
 +    fn ua_widget_not_made(&self) -> bool {
 +        self.input_type()
@@ -47005,7 +47112,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let node = self.upcast::<Node>();
 +        if !node.get_flag(NodeFlags::WANTS_UA_WIDGET) {
 +            return;
-         }
++        }
 +        node.set_flag(NodeFlags::WANTS_UA_WIDGET, false);
 +        if !node.is_connected() {
 +            return;
@@ -47024,10 +47131,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.input_type()
 +            .as_specific()
 +            .update_placeholder_contents(cx, self);
-     }
- 
++    }
++
      /// Fire the events a value change asks for, in spec order.
-@@ -2429,6 +2849,17 @@
+     ///
+     /// Shared function for the "fire `input`, then fire `change`" pair that several input
+@@ -2429,6 +2854,17 @@
              return;
          }
  
@@ -47045,7 +47154,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 3. Consume user activation given element's relevant global object.
          window.consume_user_activation();
  
-@@ -2453,8 +2884,18 @@
+@@ -2453,8 +2889,18 @@
          cx: &mut JSContext,
          response: Option<RgbColor>,
      ) {
@@ -47066,7 +47175,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2463,8 +2904,16 @@
+@@ -2463,8 +2909,16 @@
          cx: &mut JSContext,
          response: Option<Vec<SelectedFile>>,
      ) {
@@ -47085,7 +47194,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2475,7 +2924,11 @@
+@@ -2475,7 +2929,11 @@
          // This hides the control if the input element has lost focus, but doesn't do this for
          // file selection dialogs, which are often modal dialogs that may be represented as
          // separate windows.
@@ -47098,7 +47207,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              document
                  .embedder_controls()
                  .hide_embedder_control_for_element(self.upcast());
-@@ -2687,9 +3140,7 @@
+@@ -2687,9 +3145,7 @@
                  }
  
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -47109,7 +47218,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  self.validity_state(cx)
                      .perform_validation_and_update(cx, ValidationFlags::all());
-@@ -2712,6 +3163,25 @@
+@@ -2712,6 +3168,25 @@
                      .set_content(value);
                  self.update_placeholder_shown_state(cx.no_gc());
              },
@@ -47135,7 +47244,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("maxlength") if self.does_minmaxlength_apply() => match *attr.value() {
                  AttrValue::Int(_, value) => {
                      let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
-@@ -2746,9 +3216,7 @@
+@@ -2746,9 +3221,7 @@
                      }
                  }
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -47146,7 +47255,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              local_name!("readonly") => {
                  if self.input_type().is_textual() {
-@@ -2839,6 +3307,13 @@
+@@ -2839,6 +3312,13 @@
              .as_specific()
              .unbind_from_tree(cx, self, form_owner, context);
  
@@ -47160,7 +47269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.validity_state(cx)
              .perform_validation_and_update(cx, ValidationFlags::all());
      }
-@@ -2858,6 +3333,8 @@
+@@ -2858,6 +3338,8 @@
              .input_type()
              .as_specific()
              .handle_event(cx, self, event);
@@ -47169,7 +47278,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if event.is::<InputEvent>() {
              self.value_changed(cx, event.IsTrusted());
-@@ -2898,6 +3375,7 @@
+@@ -2898,6 +3380,7 @@
      fn attribute_affects_presentational_hints(&self, attr: AttrRef<'_>) -> bool {
          match attr.local_name() {
              &local_name!("type") => true,
@@ -47177,7 +47286,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              &local_name!("width") |
              &local_name!("height") |
              &local_name!("hspace") |
-@@ -2938,8 +3416,13 @@
+@@ -2938,8 +3421,13 @@
      }
  
      fn validity_state(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
@@ -47193,7 +47302,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn satisfies_constraints(&self) -> bool {
-@@ -2949,6 +3432,12 @@
+@@ -2949,6 +3437,12 @@
          validity_state.invalid_flags().is_empty()
      }
  
@@ -63480,10 +63589,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn composed_anchor_position(&self) -> Option<RootedSelectionBoundary> {
          let range = self.range.borrow();
          let range = range.as_ref()?;
-@@ -810,6 +869,69 @@
+@@ -810,6 +869,83 @@
          }
      }
  
++    /// (kweb) Whether the text the focus is in goes from right to left: the base direction,
++    /// whatever the letters there are.
++    pub(crate) fn focus_is_in_right_to_left_text(&self, cx: &mut JSContext) -> bool {
++        self.GetFocusNode(cx)
++            .and_then(|focus| {
++                focus
++                    .inclusive_ancestors(crate::dom::iterators::ShadowIncluding::No)
++                    .find_map(|node| node.downcast::<crate::dom::element::Element>()?.style(cx))
++            })
++            .is_some_and(|style| {
++                style.get_inherited_box().direction == style::computed_values::direction::T::Rtl
++            })
++    }
++
 +    /// (kweb) The focus is moved by `step`, `forward` or not, as a user moves a caret;
 +    /// with `extend` the anchor stays, else the selection is a caret there. Whether
 +    /// anything could be moved. For `Selection.modify()` and for the keys that move a
@@ -63550,7 +63673,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Call [`Selection::SetBaseAndExtent`] with the given `anchor` and `focus`
      /// arguments. Like `SetBaseAndExtent` the selection direction is determined by the
      /// order of `anchor` and `focus` in the DOM.
-@@ -921,6 +1043,67 @@
+@@ -921,6 +1057,56 @@
          }
      }
  
@@ -63592,18 +63715,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +        // Steps 5 to 8. The effective direction: "left" and "right" by the inline
 +        // base direction of the focus.
-+        let mut right_to_left = || {
-+            self.GetFocusNode(cx)
-+                .and_then(|focus| {
-+                    focus
-+                        .inclusive_ancestors(crate::dom::iterators::ShadowIncluding::No)
-+                        .find_map(|node| node.downcast::<crate::dom::element::Element>()?.style(cx))
-+                })
-+                .is_some_and(|style| {
-+                    style.get_inherited_box().direction ==
-+                        style::computed_values::direction::T::Rtl
-+                })
-+        };
++        let mut right_to_left = || self.focus_is_in_right_to_left_text(cx);
 +        let forward = match direction.as_str() {
 +            "forward" => true,
 +            "backward" => false,
@@ -63618,7 +63730,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/selection-api/#dom-selection-getrangeat>
      fn GetRangeAt(&self, cx: &mut JSContext, index: u32) -> Fallible<DomRoot<Range>> {
          // > The method must throw an IndexSizeError exception if index is not 0, or if this
-@@ -1468,11 +1651,33 @@
+@@ -1468,11 +1654,33 @@
          };
  
          let mut user_select_cache = Default::default();
@@ -63653,7 +63765,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
              if node.used_user_select(cx.no_gc(), &mut user_select_cache) == UsedUserSelect::None {
                  continue;
-@@ -1482,10 +1687,150 @@
+@@ -1482,10 +1690,150 @@
              let Some(text) = character_data.rendered_text(range) else {
                  continue;
              };
@@ -63806,7 +63918,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
-@@ -1733,7 +2078,23 @@
+@@ -1733,7 +2081,23 @@
      fn traversal(&self) -> VisibleSelectionTraversal<'no_gc> {
          let start_position = position_in_flat_tree_for_selection(self.no_gc, &self.start);
          let end_position = position_in_flat_tree_for_selection(self.no_gc, &self.end);
@@ -63830,7 +63942,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              following: start_position
                  .node()
                  .following_flat_tree_nodes_unrooted(self.no_gc),
-@@ -1751,6 +2112,9 @@
+@@ -1751,6 +2115,9 @@
      end: FlatTreeNodePosition,
      finished: bool,
      skip_subtree: bool,
@@ -63840,7 +63952,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl<'no_gc> Iterator for VisibleSelectionTraversal<'no_gc> {
-@@ -1781,7 +2145,9 @@
+@@ -1781,7 +2148,9 @@
                      {
                          self.skip_subtree = true;
                      }
@@ -63851,7 +63963,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      if let Some(element) = node.downcast::<Element>() &&
                          let Some(shadow_root) = element.shadow_root() &&
                          shadow_root.is_user_agent_widget()
-@@ -1914,3 +2280,60 @@
+@@ -1914,3 +2283,60 @@
          }
      }
  }

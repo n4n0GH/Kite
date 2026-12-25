@@ -7887,6 +7887,7 @@ dependencies = [
  "stylo_traits",
  "unicode-properties",
  "unicode-script",
+ "unicode-segmentation",
  "url",
  "uuid 1.29.0",
  "webrender_api",

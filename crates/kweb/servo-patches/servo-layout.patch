@@ -2589,7 +2589,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              ),
              _ => false,
          }
-@@ -393,44 +553,221 @@
+@@ -393,44 +553,253 @@
          check_corner(rect.bottom_left(), &border_radius.bottom_left, false, true)
  }
  
@@ -2653,6 +2653,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    is_point_in_line: bool,
 +    /// Whether a box around it is out of the flow.
 +    is_out_of_flow: bool,
++    /// Whether it is in a line that goes from right to left.
++    is_line_rtl: bool,
 +}
 +
 +impl Surroundings {
@@ -2680,7 +2682,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    is_beside: bool,
 +    /// How far away it is: to the side if it is beside the point, else up or down.
 +    distance: Au,
++    order: TextOrder,
 +}
++
++/// Where a text is among the texts that are laid out together: which those are, and how many
++/// characters are before it. In a line with text from right to left it isn't where it is seen.
++type TextOrder = Option<(usize, Utf32CodeUnits)>;
 +
 +impl PlaceSearch {
 +    /// Something to select, from `top` to `bottom` and `width` wide. `place` is given
@@ -2693,13 +2700,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        point: Point2D<Au, CSSPixel>,
 +        width: Au,
 +        (top, bottom): (Au, Au),
-+        is_point_in_line: bool,
++        around: &Surroundings,
 +        only_if_closer: bool,
++        order: TextOrder,
 +        place: impl FnOnce(std::cmp::Ordering) -> Option<PlaceForSelection>,
 +    ) {
 +        use std::cmp::Ordering;
 +        let where_point_is = match () {
-+            _ if is_point_in_line => Ordering::Equal,
++            _ if around.is_point_in_line => Ordering::Equal,
 +            _ if point.y < top => Ordering::Less,
 +            _ if point.y > bottom => Ordering::Greater,
 +            _ => Ordering::Equal,
@@ -2716,9 +2724,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                (false, true) => false,
 +                // Of what is in one line, the first if the point is above and the last if not.
 +                _ => {
++                    let is_later = || match (order, closest.order) {
++                        (Some((these, order)), Some((those, other))) if these == those => {
++                            order > other
++                        },
++                        // (What is in a line is looked at from left to right.)
++                        _ => !around.is_line_rtl,
++                    };
 +                    distance < closest.distance ||
 +                        (distance == closest.distance &&
-+                            where_point_is != Ordering::Less &&
++                            is_later() == (where_point_is != Ordering::Less) &&
 +                            !only_if_closer)
 +                },
 +            };
@@ -2732,6 +2747,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                place,
 +                is_beside,
 +                distance,
++                order,
 +            });
 +        }
 +    }
@@ -2754,7 +2770,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        }
 +        let size = text.base.rect().size;
 +        let line = around.line.unwrap_or((Au(0), size.height));
-+        self.note(tag.node, point, size.width, line, around.is_point_in_line, false, |point_is| {
++        let run = &text.run_data;
++        let order = Some((
++            Arc::as_ptr(&run.text_content) as usize,
++            run.character_range_in_ifc_text.start + text.character_range_in_dom_node.start,
++        ));
++        self.note(tag.node, point, size.width, line, around, false, order, |point_is| {
 +            Some(PlaceForSelection::InText(match point_is {
 +                std::cmp::Ordering::Less => text.character_offset_at_edge(false),
 +                std::cmp::Ordering::Equal => text.character_offset_along(point.x)?,
@@ -2776,6 +2797,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                let line = (Au(0), positioning.base.rect().height());
 +                around.line = Some(line);
 +                around.is_point_in_line |= line.0 <= point.y && point.y <= line.1;
++                around.is_line_rtl = !positioning.style.borrow().writing_mode.is_bidi_ltr();
 +            },
 +            _ => {},
 +        }
@@ -2792,9 +2814,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        let level = children.iter().filter(is_level);
 +        let others = children.iter().filter(|child| !is_level(child));
 +        for child in level.chain(others) {
++            // (What is in a line is as far away as the line.)
++            let distance = || {
++                let distance = distance_to(child)?;
++                Some(match around.line {
++                    Some((top, bottom)) => {
++                        distance.min((top - point.y).max(point.y - bottom).max(Au(0)))
++                    },
++                    None => distance,
++                })
++            };
 +            if !around.is_point_in_line &&
 +                let Some(closest) = &self.closest &&
-+                let Some(distance) = distance_to(child) &&
++                let Some(distance) = distance() &&
 +                distance > if closest.is_beside { Au(0) } else { closest.distance }
 +            {
 +                continue;
@@ -2816,7 +2848,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                        let Some(tag) = base.tag.filter(|tag| tag.pseudo_element_chain.is_empty())
 +                    {
 +                        let line = around.line.unwrap_or((Au(0), base.rect().height()));
-+                        self.note(tag.node, point, Au(0), line, around.is_point_in_line, true, |_| {
++                        self.note(tag.node, point, Au(0), line, &around, true, None, |_| {
 +                            Some(PlaceForSelection::Before)
 +                        });
 +                    }
@@ -2833,7 +2865,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                    {
 +                        let line = around.line.unwrap_or((area.min_y(), area.max_y()));
 +                        let point = Point2D::new(point.x - area.min_x(), point.y);
-+                        self.note(tag.node, point, area.width(), line, around.is_point_in_line, false, |point_is| {
++                        self.note(tag.node, point, area.width(), line, &around, false, None, |point_is| {
 +                            Some(match point_is {
 +                                std::cmp::Ordering::Less => PlaceForSelection::Before,
 +                                std::cmp::Ordering::Equal => place_beside_picture(point.x, area.width(), &style),
@@ -3310,7 +3342,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// A mapping from [`ClipId`] To WebRender [`ClipChainId`] used when building this WebRender
      /// display list.
      clip_map: Vec<ClipChainId>,
-@@ -151,9 +215,44 @@
+@@ -151,9 +215,46 @@
      /// and is the focused frame in the frame tree.
      frame_focused: bool,
  
@@ -3320,6 +3352,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    /// (kweb) See `ReflowRequest::nodes_that_may_cancel_wheel`.
 +    may_cancel_wheel: Option<Arc<rustc_hash::FxHashSet<OpaqueNode>>>,
 +    editing_caret_painted: bool,
++    /// (kweb) The line that is painted, where a caret may be.
++    line: Option<Arc<PositioningFragment>>,
 +
 +    /// (kweb) The masks of clip paths' polygons that are not convex.
 +    polygon_masks: &'a mut polygon_mask::PolygonMasks,
@@ -3355,7 +3389,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  struct InspectorHighlight {
-@@ -195,6 +294,16 @@
+@@ -195,6 +296,16 @@
  }
  
  impl DisplayListBuilder<'_> {
@@ -3372,7 +3406,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[expect(clippy::too_many_arguments)]
      pub(crate) fn build(
          stacking_context_tree: &mut StackingContextTree,
-@@ -206,7 +315,24 @@
+@@ -206,7 +317,24 @@
          paint_timing_handler: &mut PaintTimingHandler,
          reflow_statistics: &mut ReflowStatistics,
          frame_focused: bool,
@@ -3397,7 +3431,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Build the rest of the display list which inclues all of the WebRender primitives.
          let paint_info = &mut stacking_context_tree.paint_info;
          let pipeline_id = paint_info.pipeline_id;
-@@ -236,12 +362,17 @@
+@@ -236,12 +364,17 @@
  
          let _span = profile_traits::trace_span!("DisplayListBuilder::build").entered();
          let mut builder = DisplayListBuilder {
@@ -3415,11 +3449,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              clip_map: Default::default(),
              image_resolver,
              device_pixel_ratio,
-@@ -251,7 +382,18 @@
+@@ -251,7 +384,19 @@
              container_timing_enabled: pref!(container_timing_enabled),
              shell_background_color,
              frame_focused,
 +            editing_caret,
++            line: None,
 +            editing_caret_painted: false,
 +            may_cancel_wheel,
 +            polygon_masks,
@@ -3434,7 +3469,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          // Clear any caret color from previous display list constructions.
-@@ -263,6 +405,12 @@
+@@ -263,6 +408,12 @@
              builder.add_clip_to_display_list(clip);
          }
  
@@ -3447,7 +3482,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Add a single hit test that covers the entire viewport, so that WebRender knows
          // which pipeline it hits when doing hit testing.
          let pipeline_id = builder.paint_info.pipeline_id;
-@@ -276,20 +424,327 @@
+@@ -276,20 +427,327 @@
              (0, 0), /* tag */
          );
  
@@ -3776,7 +3811,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn mark_is_paintable(&mut self) {
          self.paint_timing_handler.mark_document_is_paintable();
      }
-@@ -336,7 +791,14 @@
+@@ -336,7 +794,14 @@
                          info.origin,
                          *parent_spatial_node_id,
                          info.transform_style,
@@ -3792,7 +3827,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          info.kind,
                      );
                      self.wr().pop_reference_frame();
-@@ -386,7 +848,37 @@
+@@ -386,7 +851,37 @@
          );
  
          let spatial_id = self.spatial_id(clip.parent_scroll_node_id);
@@ -3831,7 +3866,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              self.wr().define_clip_rect(spatial_id, clip.rect)
          } else {
              self.wr().define_clip_rounded_rect(
-@@ -434,6 +926,8 @@
+@@ -434,6 +929,8 @@
              rect,
              parent_scroll_node_id: state.spatial_id,
              parent_clip_id: state.clip_id,
@@ -3840,7 +3875,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }))
      }
  
-@@ -482,12 +976,16 @@
+@@ -482,12 +979,16 @@
          true
      }
  
@@ -3859,7 +3894,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
  
          let mut is_blend_container = stacking_context.children.iter().any(|child| {
-@@ -499,10 +997,16 @@
+@@ -499,10 +1000,16 @@
          let mix_blend_mode;
          let mut filters: Vec<_>;
          let mut stacking_context_flags = StackingContextFlags::empty();
@@ -3876,7 +3911,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  mix_blend_mode = effects.mix_blend_mode.to_webrender();
  
-@@ -516,14 +1020,23 @@
+@@ -516,14 +1023,23 @@
  
                  // WebRender only uses the stacking context to apply certain effects. If we don't
                  // actually need to create a stacking context, just avoid creating one.
@@ -3902,7 +3937,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  }
  
                  // Create the filter pipeline.
-@@ -534,10 +1047,44 @@
+@@ -534,10 +1050,44 @@
                      .map(|filter| FilterToWebRender::to_webrender(filter, &style))
                      .collect();
                  if effects.opacity != 1.0 {
@@ -3950,7 +3985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  }
              },
              // WebRender only needs a stacking context at the root when the root stacking
-@@ -546,7 +1093,7 @@
+@@ -546,7 +1096,7 @@
                  mix_blend_mode = MixBlendMode::Normal;
                  filters = Vec::new();
              },
@@ -3959,7 +3994,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          if is_blend_container {
-@@ -563,6 +1110,43 @@
+@@ -563,6 +1113,43 @@
          };
          let spatial_id = self.spatial_id(stacking_context.scroll_tree_node_id);
  
@@ -4003,7 +4038,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.wr().push_stacking_context(
              spatial_id,
              PrimitiveFlags::default(),
-@@ -573,10 +1157,91 @@
+@@ -573,10 +1160,91 @@
              &[], // filter_datas
              wr::RasterSpace::Screen,
              stacking_context_flags,
@@ -4097,7 +4132,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn common_properties(
-@@ -590,7 +1255,9 @@
+@@ -590,7 +1258,9 @@
          // for fragments that paint their entire border rectangle.
          wr::CommonItemProperties {
              clip_rect,
@@ -4108,7 +4143,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              clip_chain_id: self.clip_chain_id(state.clip_id),
              flags: style.webrender_primitive_flags(),
          }
-@@ -827,11 +1494,72 @@
+@@ -827,11 +1497,72 @@
  }
  
  impl PaintTraversalHandler for DisplayListBuilder<'_> {
@@ -4183,7 +4218,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
      fn visit_stacking_context(
          &mut self,
-@@ -842,18 +1570,34 @@
+@@ -842,18 +1573,34 @@
          if self.push_webrender_stacking_context_for_transform_if_necessary(stacking_context) {
              stacking_contexts_pushed += 1;
          }
@@ -4224,7 +4259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for _ in 0..stacking_contexts_pushed {
              self.wr().pop_stacking_context();
          }
-@@ -877,7 +1621,20 @@
+@@ -877,7 +1624,20 @@
              return;
          };
  
@@ -4246,7 +4281,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn visit_iframe(&mut self, state: &TraversalState, fragment: &Arc<IFrameFragment>) {
-@@ -921,6 +1678,24 @@
+@@ -921,6 +1681,24 @@
              pipeline_id,
              true,
          );
@@ -4271,7 +4306,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // From <https://www.w3.org/TR/paint-timing/#mark-paint-timing>:
          // > A parent frame should not be aware of the paint events from its
          // > child iframes, and vice versa. This means that a frame that
-@@ -944,26 +1719,46 @@
+@@ -944,26 +1722,46 @@
          }
  
          let image_rendering = style.get_inherited_box().image_rendering.to_webrender();
@@ -4326,7 +4361,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
              if self
                  .paint_timing_handler
-@@ -1007,7 +1802,7 @@
+@@ -1007,7 +1805,7 @@
              Fragment::build_display_list_for_broken_image_border(self, &containing_block, &common);
          }
  
@@ -4335,7 +4370,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              // If there is no selected style, just fall back to using the unfocused selection color,
              // which is strictly better than not drawing a selection highlight.
              let selected_style = fragment.selected_style.borrow();
-@@ -1023,7 +1818,7 @@
+@@ -1023,7 +1821,7 @@
                  self.wr().push_rect(
                      &common,
                      containing_block.to_webrender(),
@@ -4344,7 +4379,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  );
              }
          }
-@@ -1042,10 +1837,51 @@
+@@ -1042,10 +1840,57 @@
              return;
          }
          Fragment::build_display_list_for_text_fragment(fragment, self, state, &line_box_rect);
@@ -4372,6 +4407,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                (scroll_id.0, 0), /* tag */
 +            );
 +        }
++    }
++
++    fn visit_line(&mut self, line: &Arc<PositioningFragment>) {
++        if self.frame_focused {
++            self.line = Some(line.clone());
++        }
      }
  
 -    fn visit_positioning(&mut self, _state: &TraversalState, fragment: &Arc<PositioningFragment>) {
@@ -4397,7 +4438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// This is an implementation of step 3 from:
-@@ -1079,7 +1915,34 @@
+@@ -1079,7 +1924,34 @@
  
          // This can happen if the root fragment does not have a `<body>` child (either because it is
          // `display: none` or `display: contents`) or if the `<body>`'s background is transparent.
@@ -4432,7 +4473,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return;
          }
  
-@@ -1097,9 +1960,11 @@
+@@ -1097,9 +1969,11 @@
  
          let background_color =
              source_style.resolve_color(&source_style.get_background().background_color);
@@ -4446,7 +4487,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              self.wr().push_rect(&common, painting_area, color);
  
              // From <https://www.w3.org/TR/paint-timing/#sec-terminology>:
-@@ -1119,7 +1984,7 @@
+@@ -1119,7 +1993,7 @@
              painting_area_override: Some(painting_area),
              positioning_area_override: None,
          };
@@ -4455,7 +4496,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn visit_box_for_outline(&mut self, state: &TraversalState, fragment: &Arc<BoxFragment>) {
-@@ -1189,13 +2054,84 @@
+@@ -1189,13 +2063,84 @@
          state: &TraversalState,
          line_box_rect: &PhysicalRect<Au>,
      ) {
@@ -4541,7 +4582,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              &mut builder.glyph_buffer,
              &fragment.glyphs,
              baseline_origin,
-@@ -1207,19 +2143,77 @@
+@@ -1207,19 +2152,77 @@
          }
  
          let parent_style = fragment.style();
@@ -4622,7 +4663,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              builder.wr().push_shadow(
                  &wr::SpaceAndClipInfo {
                      spatial_id: common.spatial_id,
-@@ -1234,7 +2228,9 @@
+@@ -1234,7 +2237,9 @@
              );
          }
  
@@ -4633,7 +4674,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          for decoration in [
              TextDecorationLine::UNDERLINE,
-@@ -1252,23 +2248,178 @@
+@@ -1252,23 +2257,178 @@
              );
          }
  
@@ -4827,7 +4868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          {
              // From <https://www.w3.org/TR/paint-timing/#contentful>:
              // An element target is contentful when one or more of the following apply:
-@@ -1281,7 +2432,7 @@
+@@ -1281,7 +2441,7 @@
                      state,
                      &state.container_timing_roots,
                      state.containing_element_tag,
@@ -4836,7 +4877,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      common.clip_rect,
                      None,
                      None,
-@@ -1314,7 +2465,7 @@
+@@ -1314,7 +2474,7 @@
              TextDecorationLine::LINE_THROUGH,
          );
  
@@ -4845,7 +4886,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              builder.wr().pop_all_shadows();
          }
      }
-@@ -1333,13 +2484,20 @@
+@@ -1333,13 +2493,20 @@
  
          let font_size = parent_style.get_font().font_size;
          let dppx = builder.device_pixel_ratio.get();
@@ -4867,7 +4908,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  },
              };
  
-@@ -1360,10 +2518,13 @@
+@@ -1360,10 +2527,13 @@
  
              let (color, style, y_offset, height) = match text_decoration_line {
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-underline>
@@ -4882,7 +4923,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  // <https://drafts.csswg.org/css-text-decor-4/#valdef-text-decoration-line-spelling-error>
-@@ -1393,14 +2554,20 @@
+@@ -1393,14 +2563,20 @@
                  TextDecorationLine::LINE_THROUGH => (
                      text_decoration.color,
                      text_decoration.style,
@@ -4905,7 +4946,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      resolve_thickness(&text_decoration.thickness),
                  ),
                  _ => unreachable!("Got unexpected text decoration line"),
-@@ -1409,6 +2576,11 @@
+@@ -1409,6 +2585,11 @@
              if style == ComputedTextDecorationStyle::None {
                  continue;
              }
@@ -4917,7 +4958,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
              let mut rect = rect;
              rect.origin.y += y_offset;
-@@ -1442,7 +2614,7 @@
+@@ -1442,7 +2623,7 @@
                  &rect,
                  wavy_line_thickness,
                  wr::LineOrientation::Horizontal,
@@ -4926,7 +4967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  style.to_webrender(),
              );
  
-@@ -1459,7 +2631,7 @@
+@@ -1459,7 +2640,7 @@
                      &rect,
                      wavy_line_thickness,
                      wr::LineOrientation::Horizontal,
@@ -4935,7 +4976,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      style.to_webrender(),
                  );
              }
-@@ -1471,6 +2643,12 @@
+@@ -1471,6 +2652,12 @@
          containing_block: &PhysicalRect<Au>,
          common: &CommonItemProperties,
      ) {
@@ -4948,13 +4989,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let border_side = BorderSide {
              color: ColorF::BLACK,
              style: wr::BorderStyle::Inset,
-@@ -1490,6 +2668,91 @@
+@@ -1490,17 +2677,107 @@
          );
      }
  
-+    /// (kweb) How far from the start of a text fragment a range of the characters of
-+    /// its text node begins and ends, if any of it is in the fragment. (As the
-+    /// selection below, this is for text in lines from left to right.)
++    /// (kweb) How far from the left of a text fragment a range of the characters of its text
++    /// node is seen, from where to where, if any of it is in the fragment.
 +    fn advances_of_dom_range(
 +        fragment: &TextFragment,
 +        dom_range: std::ops::Range<servo_base::text::Utf32CodeUnits>,
@@ -4966,32 +5006,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        if fragment_range.start >= range.end || fragment_range.end <= range.start {
 +            return None;
 +        }
-+        let mut character = fragment_range.start;
-+        let mut advance = Au::zero();
-+        let mut start = None;
-+        let mut end = None;
-+        for glyph_store in fragment.glyphs.iter() {
-+            for glyph in glyph_store.glyphs() {
-+                if character >= range.end {
-+                    break;
-+                }
-+                if character >= range.start {
-+                    start = start.or(Some(advance));
-+                }
-+                character += glyph.character_count();
-+                advance += glyph.advance();
-+                if glyph.char_is_word_separator() {
-+                    advance += fragment.justification_adjustment;
-+                }
-+                if start.is_some() {
-+                    end = Some(advance);
-+                }
-+            }
-+        }
-+        match (start, end) {
-+            (Some(start), Some(end)) if end > start => Some((start, end)),
-+            _ => None,
-+        }
++        let (left, right) = fragment.extent_of(&range);
++        (left < right).then_some((left, right))
 +    }
 +
 +    /// (kweb) <https://drafts.csswg.org/css-highlight-api-1/#painting>: the rectangles
@@ -5038,9 +5054,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    }
 +
      // TODO: This caret/text selection implementation currently does not account for vertical text
-     // and RTL text properly.
+-    // and RTL text properly.
++    // properly.
      fn build_display_list_for_text_selection(
-@@ -1498,9 +2761,39 @@
+         fragment: &TextFragment,
+         builder: &mut DisplayListBuilder<'_>,
          state: &TraversalState,
          line_box_rect: &PhysicalRect<Au>,
      ) {
@@ -5082,7 +5100,67 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          };
  
          // The selection character range is in pre-transformed character offsets, so use the
-@@ -1597,7 +2890,7 @@
+@@ -1526,55 +2803,14 @@
+             return;
+         }
+ 
+-        let mut current_character_index = fragment.character_range_in_dom_node.start;
+-        let mut current_advance = Au::zero();
+-        let mut start_advance = None;
+-        let mut end_advance = None;
+-        for glyph_store in fragment.glyphs.iter() {
+-            let glyph_store_character_count = glyph_store.character_count();
+-            if current_character_index + glyph_store_character_count <
+-                selection_character_range.start
+-            {
+-                current_advance += glyph_store.total_advance() +
+-                    (fragment.justification_adjustment *
+-                        glyph_store.total_word_separators() as i32);
+-                current_character_index += glyph_store_character_count;
+-                continue;
+-            }
+-
+-            if current_character_index >= selection_character_range.end {
+-                break;
+-            }
+-
+-            for glyph in glyph_store.glyphs() {
+-                if current_character_index >= selection_character_range.start {
+-                    start_advance = start_advance.or(Some(current_advance));
+-                }
+-
+-                current_character_index += glyph.character_count();
+-                current_advance += glyph.advance();
+-                if glyph.char_is_word_separator() {
+-                    current_advance += fragment.justification_adjustment;
+-                }
+-
+-                if current_character_index <= selection_character_range.end {
+-                    end_advance = Some(current_advance);
+-                }
+-            }
+-        }
+-
+-        let start_x = start_advance.unwrap_or(current_advance);
+-        let end_x = end_advance.unwrap_or(current_advance);
+-
+-        let fragment_rect = fragment.base.rect();
+-        let fragment_origin =
+-            (state.origin + fragment_rect.origin.to_vector()) + Vector2D::new(start_x, Au::zero());
++        let fragment_origin = state.origin + fragment.base.rect().origin.to_vector();
+ 
+         let parent_style = fragment.style();
+         if !selection_character_range.is_empty() {
++            let (left, right) = fragment.extent_of(&selection_character_range);
+             let selection_rect = Rect::new(
+-                Point2D::new(fragment_origin.x, line_box_rect.min_y()),
+-                Size2D::new(end_x - start_x, line_box_rect.height()),
++                Point2D::new(fragment_origin.x + left, line_box_rect.min_y()),
++                Size2D::new(right - left, line_box_rect.height()),
+             )
+             .to_webrender();
+ 
+@@ -1597,7 +2833,7 @@
              return;
          }
  
@@ -5091,7 +5169,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return;
          }
  
-@@ -1616,31 +2909,7 @@
+@@ -1607,8 +2843,32 @@
+             return;
+         }
+ 
++        // (kweb) Where the text before the caret goes the other way, that ends elsewhere in the
++        // line, and the caret is there, not at both places.
++        let at = selection_character_range.start;
++        let follows_in_line = |line: &Arc<PositioningFragment>| {
++            line.children.iter().any(|other| match other {
++                Fragment::Text(other) => {
++                    let held = &other.character_range_in_dom_node;
++                    Arc::ptr_eq(&other.run_data, run_data) && held.start < at && held.end == at
++                },
++                _ => false,
++            })
++        };
++        if fragment.character_range_in_dom_node.start == at &&
++            builder.line.as_ref().is_some_and(follows_in_line)
++        {
++            return;
++        }
++
++        // (kweb) The caret is on the side of its place that the text after it is not on, where
++        // that goes to the left: before the first letter it was outside of a field otherwise.
++        let [mut x] = fragment.places_of([at]);
++        if fragment.is_right_to_left() {
++            x -= INSERTION_POINT_LOGICAL_WIDTH;
++        }
+         let insertion_point_rect = Rect::new(
+-            fragment_origin,
++            fragment_origin + Vector2D::new(x, Au::zero()),
+             Size2D::new(
+                 INSERTION_POINT_LOGICAL_WIDTH,
+                 fragment.font_metrics.line_gap,
+@@ -1616,31 +2876,7 @@
          )
          .to_webrender();
  
@@ -5124,7 +5236,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  }
  
-@@ -1685,6 +2954,26 @@
+@@ -1685,6 +2921,26 @@
              .get_or_init(|| self.fragment.border_radius())
      }
  
@@ -5151,7 +5263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn content_rect(&self) -> &units::LayoutRect {
          self.content_rect.get_or_init(|| {
              self.fragment
-@@ -1785,6 +3074,18 @@
+@@ -1785,6 +3041,18 @@
          if !self.fragment.is_table_grid_with_collapsed_borders() {
              self.build_border(builder, state);
          }
@@ -5170,7 +5282,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let overflow = self
              .fragment
-@@ -1799,9 +3100,12 @@
+@@ -1799,9 +3067,12 @@
              let mut inner_state = state.clone();
              inner_state.spatial_id = self
                  .fragment
@@ -5185,7 +5297,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
              self.build_hit_test(
                  builder,
-@@ -1810,27 +3114,45 @@
+@@ -1810,27 +3081,45 @@
                      .scrollable_overflow()
                      .translate(self.containing_block_origin.to_vector())
                      .to_webrender(),
@@ -5233,7 +5345,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
      }
  
-@@ -1841,7 +3163,19 @@
+@@ -1841,7 +3130,19 @@
          painter: &BackgroundPainter,
      ) {
          let b = painter.style.get_background();
@@ -5254,7 +5366,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if background_color.alpha > 0.0 {
              // https://drafts.csswg.org/css-backgrounds/#background-color
              // “The background color is clipped according to the background-clip
-@@ -1849,9 +3183,17 @@
+@@ -1849,9 +3150,17 @@
              let layer_index = b.background_image.0.len() - 1;
              let bounds = painter.painting_area(self, builder, layer_index);
              let common = painter.common_properties(self, builder, state, layer_index, bounds);
@@ -5273,7 +5385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
              // From <https://www.w3.org/TR/paint-timing/#sec-terminology>:
              // First paint ... includes non-default background paint and the enclosing box of an iframe.
-@@ -1861,7 +3203,10 @@
+@@ -1861,7 +3170,10 @@
              }
          }
  
@@ -5285,7 +5397,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn build_backdrop_filter(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
-@@ -1883,12 +3228,22 @@
+@@ -1883,12 +3195,22 @@
              return;
          }
  
@@ -5309,7 +5421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut common = builder.common_properties(state, self.border_rect, style);
          if let Some(clip_chain_id) = self.border_edge_clip(builder, state, false) {
-@@ -1897,6 +3252,43 @@
+@@ -1897,6 +3219,43 @@
          builder.wr().push_backdrop_filter(&common, &filters, &[]);
      }
  
@@ -5353,7 +5465,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn build_background(&mut self, builder: &mut DisplayListBuilder, state: &TraversalState) {
          let flags = self.fragment.base.flags;
  
-@@ -1916,6 +3308,14 @@
+@@ -1916,6 +3275,14 @@
          if let BackgroundMode::None = self.fragment.background_mode {
              return;
          }
@@ -5368,7 +5480,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // Paint all extra backgrounds for this BoxFragment. These are painted first, as that's
          // the order that they are expected to be painted for table cells (where this feature
-@@ -1941,17 +3341,159 @@
+@@ -1941,17 +3308,159 @@
              painting_area_override: None,
              positioning_area_override: None,
          };
@@ -5528,7 +5640,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let need_blend_container = b
              .background_blend_mode
              .0
-@@ -2006,46 +3548,24 @@
+@@ -2006,46 +3515,24 @@
                      if needs_blending {
                          push_stacking_context(builder, layer.blend_mode, Default::default());
                      }
@@ -5583,7 +5695,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      if needs_blending {
                          builder.wr().pop_stacking_context();
                      }
-@@ -2057,8 +3577,13 @@
+@@ -2057,8 +3544,13 @@
                  ResolvedImage::Image { image, size, url } => {
                      // FIXME: https://drafts.csswg.org/css-images-4/#the-image-resolution
                      let dppx = 1.0;
@@ -5599,7 +5711,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      let layer =
                          background::layout_layer(self, painter, builder, state, index, intrinsic);
  
-@@ -2087,26 +3612,12 @@
+@@ -2087,26 +3579,12 @@
                              push_stacking_context(builder, layer.blend_mode, Default::default());
                          }
  
@@ -5632,7 +5744,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          }
  
                          if needs_blending {
-@@ -2158,7 +3669,7 @@
+@@ -2158,7 +3636,7 @@
  
      fn build_border_side(&self, style_color: BorderStyleColor) -> wr::BorderSide {
          wr::BorderSide {
@@ -5641,7 +5753,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              style: match style_color.style {
                  BorderStyle::None => wr::BorderStyle::None,
                  BorderStyle::Solid => wr::BorderStyle::Solid,
-@@ -2272,7 +3783,16 @@
+@@ -2272,7 +3750,16 @@
              return;
          }
  
@@ -5659,7 +5771,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: self.build_border_side(style_color.top),
              right: self.build_border_side(style_color.right),
-@@ -2363,7 +3883,7 @@
+@@ -2363,7 +3850,7 @@
              Ok(ResolvedImage::Color(color)) => {
                  // NinePatchBorderSource doesn't support a lone color, so pretend that
                  // its a linear gradient.
@@ -5668,7 +5780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  let gradient = builder.wr().create_gradient(
                      Point2D::zero(),
                      Point2D::zero(),
-@@ -2404,13 +3924,69 @@
+@@ -2404,13 +3891,69 @@
          true
      }
  
@@ -5739,7 +5851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if width == 0.0 {
              return;
          }
-@@ -2437,7 +4013,10 @@
+@@ -2437,7 +3980,10 @@
          };
          let side = self.build_border_side(BorderStyleColor {
              style: border_style,
@@ -5751,7 +5863,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          });
          let details = wr::BorderDetails::Normal(wr::NormalBorder {
              top: side,
-@@ -2517,6 +4096,65 @@
+@@ -2517,6 +4063,65 @@
      }
  }
  
@@ -5817,7 +5929,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  fn rgba(color: AbsoluteColor) -> wr::ColorF {
      let rgba = color.to_color_space(ColorSpace::Srgb);
      wr::ColorF::new(
-@@ -2537,15 +4175,19 @@
+@@ -2537,15 +4142,19 @@
      shaped_text_slices: &[Arc<ShapedTextSlice>],
      mut baseline_origin: PhysicalPoint<Au>,
      justification_adjustment: Au,
@@ -5838,7 +5950,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              let point = LayoutPoint::new(
                  baseline_origin.x.to_f32_px() + glyph_offset.x.to_f32_px(),
                  baseline_origin.y.to_f32_px() + glyph_offset.y.to_f32_px(),
-@@ -2565,20 +4207,23 @@
+@@ -2565,20 +4174,23 @@
              largest_advance.max_assign(advance);
          }
      }
@@ -5870,7 +5982,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              AuOrAuto::LengthPercentage(offset) => offset,
          }
  }
-@@ -2773,7 +4418,7 @@
+@@ -2773,7 +4385,7 @@
  }
  
  impl BoxFragment {
@@ -5879,7 +5991,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let style = self.style();
          let border = style.get_border();
          if border.border_top_left_radius.0.is_zero() &&
-@@ -2784,7 +4429,12 @@
+@@ -2784,7 +4396,12 @@
              return BorderRadius::zero();
          }
  
@@ -5893,7 +6005,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let resolve =
              |radius: &LengthPercentage, box_size: Au| radius.to_used_value(box_size).to_f32_px();
          let corner = |corner: &style::values::computed::BorderCornerRadius| {
-@@ -2802,6 +4452,19 @@
+@@ -2802,6 +4419,19 @@
          };
  
          normalize_radii(&border_rect.to_webrender(), &mut radius);
@@ -6054,7 +6166,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  // If this box establishes a stacking context or stacking container, do not paint
                  // it during this phase. Instead it is painted when the stacking context or container
                  // is processed.
-@@ -437,6 +489,14 @@
+@@ -376,6 +428,7 @@
+                 let state = state.push_positioning_fragment(positioning_fragment);
+                 let line_box_rect =
+                     PhysicalRect::new(state.origin, positioning_fragment.base.rect().size);
++                self.handler.visit_line(positioning_fragment);
+                 for child in &positioning_fragment.children {
+                     self.traverse_fragment_in_a_line_box(&state, child, line_box_rect);
+                 }
+@@ -437,6 +490,14 @@
          line_box_rect: PhysicalRect<Au>,
          at_stacking_context_root: bool,
      ) {
@@ -6069,7 +6189,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // If this box establishes a stacking context or stacking container, do not paint
          // it during this phase. Instead it is painted when the stacking context or container
          // is processed.
-@@ -479,7 +539,7 @@
+@@ -479,7 +540,7 @@
          // Note: This is handled via recursion into `paint_a_fragment_in_a_line_box`.
          } else {
              let state = state.push_box_fragment(box_fragment);
@@ -6078,7 +6198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  self.traverse_fragment_in_a_line_box(&state, child, line_box_rect);
              }
          }
-@@ -515,13 +575,25 @@
+@@ -515,13 +576,25 @@
                          true, /* is_block_level */
                      );
                  },
@@ -6105,7 +6225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              self.outlines
                  .push((state.clone(), fragment.box_fragment.clone()));
          }
-@@ -532,6 +604,31 @@
+@@ -532,6 +605,31 @@
  pub(crate) trait PaintTraversalHandler {
      type StackingContextState;
  
@@ -6137,7 +6257,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn visit_stacking_context(
          &mut self,
          stacking_context: &StackingContext,
-@@ -572,6 +669,10 @@
+@@ -560,6 +658,9 @@
+     fn visit_positioning(&mut self, _state: &TraversalState, _fragment: &Arc<PositioningFragment>) {
+     }
+ 
++    /// (kweb) What is in this line is visited next.
++    fn visit_line(&mut self, _line: &Arc<PositioningFragment>) {}
++
+     fn visit_box_for_root_background(&mut self, _state: &TraversalState) {}
+     fn visit_box_for_outline(&mut self, _state: &TraversalState, _fragment: &Arc<BoxFragment>) {}
+     fn visit_box_for_collapsed_table_borders(
+@@ -572,6 +673,10 @@
  
  #[derive(Clone, Debug)]
  pub(crate) struct TraversalState {
@@ -6148,7 +6278,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub spatial_id: ScrollTreeNodeId,
      pub clip_id: ClipId,
      pub origin: PhysicalPoint<Au>,
-@@ -592,6 +693,7 @@
+@@ -592,6 +697,7 @@
  impl Default for TraversalState {
      fn default() -> Self {
          Self {
@@ -6156,7 +6286,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              spatial_id: Default::default(),
              clip_id: Default::default(),
              origin: Default::default(),
-@@ -603,6 +705,34 @@
+@@ -603,6 +709,34 @@
      }
  }
  
@@ -6191,7 +6321,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  impl TraversalState {
      pub(crate) fn push_box_fragment(&self, box_fragment: &BoxFragmentWithStyle<'_>) -> Self {
          let style = box_fragment.style();
-@@ -624,27 +754,17 @@
+@@ -624,27 +758,17 @@
              propagated_text_decorations = Default::default();
          }
  
@@ -6225,7 +6355,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              text_decorations,
              accumulated_opacity: self.accumulated_opacity * style.slow_clone_opacity(),
              container_timing_roots: self.container_timing_roots_including(box_fragment),
-@@ -690,9 +810,19 @@
+@@ -690,9 +814,19 @@
      ) -> Self {
          Self {
              origin: self.origin + positioning_fragment.base.rect().origin.to_vector(),
@@ -6246,7 +6376,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              accumulated_opacity: self.accumulated_opacity *
                  positioning_fragment.style.borrow().slow_clone_opacity(),
              containing_element_tag: self.containing_element_tag,
-@@ -703,6 +833,7 @@
+@@ -703,6 +837,7 @@
      pub(crate) fn push_stacking_context(&self, stacking_context: &StackingContext) -> Self {
          Self {
              origin: stacking_context.containing_block_origin,
@@ -11701,7 +11831,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -516,6 +552,23 @@
+@@ -516,6 +552,28 @@
          let _ = self.placement_among_floats.set(new_placement);
      }
  
@@ -11719,13 +11849,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            return;
 +        };
 +        self.inline_position += hyphen.total_advance();
-+        text.text.push(hyphen);
++        // (In text from right to left it is seen to the left of that.)
++        if text.info.font_info.bidi_level.is_rtl() {
++            text.text.insert(0, hyphen);
++        } else {
++            text.text.push(hyphen);
++        }
 +    }
 +
      /// Trim the trailing removable white space in this line, returning the amount of
      /// white space that hangs.
      ///
-@@ -577,6 +630,12 @@
+@@ -577,6 +635,12 @@
              if conditionally_hanging.is_zero() && unconditionally_hanging.is_zero() {
                  text_run.trim_removable_white_space_at_end();
                  removed += count.removable;
@@ -11738,7 +11873,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              } else {
                  count.hangable += count.removable;
              }
-@@ -814,6 +873,10 @@
+@@ -814,6 +878,10 @@
      /// The LineItems for the segment under construction
      line_items: Vec<LineItem>,
  
@@ -11749,7 +11884,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether any active linebox has added a glyph or atomic element to this line
      /// segment, which indicates that the next run that exceeds the line length can cause
      /// a line break.
-@@ -840,6 +903,7 @@
+@@ -840,6 +908,7 @@
                  size_for_baseline_positioning: BaselineRelativeSize::zero(),
              },
              line_items: Vec::new(),
@@ -11757,7 +11892,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              has_content: false,
              trailing_hangable_white_space: Au::zero(),
              trailing_removable_white_space: Au::zero(),
-@@ -850,6 +914,7 @@
+@@ -850,6 +919,7 @@
      /// Reset this segment after its contents have been committed to a line.
      fn reset(&mut self) {
          assert!(self.line_items.is_empty()); // Preserve allocated memory.
@@ -11765,7 +11900,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.inline_size = Au::zero();
          self.max_block_size = LineBlockSizes::zero();
          self.has_content = false;
-@@ -1054,6 +1119,46 @@
+@@ -1054,6 +1124,46 @@
      /// is encountered.
      pub have_deferred_soft_wrap_opportunity: bool,
  
@@ -11812,7 +11947,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Whether or not the layout of this InlineFormattingContext depends on the block size
      /// of its container for the purposes of flexbox layout.
      depends_on_block_constraints: bool,
-@@ -1131,6 +1236,7 @@
+@@ -1131,6 +1241,7 @@
              self.layout_context,
              self.current_inline_container_state(),
              inline_box.default_font.clone(),
@@ -11820,7 +11955,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          self.depends_on_block_constraints |= inline_box
-@@ -1232,10 +1338,12 @@
+@@ -1232,10 +1343,12 @@
  
          // Finally we finish the line itself and convert all of the LineItems into
          // fragments.
@@ -11833,7 +11968,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// Finish layout of all inline boxes for the current line. This will gather all
-@@ -1246,6 +1354,122 @@
+@@ -1246,6 +1359,122 @@
          last_line_or_forced_line_break: bool,
          for_block_level: bool,
      ) {
@@ -11956,7 +12091,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let hanging_white_space = self
              .current_line
              .trim_trailing_white_space_and_calculate_hanging(
-@@ -1267,6 +1491,14 @@
+@@ -1267,6 +1496,14 @@
                  hanging_white_space,
                  last_line_or_forced_line_break,
              );
@@ -11971,7 +12106,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // https://drafts.csswg.org/css-inline-3/#invisible-line-boxes
          // > Line boxes that contain no text, no preserved white space, no inline boxes with non-zero
-@@ -1320,10 +1552,24 @@
+@@ -1320,10 +1557,24 @@
          };
  
          // Set up the new line now that we no longer need the old one.
@@ -11997,7 +12132,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  block: block_end_position,
              }),
          );
-@@ -1354,6 +1600,7 @@
+@@ -1354,6 +1605,7 @@
  
          let baseline_offset = effective_block_advance.find_baseline_offset();
          let start_positioning_context_length = self.positioning_context.len();
@@ -12005,7 +12140,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let fragments = LineItemLayout::layout_line_items(
              self,
              line_to_layout.line_items,
-@@ -1406,14 +1653,43 @@
+@@ -1406,14 +1658,43 @@
                  start_positioning_context_length,
              );
  
@@ -12056,7 +12191,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn available_line_space(&self) -> Au {
-@@ -1581,7 +1857,12 @@
+@@ -1581,7 +1862,12 @@
          // children of this line's hierarchy of inline boxes (for the purposes of properly
          // parenting in their stacking contexts). Once all the line content is gathered we
          // will place them later.
@@ -12070,7 +12205,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let fits_on_line = !has_content || inline_size <= available_inline_size;
          let needs_placement_later =
              self.current_line.has_floats_waiting_to_be_placed || !fits_on_line;
-@@ -1623,12 +1904,22 @@
+@@ -1623,12 +1909,22 @@
              block: sequential_layout_state.current_containing_block_offset(),
          };
  
@@ -12095,7 +12230,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  block: potential_line_size.block,
              },
              &PaddingBorderMargin::zero(),
-@@ -1661,6 +1952,17 @@
+@@ -1661,6 +1957,17 @@
                  block: MAX_AU,
              }
          };
@@ -12113,7 +12248,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let inline_would_overflow = potential_line_size.inline > available_line_space.inline;
          let block_would_overflow = potential_line_size.block > available_line_space.block;
-@@ -1690,7 +1992,7 @@
+@@ -1690,7 +1997,7 @@
  
          // If the potential line is larger than the containing block we do not even need to consider
          // floats. We definitely have to do a linebreak.
@@ -12122,7 +12257,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              return true;
          }
  
-@@ -1785,6 +2087,7 @@
+@@ -1785,6 +2092,7 @@
          text_run: &TextRun,
          info: &FontAndScriptInfo,
          character_range: Range<Utf32CodeUnits>,
@@ -12130,7 +12265,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) {
          let mut block_contribution = LineBlockSizes::zero();
          let quirks_mode = self.layout_context.style_context.quirks_mode() != QuirksMode::NoQuirks;
-@@ -1821,6 +2124,14 @@
+@@ -1821,6 +2129,14 @@
              block_contribution.max_assign(&font_block_conribution);
          }
  
@@ -12145,7 +12280,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut segment_flags = SegmentContentFlags::empty();
          if slice.has_non_hangable_non_removable_content() {
              segment_flags.insert(SegmentContentFlags::IncorporateTrailingWhiteSpace);
-@@ -1847,8 +2158,137 @@
+@@ -1847,8 +2163,137 @@
                  info: info.clone(),
                  character_range_in_dom_node: character_range,
                  is_empty_for_text_cursor: false,
@@ -12190,7 +12325,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            let at_least_one = !self.current_line_segment.has_content;
 +            let Some((head, tail)) = rest.split_to_fit(room, at_least_one) else {
 +                if at_least_one {
-+                    // Nothing to cut (one character, or text from right to left).
++                    // Nothing to cut (one letter).
 +                    break;
 +                }
 +                // What goes before this text unbroken has the line to itself.
@@ -12283,7 +12418,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// If the current line is empty and this [`InlineFormattingContext`] has a selection, push an
-@@ -1885,6 +2325,7 @@
+@@ -1885,6 +2330,7 @@
                  character_range_in_dom_node: caret_placeholder.character_index..
                      caret_placeholder.character_index + Utf32CodeUnits(1),
                  is_empty_for_text_cursor: true,
@@ -12291,7 +12426,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
          ));
  
-@@ -1912,6 +2353,11 @@
+@@ -1912,6 +2358,11 @@
          removable_size: Au,
          segment_flags: SegmentContentFlags,
      ) {
@@ -12303,7 +12438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if segment_flags.contains(SegmentContentFlags::IncorporateTrailingWhiteSpace) {
              self.current_line_segment.trailing_hangable_white_space = Au::zero();
              self.current_line_segment.trailing_removable_white_space = Au::zero();
-@@ -1945,6 +2391,9 @@
+@@ -1945,6 +2396,9 @@
              .max_assign(block_sizes_of_content);
  
          self.current_line_segment.inline_size += inline_size;
@@ -12313,7 +12448,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // Propagate the whitespace setting to the current nesting level.
          self.current_inline_container_state().has_content.set(true);
-@@ -1981,7 +2430,13 @@
+@@ -1981,7 +2435,13 @@
      }
  
      fn unbreakable_segment_fits_on_line(&mut self) -> bool {
@@ -12328,7 +12463,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      /// After a line break triggered by a soft wrap opportunity, any trailing opening
-@@ -2040,6 +2495,9 @@
+@@ -2040,6 +2500,9 @@
      /// Commit the current unbreakable segment to the current line. In addition, this will
      /// place all floats in the unbreakable segment and expand the line dimensions.
      fn commit_current_segment_to_line(&mut self) {
@@ -12338,7 +12473,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Take a snapshot of the IFC layout's current cloneable PBM. This ensures that the
          // line reflects the reality of *only* the committed segments.
          self.current_line.cloneable_inline_box_pbm_size = self.cloneable_inline_box_pbm_size;
-@@ -2124,6 +2582,7 @@
+@@ -2124,6 +2587,7 @@
          self.current_line.line_items.append(&mut segment_items);
          self.current_line_segment.line_items = segment_items;
          self.current_line.has_content |= self.current_line_segment.has_content;
@@ -12346,7 +12481,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          self.current_line_segment.reset();
      }
-@@ -2149,6 +2608,7 @@
+@@ -2149,6 +2613,7 @@
          has_first_formatted_line: bool,
          is_single_line_text_input: bool,
          starting_bidi_level: Level,
@@ -12354,7 +12489,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      ) -> Self {
          // This is to prevent a double borrow.
          let text_content: String = builder.text_segments.into_iter().collect();
-@@ -2174,6 +2634,23 @@
+@@ -2174,6 +2639,23 @@
              )
          };
  
@@ -12378,7 +12513,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut options = LineBreakOptions::default();
  
          // TODO: These settings need to be handled on an inline box basis and not based
-@@ -2196,10 +2673,13 @@
+@@ -2196,10 +2678,13 @@
  
          // Enable Chinese/Japanese line breaking behavior when this inline formatting context
          // has a Japanese or Chinese language set.
@@ -12394,7 +12529,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for item in &mut builder.inline_items {
              match item {
                  InlineItem::TextRun(text_run) => {
-@@ -2208,6 +2688,8 @@
+@@ -2208,6 +2693,8 @@
                          &text_content,
                          layout_context,
                          &bidi_levels,
@@ -12403,7 +12538,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      );
                      for entry in shaping_queue_entries.into_iter() {
                          shaping_queue.push(entry);
-@@ -2215,7 +2697,12 @@
+@@ -2215,7 +2702,12 @@
                  },
                  InlineItem::StartInlineBox(inline_box) => {
                      let inline_box = &mut *inline_box.borrow_mut();
@@ -12417,7 +12552,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          &inline_box.base.style,
                          &layout_context.font_context,
                      ) {
-@@ -2242,11 +2729,16 @@
+@@ -2242,11 +2734,16 @@
          }
  
          shaping_queue.flush();
@@ -12434,7 +12569,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let has_right_to_left_content = bidi_levels.info.as_ref().is_some_and(BidiInfo::has_rtl);
          builder
-@@ -2261,6 +2753,7 @@
+@@ -2261,6 +2758,7 @@
              shared_inline_styles,
              default_font,
              has_first_formatted_line,
@@ -12442,7 +12577,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              contains_floats: builder.contains_floats,
              is_single_line_text_input,
              has_right_to_left_content,
-@@ -2283,13 +2776,25 @@
+@@ -2283,13 +2781,25 @@
      }
  
      fn inline_start_for_first_line(&self, containing_block: IndefiniteContainingBlock) -> Au {
@@ -12473,7 +12608,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .length
              .to_used_value(containing_block.size.inline_size.unwrap_or_default())
      }
-@@ -2303,6 +2808,243 @@
+@@ -2303,6 +2813,243 @@
          collapsible_with_parent_start_margin: CollapsibleWithParentStartMargin,
          ignore_block_margins_for_stretch: LogicalSides1D<bool>,
      ) -> IndependentFormattingContextLayoutResult {
@@ -12717,7 +12852,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          // Clear any cached inline fragments from previous layouts.
          for inline_box in self.inline_boxes.iter() {
              inline_box.borrow().base.clear_fragments();
-@@ -2333,12 +3075,22 @@
+@@ -2333,12 +3080,22 @@
                  inline: self.inline_start_for_first_line(containing_block.into()),
                  block: Au::zero(),
              }),
@@ -12746,7 +12881,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              inline_box_state_stack: Vec::new(),
              cloneable_inline_box_pbm_size: Default::default(),
              inline_box_states: Vec::with_capacity(self.inline_boxes.len()),
-@@ -2347,6 +3099,30 @@
+@@ -2347,6 +3104,30 @@
              caret_placeholder: None,
              deferred_br_clear: Clear::None,
              have_deferred_soft_wrap_opportunity: false,
@@ -12777,7 +12912,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              depends_on_block_constraints: false,
              white_space_collapse: style_text.white_space_collapse,
              text_wrap_mode: style_text.text_wrap_mode,
-@@ -2354,6 +3130,10 @@
+@@ -2354,6 +3135,10 @@
          };
  
          for item in self.inline_items.iter() {
@@ -12788,7 +12923,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              // Any new box should flush a pending hard line break.
              if !matches!(item, InlineItem::EndInlineBox(..)) {
                  layout.possibly_flush_deferred_forced_line_break();
-@@ -2393,19 +3173,28 @@
+@@ -2393,19 +3178,28 @@
              }
          }
  
@@ -12827,7 +12962,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      pub(crate) fn subtree_size(&self) -> usize {
-@@ -2612,8 +3401,13 @@
+@@ -2612,8 +3406,13 @@
          parent_container: Option<&InlineContainerState>,
          default_font: Option<FontRef>,
      ) -> Self {
@@ -12841,7 +12976,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .map(|font| font.metrics().clone())
              .unwrap_or_else(FontMetrics::empty);
          let mut baseline_offset = Au::zero();
-@@ -2750,6 +3544,34 @@
+@@ -2750,6 +3549,34 @@
          child_alignment_baseline: AlignmentBaseline,
          child_block_size: &LineBlockSizes,
      ) -> Au {
@@ -12876,7 +13011,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          match child_alignment_baseline {
              AlignmentBaseline::Baseline => {
                  // The `baseline` keyword uses the dominant baseline choice of the parent.
-@@ -2800,11 +3622,9 @@
+@@ -2800,11 +3627,9 @@
                      child_block_size.size_for_baseline_positioning.descent)
                      .scale_by(0.5)
              },
@@ -12890,7 +13025,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -2900,6 +3720,8 @@
+@@ -2900,6 +3725,8 @@
          {
              layout.process_soft_wrap_opportunity();
          }
@@ -12899,7 +13034,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let size = pbm_sums.sum() +
              LogicalVec2::from_physical_size(&fragment.base.rect().size, container_writing_mode);
-@@ -3005,6 +3827,7 @@
+@@ -3005,6 +3832,7 @@
              )
              .map_fragment(Arc::new);
          let new_len = layout.positioning_context.len();
@@ -12907,7 +13042,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          self.contents
              .base
-@@ -3014,6 +3837,7 @@
+@@ -3014,6 +3842,7 @@
              FloatLineItem {
                  fragment: fragment_with_rect,
                  needs_placement: true,
@@ -12915,7 +13050,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  range: old_len..new_len,
              },
          ));
-@@ -3160,6 +3984,10 @@
+@@ -3160,6 +3989,10 @@
      text_wrap_mode_stack: Vec<TextWrapMode>,
      /// Whether the inline content size depends on block constraints.
      depends_on_block_constraints: bool,
@@ -12926,7 +13061,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl<'layout_data> ContentSizesComputation<'layout_data> {
-@@ -3170,6 +3998,16 @@
+@@ -3170,6 +4003,16 @@
          self.add_inline_size(
              inline_formatting_context.inline_start_for_first_line(self.constraint_space.into()),
          );
@@ -12943,7 +13078,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          for inline_item in &inline_formatting_context.inline_items {
              self.process_item(inline_item, inline_formatting_context);
          }
-@@ -3230,6 +4068,10 @@
+@@ -3230,6 +4073,10 @@
                              // If this run is a forced line break, we *must* break the line
                              // and start measuring from the inline origin once more.
                              self.forced_line_break();
@@ -12954,7 +13089,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                          },
                          TextRunItem::Tab { break_at_start, .. } => self.process_preserved_tab(
                              &parent_style,
-@@ -3325,6 +4167,8 @@
+@@ -3325,6 +4172,8 @@
          // > sizes derived thereof.
          let hangable_characters_count_for_max_content =
              parent_style.white_space_may_hang_conditionally();
@@ -12963,7 +13098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          for (run_index, run) in segment.runs.iter().enumerate() {
              // Break before each unbreakable run in this TextRun, except the first unless the
-@@ -3340,6 +4184,27 @@
+@@ -3340,6 +4189,27 @@
                  self.commit_pending_opening_pbm_for_inline_boxes();
                  self.commit_pending_whitespace();
                  self.add_inline_size(advance - removable_advance - hangable_advance);
@@ -12991,7 +13126,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              }
  
              self.pending_whitespace.min_content += hangable_advance;
-@@ -3406,6 +4271,8 @@
+@@ -3406,6 +4276,8 @@
          let current_min_content = mem::take(&mut self.current_line.min_content);
          self.paragraph.min_content.max_assign(current_min_content);
          self.had_content_yet_for_min_content = false;
@@ -13000,7 +13135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      fn forced_line_break(&mut self) {
-@@ -3503,6 +4370,8 @@
+@@ -3503,6 +4375,8 @@
              ending_inline_pbm_stack: Vec::new(),
              text_wrap_mode_stack: Vec::new(),
              depends_on_block_constraints: false,
@@ -16486,7 +16621,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/fragment_tree/fragment.rs b/servo-layout/fragment_tree/fragment.rs
 --- a/servo-layout/fragment_tree/fragment.rs
 +++ b/servo-layout/fragment_tree/fragment.rs
-@@ -29,7 +29,7 @@
+@@ -9,7 +9,7 @@
+ use app_units::Au;
+ use atomic_refcell::AtomicRef;
+ use euclid::{Point2D, Rect, Size2D};
+-use fonts::{FontMetrics, ShapedTextSlice};
++use fonts::{FontMetrics, GlyphInfo, ShapedTextSlice};
+ use layout_api::BoxAreaType;
+ use malloc_size_of_derive::MallocSizeOf;
+ use servo_arc::Arc as ServoArc;
+@@ -19,6 +19,7 @@
+ use servo_base::text::Utf32CodeUnits;
+ use servo_url::ServoUrl;
+ use style::Zero;
++use style::computed_values::direction::T as Direction;
+ use style::logical_geometry::WritingMode;
+ use style::properties::ComputedValues;
+ use style_traits::CSSPixel;
+@@ -29,7 +30,7 @@
  use crate::cell::{ArcRefCell, RefOrAtomicRef};
  use crate::flow::inline::text_run::SharedTextRunData;
  use crate::fragment_tree::FragmentStatus;
@@ -16495,7 +16647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use crate::layout_impl::LayoutThread;
  
  #[derive(Clone, MallocSizeOf)]
-@@ -102,6 +102,12 @@
+@@ -102,6 +103,12 @@
      pub fragment: ArcRefCell<HoistedSharedFragment>,
  }
  
@@ -16508,7 +16660,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  impl LayoutRootFragment {
      pub(crate) fn inner(&self) -> AtomicRef<'_, Fragment> {
          AtomicRef::map(self.fragment.borrow(), |fragment| {
-@@ -128,6 +134,10 @@
+@@ -128,6 +135,10 @@
      #[conditional_malloc_size_of]
      pub font_metrics: Arc<FontMetrics>,
      pub font_key: FontInstanceKey,
@@ -16519,7 +16671,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      #[conditional_malloc_size_of]
      pub glyphs: Vec<Arc<ShapedTextSlice>>,
      /// Extra space to add for each justification opportunity.
-@@ -138,6 +148,26 @@
+@@ -138,6 +149,26 @@
      /// Whether or not this [`TextFragment`] is an empty fragment added for the
      /// benefit of placing a text cursor on an otherwise empty editable line.
      pub is_empty_for_text_cursor: bool,
@@ -16546,7 +16698,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  #[derive(MallocSizeOf)]
-@@ -148,7 +178,15 @@
+@@ -148,7 +179,15 @@
      /// selected.
      pub selected_style: SharedStyle,
      pub clip: PhysicalRect<Au>,
@@ -16562,7 +16714,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub showing_broken_image_icon: bool,
      pub url: Option<ServoUrl>,
      pub load_time: Option<CrossProcessInstant>,
-@@ -203,6 +241,77 @@
+@@ -203,6 +242,77 @@
          }
      }
  
@@ -16640,7 +16792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub fn tag(&self) -> Option<Tag> {
          self.base().and_then(|base| base.tag)
      }
-@@ -443,9 +552,110 @@
+@@ -443,9 +553,110 @@
              Fragment::IFrame(fragment) => &fragment.style,
              Fragment::Float(fragment) => &fragment.style,
          };
@@ -16751,7 +16903,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      pub(crate) fn retrieve_box_fragment(&self) -> Option<RefOrAtomicRef<'_, Arc<BoxFragment>>> {
          match self {
              Fragment::LayoutRoot(layout_root_fragment) => Some(RefOrAtomicRef::AtomicRef(
-@@ -463,16 +673,46 @@
+@@ -463,16 +674,54 @@
              .is_some_and(|this_box_fragment| std::ptr::eq(&**this_box_fragment, box_fragment))
      }
  
@@ -16787,6 +16939,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  }
  
++/// (kweb) What a caret goes past as a whole: a character with its accents, or a part of a glyph
++/// that several letters have together.
++struct Letter {
++    characters: Range<Utf32CodeUnits>,
++    left: Au,
++    right: Au,
++}
++
  impl TextFragment {
      pub(crate) fn style<'a>(&'a self) -> AtomicRef<'a, ServoArc<ComputedValues>> {
 +        // (kweb) `::first-line`
@@ -16801,7 +16961,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.run_data.inline_styles.style.borrow()
      }
  
-@@ -540,6 +780,19 @@
+@@ -540,6 +789,19 @@
              })
      }
  
@@ -16821,7 +16981,181 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Like [`Self::character_offset`], but returning the character offset in layout text (after
      /// applying white space collapse and the `text-transform` property), instead of the original DOM
      /// text.
-@@ -733,6 +986,20 @@
+@@ -562,23 +824,160 @@
+             return None;
+         }
+ 
+-        let mut current_character = self.character_range_in_dom_node.start;
+-        let mut current_offset = Au::zero();
+-        for glyph_store in &self.glyphs {
+-            for glyph in glyph_store.glyphs() {
+-                let mut advance = glyph.advance();
+-                if glyph.char_is_word_separator() {
+-                    advance += self.justification_adjustment;
+-                }
+-                if current_offset + advance.scale_by(0.5) >= point_in_fragment.x {
+-                    return Some(current_character);
++        let is_rtl = self.is_right_to_left();
++        let x = point_in_fragment.x;
++        let mut found = None;
++        let mut last = self.character_range_in_dom_node.start;
++        let start = last;
++        self.for_each_letter(|letter| {
++            if !is_rtl {
++                last = letter.characters.end;
++            }
++            if found.is_none() && (letter.left + letter.right).scale_by(0.5) >= x {
++                // The point is to the left of the middle of this letter.
++                found = Some(if is_rtl { letter.characters.end } else { letter.characters.start });
++            }
++        });
++        // To the right of all of them is the end, or where text goes to the left, the start.
++        let found = found.unwrap_or(if is_rtl { start } else { last });
++        Some(found.min(self.character_range_in_dom_node.end.max(start)))
++    }
++
++    /// (kweb) Whether this text goes from right to left.
++    pub(crate) fn is_right_to_left(&self) -> bool {
++        match self.glyphs.first() {
++            Some(glyphs) => glyphs.is_rtl(),
++            None => self.style().get_inherited_box().direction == Direction::Rtl,
++        }
++    }
++
++    /// (kweb) Goes through the letters of this text as they are seen, from left to right, and
++    /// returns how wide it is. In text from right to left that is from its last characters to
++    /// the first.
++    fn for_each_letter(&self, mut each: impl FnMut(Letter)) -> Au {
++        let is_rtl = self.is_right_to_left();
++        let glyphs = || self.glyphs.iter().flat_map(|slice| slice.glyphs());
++        let mut character = self.character_range_in_dom_node.start;
++        if is_rtl {
++            character += glyphs().map(|glyph| glyph.character_count()).sum();
++        }
++
++        // What is known of a letter so far: accents can be glyphs of their own, which come
++        // after it, or before it where the text goes to the left.
++        let mut held: Option<Letter> = None;
++        let mut add = |part: Letter, begins_letter: bool| {
++            if is_rtl {
++                let letter = match held.take() {
++                    Some(accents) => Letter {
++                        characters: part.characters.start..accents.characters.end,
++                        left: accents.left,
++                        right: part.right,
++                    },
++                    None => part,
++                };
++                if begins_letter {
++                    each(letter);
++                } else {
++                    held = Some(letter);
+                 }
+-                current_offset += advance;
+-                current_character += glyph.character_count();
++                return;
++            }
++            match &mut held {
++                Some(letter) if !begins_letter => {
++                    letter.characters.end = part.characters.end;
++                    letter.right = part.right;
++                },
++                _ => {
++                    if let Some(letter) = held.replace(part) {
++                        each(letter);
++                    }
++                },
++            }
++        };
++
++        let mut add_glyph = |glyph: GlyphInfo<'_>, left: Au, right: Au| {
++            let count = glyph.character_count().0;
++            if is_rtl {
++                character -= Utf32CodeUnits(count);
++            }
++            // The letters of a ligature share its width evenly.
++            let starts = glyph.letter_starts();
++            let letters = (starts & !1).count_ones() + 1;
++            let edge = |index: u32| {
++                let share = (right - left).scale_by(index as f32 / letters as f32);
++                if index == letters { right } else { left + share }
++            };
++            let start_of = |letter: u32| match letter {
++                0 => 0,
++                _ => (1..u32::BITS)
++                    .filter(|bit| starts & (1 << bit) != 0)
++                    .nth(letter as usize - 1)
++                    .unwrap_or(count),
++            };
++            for index in 0..letters {
++                let letter = if is_rtl { letters - 1 - index } else { index };
++                add(
++                    Letter {
++                        characters: character + Utf32CodeUnits(start_of(letter))..
++                            character + Utf32CodeUnits(start_of(letter + 1)),
++                        left: edge(index),
++                        right: edge(index + 1),
++                    },
++                    letter > 0 || starts & 1 != 0,
++                );
++            }
++            if !is_rtl {
++                character += Utf32CodeUnits(count);
++            }
++        };
++
++        let mut x = Au::zero();
++        let mut whole: Option<(GlyphInfo<'_>, Au)> = None;
++        for glyph in glyphs() {
++            // (One of no character goes with the glyph before it.)
++            if glyph.character_count().0 > 0 &&
++                let Some((glyph, left)) = whole.replace((glyph, x))
++            {
++                add_glyph(glyph, left, x);
++            }
++            x += glyph.advance();
++            if glyph.char_is_word_separator() {
++                x += self.justification_adjustment;
+             }
+         }
++        if let Some((glyph, left)) = whole {
++            add_glyph(glyph, left, x);
++        }
++        if let Some(letter) = held {
++            each(letter);
++        }
++        x
++    }
+ 
+-        Some(current_character)
++    /// (kweb) How far from the left of this text the places before these of its characters
++    /// (offsets in layout text) are. In a letter of several characters that is the place
++    /// before the letter.
++    pub(crate) fn places_of<const N: usize>(&self, offsets: [Utf32CodeUnits; N]) -> [Au; N] {
++        let is_rtl = self.is_right_to_left();
++        let mut places = [None; N];
++        let width = self.for_each_letter(|letter| {
++            for (offset, place) in offsets.iter().zip(&mut places) {
++                if letter.characters.contains(offset) {
++                    *place = Some(if is_rtl { letter.right } else { letter.left });
++                }
++            }
++        });
++        let start = self.character_range_in_dom_node.start;
++        std::array::from_fn(|index| {
++            places[index].unwrap_or(if (offsets[index] <= start) == is_rtl { width } else { Au::zero() })
++        })
++    }
++
++    /// (kweb) From where to where these characters (offsets in layout text) are seen, from the
++    /// left of this text.
++    pub(crate) fn extent_of(&self, characters: &Range<Utf32CodeUnits>) -> (Au, Au) {
++        let [start, end] = self.places_of([characters.start, characters.end]);
++        (start.min(end), start.max(end))
+     }
+ 
+     fn scrollable_overflow_for_parent(&self) -> PhysicalRect<Au> {
+@@ -733,6 +1132,20 @@
  }
  
  impl FragmentChildren {
@@ -26303,7 +26637,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(crate) fn process_box_areas_request(
      layout_thread: &LayoutThread,
      stacking_context_tree: &StackingContextTree,
-@@ -136,24 +298,183 @@
+@@ -136,24 +298,182 @@
      area: BoxAreaType,
  ) -> CSSPixelRectVec {
      let fragments = node.fragments_for_pseudo(None);
@@ -26340,8 +26674,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +/// A text node has no box of its own to ask for its fragments, so they are looked for
 +/// under the fragments of the nearest ancestor that has any.
 +///
-+/// As the code that paints a selection, this takes no account of right-to-left and
-+/// vertical text.
++/// As the code that paints a selection, this takes no account of vertical text.
 +pub(crate) fn process_text_rects_request(
 +    layout_thread: &LayoutThread,
 +    stacking_context_tree: &StackingContextTree,
@@ -26364,7 +26697,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    };
 +
 +    let collapsed = range.start == range.end;
-+    let mut rects = vec![];
++    let is_in_line_of = |last: &Rect<Au, CSSPixel>, rect: &Rect<Au, CSSPixel>| {
++        last.origin.y == rect.origin.y && last.size.height == rect.size.height
++    };
++    let mut rects: Vec<Rect<Au, CSSPixel>> = vec![];
++    let mut goes_to_the_left = false;
 +    let mut found = |fragment: &TextFragment, origin: Point2D<Au, CSSPixel>| {
 +        if fragment.is_empty_for_text_cursor && !collapsed {
 +            return;
@@ -26381,46 +26718,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            return;
 +        }
 +
-+        let mut character = held.start;
-+        let mut advance = Au::zero();
-+        let mut start = None;
-+        let mut end = None;
-+        'slices: for slice in fragment.glyphs.iter() {
-+            for glyph in slice.glyphs() {
-+                if character >= wanted.start && start.is_none() {
-+                    start = Some(advance);
-+                }
-+                if character >= wanted.end {
-+                    break 'slices;
-+                }
-+                character += glyph.character_count();
-+                advance += glyph.advance();
-+                if glyph.char_is_word_separator() {
-+                    advance += fragment.justification_adjustment;
-+                }
-+                if character <= wanted.end {
-+                    end = Some(advance);
-+                }
-+            }
-+        }
-+        let start = start.unwrap_or(advance);
-+        let end = if collapsed { start } else { end.unwrap_or(start).max(start) };
++        let (start, end) = fragment.extent_of(&wanted);
 +
 +        let rect = fragment.base.rect();
 +        let rect: Rect<Au, CSSPixel> = Rect::new(
 +            Point2D::new(origin.x + rect.origin.x + start, origin.y + rect.origin.y),
 +            Size2D::new(end - start, rect.size.height),
 +        );
++        if collapsed {
++            // Where the direction changes, the text before the caret and that after it meet
++            // elsewhere in the line. It is where the text before it ends, as in Firefox.
++            match rects.last_mut() {
++                Some(last) if is_in_line_of(last, &rect) => {
++                    if held.start < wanted.start {
++                        *last = rect;
++                    }
++                },
++                _ => rects.push(rect),
++            }
++            return;
++        }
++
 +        // Layout makes a fragment of every word, where a line may break. What is asked
 +        // for is one rectangle for the text of a line, so a fragment that goes on where
-+        // the one before it ends is added to that.
-+        if let Some(last) = rects.last_mut() {
-+            let last: &mut Rect<Au, CSSPixel> = last;
-+            if last.origin.y == rect.origin.y &&
-+                last.size.height == rect.size.height &&
-+                (last.max_x() - rect.origin.x).abs() <= Au(1)
++        // the one before it ends is added to that. (Not where the direction changes, as in
++        // Firefox.)
++        let is_rtl = fragment.is_right_to_left();
++        let same_direction = std::mem::replace(&mut goes_to_the_left, is_rtl) == is_rtl;
++        if let Some(last) = rects.last_mut().filter(|_| same_direction) {
++            if is_in_line_of(last, &rect) &&
++                ((last.max_x() - rect.origin.x).abs() <= Au(1) ||
++                    (last.origin.x - rect.max_x()).abs() <= Au(1))
 +            {
-+                last.size.width = rect.max_x() - last.origin.x;
++                // (From right to left the next one is before it.)
++                let left = last.origin.x.min(rect.origin.x);
++                last.size.width = last.max_x().max(rect.max_x()) - left;
++                last.origin.x = left;
 +                return;
 +            }
 +        }
@@ -26492,7 +26825,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub fn process_client_rect_request(node: ServoLayoutNode<'_>) -> Rect<i32, CSSPixel> {
      node.fragments_for_pseudo(None)
          .first()
-@@ -219,12 +540,19 @@
+@@ -219,12 +539,19 @@
      node: ServoLayoutNode<'_>,
      pseudo: &Option<PseudoElement>,
      property: &PropertyId,
@@ -26513,7 +26846,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      // We call process_resolved_style_request after performing a whole-document
-@@ -368,9 +696,13 @@
+@@ -368,9 +695,13 @@
              return string;
          }
  
@@ -26528,7 +26861,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          ) {
              return computed_style(Some(fragment));
          }
-@@ -411,12 +743,34 @@
+@@ -411,12 +742,34 @@
                  .map(|fragment| fragment.padding())
                  .unwrap_or_default()
          });
@@ -26565,7 +26898,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              LonghandId::MarginBottom => margins.bottom,
              LonghandId::MarginTop => margins.top,
-@@ -502,38 +856,102 @@
+@@ -502,38 +855,102 @@
          // > serialized as the subgrid keyword followed by a list representing each of its lines as a
          // > line name set of all the line’s names explicitly defined on the subgrid (not including those
          // > adopted from the parent grid), without using the repeat() notation.
@@ -26684,7 +27017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      let longhand_id = match *property {
          PropertyId::NonCustom(id) => match id.longhand_or_shorthand() {
              Ok(longhand_id) => longhand_id,
-@@ -610,10 +1028,11 @@
+@@ -610,10 +1027,11 @@
          return None;
      }
  
@@ -26700,7 +27033,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          return None;
      }
  
-@@ -661,7 +1080,7 @@
+@@ -661,7 +1079,7 @@
  #[inline]
  pub fn process_offset_parent_query(
      layout_thread: &LayoutThread,
@@ -26709,7 +27042,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      node: ServoLayoutNode<'_>,
  ) -> Option<OffsetParentResponse> {
      // Only consider the first fragment of the node found as per a
-@@ -680,15 +1099,37 @@
+@@ -680,15 +1098,37 @@
      // [1]: https://github.com/w3c/csswg-drafts/issues/4541
      // > 1. If the element is the HTML body element or does not have any associated CSS
      //      layout box return zero and terminate this algorithm.
@@ -26754,7 +27087,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      border_box = border_box.translate(cumulative_sticky_offsets.unwrap_or_default());
  
      // 2.  If the offsetParent of the element is null return the x-coordinate of the left
-@@ -744,14 +1185,12 @@
+@@ -744,14 +1184,12 @@
          )
      }
      .translate(
@@ -26774,7 +27107,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .unwrap_or_default(),
      );
  
-@@ -1433,40 +1872,11 @@
+@@ -1433,40 +1871,11 @@
      context: &SharedStyleContext,
      node: E,
      value: &str,
@@ -26815,7 +27148,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn resolve_for_declarations<'dom, E>(
          context: &SharedStyleContext,
          parent_style: Option<&ComputedValues>,
-@@ -1492,9 +1902,9 @@
+@@ -1492,9 +1901,9 @@
      // https://html.spec.whatwg.org/multipage/#dom-context-2d-font
      // 1. Parse the given font property value
      let quirks_mode = context.quirks_mode();
@@ -26827,7 +27160,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
      // 2. Get resolved styles for the parent element
      let element = node.as_element().unwrap();
-@@ -1519,7 +1929,7 @@
+@@ -1519,7 +1928,7 @@
          }
      } else {
          let default_declarations =
@@ -26836,7 +27169,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          resolve_for_declarations::<E>(context, None, default_declarations, shared_lock)
      };
  
-@@ -1547,12 +1957,71 @@
+@@ -1547,12 +1956,71 @@
  ) -> Option<Rect<f32, LayoutPixel>> {
      match transform {
          FastLayoutTransform::Offset(offset) => Some(rect_to_transform.translate(offset)),
@@ -26911,7 +27244,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  pub(crate) fn process_effective_overflow_query(node: ServoLayoutNode<'_>) -> Option<AxesOverflow> {
      let fragments = node.fragments_for_pseudo(None);
      let box_fragment = fragments.first()?.retrieve_box_fragment()?;
-@@ -1682,3 +2151,324 @@
+@@ -1682,3 +2150,324 @@
          AuOrAuto::LengthPercentage(sides.left),
      )
  }

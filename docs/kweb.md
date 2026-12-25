@@ -207,8 +207,38 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   `document.caretRangeFromPoint()` (2026-12-25) gives the same place as a range. Both tell
   what holds a shadow tree and not what is in it, unless `caretPositionFromPoint()` is given
   that very root; an empty line is a place of its own; in a frame that isn't shown there is
-  none. `site/caretrange1.html`, which passes in Firefox too. Left: in text that runs from
-  right to left the place is mirrored, for these two and for the mouse.
+  none. `site/caretrange1.html`, which passes in Firefox too.
+- Preferences: "Don't let pages block selecting and copying text" (`web.unblockSelection`)
+  works in kweb pages too (2026-12-25; `js/text_unblock.js`, which needed
+  `caretRangeFromPoint()`). With it, text of a page with `user-select: none`, or one that
+  cancels the press, the drag, the copying or the keys, can be selected and copied; buttons,
+  sliders and what can be dragged stay as they are. On one point kweb needs no help: it has no
+  `selectstart` event, so that a page can't refuse a selection that way (nor hear of one).
+  What a page copies itself, right after a click or a key, it hears of (`copy`) and can make
+  up: the script kept that from it, so that a page's "Copy" button copied the bare selection.
+  A quick drag selected one letter and then moved that, in QtWebEngine too; it selects now.
+  `kwebt/noselect.py [kweb|qt]`.
+- Text from right to left (2026-12-25; Hebrew, Arabic). It was drawn right and reckoned
+  with from the wrong side: a click, a dragged selection and `caretPositionFromPoint()`
+  found the mirrored letter, and the highlight, the caret, the marks of a search and of the
+  spelling, and `Range.getClientRects()` were at the mirrored place. The glyphs of such a text
+  are kept from left to right, as they are seen, so its letters are counted from the end
+  (`TextFragment::for_each_letter` in `fragment_tree/fragment.rs`, which all of these use).
+  A letter with its accents is one place for the caret, also where the font draws the accents
+  as glyphs of their own, and the letters of a ligature ("ffi") share its width, as in
+  Firefox (`note_letters` in `servo-fonts/glyph.rs`). Where the direction changes in a line
+  there is one caret, at the end of the text before it; a field showed two. A word too long
+  for its line is broken in such text too (`overflow-wrap`; it ran out of its box), and never
+  between a letter and its accent. The hyphen of a broken word is on the left.
+  Left and Right (with Ctrl and Shift too) went the wrong way. They go by the base direction
+  of the text (`dir`), as in Chromium, in fields and in editable content; Firefox goes by the
+  letters next to the caret. From selected text the caret goes to the side the key names.
+  `kwebt/bidi.py` in Kite, with real keys, against the answers of Firefox and Chromium (what
+  is as in one of the two is right); `bg/bidi1.html`, `bg/bidikeys.py`; dragged in `bg/imgdrag.py`.
+  Left, and not only in such text: a place at the end of a wrapped line is also the start of
+  the next, and kweb doesn't keep which of the two is meant. A text area shows a caret at
+  both, `getClientRects()` tells the second, and End in editable content stops before the
+  space. End and Home in a text area go to the ends of the paragraph, not of the line shown.
   `kwebt/imgsel.py` in Kite; `bg/imgdrag.py` drags 129 selections in Firefox, Chromium and
   kweb: 120 come out as in one of the two (31 before).
 - `<object>` (2026-12-25) loads what it names when it comes into a page, however it does: by
@@ -2289,9 +2319,6 @@ Tests: `kwebt/reqjudge.py` (an extension that does each of these, in either engi
   menu): they would have no line to the runtime, so `moz-extension:` serves files
   only (style sheets, pictures, fonts that the manifest lets the site load). Unlike
   QtWebEngine's, these loads are held to the page's Content Security Policy.
-- Unblocking text selection on pages that prevent it (`web.unblockSelection`): its
-  script needs `document.caretRangeFromPoint`. Pages have that since 2026-12-25; the script
-  isn't given to them yet, and hasn't been tried there.
 - Of `webRequest`, what neither engine has in Kite: blocking in `onHeadersReceived` and the
   later events, `filterResponseData`.
 - `tabs.executeScript` with `allFrames`, as with QtWebEngine: the page only.
