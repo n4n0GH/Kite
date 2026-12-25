@@ -87,11 +87,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/lib.rs b/servo-net-traits/lib.rs
 --- a/servo-net-traits/lib.rs
 +++ b/servo-net-traits/lib.rs
-@@ -64,9 +64,12 @@
+@@ -64,9 +64,13 @@
  pub mod request;
  pub(crate) mod resource_fetch_timing;
  pub mod response;
 +pub mod site_rules;
++pub mod theirs;
 +pub mod user_agents;
  pub use resource_fetch_timing::{
      RedirectEndValue, RedirectStartValue, ResourceAttribute, ResourceFetchTiming,
@@ -101,7 +102,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  };
  
  /// <https://fetch.spec.whatwg.org/#document-accept-header-value>
-@@ -546,8 +549,10 @@
+@@ -546,8 +550,10 @@
  
  impl FetchTaskTarget for ProfileGenericCallback<WebSocketNetworkEvent> {
      fn process_request_body(&mut self, _: &Request) {}
@@ -113,7 +114,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              let _ = self.send(WebSocketNetworkEvent::Fail);
          }
      }
-@@ -582,6 +587,26 @@
+@@ -582,6 +588,26 @@
  /// Handle to a resource thread
  pub type CoreResourceThread = GenericSender<CoreResourceMsg>;
  
@@ -140,7 +141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  // FIXME: Originally we will construct an Arc<ResourceThread> from ResourceThread
  // in script_thread to avoid some performance pitfall. Now we decide to deal with
  // the "Arc" hack implicitly in future.
-@@ -625,6 +650,26 @@
+@@ -625,6 +651,26 @@
          receiver.recv().unwrap()
      }
  
@@ -167,7 +168,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      pub fn clear_cookies_for_sites(&self, sites: &[&str]) {
          let sites = sites.iter().map(|site| site.to_string()).collect();
          let (sender, receiver) = generic_channel::channel().unwrap();
-@@ -856,6 +901,11 @@
+@@ -856,6 +902,11 @@
      ),
      RemoveCookieListener(CookieStoreId),
      ListCookies(GenericSender<Vec<SiteDescriptor>>),
@@ -179,7 +180,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Get a history state by a given history state id
      GetHistoryState(HistoryStateId, GenericSender<Option<Vec<u8>>>),
      /// Set a history state for a given history state id
-@@ -892,6 +942,22 @@
+@@ -892,6 +943,22 @@
      pub new_token_sender: GenericSender<Uuid>,
  }
  
@@ -202,7 +203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  #[derive(Clone, Debug, Deserialize, Serialize)]
  pub struct SiteDescriptor {
      pub name: String,
-@@ -1396,7 +1462,21 @@
+@@ -1396,7 +1463,21 @@
      }
  
      pub fn from_hyper_error(error: &HyperError, certificate: Option<CertificateDer>) -> Self {
@@ -225,7 +226,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          match certificate {
              Some(certificate) => NetworkError::SslValidation(error_string, certificate.to_vec()),
              _ => NetworkError::HttpError(error_string),
-@@ -1458,6 +1538,11 @@
+@@ -1458,6 +1539,11 @@
          return;
      }
  
@@ -310,7 +311,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  /// An [initiator](https://fetch.spec.whatwg.org/#concept-request-initiator)
  #[derive(Clone, Copy, Debug, Deserialize, MallocSizeOf, PartialEq, Serialize)]
  pub enum Initiator {
-@@ -529,6 +592,10 @@
+@@ -529,11 +592,18 @@
  
      /// <https://fetch.spec.whatwg.org/#concept-request-initiator>
      pub initiator: Initiator,
@@ -321,7 +322,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      pub response_tainting: ResponseTainting,
      /// Servo internal: if crash details are present, trigger a crash error page with these details.
      pub crash: Option<String>,
-@@ -575,6 +642,8 @@
+     /// Servo internal: whether this request originates from Servo internal implementation
+     pub is_internal_request: InternalRequest,
++    /// (kweb) The site of the page process that asks, whatever that says itself: set where it
++    /// is heard (`theirs::may_fetch`). None: not one of those.
++    pub for_site: Option<String>,
+ }
+ 
+ impl RequestBuilder {
+@@ -575,8 +645,11 @@
              url_list: vec![],
              parser_metadata: ParserMetadata::Default,
              initiator: Initiator::None,
@@ -329,8 +338,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            user_navigation: UserNavigation::No,
              response_tainting: ResponseTainting::Basic,
              is_internal_request: Default::default(),
++            for_site: None,
              crash: None,
-@@ -592,6 +661,12 @@
+         }
+     }
+@@ -592,6 +665,12 @@
          self
      }
  
@@ -343,7 +355,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// <https://fetch.spec.whatwg.org/#concept-request-method>
      pub fn method(mut self, method: Method) -> RequestBuilder {
          self.method = method;
-@@ -761,6 +836,8 @@
+@@ -761,6 +840,8 @@
          );
          request.preload_id = self.preload_id;
          request.initiator = self.initiator;
@@ -352,7 +364,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          request.method = self.method;
          request.headers = self.headers;
          request.unsafe_request = self.unsafe_request;
-@@ -839,6 +916,10 @@
+@@ -839,6 +920,10 @@
      pub service_workers_mode: ServiceWorkersMode,
      /// <https://fetch.spec.whatwg.org/#concept-request-initiator>
      pub initiator: Initiator,
@@ -363,7 +375,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// <https://fetch.spec.whatwg.org/#concept-request-destination>
      pub destination: Destination,
      // TODO: priority object
-@@ -909,6 +990,8 @@
+@@ -909,6 +994,8 @@
              keep_alive: false,
              service_workers_mode: ServiceWorkersMode::All,
              initiator: Initiator::None,
@@ -480,7 +492,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_rules.rs b/servo-net-traits/site_rules.rs
 --- a/servo-net-traits/site_rules.rs
 +++ b/servo-net-traits/site_rules.rs
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,290 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -570,7 +582,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +}
 +
 +static TOP_HOST: Question<WebViewId, Option<String>> =
-+    Question::with("top host", |webview| TOP_HOSTS.read().unwrap().get(&webview).cloned());
++    Question::with("top host", |webview| TOP_HOSTS.read().unwrap().get(&webview).cloned())
++        .only(|webview| crate::theirs::caller_has_view(*webview));
 +
 +/// Whether `url` is of another site than the page `webview` shows at the top.
 +pub fn is_third_party(webview: Option<WebViewId>, url: &ServoUrl) -> bool {
@@ -770,10 +783,667 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        });
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/theirs.rs b/servo-net-traits/theirs.rs
+--- a/servo-net-traits/theirs.rs
++++ b/servo-net-traits/theirs.rs
+@@ -0,0 +1,653 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) What a page process may ask the network for, and what it is given of an answer.
++//!
++//! Each site's pages have a process of their own (`servo-constellation/page_processes.rs`).
++//! Script checks what a page may do; but a page that has got hold of its process can have it
++//! ask for anything, and so all that keeps the sites apart is checked again in Kite, by what
++//! Kite knows itself: whose the process is, and which pages it has (`kweb_bridge::theirs`).
++
++use std::collections::{HashMap, HashSet};
++use std::sync::{LazyLock, Mutex, MutexGuard, RwLock};
++use std::time::{Duration, Instant};
++
++use bytes::{Bytes, BytesMut};
++use content_security_policy as csp;
++use headers::{ContentType, HeaderMapExt};
++use http::HeaderMap;
++use http::header::{self, HeaderName};
++use hyper_serde::Serde;
++use kweb_bridge::{Whose, theirs};
++use servo_base::id::{PipelineId, WebViewId};
++use servo_url::{ImmutableOrigin, ServoUrl};
++
++use crate::blob_url_store::UrlWithBlobClaim;
++use crate::pub_domains::registered_domain_name;
++use crate::request::{
++    Origin, Referrer, Request, RequestBuilder, RequestMode, ResponseTainting, UserNavigation,
++    is_cors_safelisted_method, is_cors_safelisted_request_header,
++};
++use crate::response::{Response, ResponseInit};
++use crate::{FetchMetadata, FetchTaskTarget, FilteredMetadata};
++
++/// The site of an address, as [`Whose`] has it: "example.org", or "file:" for one without a
++/// host.
++pub fn site_of(url: &ServoUrl) -> String {
++    registered_domain_name(url)
++        .map(|host| host.to_string())
++        .unwrap_or_else(|| format!("{}:", url.scheme()))
++}
++
++/// The site of an origin; None for an opaque one.
++pub fn site_of_origin(origin: &ImmutableOrigin) -> Option<String> {
++    let url = ServoUrl::parse(&origin.ascii_serialization()).ok()?;
++    registered_domain_name(&url).map(|host| host.to_string())
++}
++
++/// Whether pages of a process may act as this origin. An opaque one is nobody else's: it is
++/// told apart by a number that cannot be guessed, and gives no right to anything.
++pub fn is_theirs(whose: &Whose, origin: &ImmutableOrigin) -> bool {
++    match origin {
++        ImmutableOrigin::Opaque(_) => true,
++        ImmutableOrigin::Tuple(..) => {
++            !whose.sandboxed && site_of_origin(origin).is_some_and(|site| site == whose.site)
++        },
++    }
++}
++
++/// Whether the document at this address is for the process.
++pub fn is_their_page(whose: &Whose, url: &ServoUrl) -> bool {
++    site_of(url) == whose.site
++}
++
++pub fn packed_page(id: PipelineId) -> u64 {
++    theirs::packed(id.namespace_id.0, id.index.0.get())
++}
++
++pub fn packed_view(id: WebViewId) -> u64 {
++    let id = servo_base::id::BrowsingContextId::from(id);
++    theirs::packed(id.namespace_id.0, id.index.0.get())
++}
++
++/// For the handlers of `kweb_bridge`'s words and questions: [`theirs::has_view`] and the like
++/// for the page process that is heard. (All true where none is.)
++pub fn caller_has_view(id: WebViewId) -> bool {
++    theirs::caller_has_view(packed_view(id))
++}
++
++pub fn caller_has_view_now(id: WebViewId) -> bool {
++    theirs::caller_has_view_now(packed_view(id))
++}
++
++pub fn caller_is_top_of(id: WebViewId) -> bool {
++    theirs::caller_is_top_of(packed_view(id))
++}
++
++pub fn caller_has_page(id: PipelineId) -> bool {
++    theirs::caller_has_page(packed_page(id))
++}
++
++/// Whether a document of the process can be at this address, or of this origin ("null": one
++/// that is nobody's).
++pub fn caller_is_at(address: &str) -> bool {
++    kweb_bridge::caller().is_none_or(|(_, whose)| {
++        address == "null" ||
++            ServoUrl::parse(address).is_ok_and(|url| {
++                matches!(url.scheme(), "about" | "data" | "blob") || is_their_page(&whose, &url)
++            })
++    })
++}
++
++/// Whether the process has a page in this tab, and the origin is its own or the tab's; without
++/// a tab, a worker's, whether it is its own.
++pub fn caller_is_in(view: Option<WebViewId>, origin: &str) -> bool {
++    caller_is_at(origin) && view.is_none_or(caller_has_view) ||
++        view.is_some_and(|view| {
++            let host = ServoUrl::parse(origin)
++                .ok()
++                .and_then(|url| url.host_str().map(str::to_owned));
++            caller_has_view(view) && host == crate::site_rules::top_level_host(view)
++        })
++}
++
++/// What Kite gave a process to load for a page.
++#[derive(Clone, Debug)]
++pub struct Load {
++    /// Whose page led there; None: the user, or Kite itself.
++    pub begun_by: Option<ImmutableOrigin>,
++    pub referrer: Referrer,
++    /// The way there, if another process had begun with it: its last is what sent it on.
++    pub by_way_of: Vec<UrlWithBlobClaim>,
++}
++
++/// (With when it was over, if it is. For a while it is still known then: a download is told of
++/// when its page is over already.)
++static LOADS: LazyLock<Mutex<HashMap<u64, (Load, Option<Instant>)>>> =
++    LazyLock::new(Default::default);
++const KNOWN_FOR: Duration = Duration::from_secs(10);
++
++fn loads() -> MutexGuard<'static, HashMap<u64, (Load, Option<Instant>)>> {
++    LOADS.lock().unwrap_or_else(|e| e.into_inner())
++}
++
++/// Before the process hears of it.
++pub fn load_is(id: PipelineId, load: Load) {
++    let mut loads = loads();
++    loads.retain(|_, (_, over)| over.is_none_or(|when| when.elapsed() < KNOWN_FOR));
++    loads.insert(packed_page(id), (load, None));
++}
++
++/// It has a document, or is no more.
++pub fn load_is_over(id: PipelineId) {
++    if let Some((_, over)) = loads().get_mut(&packed_page(id)) {
++        over.get_or_insert_with(Instant::now);
++    }
++}
++
++pub fn load_of(id: PipelineId) -> Option<Load> {
++    let loads = loads();
++    let (load, over) = loads.get(&packed_page(id))?;
++    over.is_none_or(|when| when.elapsed() < KNOWN_FOR)
++        .then(|| load.clone())
++}
++
++/// Where a site's pages have style sheets from: each with the site.
++static SHEETS: LazyLock<RwLock<HashSet<(String, ImmutableOrigin)>>> = LazyLock::new(Default::default);
++
++fn has_sheet_of(site: &str, origin: &ImmutableOrigin) -> bool {
++    let sheets = SHEETS.read().unwrap_or_else(|e| e.into_inner());
++    sheets.contains(&(site.to_owned(), origin.clone()))
++}
++
++/// Notes a style sheet that a site's page is given.
++fn note_sheet(site: &str, response: &Response) {
++    let kind = response.actual_response().headers.typed_get::<ContentType>();
++    let is_sheet = kind.is_some_and(|kind| mime::Mime::from(kind).essence_str() == "text/css");
++    if is_sheet && let Some(from) = response.actual_response().url() {
++        let from = from.origin();
++        if !has_sheet_of(site, &from) {
++            let mut sheets = SHEETS.write().unwrap_or_else(|e| e.into_inner());
++            sheets.insert((site.to_owned(), from));
++        }
++    }
++}
++
++/// Headers that only the network code gives a request.
++fn is_the_networks(name: &HeaderName) -> bool {
++    matches!(
++        *name,
++        header::COOKIE | header::HOST | header::ORIGIN | header::REFERER | header::CONNECTION |
++            header::CONTENT_LENGTH | header::TE | header::TRAILER | header::TRANSFER_ENCODING |
++            header::UPGRADE | header::VIA
++    ) || name.as_str().starts_with("sec-") ||
++        name.as_str().starts_with("proxy-")
++}
++
++/// Whether this process may send this request; what it must not say in it is taken out.
++/// `sent_on` is the redirect it goes on from.
++pub fn may_fetch(
++    process: u64,
++    whose: &Whose,
++    request: &mut RequestBuilder,
++    sent_on: Option<&ResponseInit>,
++) -> Result<(), String> {
++    if let Some(id) = request.pipeline_id &&
++        !theirs::has_page(process, packed_page(id))
++    {
++        return Err("ask for something in the name of another's page".into());
++    }
++    if let Some(id) = request.target_webview_id &&
++        !theirs::has_view(process, packed_view(id)) &&
++        // (A page's last words, when it is gone already, and those of one that is not yet
++        // known; the number then says whose it is.)
++        request.pipeline_id.is_none()
++    {
++        return Err("ask for something in the name of another tab".into());
++    }
++
++    // Local files, and Kite's own schemes, are for pages of the same. (An extension's files are
++    // not: whoever answers for them says which a site may have. Nor those of the PDF viewer,
++    // which any site's document may be shown with, and in which there is nothing of anybody's.)
++    let url = request.url.url();
++    if !matches!(
++        url.scheme(),
++        "http" | "https" | "ws" | "wss" | "data" | "blob" | "about" | "moz-extension" |
++            "kweb-pdfjs"
++    ) && !is_their_page(whose, &url)
++    {
++        return Err(format!("fetch from \"{}:\"", url.scheme()));
++    }
++
++    let navigates = matches!(request.mode, RequestMode::Navigate);
++    let load = navigates
++        .then(|| request.pipeline_id.and_then(load_of))
++        .flatten();
++    let own_or_given = |origin: &ImmutableOrigin| {
++        is_theirs(whose, origin) ||
++            load.as_ref()
++                .is_some_and(|load| load.begun_by.as_ref() == Some(origin))
++    };
++    for origin in [
++        Some(&request.origin),
++        request.client.as_ref().map(|client| &client.origin),
++    ]
++    .into_iter()
++    .flatten()
++    {
++        if let Origin::Origin(origin) = origin &&
++            !own_or_given(origin)
++        {
++            return Err(format!("speak for {}", origin.ascii_serialization()));
++        }
++    }
++    if let Referrer::ReferrerUrl(from) | Referrer::Client(from) = &request.referrer {
++        // (A redirect goes on with the referrer of the request before, which may be less.)
++        let given = load.as_ref().is_some_and(|load| match &load.referrer {
++            Referrer::ReferrerUrl(given) | Referrer::Client(given) => {
++                given.origin() == from.origin()
++            },
++            Referrer::NoReferrer => false,
++        });
++        // (What a style sheet names is asked for with the sheet's address, wherever that is.)
++        if from.origin().is_tuple() &&
++            !is_their_page(whose, from) &&
++            !given &&
++            !has_sheet_of(&whose.site, &from.origin()) &&
++            theirs::refused(
++                process,
++                format!("say that {} led there", from.origin().ascii_serialization()),
++            )
++        {
++            request.referrer = Referrer::NoReferrer;
++        }
++    }
++
++    let there = match sent_on {
++        Some(redirect) => match &redirect.location_url {
++            Some(Ok(to)) => to.clone(),
++            _ => return Err("go on from what is no redirect".into()),
++        },
++        None => url,
++    };
++    if navigates {
++        if !is_their_page(whose, &there) {
++            return Err(format!("have the page at {}", site_of(&there)));
++        }
++        // The way there: what Kite knows of it, and then this process's own.
++        let known = load.as_ref().map(|load| load.by_way_of.as_slice()).unwrap_or_default();
++        if request.url_list.len() < known.len() ||
++            known
++                .iter()
++                .zip(&request.url_list)
++                .any(|(known, said)| known.url() != said.url()) ||
++            request.url_list[known.len()..]
++                .iter()
++                .any(|own| !is_their_page(whose, &own.url()))
++        {
++            return Err("make up how it was sent on".into());
++        }
++        if let Some(redirect) = sent_on &&
++            !is_their_page(whose, &redirect.url) &&
++            known.last().map(|last| last.url()) != Some(redirect.url.clone())
++        {
++            return Err(format!("answer for {}", site_of(&redirect.url)));
++        }
++        if request.user_navigation == UserNavigation::Browser &&
++            // (Its own pages it has reloaded so too: the browser's button does that.)
++            load.as_ref().is_none_or(|load| {
++                load.begun_by.as_ref().is_some_and(|from| !is_theirs(whose, from))
++            })
++        {
++            return Err("say that the user asked for it".into());
++        }
++    } else {
++        if sent_on.is_some() {
++            return Err("go on from a redirect that is not a page's".into());
++        }
++        if request.url_list.len() > 1 {
++            return Err("make up how it was sent on".into());
++        }
++        request.user_navigation = UserNavigation::No;
++        request.response_tainting = ResponseTainting::Basic;
++    }
++
++    let refused: Vec<HeaderName> = request
++        .headers
++        .keys()
++        .filter(|name| is_the_networks(name))
++        .cloned()
++        .collect();
++    for name in refused {
++        log::debug!("kweb: page process {process} may not send the header \"{name}\"");
++        request.headers.remove(name);
++    }
++    let simple = is_cors_safelisted_method(&request.method) &&
++        request
++            .headers
++            .iter()
++            .all(|(name, value)| is_cors_safelisted_request_header(&name, &value));
++    match request.mode {
++        // What another site is only asked for with its leave is asked for that way: the
++        // process is not to choose.
++        RequestMode::CorsMode => request.unsafe_request |= !simple,
++        RequestMode::NoCors
++            if !is_cors_safelisted_method(&request.method) &&
++                !is_theirs(whose, &there.origin()) =>
++        {
++            return Err(format!("send {} to another site without its leave", request.method));
++        },
++        // (Nor can a page give such a request a header another site would take for its leave.)
++        RequestMode::NoCors if !simple && !is_theirs(whose, &there.origin()) => {
++            let kept: HeaderMap = request
++                .headers
++                .iter()
++                .filter(|(name, value)| {
++                    let kept = is_cors_safelisted_request_header(name, value);
++                    if !kept {
++                        log::debug!("kweb: page process {process} may not send the header \"{name}\"");
++                    }
++                    kept
++                })
++                .map(|(name, value)| (name.clone(), value.clone()))
++                .collect();
++            request.headers = kept;
++        },
++        _ => {},
++    }
++    request.for_site = Some(whose.site.clone());
++    Ok(())
++}
++
++/// What a page process of a site is given of a response: what the page may use, but not what
++/// it could only read if it had got hold of its process. Of another site's, that has not
++/// allowed it (CORS), this is what it can show or run (pictures, sound, scripts, styles), and
++/// not what is only ever read: HTML, JSON, XML. The page cannot tell: a script made of one of
++/// these does nothing either way. (Chromium's Cross-Origin Read Blocking; and
++/// <https://whatpr.org/fetch/1442.html#orb-algorithm>.)
++pub struct Shield<Target> {
++    target: Target,
++    site: String,
++    /// The beginning of a response that may be one of these, and what it says it is.
++    held: Option<(Kept, BytesMut)>,
++    withheld: bool,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq)]
++enum Kept {
++    Html,
++    Json,
++    Xml,
++    /// Text that may be any of them.
++    Text,
++}
++
++/// How much of a response says what it is.
++const ENOUGH: usize = 1024;
++
++impl<Target: FetchTaskTarget> Shield<Target> {
++    pub fn new(target: Target, site: String) -> Self {
++        Self {
++            target,
++            site,
++            held: None,
++            withheld: false,
++        }
++    }
++
++    /// What is held turned out to be harmless, or there is no more of it.
++    fn decide(&mut self, request: &Request, more_to_come: bool) {
++        let Some((kind, beginning)) = &self.held else {
++            return;
++        };
++        let read = is_only_read(*kind, beginning);
++        if read.is_none() && more_to_come && beginning.len() < ENOUGH {
++            return;
++        }
++        let (_, beginning) = self.held.take().expect("there is one");
++        if read == Some(true) {
++            log::debug!("kweb: {} keeps what it cannot use", request.current_url());
++            self.withheld = true;
++        } else if !beginning.is_empty() {
++            self.target.process_response_chunk(request, beginning.freeze());
++        }
++    }
++}
++
++impl<Target: FetchTaskTarget> FetchTaskTarget for Shield<Target> {
++    fn process_request_body(&mut self, request: &Request) {
++        self.target.process_request_body(request);
++    }
++
++    fn process_response(&mut self, request: &Request, response: &Response) {
++        note_sheet(&self.site, response);
++        // (Cookies are the network's, some of them no script may see at all.)
++        let mut response = response.clone();
++        without_cookies(&mut response);
++        if let Ok(FetchMetadata::Filtered {
++            filtered: FilteredMetadata::Opaque,
++            unsafe_,
++        }) = response.metadata() &&
++            site_of(&unsafe_.final_url) != self.site &&
++            let Some(headers) = &unsafe_.headers
++        {
++            only_what_shows_it(&mut response);
++            match what_it_says_it_is(headers) {
++                Some((kind, true)) => {
++                    log::debug!("kweb: {} is only to be read ({kind:?})", request.current_url());
++                    self.withheld = true;
++                },
++                Some((kind, false)) => self.held = Some((kind, BytesMut::new())),
++                None => {},
++            }
++        }
++        self.target.process_response(request, &response);
++    }
++
++    fn process_response_chunk(&mut self, request: &Request, chunk: Bytes) {
++        if self.withheld {
++            return;
++        }
++        if let Some((_, beginning)) = &mut self.held {
++            beginning.extend_from_slice(&chunk);
++            return self.decide(request, true);
++        }
++        self.target.process_response_chunk(request, chunk);
++    }
++
++    fn process_response_eof(&mut self, request: &Request, response: &Response) {
++        self.decide(request, false);
++        self.target.process_response_eof(request, response);
++    }
++
++    fn process_csp_violations(&mut self, request: &Request, violations: Vec<csp::Violation>) {
++        self.target.process_csp_violations(request, violations);
++    }
++
++    fn process_response_length_hint(&mut self, request: &Request, length: usize) {
++        self.target.process_response_length_hint(request, length);
++    }
++}
++
++/// The headers by which something is shown or run; a page is told of none of them.
++fn only_what_shows_it(response: &mut Response) {
++    let shows = |name: &HeaderName| {
++        let name = name.as_str();
++        matches!(
++            name,
++            "content-type" | "content-length" | "content-range" | "content-encoding" |
++                "accept-ranges" | "x-content-type-options" | "cache-control" | "expires" |
++                "age" | "date" | "last-modified" | "vary" | "timing-allow-origin" |
++                "server-timing" | "referrer-policy" | "sourcemap" | "x-sourcemap"
++        ) || name.starts_with("access-control-") ||
++            name.starts_with("cross-origin-")
++    };
++    let keep = |headers: &mut HeaderMap| {
++        let others: Vec<HeaderName> = headers.keys().filter(|name| !shows(name)).cloned().collect();
++        for name in others {
++            headers.remove(name);
++        }
++    };
++    keep(&mut response.headers);
++    if let Some(inner) = response.internal_response.as_mut() {
++        keep(&mut inner.headers);
++    }
++}
++
++fn without_cookies(response: &mut Response) {
++    for name in ["set-cookie", "set-cookie2"] {
++        response.headers.remove(name);
++        if let Some(inner) = response.internal_response.as_mut() {
++            inner.headers.remove(name);
++        }
++    }
++}
++
++/// Which of those kinds a response says it is, and whether it says that this is certain.
++fn what_it_says_it_is(headers: &Serde<HeaderMap>) -> Option<(Kept, bool)> {
++    let kind: mime::Mime = headers.typed_get::<ContentType>()?.into();
++    let (whole, last) = (kind.essence_str(), kind.suffix().map(|suffix| suffix.as_str()));
++    let kept = match whole {
++        "text/html" => Kept::Html,
++        "application/json" | "text/json" => Kept::Json,
++        "image/svg+xml" => return None,
++        "text/xml" | "application/xml" => Kept::Xml,
++        "text/plain" => Kept::Text,
++        _ if last == Some("json") => Kept::Json,
++        _ if last == Some("xml") => Kept::Xml,
++        _ => return None,
++    };
++    // (A part of a file does not say what it is, and is asked for by those who show it.)
++    let no_guessing = headers
++        .get(header::X_CONTENT_TYPE_OPTIONS)
++        .is_some_and(|value| value.as_bytes().trim_ascii().eq_ignore_ascii_case(b"nosniff"));
++    Some((kept, no_guessing))
++}
++
++/// Whether the beginning of a response bears out what it says it is; None: more of it is
++/// wanted. Scripts are served as `text/html` and as `application/json`, and pictures as
++/// anything.
++fn is_only_read(kind: Kept, beginning: &[u8]) -> Option<bool> {
++    let text = beginning.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(beginning);
++    let text = text.trim_ascii_start();
++    if text.is_empty() {
++        return None;
++    }
++    // What is put before JSON to keep it from being run as a script.
++    let guarded = [&b")]}'"[..], b"{}&&", b"for(;;);", b"while(1);"]
++        .iter()
++        .any(|guard| text.starts_with(guard));
++    let found = match kind {
++        Kept::Html => is_html(text),
++        Kept::Json => is_json(text),
++        Kept::Xml => starts(text, b"<?xml"),
++        Kept::Text => match (is_html(text), is_json(text), starts(text, b"<?xml")) {
++            (Some(true), ..) | (_, Some(true), _) | (.., Some(true)) => Some(true),
++            (Some(false), Some(false), Some(false)) => Some(false),
++            _ => None,
++        },
++    };
++    if guarded { Some(true) } else { found }
++}
++
++/// Whether the text starts so, in any case; None: it may yet.
++fn starts(text: &[u8], with: &[u8]) -> Option<bool> {
++    let both = text.len().min(with.len());
++    if !text[..both].eq_ignore_ascii_case(&with[..both]) {
++        return Some(false);
++    }
++    (both == with.len()).then_some(true)
++}
++
++fn is_html(mut text: &[u8]) -> Option<bool> {
++    // (Comments come before it, and also begin a script.)
++    while starts(text, b"<!--") == Some(true) {
++        let end = text.windows(3).position(|three| three == b"-->")?;
++        text = text[end + 3..].trim_ascii_start();
++    }
++    if text.is_empty() {
++        return None;
++    }
++    let mut may_yet = false;
++    for tag in [
++        &b"<!doctype html"[..],
++        b"<html", b"<head", b"<body", b"<script", b"<iframe", b"<h1", b"<div", b"<font",
++        b"<table", b"<a", b"<style", b"<title", b"<b", b"<br", b"<p", b"<meta", b"<link",
++    ] {
++        match starts(text, tag) {
++            // (The tag ends there.)
++            Some(true) => match text.get(tag.len()) {
++                Some(b' ' | b'>' | b'\t' | b'\n' | b'\r' | b'/') => return Some(true),
++                Some(_) => {},
++                None => may_yet = true,
++            },
++            Some(false) => {},
++            None => may_yet = true,
++        }
++    }
++    (!may_yet).then_some(false)
++}
++
++/// An object with a name in quotes: what no script begins with.
++fn is_json(text: &[u8]) -> Option<bool> {
++    let Some(rest) = text.strip_prefix(b"{") else {
++        return Some(false);
++    };
++    let rest = rest.trim_ascii_start();
++    let Some(quote) = rest.first() else {
++        return None;
++    };
++    if *quote != b'"' {
++        return Some(false);
++    }
++    let mut escaped = false;
++    for (index, byte) in rest.iter().enumerate().skip(1) {
++        match byte {
++            _ if escaped => escaped = false,
++            b'\\' => escaped = true,
++            b'"' => {
++                let after = rest[index + 1..].trim_ascii_start();
++                return after.first().map(|next| *next == b':');
++            },
++            b'\n' | b'\r' => return Some(false),
++            _ => {},
++        }
++    }
++    None
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn what_is_only_read() {
++        let html = |text: &str| is_only_read(Kept::Html, text.as_bytes());
++        assert_eq!(html("<!DOCTYPE html><p>x"), Some(true));
++        assert_eq!(html("\u{feff}\n  <html lang=en>"), Some(true));
++        assert_eq!(html("<!-- a --> <!-- b -->\n<head>"), Some(true));
++        assert_eq!(html("<!-- a"), None);
++        assert_eq!(html("<!doc"), None);
++        assert_eq!(html("callback({\"a\": 1})"), Some(false));
++        assert_eq!(html("<!-- hidden\nalert(1) // -->\nalert(2)"), Some(false));
++        assert_eq!(html("<bogus>"), Some(false));
++        assert_eq!(html("GIF89a"), Some(false));
++
++        let json = |text: &str| is_only_read(Kept::Json, text.as_bytes());
++        assert_eq!(json("{\"a\" : 1}"), Some(true));
++        assert_eq!(json("{ \"a\\\"b\": 1}"), Some(true));
++        assert_eq!(json("{ \"a"), None);
++        assert_eq!(json("callback({\"a\": 1})"), Some(false));
++        assert_eq!(json("[1, 2]"), Some(false));
++        assert_eq!(json("{ a: 1 }"), Some(false));
++        assert_eq!(json("{ \"use strict\"; f() }"), Some(false));
++        assert_eq!(json(")]}'\n[1]"), Some(true));
++        assert_eq!(json("for(;;);[1]"), Some(true));
++
++        let text = |text: &str| is_only_read(Kept::Text, text.as_bytes());
++        assert_eq!(text("<?xml version='1.0'?>"), Some(true));
++        assert_eq!(text("var a = 1;"), Some(false));
++        assert_eq!(text(""), None);
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/user_agents.rs b/servo-net-traits/user_agents.rs
 --- a/servo-net-traits/user_agents.rs
 +++ b/servo-net-traits/user_agents.rs
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,159 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -843,7 +1513,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +static OF_WEBVIEW: Question<(WebViewId, String), ()> = Question::with(
 +    "the view's user agent",
 +    |(webview, user_agent)| set_webview_user_agent(webview, user_agent),
-+);
++)
++        .only(|(webview, _)| crate::theirs::caller_is_top_of(*webview));
 +
 +/// The webview's user agent (the preference for none, or one without a choice).
 +pub fn user_agent_for_webview(webview: Option<WebViewId>) -> String {

@@ -1,3 +1,233 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgl/Cargo.toml b/servo-webgl/Cargo.toml
+--- a/servo-webgl/Cargo.toml
++++ b/servo-webgl/Cargo.toml
+@@ -45,6 +45,9 @@
+ [dependencies.byteorder]
+ version = "1.5"
+ 
++[dependencies.kweb-bridge]
++path = "../../../crates/kweb-bridge"
++
+ [dependencies.crossbeam-channel]
+ version = "0.5"
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgl/lib.rs b/servo-webgl/lib.rs
+--- a/servo-webgl/lib.rs
++++ b/servo-webgl/lib.rs
+@@ -6,6 +6,7 @@
+ 
+ pub use webgl_mode::WebGLComm;
+ 
++mod pointers;
+ mod webgl_limits;
+ mod webgl_mode;
+ pub mod webgl_thread;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgl/pointers.rs b/servo-webgl/pointers.rs
+--- a/servo-webgl/pointers.rs
++++ b/servo-webgl/pointers.rs
+@@ -0,0 +1,202 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Where OpenGL is given memory, or a place in a buffer that it takes for memory if no
++//! buffer is bound: whether that is all right.
++//!
++//! Script checks what a page asks of WebGL. But a page process that has been taken over can
++//! send what it likes, and OpenGL reads (or writes) as far as the sizes say: in Kite's memory.
++
++use glow as gl;
++use rustc_hash::{FxHashMap, FxHashSet};
++use servo_canvas_traits::webgl::{
++    TexDataType, TexFormat, WebGLBufferId, WebGLCommand, WebGLVertexArrayId,
++};
++
++/// The buffers bound where it matters, and how rows are laid out, as far as commands say.
++#[derive(Debug, Default)]
++pub(crate) struct Bound {
++    buffers: FxHashMap<u32, WebGLBufferId>,
++    /// (This one belongs to the vertex array.)
++    elements: FxHashMap<Option<WebGLVertexArrayId>, WebGLBufferId>,
++    vertex_array: Option<WebGLVertexArrayId>,
++    /// What of `pixelStorei` is other than it was, but for the alignment.
++    rows: FxHashSet<u32>,
++}
++
++impl Bound {
++    /// Takes note of what a command binds. False: it is not to be done.
++    pub(crate) fn allows(&mut self, command: &WebGLCommand) -> bool {
++        match command {
++            WebGLCommand::BindBuffer(target, id) => {
++                if *target == gl::ELEMENT_ARRAY_BUFFER {
++                    set(&mut self.elements, self.vertex_array, *id);
++                } else {
++                    set(&mut self.buffers, *target, *id);
++                }
++            },
++            // (These leave the target itself with none.)
++            WebGLCommand::BindBufferBase(target, ..) |
++            WebGLCommand::BindBufferRange(target, ..) => drop(self.buffers.remove(target)),
++            WebGLCommand::DeleteBuffer(id) => {
++                self.buffers.retain(|_, bound| bound != id);
++                if self.elements.get(&self.vertex_array) == Some(id) {
++                    self.elements.remove(&self.vertex_array);
++                }
++            },
++            WebGLCommand::BindVertexArray(id) => self.vertex_array = *id,
++            WebGLCommand::DeleteVertexArray(id) => {
++                self.elements.remove(&Some(*id));
++                if self.vertex_array == Some(*id) {
++                    self.vertex_array = None;
++                }
++            },
++            WebGLCommand::PixelStorei(gl::PACK_ALIGNMENT | gl::UNPACK_ALIGNMENT, _) => {},
++            WebGLCommand::PixelStorei(name, 0) => drop(self.rows.remove(name)),
++            WebGLCommand::PixelStorei(name, _) => drop(self.rows.insert(*name)),
++
++            WebGLCommand::VertexAttribPointer2f(.., offset) |
++            WebGLCommand::VertexAttribPointer(.., offset) |
++            WebGLCommand::VertexAttribIPointer(.., offset) => {
++                return *offset == 0 || self.buffers.contains_key(&gl::ARRAY_BUFFER);
++            },
++            WebGLCommand::DrawElements { .. } | WebGLCommand::DrawElementsInstanced { .. } => {
++                return self.elements.contains_key(&self.vertex_array);
++            },
++            WebGLCommand::TexImage2DPBO { .. } |
++            WebGLCommand::TexImage3DPBO { .. } |
++            WebGLCommand::TexSubImage2DPBO { .. } |
++            WebGLCommand::TexSubImage3DPBO { .. } => {
++                return self.buffers.contains_key(&gl::PIXEL_UNPACK_BUFFER);
++            },
++            WebGLCommand::ReadPixelsPP(..) => {
++                return self.buffers.contains_key(&gl::PIXEL_PACK_BUFFER);
++            },
++            _ => {},
++        }
++        true
++    }
++
++    /// What of `pixelStorei` is to be 0 again for a command: memory of ours is laid out without
++    /// gaps. (Reading into a buffer leaves its own layout behind, and OpenGL wrote past the end
++    /// of what was read into memory next.)
++    pub(crate) fn rows_to_reset(&mut self, command: &WebGLCommand) -> Vec<u32> {
++        match command {
++            WebGLCommand::ReadPixels(..) |
++            WebGLCommand::TexImage2D { .. } |
++            WebGLCommand::TexSubImage2D { .. } |
++            WebGLCommand::TexImage3D { .. } |
++            WebGLCommand::TexSubImage3D { .. } => self.rows.drain().collect(),
++            _ => Vec::new(),
++        }
++    }
++}
++
++fn set<K: std::hash::Hash + Eq>(
++    bound: &mut FxHashMap<K, WebGLBufferId>,
++    at: K,
++    id: Option<WebGLBufferId>,
++) {
++    match id {
++        Some(id) => drop(bound.insert(at, id)),
++        None => drop(bound.remove(&at)),
++    }
++}
++
++/// Whether there are as many bytes as OpenGL reads for pictures of this size, one after the
++/// other: rows begin at multiples of `alignment`, and the last one ends where it ends. The type
++/// is the one OpenGL is told.
++pub(crate) fn are_enough(
++    bytes: usize,
++    size: (u32, u32, u32),
++    format: TexFormat,
++    data_type: u32,
++    alignment: u32,
++) -> bool {
++    let data_type = match data_type {
++        gl::HALF_FLOAT => Some(TexDataType::HalfFloat),
++        other => TexDataType::from_gl_constant(other),
++    };
++    let enough = data_type
++        .and_then(|data_type| needed(size, format, data_type, alignment))
++        .is_some_and(|needed| needed <= bytes);
++    if !enough {
++        log::error!("WebGL: {bytes} bytes are too few for {size:?} {format:?} {data_type:?}");
++    }
++    enough
++}
++
++fn needed(
++    (width, height, depth): (u32, u32, u32),
++    format: TexFormat,
++    data_type: TexDataType,
++    alignment: u32,
++) -> Option<usize> {
++    if width == 0 || height == 0 || depth == 0 {
++        return Some(0);
++    }
++    if !matches!(alignment, 1 | 2 | 4 | 8) {
++        return None;
++    }
++    // (A depth of 32 bits with a stencil takes two of them.)
++    let pixel = match data_type {
++        TexDataType::Float32UnsignedInt248Rev => 8,
++        _ if data_type.components_per_element() > 1 => data_type.element_size() as usize,
++        _ => data_type.element_size() as usize * format.components() as usize,
++    };
++    let row = (width as usize).checked_mul(pixel)?;
++    let rows = (height as usize).checked_mul(depth as usize)?;
++    row.checked_next_multiple_of(alignment as usize)?
++        .checked_mul(rows - 1)?
++        .checked_add(row)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn rows_and_their_ends() {
++        let rgb = |size, alignment| {
++            needed(size, TexFormat::RGB, TexDataType::UnsignedByte, alignment)
++        };
++        assert_eq!(rgb((3, 1, 1), 4), Some(9));
++        assert_eq!(rgb((3, 2, 1), 4), Some(12 + 9));
++        assert_eq!(rgb((3, 2, 1), 1), Some(18));
++        assert_eq!(rgb((3, 2, 2), 8), Some(3 * 16 + 9));
++        assert_eq!(rgb((0, 5, 1), 4), Some(0));
++        assert_eq!(rgb((1, 1, 1), 3), None);
++        assert_eq!(rgb((u32::MAX, u32::MAX, u32::MAX), 1), None);
++        let of = |format, data_type| needed((2, 1, 1), format, data_type, 1);
++        assert_eq!(of(TexFormat::RGBA, TexDataType::UnsignedShort4444), Some(4));
++        assert_eq!(of(TexFormat::RGBA, TexDataType::Float), Some(32));
++        assert_eq!(of(TexFormat::DepthStencil, TexDataType::UnsignedInt248), Some(8));
++        assert_eq!(of(TexFormat::DepthStencil, TexDataType::Float32UnsignedInt248Rev), Some(16));
++    }
++
++    #[test]
++    fn places_in_buffers() {
++        let mut bound = Bound::default();
++        let read = WebGLCommand::ReadPixelsPP(Default::default(), 0, 0, 4096);
++        assert!(!bound.allows(&read));
++        let buffer = WebGLBufferId::maybe_new(7).unwrap();
++        assert!(bound.allows(&WebGLCommand::BindBuffer(gl::PIXEL_PACK_BUFFER, Some(buffer))));
++        assert!(bound.allows(&read));
++        assert!(bound.allows(&WebGLCommand::DeleteBuffer(buffer)));
++        assert!(!bound.allows(&read));
++
++        let draw = WebGLCommand::DrawElements { mode: 4, count: 3, type_: 0x1403, offset: 0 };
++        let vertices = WebGLVertexArrayId::maybe_new(3).unwrap();
++        assert!(!bound.allows(&draw));
++        bound.allows(&WebGLCommand::BindVertexArray(Some(vertices)));
++        bound.allows(&WebGLCommand::BindBuffer(gl::ELEMENT_ARRAY_BUFFER, Some(buffer)));
++        assert!(bound.allows(&draw));
++        bound.allows(&WebGLCommand::BindVertexArray(None));
++        assert!(!bound.allows(&draw));
++        // A buffer that is deleted stays with the vertex arrays that are not bound.
++        bound.allows(&WebGLCommand::DeleteBuffer(buffer));
++        bound.allows(&WebGLCommand::BindVertexArray(Some(vertices)));
++        assert!(bound.allows(&draw));
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgl/webgl_limits.rs b/servo-webgl/webgl_limits.rs
 --- a/servo-webgl/webgl_limits.rs
 +++ b/servo-webgl/webgl_limits.rs
@@ -17,10 +247,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
              max_combined_uniform_blocks = 0;
              max_combined_vertex_uniform_components = 0;
              max_combined_fragment_uniform_components = 0;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgl/webgl_mode/inprocess.rs b/servo-webgl/webgl_mode/inprocess.rs
+--- a/servo-webgl/webgl_mode/inprocess.rs
++++ b/servo-webgl/webgl_mode/inprocess.rs
+@@ -36,6 +36,7 @@
+     ) -> WebGLComm {
+         debug!("WebGLThreads::new()");
+         let (sender, receiver) = webgl_channel::<WebGLMsg>().unwrap();
++        let (page_sender, page_receiver) = crossbeam_channel::unbounded();
+         let swap_chains = SwapChains::new();
+         let busy_webgl_context_map = WebGLContextBusyMap::default();
+ 
+@@ -50,6 +51,7 @@
+             external_image_id_manager,
+             sender: sender.clone(),
+             receiver,
++            page_receiver,
+             webrender_swap_chains: swap_chains.clone(),
+             painter_surfman_details_map,
+             busy_webgl_context_map: busy_webgl_context_map.clone(),
+@@ -60,7 +62,7 @@
+         let join_handle = WebGLThread::run_on_own_thread(init);
+ 
+         WebGLComm {
+-            webgl_threads: WebGLThreads(sender),
++            webgl_threads: WebGLThreads(sender, page_sender),
+             swap_chains,
+             busy_webgl_context_map,
+             #[cfg(feature = "webxr")]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgl/webgl_thread.rs b/servo-webgl/webgl_thread.rs
 --- a/servo-webgl/webgl_thread.rs
 +++ b/servo-webgl/webgl_thread.rs
-@@ -27,11 +27,14 @@
+@@ -21,17 +21,21 @@
+ };
+ use half::f16;
+ use itertools::Itertools;
++use kweb_bridge::theirs;
+ use log::{debug, error, trace, warn};
+ use paint_api::{
+     CrossProcessPaintApi, PainterSurfmanDetailsMap, SerializableImageData,
      WebRenderExternalImageIdManager, WebRenderImageHandlerType,
  };
  use parking_lot::RwLock;
@@ -37,7 +302,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
  };
  use servo_base::id::PainterId;
  use servo_canvas_traits::webgl;
-@@ -46,7 +49,7 @@
+@@ -39,14 +43,14 @@
+ use servo_canvas_traits::webgl::WebXRCommand;
+ use servo_canvas_traits::webgl::{
+     ActiveAttribInfo, ActiveUniformBlockInfo, ActiveUniformInfo, AlphaTreatment,
+-    GLContextAttributes, GLLimits, GlType, InternalFormatIntVec, ProgramLinkInfo, TexDataType,
++    FromPageProcess, GLContextAttributes, GLLimits, GlType, InternalFormatIntVec, ProgramLinkInfo, TexDataType,
+     TexFormat, WebGLBufferId, WebGLChan, WebGLCommand, WebGLCommandBacktrace, WebGLContextId,
+     WebGLCreateContextResult, WebGLFramebufferBindingRequest, WebGLFramebufferId, WebGLMsg,
+     WebGLMsgSender, WebGLProgramId, WebGLQueryId, WebGLRenderbufferId, WebGLSLVersion,
      WebGLSamplerId, WebGLShaderId, WebGLSyncId, WebGLTextureId, WebGLVersion, WebGLVertexArrayId,
      YAxisTreatment,
  };
@@ -46,7 +319,51 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
  use surfman::{
      self, Context, ContextAttributeFlags, ContextAttributes, Device, GLVersion, SurfaceAccess,
      SurfaceInfo, SurfaceType,
-@@ -272,6 +275,35 @@
+@@ -57,6 +61,7 @@
+     ImageDescriptorFlags, ImageFormat, ImageKey,
+ };
+ 
++use crate::pointers::{Bound, are_enough};
+ use crate::webgl_limits::GLLimitsDetect;
+ #[cfg(feature = "webxr")]
+ use crate::webxr::{WebXRBridge, WebXRBridgeInit};
+@@ -109,6 +114,8 @@
+     // True when the default framebuffer is bound to DRAW_FRAMEBUFFER
+     drawing_to_default_framebuffer: bool,
+     default_vao: Option<NativeVertexArray>,
++    /// (kweb) See `pointers.rs`.
++    bound: Bound,
+ }
+ 
+ impl GLState {
+@@ -218,6 +225,7 @@
+             depth_test_enabled: false,
+             depth_clear_value: 1.,
+             default_vao: None,
++            bound: Bound::default(),
+             drawing_to_default_framebuffer: true,
+         }
+     }
+@@ -241,6 +249,10 @@
+     external_image_id_manager: WebRenderExternalImageIdManager,
+     /// The receiver that will be used for processing WebGL messages.
+     receiver: RoutedReceiver<WebGLMsg>,
++    /// (kweb) The same from page processes, checked on its way (`servo-constellation/gate.rs`).
++    page_receiver: crossbeam_channel::Receiver<FromPageProcess>,
++    /// (kweb) The page process that is dealt with now.
++    page_process: Option<u64>,
+     /// The receiver that should be used to send WebGL messages for processing.
+     sender: GenericSender<WebGLMsg>,
+     /// The swap chains used by webrender
+@@ -262,6 +274,7 @@
+     pub external_image_id_manager: WebRenderExternalImageIdManager,
+     pub sender: GenericSender<WebGLMsg>,
+     pub receiver: GenericReceiver<WebGLMsg>,
++    pub page_receiver: crossbeam_channel::Receiver<FromPageProcess>,
+     pub webrender_swap_chains: SwapChains<WebGLContextId, Device>,
+     pub painter_surfman_details_map: PainterSurfmanDetailsMap,
+     pub busy_webgl_context_map: WebGLContextBusyMap,
+@@ -272,6 +285,35 @@
  // A size at which it should be safe to create GL contexts
  const SAFE_VIEWPORT_DIMS: [u32; 2] = [1024, 1024];
  
@@ -82,7 +399,64 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
  impl WebGLThread {
      /// Create a new instance of WebGLThread.
      pub(crate) fn new(
-@@ -393,6 +425,9 @@
+@@ -280,6 +322,7 @@
+             external_image_id_manager: external_images,
+             sender,
+             receiver,
++            page_receiver,
+             webrender_swap_chains,
+             painter_surfman_details_map,
+             busy_webgl_context_map,
+@@ -296,6 +339,8 @@
+             external_image_id_manager: external_images,
+             sender,
+             receiver: receiver.route_preserving_errors(),
++            page_receiver,
++            page_process: None,
+             webrender_swap_chains,
+             painter_surfman_details_map,
+             busy_webgl_context_map,
+@@ -318,10 +363,25 @@
+ 
+     fn process(&mut self) {
+         let webgl_chan = WebGLChan(self.sender.clone());
+-        while let Ok(Ok(msg)) = self.receiver.recv() {
+-            let exit = self.handle_msg(msg, &webgl_chan);
+-            if exit {
+-                break;
++        let (receiver, page_receiver) = (self.receiver.clone(), self.page_receiver.clone());
++        loop {
++            crossbeam_channel::select! {
++                recv(receiver) -> message => {
++                    let Ok(Ok(message)) = message else {
++                        break;
++                    };
++                    if self.handle_msg(message, &webgl_chan) {
++                        break;
++                    }
++                },
++                recv(page_receiver) -> message => {
++                    let Ok(FromPageProcess { process, way, message }) = message else {
++                        break;
++                    };
++                    self.page_process = Some(process);
++                    self.handle_msg(message, &way);
++                    self.page_process = None;
++                },
+             }
+         }
+     }
+@@ -362,6 +422,9 @@
+ 
+                 result_sender
+                     .send(result.map(|(id, limits)| {
++                        if let Some(process) = self.page_process {
++                            theirs::things_are(process, theirs::Thing::WebGl, [id.0]);
++                        }
+                         let data = self
+                             .make_current_if_needed(id)
+                             .expect("WebGLContext not found");
+@@ -393,6 +456,9 @@
              WebGLMsg::RemoveContext(ctx_id) => {
                  self.remove_webgl_context(ctx_id);
              },
@@ -92,7 +466,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
              WebGLMsg::WebGLCommand(ctx_id, command, backtrace) => {
                  self.handle_webgl_command(ctx_id, command, backtrace);
              },
-@@ -403,6 +438,14 @@
+@@ -403,6 +469,14 @@
              WebGLMsg::SwapBuffers(swap_ids, canvas_epoch, sent_time) => {
                  self.handle_swap_buffers(canvas_epoch, swap_ids, sent_time);
              },
@@ -107,7 +481,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
              WebGLMsg::FinishedRenderingToContext(context_id) => {
                  self.handle_finished_rendering_to_context(context_id);
              },
-@@ -575,9 +618,9 @@
+@@ -575,9 +649,9 @@
          };
  
          let device = self.get_or_create_device_for_painter(painter_id)?;
@@ -120,7 +494,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
  
          let safe_size = Size2D::new(
              requested_size.width.min(SAFE_VIEWPORT_DIMS[0]).max(1),
-@@ -633,6 +676,9 @@
+@@ -633,6 +707,9 @@
              })
          };
  
@@ -130,7 +504,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
          let limits = GLLimits::detect(&gl, webgl_version);
  
          let size = clamp_viewport(&gl, requested_size);
-@@ -705,6 +751,7 @@
+@@ -705,6 +782,7 @@
              context_id,
              WebGLContextInfo {
                  image_key: None,
@@ -138,7 +512,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                  size: size.to_i32(),
                  alpha: has_alpha,
              },
-@@ -775,25 +822,59 @@
+@@ -775,25 +853,59 @@
          }
      }
  
@@ -214,7 +588,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
          }
  
          // Release webrender image keys.
-@@ -833,6 +914,7 @@
+@@ -833,6 +945,7 @@
          self.webrender_swap_chains
              .destroy(context_id, &data.device, &mut data.ctx)
              .unwrap();
@@ -222,7 +596,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
  
          // Destroy the context
          data.device.destroy_context(&mut data.ctx).unwrap();
-@@ -841,6 +923,131 @@
+@@ -841,6 +954,131 @@
          self.bound_context_id = None;
      }
  
@@ -354,7 +728,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
      fn handle_swap_buffers(
          &mut self,
          canvas_epoch: Option<Epoch>,
-@@ -1052,6 +1259,9 @@
+@@ -1052,6 +1290,9 @@
  /// Helper struct to store cached WebGLContext information.
  struct WebGLContextInfo {
      image_key: Option<ImageKey>,
@@ -364,7 +738,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
      size: Size2D<i32>,
      alpha: bool,
  }
-@@ -1690,10 +1900,11 @@
+@@ -1087,6 +1328,13 @@
+         // Ensure there are no pending GL errors from other parts of the pipeline.
+         debug_assert_eq!(unsafe { gl.get_error() }, gl::NO_ERROR);
+ 
++        // (kweb) (Script never asks for these.)
++        if !state.bound.allows(&command) {
++            return error!("WebGL: not done, it is for memory that is not there: {command:?}");
++        }
++        for name in state.bound.rows_to_reset(&command) {
++            unsafe { gl.pixel_store_i32(name, 0) };
++        }
+         match command {
+             WebGLCommand::GetContextAttributes(ref sender) => sender.send(*attributes).unwrap(),
+             WebGLCommand::ActiveTexture(target) => unsafe { gl.active_texture(target) },
+@@ -1690,16 +1938,21 @@
                  pixel_format,
                  ref data,
              } => {
@@ -378,7 +766,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                      unpacking_alignment,
                      alpha_treatment,
                      y_axis_treatment,
-@@ -1781,6 +1992,187 @@
+                     pixel_format,
+                     Cow::Borrowed(data),
+                 );
++                let extent = (size.width, size.height, depth);
++                if !are_enough(pixels.len(), extent, format, effective_data_type, unpacking_alignment) {
++                    return;
++                }
+ 
+                 unsafe {
+                     gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
+@@ -1741,6 +1994,10 @@
+                     pixel_format,
+                     Cow::Borrowed(data),
+                 );
++                let extent = (size.width, size.height, 1);
++                if !are_enough(pixels.len(), extent, format, effective_data_type, unpacking_alignment) {
++                    return;
++                }
+ 
+                 unsafe {
+                     gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
+@@ -1781,6 +2038,191 @@
                      PixelUnpackData::BufferOffset(offset as u32),
                  );
              },
@@ -435,6 +844,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
 +                    pixel_format,
 +                    Cow::Borrowed(data),
 +                );
++                let extent = (size.width, size.height, depth);
++                if !are_enough(pixels.len(), extent, format, effective_data_type, unpacking_alignment) {
++                    return;
++                }
 +                unsafe {
 +                    gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
 +                    gl.tex_sub_image_3d(
@@ -566,7 +979,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
              WebGLCommand::TexSubImage2D {
                  target,
                  level,
-@@ -2596,6 +2988,39 @@
+@@ -1806,6 +2248,10 @@
+                     pixel_format,
+                     Cow::Borrowed(data),
+                 );
++                let extent = (size.width, size.height, 1);
++                if !are_enough(pixels.len(), extent, format, effective_data_type, unpacking_alignment) {
++                    return;
++                }
+ 
+                 unsafe {
+                     gl.pixel_store_i32(gl::UNPACK_ALIGNMENT, unpacking_alignment as i32);
+@@ -2596,6 +3042,39 @@
                      .collect();
                  unsafe { gl.draw_buffers(&buffers) }
              },
@@ -606,7 +1030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
          }
  
          // If debug asertions are enabled, then check the error state.
-@@ -3173,6 +3598,60 @@
+@@ -3173,6 +3652,60 @@
      pixels
  }
  
@@ -667,7 +1091,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
  /// Translates an image in rgba8 (red in the first byte) format to
  /// the format that was requested of TexImage.
  fn image_to_tex_image_data(
-@@ -3190,9 +3669,60 @@
+@@ -3190,9 +3723,60 @@
          _ => unimplemented!("unsupported pixel format ({:?})", pixel_format),
      }
  
@@ -728,7 +1152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
          (TexFormat::RGB, TexDataType::UnsignedByte) |
          (TexFormat::RGB8, TexDataType::UnsignedByte) => {
              for i in 0..pixel_count {
-@@ -3274,13 +3804,15 @@
+@@ -3274,13 +3858,15 @@
              pixels.truncate(pixel_count * 2);
              pixels
          },
@@ -748,7 +1172,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
              }
              rgbaf32
          },
-@@ -3288,16 +3820,16 @@
+@@ -3288,16 +3874,16 @@
          (TexFormat::RGB, TexDataType::Float) | (TexFormat::RGB32f, TexDataType::Float) => {
              let mut rgbf32 = Vec::<u8>::with_capacity(pixel_count * 12);
              for rgba8 in pixels.chunks(4) {
@@ -769,7 +1193,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                  NativeEndian::write_f32(rgba8, p);
              }
              pixels
-@@ -3306,7 +3838,7 @@
+@@ -3306,7 +3892,7 @@
          (TexFormat::Luminance, TexDataType::Float) |
          (TexFormat::Luminance32f, TexDataType::Float) => {
              for rgba8 in pixels.chunks_mut(4) {
@@ -778,7 +1202,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                  NativeEndian::write_f32(rgba8, p);
              }
              pixels
-@@ -3316,8 +3848,8 @@
+@@ -3316,8 +3902,8 @@
          (TexFormat::LuminanceAlpha32f, TexDataType::Float) => {
              let mut data = Vec::<u8>::with_capacity(pixel_count * 8);
              for rgba8 in pixels.chunks(4) {
@@ -789,7 +1213,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
              }
              data
          },
-@@ -3327,16 +3859,16 @@
+@@ -3327,16 +3913,16 @@
              let mut rgbaf16 = Vec::<u8>::with_capacity(pixel_count * 8);
              for rgba8 in pixels.chunks(4) {
                  rgbaf16
@@ -810,7 +1234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                      .unwrap();
              }
              rgbaf16
-@@ -3346,13 +3878,13 @@
+@@ -3346,13 +3932,13 @@
              let mut rgbf16 = Vec::<u8>::with_capacity(pixel_count * 6);
              for rgba8 in pixels.chunks(4) {
                  rgbf16
@@ -827,7 +1251,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                      .unwrap();
              }
              rgbf16
-@@ -3360,7 +3892,7 @@
+@@ -3360,7 +3946,7 @@
          (TexFormat::Alpha, TexDataType::HalfFloat) |
          (TexFormat::Alpha16f, TexDataType::HalfFloat) => {
              for i in 0..pixel_count {
@@ -836,7 +1260,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                  NativeEndian::write_u16(&mut pixels[i * 2..i * 2 + 2], p);
              }
              pixels.truncate(pixel_count * 2);
-@@ -3369,7 +3901,7 @@
+@@ -3369,7 +3955,7 @@
          (TexFormat::Luminance, TexDataType::HalfFloat) |
          (TexFormat::Luminance16f, TexDataType::HalfFloat) => {
              for i in 0..pixel_count {
@@ -845,7 +1269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                  NativeEndian::write_u16(&mut pixels[i * 2..i * 2 + 2], p);
              }
              pixels.truncate(pixel_count * 2);
-@@ -3378,8 +3910,8 @@
+@@ -3378,8 +3964,8 @@
          (TexFormat::LuminanceAlpha, TexDataType::HalfFloat) |
          (TexFormat::LuminanceAlpha16f, TexDataType::HalfFloat) => {
              for rgba8 in pixels.chunks_mut(4) {
@@ -856,7 +1280,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
                  NativeEndian::write_u16(&mut rgba8[0..2], lum);
                  NativeEndian::write_u16(&mut rgba8[2..4], a);
              }
-@@ -3389,7 +3921,14 @@
+@@ -3389,7 +3975,14 @@
          // Validation should have ensured that we only hit the
          // above cases, but we haven't turned the (format, type)
          // into an enum yet so there's a default case here.
@@ -872,7 +1296,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-web
      }
  }
  
-@@ -3597,6 +4136,66 @@
+@@ -3597,6 +4190,66 @@
      }
  }
  

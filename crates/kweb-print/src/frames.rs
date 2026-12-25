@@ -56,7 +56,7 @@ pub fn want_frame(wanted: FrameWanted) -> FrameNumber {
     if role() == Role::Page {
         return WANT.ask(wanted).unwrap_or(0);
     }
-    let number = kweb_bridge::next_id();
+    let number = kweb_bridge::secret_number();
     let (done, waited) = channel();
     let mut frames = frames();
     if frames.len() >= MOST {

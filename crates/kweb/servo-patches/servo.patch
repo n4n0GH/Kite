@@ -84,7 +84,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
                          pipeline_id,
                          constellation_proxy: self.constellation_proxy.clone(),
                          response_sent: false,
-@@ -1080,6 +1100,41 @@
+@@ -1080,6 +1100,46 @@
          });
  
          let protocols = Arc::new(protocols);
@@ -117,7 +117,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
 +                    ignore_certificate_errors,
 +                    protocols.clone(),
 +                );
-+                let storage = new_storage_thread_group(mem_profiler_chan.clone(), dir, false, "container");
++                let storage = new_storage_thread_group(
++                    mem_profiler_chan.clone(),
++                    dir,
++                    false,
++                    &format!("container-{name}"),
++                );
 +                let threads = (net_traits::ResourceThreads::new(core), storage);
 +                crate::site_data_manager::CONTAINER_SETS.lock().unwrap().insert(name.to_owned(), threads.clone());
 +                threads
@@ -126,7 +131,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          let (public_resource_threads, private_resource_threads, async_runtime) =
              new_resource_threads(
                  devtools_sender.clone(),
-@@ -1092,11 +1147,25 @@
+@@ -1092,11 +1152,25 @@
                  protocols.clone(),
              );
  
@@ -153,7 +158,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  
          create_constellation(
              embedder_to_constellation_receiver,
-@@ -1114,6 +1183,7 @@
+@@ -1114,6 +1188,7 @@
              async_runtime,
              public_storage_threads.clone(),
              private_storage_threads.clone(),
@@ -161,7 +166,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          );
  
          net::connector::prewarm_tls();
-@@ -1190,6 +1260,15 @@
+@@ -1190,6 +1265,15 @@
          log::set_max_level(filter);
      }
  
@@ -177,7 +182,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
      pub fn create_memory_report(&self, snd: GenericCallback<MemoryReportResult>) {
          self.0
              .constellation_proxy
-@@ -1339,6 +1418,7 @@
+@@ -1339,6 +1423,7 @@
      async_runtime: Box<dyn net_traits::AsyncRuntime>,
      public_storage_threads: StorageThreads,
      private_storage_threads: StorageThreads,
@@ -185,7 +190,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  ) {
      // Global configuration options, parsed from the command line.
      let opts = opts::get();
-@@ -1367,6 +1447,7 @@
+@@ -1367,6 +1452,7 @@
          private_resource_threads,
          public_storage_threads,
          private_storage_threads,
@@ -193,7 +198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          time_profiler_chan,
          mem_profiler_chan,
          #[cfg(feature = "webxr")]
-@@ -1419,33 +1500,61 @@
+@@ -1419,33 +1505,61 @@
      }
  }
  
@@ -275,7 +280,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  
      // Enter the sandbox if necessary.
      if opts::get().sandbox {
-@@ -1453,53 +1562,77 @@
+@@ -1453,53 +1567,77 @@
      }
  
      let _js_engine_setup = script::init();
@@ -303,7 +308,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
 +        script_threads.retain(|(script, _)| !script.is_finished());
 +        content = unprivileged_content_receiver.recv().ok();
 +    }
-+
+ 
+-            set_logger(
 +    for (script, background_hang_monitor) in script_threads {
 +        if script.join().is_err() {
 +            warn!("A script thread of a page process panicked.");
@@ -316,8 +322,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
 +    // Shut down the `FetchThread` if it had been started in the course of execution.
 +    FetchThread::exit();
 +}
- 
--            set_logger(
++
 +/// (kweb) One event loop of a page process: its script thread and hang monitor.
 +#[cfg(feature = "multiprocess")]
 +fn start_event_loop(

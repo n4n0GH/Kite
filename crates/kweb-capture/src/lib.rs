@@ -131,6 +131,11 @@ fn test() -> Option<String> {
     std::env::var("KWEB_TEST_CAPTURE").ok()
 }
 
+/// The user lets the pages of a process have these. (In Kite's process.)
+pub fn allow(process: u64, camera: bool, microphone: bool) {
+    afar::allow(process, camera, microphone);
+}
+
 /// The devices there are. (It takes a while: not for a page's thread.)
 pub fn devices() -> Vec<Device> {
     if kweb_bridge::role() == Role::Page {

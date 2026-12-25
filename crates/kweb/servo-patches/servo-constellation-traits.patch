@@ -14,7 +14,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/from_script_message.rs b/servo-constellation-traits/from_script_message.rs
 --- a/servo-constellation-traits/from_script_message.rs
 +++ b/servo-constellation-traits/from_script_message.rs
-@@ -183,6 +183,21 @@
+@@ -25,6 +25,8 @@
+ use net_traits::request::{
+     Destination, InsecureRequestsPolicy, Referrer, RequestBody, UpgradeInsecureNavigations,
+ };
++use net_traits::blob_url_store::UrlWithBlobClaim;
++use net_traits::response::ResponseInit;
+ use net_traits::{ReferrerPolicy, ResourceThreads};
+ use paint_api::CrossProcessPaintApi;
+ use profile_traits::mem::MemoryReportResult;
+@@ -32,6 +34,7 @@
+ use rustc_hash::FxHashMap;
+ use serde::{Deserialize, Serialize};
+ use servo_base::Epoch;
++use servo_base::cross_process_instant::CrossProcessInstant;
+ use servo_base::generic_channel::{GenericCallback, GenericReceiver, GenericSender, SendResult};
+ use servo_base::id::{
+     BroadcastChannelRouterId, BrowsingContextId, HistoryStateId, MessagePortId,
+@@ -183,6 +186,21 @@
      pub container_document_encoding: Option<&'static Encoding>,
      /// If this request is for the initial about:blank document.
      pub is_initial_about_blank: bool,
@@ -36,7 +53,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// <https://html.spec.whatwg.org/multipage/#source-snapshot-params-activation>
      pub has_transient_activation: bool,
  }
-@@ -227,6 +242,9 @@
+@@ -227,6 +245,9 @@
              creation_sandboxing_flag_set,
              container_document_encoding: None,
              is_initial_about_blank: false,
@@ -46,7 +63,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              has_transient_activation: false,
          }
      }
-@@ -826,6 +844,21 @@
+@@ -503,6 +524,8 @@
+     pub opener_webview_id: WebViewId,
+     /// The pipeline opener browsing context.
+     pub opener_pipeline_id: PipelineId,
++    /// (kweb) Whether the new page is to know nothing of that (`noopener`).
++    pub noopener: bool,
+     /// Sender for the constellation’s response to our request.
+     pub response_sender: GenericSender<Option<AuxiliaryWebViewCreationResponse>>,
+ }
+@@ -655,6 +678,19 @@
+     NoLongerActive,
+ }
+ 
++/// (kweb) A load that a redirect has sent on to another site. Which event loop, and with
++/// processes which process, a document is for goes by its site, so the load is given back to
++/// the constellation, which has the event loop of that site go on with it from the redirect.
++#[derive(Clone, Debug, Deserialize, Serialize)]
++pub struct Redirected {
++    /// All that was asked for on the way.
++    pub url_list: Vec<UrlWithBlobClaim>,
++    /// The redirect.
++    pub response: ResponseInit,
++    pub referrer_policy: ReferrerPolicy,
++    pub navigation_start: CrossProcessInstant,
++}
++
+ /// Identifies a category of events/notifications that a pipeline can register
+ /// interest in with the constellation. When a pipeline has active listeners for
+ /// events in a given category, it registers interest so the constellation only
+@@ -802,6 +838,9 @@
+     LoadUrl(LoadData, NavigationHistoryBehavior, TargetSnapshotParams),
+     /// Abort loading after sending a LoadUrl message.
+     AbortLoadUrl,
++    /// (kweb) What is loaded for this pipeline was sent on to another site, whose pages are
++    /// for another event loop: see [`Redirected`].
++    KwebLoadGoesOn(Box<Redirected>),
+     /// Post a message to the currently active window of a given browsing context.
+     PostMessage {
+         /// The target of the posted message.
+@@ -826,6 +865,24 @@
      ReplaceHistoryState(HistoryStateId, ServoUrl),
      /// Gets the length of the joint session history from the constellation.
      JointSessionHistoryLength(GenericSender<u32>),
@@ -65,10 +121,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    /// frames whose document is in another script thread, which cannot work it out
 +    /// itself, for their IntersectionObservers; and when it changes.
 +    KwebFrameVisibleRect(BrowsingContextId, PipelineId, Option<[f32; 4]>),
++    /// (kweb) The page has given up its opener (`window.opener = null`): so have those that come
++    /// after it in its tab, which may be in another script thread.
++    KwebDisownOpener,
      /// Notification that this iframe should be removed.
      /// Returns a list of pipelines which were closed.
      RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
-@@ -878,6 +911,10 @@
+@@ -878,6 +935,10 @@
      ForwardKeyboardScroll(PipelineId, KeyboardScroll),
      /// Notify the Constellation of the screenshot readiness of a given pipeline.
      RespondToScreenshotReadinessRequest(ScreenshotReadinessResponse),
@@ -79,7 +138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Request the constellation to force garbage collection in all `ScriptThread`'s.
      TriggerGarbageCollection,
      /// Request to acquire a wake lock of the given type. The constellation will track the
-@@ -937,3 +974,16 @@
+@@ -937,3 +998,16 @@
      /// [`BrowsingContextId`] as the starting point and in the given direction.
      Sequential(SequentialFocusDirection, Option<BrowsingContextId>),
  }

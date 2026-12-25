@@ -143,8 +143,8 @@ static JOBS: Mutex<Vec<(u64, (Settings, Sender<Written>))>> = Mutex::new(Vec::ne
 
 /// A new job: its number, and where its file comes out.
 pub fn add(settings: Settings) -> (u64, Receiver<Result<Vec<u8>, String>>) {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    // (Whoever knows it can write the file: only the page that is told to.)
+    let id = kweb_bridge::secret_number();
     let (done, file) = channel();
     JOBS.lock().unwrap_or_else(|e| e.into_inner()).push((id, (settings, done)));
     (id, file)

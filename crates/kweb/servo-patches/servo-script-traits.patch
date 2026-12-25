@@ -1,6 +1,15 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-traits/lib.rs b/servo-script-traits/lib.rs
 --- a/servo-script-traits/lib.rs
 +++ b/servo-script-traits/lib.rs
+@@ -49,7 +49,7 @@
+ use servo_canvas_traits::webgl::WebGLPipeline;
+ use servo_config::prefs::PrefValue;
+ use servo_constellation_traits::{
+-    KeyboardScroll, LoadData, NavigationHistoryBehavior, PaintMetricEvent, RemoteFocusOperation,
++    KeyboardScroll, LoadData, NavigationHistoryBehavior, PaintMetricEvent, Redirected, RemoteFocusOperation,
+     ScriptToConstellationSender, ScrollStateUpdate, ServiceWorkerState, StructuredSerializedData,
+     TargetSnapshotParams, WindowSizeType,
+ };
 @@ -75,6 +75,8 @@
      /// Whether or not the `WebView` has system focus. More than one `WebView` may have
      /// system focus at one time.
@@ -10,7 +19,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  /// The initial data required to create a new `Pipeline` attached to an existing `ScriptThread`.
-@@ -170,7 +172,9 @@
+@@ -101,6 +103,8 @@
+     pub target_snapshot_params: TargetSnapshotParams,
+     /// Name of this iframe, if any
+     pub frame_name: Option<String>,
++    /// (kweb) The load has begun on another event loop, and goes on from here.
++    pub redirected: Option<Box<Redirected>>,
+ }
+ 
+ /// When a pipeline is closed, should its browsing context be discarded too?
+@@ -170,7 +174,9 @@
      /// Span a new `Pipeline` in this `ScriptThread` and start fetching the contents
      /// according to the provided `LoadData`. This will ultimately create a `Window`
      /// and all associated data structures such as `Layout` in the `ScriptThread`.
@@ -21,7 +39,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Takes the associated window proxy out of "delaying-load-events-mode",
      /// used if a scheduled navigated was refused by the embedder.
      /// <https://html.spec.whatwg.org/multipage/#delaying-load-events-mode>
-@@ -183,6 +187,14 @@
+@@ -183,6 +189,14 @@
      ResizeInactive(PipelineId, ViewportDetails),
      /// Window switched from fullscreen mode.
      ExitFullScreen(PipelineId),

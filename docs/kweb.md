@@ -1950,8 +1950,7 @@ sites know. The steps:
 2. **A sandbox around each:** no files but the ones it needs to run, no network, no sound
    server, no other program. Done: "The sandbox" below.
 3. **Kite looks at what a process asks for:** the cookies of its own site and no others.
-   *Not there yet:* Servo's channels answer whatever is asked. So a page that has taken over
-   its process cannot reach the user's files, but can still ask Kite for another site's cookies.
+   Done: "What a process may ask for" below.
 4. **On by default**, with a setting.
 
 How it is now:
@@ -1980,11 +1979,14 @@ How it is now:
   is in Kite's `crash.txt` ("a process for pages"), with the backtrace, and what the process
   has to log is in Kite's log.
 - **What it costs** (2026-12-24, optimised build, a small page): 73 ms instead of 43 ms until a
-  page is there that needs a new process, and 12 to 16 MB for each process. Kite needs some 66
+  page is there that needs a new process, and 12 to 16 MB for each process. Kite needs some 90
   more open files for each, and raises its own limit for them. The sandbox adds nothing that
   could be measured.
-- **Left:** what a crashed process had drawn on canvases stays in Kite's memory until the
-  engine ends.
+  What a page asks Kite for has to go there and be looked at, and that is slower than a call in
+  the same process: 1000 times `localStorage.getItem` 24 ms instead of 2, `document.cookie` 41
+  instead of 4, 100 pictures of a megapixel out of a canvas 360 instead of 92, 30 000 WebGL
+  calls and 100 textures of 512×512 194 instead of 15. 300 small fetches take 235 ms instead of
+  214, one of 40 MB no longer.
 
 #### The sandbox
 
@@ -2030,6 +2032,53 @@ error. `KWEB_SANDBOX=0` leaves it out. *Rules that came out of faults:*
 Tests: `crates/kweb-sandbox/tests/fence.rs` (a process in it tries what a page that has taken it
 over would), `kwebt/procs.py` (the engine alone), `kwebt/procskite.py` (in Kite); all others
 with `KWEB_PROCESSES=1`.
+
+#### What a process may ask for
+
+A page that has taken over its process can have it say whatever it likes, past all that script
+checks. So Kite goes by what it knows itself: which process has which pages, in which tabs, and
+the site each process was made for (`kweb-bridge/src/theirs.rs`). A process has senders of its
+own for everything it can ask (`servo-constellation/gate.rs`, *the gate*); what comes through
+them is looked at on a thread for that process, so one that asks for much, or announces what it
+never sends, keeps no other waiting. What kweb's own words and questions ask is looked at in the
+same way: `Word::only` and `Question::only` beside each. (With all pages in Kite's process
+nothing of this is there.)
+
+| Of | A process gets |
+|---|---|
+| Cookies | Those of its own site, and never `HttpOnly` ones |
+| Responses | No `Set-Cookie`. What another site has not allowed it to read (CORS) only if it can be shown or run, with the headers that takes: HTML, JSON and XML are withheld (`Shield` in `servo-net-traits/src/theirs.rs`; as Chromium's Cross-Origin Read Blocking). The page cannot tell: a picture or a script made of one of these does nothing either way |
+| Pages | Documents of its own site. What is sent on to another site goes on in that site's process, with what has been sent along the way |
+| Requests | In its own name. That the user asked the browser for it only where that is so; that another site led there only if that is known, or was the style sheet naming it |
+| Storage | `localStorage`, IndexedDB, caches, service workers and broadcast channels of its own origins |
+| Tabs and frames | It speaks for its own pages. It may send a frame, the page around it or a window it knows elsewhere, but not into Kite's own pages or the user's files |
+| A frame's load by another site's page | Servo has the page *around* a frame begin what the frame's own page has asked for. That one gets the site it goes to and a number to give back, not the address, the form or what was typed into it (`told_to_page_around`) |
+| Pictures, fonts, canvases, WebGL | Those made for it; the pixels as many as it says there are. WebGL calls that read or write memory have their sizes checked (`servo-webgl/src/pointers.rs`) |
+| The clipboard | After a paste, or the user's word |
+| Camera, microphone, screen, place | After the user's word; until then no names, and numbers for the devices that differ from site to site |
+
+*What is refused* is an error in Kite's log, "page process 3 (example.org) may not …", and is
+not done; an answer that was waited for is "none". It should never happen to a page that has not
+taken over its process: such a line is a fault, in the page or, more likely, here.
+`KWEB_GATE=log` lets it through and only tells of it, and `KWEB_GATE=refuse:<file>` or
+`log:<file>` writes it to a file too, which is how the rules were found to be wide enough (all
+pages and drivers). *Rules that came out of faults:*
+
+- What a process says of a page may come after Kite has seen the page go: it speaks for it for
+  three more seconds (`LAST_WORDS`).
+- What is allowed for a page process is seldom what script does *directly*: a picture nobody
+  sees is given up under its number and put back later; workers name no tab; a font in a style
+  sheet of another site is asked for in that sheet's name.
+
+*Left:* what is dragged over a tab can be read by any process with a page in it. A process can
+crash Kite with a display list or with shared memory that is not what it says it is. Whether a
+link was visited can be asked. Text can be put *on* the clipboard without the user having done
+anything. `text/plain` or HTML without any tag passes for a script or a picture, as in Chromium.
+
+Tests: `kwebt/forged.py` (a build for testing with `KWEB_FORGE=1` has a page's process ask for
+another site's things: `servo-script/forge.rs`), `kwebt/redirways.py` and `redirwin.py` (pages
+sent on to other sites: forms, frames, windows, Back; the same with processes and without),
+`kwebt/procgone.py` (a process that is killed leaves nothing behind in Kite's).
 
 ### Script worlds: extensions, plugins and Kite's own page scripts
 

@@ -212,3 +212,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  }
  
  /// For a given pipeline, whether any animations are currently running
+@@ -1167,6 +1182,11 @@
+         ScriptToEmbedderChan(embedder_callback)
+     }
+ 
++    /// (kweb) One that hears them itself.
++    pub fn with(callback: GenericCallback<EmbedderMsg>) -> Self {
++        ScriptToEmbedderChan(callback)
++    }
++
+     /// Send a message to and wake the Embedder
+     pub fn send(&self, msg: EmbedderMsg) -> SendResult {
+         self.0.send(msg)

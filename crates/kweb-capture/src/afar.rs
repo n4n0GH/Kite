@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use gstreamer as gst;
 use gstreamer_video as video;
-use kweb_bridge::{AnyHeard, Bytes, Handed, Known, Order, Question, Setting, Word};
+use kweb_bridge::{theirs, AnyHeard, Bytes, Handed, Known, Order, Question, Setting, Word};
 use serde::{Deserialize, Serialize};
 
 use crate::{lock, Device, Echo, Kind, Settings, Source, Track, Trouble, Wish};
@@ -40,7 +40,17 @@ enum Failure {
 }
 
 static OPEN: Question<Wanted, Result<Given, Failure>> = Question::with_slow("open a device", give);
-static DEVICES: Question<(), Vec<Device>> = Question::with_slow("devices", |()| crate::devices());
+static DEVICES: Question<(), Vec<Device>> = Question::with_slow("devices", |()| {
+    let mut devices = crate::devices();
+    for device in &mut devices {
+        // (What they are called tells much of a person.)
+        if !may_have(device.kind) {
+            device.label.clear();
+        }
+        device.id = id_for_asker(&device.id);
+    }
+    devices
+});
 /// There are other devices than before.
 pub(crate) static OTHERS: Order<()> = Order::new("other devices", |()| crate::tell_curious());
 /// Whether an echo canceller wants to hear what calls play.
@@ -129,6 +139,32 @@ pub(crate) fn play_no_more(id: u64) {
 
 // ---- on Kite's ----
 
+/// The processes whose pages the user lets have a camera, or a microphone.
+static ALLOWED: Mutex<Vec<(u64, Kind)>> = Mutex::new(Vec::new());
+
+pub(crate) fn allow(process: u64, camera: bool, microphone: bool) {
+    static CLEARS: std::sync::Once = std::sync::Once::new();
+    CLEARS.call_once(|| kweb_bridge::on_gone(|gone| lock(&ALLOWED).retain(|(process, _)| *process != gone)));
+    let mut allowed = lock(&ALLOWED);
+    for (kind, yes) in [(Kind::Camera, camera), (Kind::Microphone, microphone)] {
+        if yes && !allowed.contains(&(process, kind)) {
+            allowed.push((process, kind));
+        }
+    }
+}
+
+fn may_have(kind: Kind) -> bool {
+    kweb_bridge::caller().is_none_or(|(process, _)| lock(&ALLOWED).contains(&(process, kind)))
+}
+
+/// What the process that asks knows a device by: the name of the system's tells its make.
+fn id_for_asker(id: &str) -> String {
+    match kweb_bridge::caller() {
+        Some((_, whose)) => crate::page_name(&whose.site, whose.private, id),
+        None => id.to_owned(),
+    }
+}
+
 const CAPS: u8 = b'c';
 const SAMPLE: u8 = b's';
 
@@ -165,7 +201,16 @@ fn hear((id, caps, data): Played) {
     }
 }
 
-fn give(wanted: Wanted) -> Result<Given, Failure> {
+fn give(mut wanted: Wanted) -> Result<Given, Failure> {
+    if let Wanted::Device(kind, wish) = &mut wanted {
+        if !theirs::caller_may(may_have(*kind), format_args!("have a {kind:?} without being let")) {
+            return Err(Failure::Refused);
+        }
+        if let Some(wished) = &mut wish.device {
+            let found = crate::devices().into_iter().find(|device| id_for_asker(&device.id) == *wished);
+            *wished = found.ok_or(Failure::NoDevice)?.id;
+        }
+    }
     let unreadable = |e: std::io::Error| Failure::Unreadable(e.to_string());
     let track = match wanted {
         Wanted::Device(kind, wish) => crate::open(kind, &wish),
@@ -179,7 +224,9 @@ fn give(wanted: Wanted) -> Result<Given, Failure> {
     })?;
     let (ours, theirs) = UnixStream::pair().map_err(unreadable)?;
     let caps = track.0.source.caps.as_ref().map(|caps| caps.to_string()).unwrap_or_default();
-    let given = Given { settings: track.settings(), caps: caps.clone(), line: Handed(theirs.into()) };
+    let mut settings = track.settings();
+    settings.device = id_for_asker(&settings.device);
+    let given = Given { settings, caps: caps.clone(), line: Handed(theirs.into()) };
     let line = Arc::new(Line { waits: Mutex::default(), more: Condvar::new(), most: if track.kind() == Kind::Camera { 2 } else { 25 } });
     let _ = std::thread::Builder::new()
         .name("kweb-capture".into())

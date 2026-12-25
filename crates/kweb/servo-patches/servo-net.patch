@@ -3704,7 +3704,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/resource_thread.rs b/servo-net/resource_thread.rs
 --- a/servo-net/resource_thread.rs
 +++ b/servo-net/resource_thread.rs
-@@ -200,29 +200,38 @@
+@@ -22,6 +22,7 @@
+ use net_traits::pub_domains::public_suffix_list_size_of;
+ use net_traits::request::{Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId};
+ use net_traits::response::{Response, ResponseInit};
++use net_traits::theirs::Shield;
+ use net_traits::{
+     AsyncRuntime, CookieData, CookieSource, CoreResourceMsg, CoreResourceThread,
+     CustomResponseMediator, DiscardFetch, FetchChannels, FetchTaskTarget, NetworkError,
+@@ -164,6 +165,7 @@
+                 cancellation_listeners: Default::default(),
+             };
+ 
++            static GROUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+             mem_profiler_chan.run_with_memory_reporting(
+                 || {
+                     channel_manager.start(
+@@ -176,7 +178,12 @@
+                         embedder_proxy,
+                     )
+                 },
+-                String::from("network-cache-reporter"),
++                // (kweb) Each container has a thread of its own (the profiler ended with a panic at
++                // the second of a name).
++                match GROUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
++                    0 => String::from("network-cache-reporter"),
++                    number => format!("network-cache-reporter-{number}"),
++                },
+                 report_chan,
+                 CoreResourceMsg::CollectMemoryReport,
+             );
+@@ -200,29 +207,38 @@
      ignore_certificate_errors: bool,
      embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
  ) -> (Arc<HttpState>, Arc<HttpState>) {
@@ -3759,7 +3789,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          override_manager,
          embedder_proxy: embedder_proxy.clone(),
      };
-@@ -235,16 +244,68 @@
+@@ -235,16 +251,68 @@
          cors_cache: RwLock::new(CorsCache::default()),
          history_states: RwLock::new(FxHashMap::default()),
          http_cache: HttpCache::new(HttpCacheAssignment::Private),
@@ -3834,7 +3864,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  impl ResourceChannelManager {
-@@ -456,6 +517,10 @@
+@@ -398,6 +466,18 @@
+                 FetchChannels::ResponseMsg(sender) => {
+                     let cancellation_listener =
+                         self.get_or_create_cancellation_listener(request_builder.id);
++                    // (kweb) A page process gets only what is for it.
++                    if let Some(site) = request_builder.for_site.clone() {
++                        self.resource_manager.fetch(
++                            request_builder,
++                            None,
++                            Shield::new(sender, site),
++                            http_state,
++                            cancellation_listener,
++                            protocols,
++                        );
++                        return true;
++                    }
+                     self.resource_manager.fetch(
+                         request_builder,
+                         None,
+@@ -456,6 +536,10 @@
                      .cookie_jar
                      .write()
                      .clear_storage(request.as_ref());
@@ -3845,7 +3894,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  if let Some(sender) = sender {
                      let _ = sender.send(());
                  }
-@@ -610,6 +675,18 @@
+@@ -471,6 +555,17 @@
+             CoreResourceMsg::FetchRedirect(request_builder, res_init, sender) => {
+                 let cancellation_listener =
+                     self.get_or_create_cancellation_listener(request_builder.id);
++                if let Some(site) = request_builder.for_site.clone() {
++                    self.resource_manager.fetch(
++                        request_builder,
++                        Some(res_init),
++                        Shield::new(sender, site),
++                        http_state,
++                        cancellation_listener,
++                        protocols,
++                    );
++                    return true;
++                }
+                 self.resource_manager.fetch(
+                     request_builder,
+                     Some(res_init),
+@@ -610,6 +705,18 @@
                  cookie_jar.remove_all_expired_cookies();
                  sender.send_or_ignore(cookie_jar.cookie_site_descriptors());
              },
@@ -3864,7 +3931,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              CoreResourceMsg::GetHistoryState(history_state_id, consumer) => {
                  let history_states = http_state.history_states.read();
                  consumer.send_or_ignore(history_states.get(&history_state_id).cloned());
-@@ -651,10 +728,15 @@
+@@ -651,10 +758,15 @@
              },
              CoreResourceMsg::Exit(sender) => {
                  if let Some(ref config_dir) = self.config_dir {
@@ -3884,7 +3951,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      let hsts = http_state.hsts_list.read();
                      servo_base::write_json_to_file(&*hsts, config_dir, "hsts_list.json");
                  }
-@@ -679,25 +761,11 @@
+@@ -679,25 +791,11 @@
      }
  }
  

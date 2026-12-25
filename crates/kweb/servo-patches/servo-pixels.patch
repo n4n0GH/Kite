@@ -1620,7 +1620,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/placeholder.rs b/servo-pixels/placeholder.rs
 --- a/servo-pixels/placeholder.rs
 +++ b/servo-pixels/placeholder.rs
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,348 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -1647,7 +1647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock};
 +
 +use euclid::default::Size2D;
-+use kweb_bridge::{Bytes, Order, Question, Role, role};
++use kweb_bridge::{Bytes, Order, Question, Role, caller, is_callers, role, theirs};
 +use malloc_size_of_derive::MallocSizeOf;
 +use serde::{Deserialize, Serialize};
 +use servo_base::generic_channel::GenericSharedMemory;
@@ -1656,9 +1656,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +
 +use crate::{SharedSnapshot, Snapshot, SnapshotAlphaMode, SnapshotPixelFormat};
 +
-+/// What a placeholder and its offscreen canvas know each other by.
++/// What a placeholder and its offscreen canvas know each other by. (The second number is for
++/// nobody else to guess it: an offscreen canvas can be sent to a page in another process, so
++/// whose it is says nothing of who may draw.)
 +#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize)]
-+pub struct PlaceholderId(u64);
++pub struct PlaceholderId(u64, u64);
 +
 +/// What the renderer is given of a frame.
 +pub enum Shown {
@@ -1785,11 +1787,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +            tell: Box::new(|id| TOLD.give_to_owner_of(id.0, id)),
 +        };
 +        entries().insert(id, Entry { element, frame: None, watched: false });
-+    });
++    })
++        .only(|(id, key, _)| {
++            is_callers(id.0) &&
++                caller().is_none_or(|(process, _)| {
++                    theirs::has_thing(process, theirs::Thing::Image, theirs::packed(key.0.0, key.1))
++                })
++        });
 +static UNREGISTER: Question<PlaceholderId, ()> =
-+    Question::with("placeholder canvas gone", unregister);
++    Question::with("placeholder canvas gone", unregister)
++        .only(|id| is_callers(id.0));
 +static WATCH: Question<(PlaceholderId, bool), ()> =
-+    Question::with("watch placeholder canvas", |(id, watched)| watch(id, watched));
++    Question::with("watch placeholder canvas", |(id, watched)| watch(id, watched))
++        .only(|(id, _)| is_callers(id.0));
 +/// The size of the last frame, whether script may read it, and whether anything is drawn.
 +static FRAME: Question<PlaceholderId, Option<(Size2D<u32>, bool, bool)>> =
 +    Question::with("placeholder canvas's frame", |id| {
@@ -1848,7 +1858,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +
 +/// An element became a placeholder. The renderer has a picture for its key already.
 +pub fn register(element: Element) -> PlaceholderId {
-+    let id = PlaceholderId(kweb_bridge::next_id());
++    let id = PlaceholderId(kweb_bridge::next_id(), kweb_bridge::secret_number());
 +    let (image_key, size) = (element.image_key, element.size);
 +    entries().insert(id, Entry { element, frame: None, watched: false });
 +    if role() == Role::Page {
@@ -1959,6 +1969,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    std::mem::drop(entries);
 +    drop(last);
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/snapshot.rs b/servo-pixels/snapshot.rs
+--- a/servo-pixels/snapshot.rs
++++ b/servo-pixels/snapshot.rs
+@@ -456,6 +456,15 @@
+         }
+     }
+ 
++    /// (kweb) Whether it has as many bytes as its size says: not known of one from a page
++    /// process.
++    pub fn is_whole(&self) -> bool {
++        let pixels = (self.size.width as usize).checked_mul(self.size.height as usize);
++        let bytes = self.byte_range.end.checked_sub(self.byte_range.start);
++        self.byte_range.end <= self.data.len() &&
++            pixels.and_then(|pixels| pixels.checked_mul(4)) == bytes
++    }
++
+     /// Returns snapshot with provided size that is black transparent alpha
+     pub fn cleared(size: Size2D<u32>) -> Self {
+         let length_in_bytes = size.area() as usize * 4;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/stream.rs b/servo-pixels/stream.rs
 --- a/servo-pixels/stream.rs
 +++ b/servo-pixels/stream.rs

@@ -262,7 +262,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint-api/lib.rs b/servo-paint-api/lib.rs
 --- a/servo-paint-api/lib.rs
 +++ b/servo-paint-api/lib.rs
-@@ -23,6 +23,130 @@
+@@ -23,6 +23,132 @@
  use webrender_api::{DocumentId, FontInstancePlatformOptions, FontVariation};
  
  pub mod display_list;
@@ -339,7 +339,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +    }
 +
 +    pub(super) static LEFT: Word<(PipelineId, f32, f32)> =
-+        Word::with("scroll place left", |(pipeline_id, x, y)| note(pipeline_id, x, y));
++        Word::with("scroll place left", |(pipeline_id, x, y)| note(pipeline_id, x, y))
++        .only(|(page, ..)| kweb_bridge::theirs::caller_has_page(kweb_bridge::theirs::packed(page.namespace_id.0, page.index.0.get())));
 +
 +    fn note(pipeline_id: PipelineId, x: f32, y: f32) {
 +        let mut places = PLACES.lock().unwrap();
@@ -370,7 +371,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +    }
 +
 +    pub(super) static TAKE: Question<PipelineId, Option<(f32, f32)>> =
-+        Question::with("scroll place", take_here);
++        Question::with("scroll place", take_here)
++        .only(|page| kweb_bridge::theirs::caller_has_page(kweb_bridge::theirs::packed(page.namespace_id.0, page.index.0.get())));
 +
 +    fn take_here(pipeline_id: PipelineId) -> Option<(f32, f32)> {
 +        let mut places = PLACES.lock().unwrap();
@@ -393,7 +395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  pub mod rendering_context;
  pub mod viewport_description;
  
-@@ -82,6 +206,31 @@
+@@ -82,6 +208,31 @@
      }
  }
  
@@ -425,7 +427,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  /// Messages from (or via) the constellation thread to `Paint`.
  #[derive(Deserialize, IntoStaticStr, Serialize)]
  pub enum PaintMessage {
-@@ -91,6 +240,11 @@
+@@ -91,6 +242,11 @@
      SetFrameTreeForWebView(WebViewId, SendableFrameTree),
      /// Set whether to use less resources by stopping animations.
      SetThrottled(WebViewId, PipelineId, bool),
@@ -437,7 +439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// WebRender has produced a new frame. This message informs `Paint` that
      /// the frame is ready. It contains a bool to indicate if it needs to composite, the
      /// `DocumentId` of the new frame and the `PainterId` of the associated painter.
-@@ -115,6 +269,8 @@
+@@ -115,6 +271,8 @@
      /// in the pinch zoom viewport if possible and the remaining delta will be used
      /// to scroll the root layer.
      ScrollViewportByDelta(WebViewId, LayoutVector2D),
@@ -446,7 +448,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update the rendering epoch of the given `Pipeline`.
      UpdateEpoch {
          /// The [`WebViewId`] that this display list belongs to.
-@@ -124,6 +280,14 @@
+@@ -124,6 +282,14 @@
          /// The new [`Epoch`] value.
          epoch: Epoch,
      },
@@ -461,7 +463,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Inform WebRender of a new display list for the given pipeline.
      SendDisplayList {
          /// The [`WebViewId`] that this display list belongs to.
-@@ -279,6 +443,24 @@
+@@ -279,6 +445,24 @@
          }
      }
  
@@ -486,10 +488,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Scroll the WebView's viewport by the given delta. This will also do panning
      /// in the pinch zoom viewport if possible and the remaining delta will be used
      /// to scroll the root layer.
-@@ -361,6 +543,24 @@
+@@ -361,6 +545,38 @@
          }
      }
  
++    /// (kweb) For a test of what comes of it (servo-script's `forge.rs`).
++    #[cfg(debug_assertions)]
++    pub fn announce_display_list_only(&self, webview_id: WebViewId) {
++        let (data, display_list_data_receiver) = generic_channel::channel().unwrap();
++        let (info, display_list_info_receiver) = generic_channel::channel().unwrap();
++        std::mem::forget((data, info));
++        let _ = self.0.send(PaintMessage::SendDisplayList {
++            webview_id,
++            display_list_descriptor: Default::default(),
++            display_list_info_receiver,
++            display_list_data_receiver,
++        });
++    }
++
 +    /// (kweb) New values for the property bindings of a pipeline's last display list.
 +    pub fn update_animated_values(
 +        &self,
@@ -511,7 +527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Ask the Servo renderer to generate a new frame after having new display lists.
      pub fn generate_frame(&self, painter_ids: Vec<PainterId>) {
          if let Err(error) = self.0.send(PaintMessage::GenerateFrame(painter_ids)) {
-@@ -427,6 +627,7 @@
+@@ -427,6 +643,7 @@
  
      /// Perform an image resource update operation.
      pub fn update_images(&self, painter_id: PainterId, updates: SmallVec<[ImageUpdate; 1]>) {
@@ -519,7 +535,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          if let Err(e) = self.0.send(PaintMessage::UpdateImages(painter_id, updates)) {
              warn!("error sending image updates: {}", e);
          }
-@@ -441,6 +642,7 @@
+@@ -441,6 +658,7 @@
          if keys.is_empty() && instance_keys.is_empty() {
              return;
          }
@@ -527,7 +543,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          let _ = self
              .0
              .send(PaintMessage::RemoveFonts(painter_id, keys, instance_keys));
-@@ -455,6 +657,7 @@
+@@ -455,6 +673,7 @@
          options: FontInstancePlatformOptions,
          variations: Vec<FontVariation>,
      ) {
@@ -535,7 +551,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          let _x = self.0.send(PaintMessage::AddFontInstance(
              font_key.into(),
              font_instance_key,
-@@ -467,6 +670,7 @@
+@@ -467,6 +686,7 @@
      }
  
      pub fn add_font(&self, font_key: FontKey, data: Arc<GenericSharedMemory>, index: u32) {
@@ -543,7 +559,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          let _ = self.0.send(PaintMessage::AddFont(
              font_key.into(),
              font_key,
-@@ -499,6 +703,13 @@
+@@ -499,6 +719,13 @@
          receiver.recv().unwrap()
      }
  
@@ -557,7 +573,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub fn viewport(&self, webview_id: WebViewId, description: ViewportDescription) {
          let _ = self.0.send(PaintMessage::Viewport(webview_id, description));
      }
-@@ -713,6 +924,12 @@
+@@ -701,6 +928,20 @@
+     }
+ }
+ 
++/// (kweb) Whether a picture is all within so many bytes: WebRender reads as far as the
++/// descriptor says, which for one from a page process is what that says.
++pub fn is_within(descriptor: &ImageDescriptor, bytes: usize) -> bool {
++    let size = descriptor.size;
++    let row = i64::from(size.width) * i64::from(descriptor.format.bytes_per_pixel());
++    let stride = descriptor.stride.map_or(row, i64::from);
++    size.width >= 0 &&
++        size.height >= 0 &&
++        descriptor.offset >= 0 &&
++        stride >= row &&
++        i64::from(descriptor.offset) + stride * (i64::from(size.height) - 1).max(0) + row <=
++            bytes as i64
++}
++
+ #[derive(Deserialize, Serialize)]
+ /// Serializable image updates that must be performed by WebRender.
+ pub enum ImageUpdate {
+@@ -713,6 +954,12 @@
      ),
      /// Delete a previously registered image registration.
      DeleteImage(ImageKey),
@@ -570,7 +607,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update an existing image registration.
      UpdateImage(
          ImageKey,
-@@ -723,6 +940,16 @@
+@@ -723,6 +970,16 @@
      /// Update an [`ImageDescriptor`] for an existing image. This is used primarily
      /// to modify the data offset for image animations.
      UpdateImageForAnimation(ImageKey, ImageDescriptor),
@@ -587,7 +624,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  }
  
  impl Debug for ImageUpdate {
-@@ -735,6 +962,13 @@
+@@ -735,6 +992,13 @@
                  .field(is_animated_image)
                  .finish(),
              Self::DeleteImage(image_key) => f.debug_tuple("DeleteImage").field(image_key).finish(),
@@ -601,7 +638,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              Self::UpdateImage(image_key, image_desc, _, epoch) => f
                  .debug_tuple("UpdateImage")
                  .field(image_key)
-@@ -746,6 +980,21 @@
+@@ -746,6 +1010,21 @@
                  .field(image_key)
                  .field(image_desc)
                  .finish(),

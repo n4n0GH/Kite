@@ -8959,19 +8959,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/servo-base/servo-base-0.9.0.crate",
-    "sha256": "05a218b318fdaa2bcea92be637866b2fe0733400e737d6dd98ab3185e287c8a3",
-    "dest": "cargo/vendor/servo-base-0.9.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"05a218b318fdaa2bcea92be637866b2fe0733400e737d6dd98ab3185e287c8a3\", \"files\": {}}",
-    "dest": "cargo/vendor/servo-base-0.9.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/servo-config/servo-config-0.9.0.crate",
     "sha256": "abb47a952cc57d9fec613b313826289f7a098be87482c7885950f14e445f1599",
     "dest": "cargo/vendor/servo-config-0.9.0"

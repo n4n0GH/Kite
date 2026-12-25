@@ -11,7 +11,7 @@ description = "What Kite's process and kweb's page processes tell each other"
 [dependencies]
 log = "0.4"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
-rustix = { version = "1.1", features = ["fs", "mm", "net", "process"] }
+rustix = { version = "1.1", features = ["fs", "mm", "net", "process", "rand"] }
 siphasher = "1"
 serde = { workspace = true }
 

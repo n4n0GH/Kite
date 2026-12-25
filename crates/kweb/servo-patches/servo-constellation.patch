@@ -37,7 +37,72 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  use std::thread::JoinHandle;
  use std::{process, thread};
  
-@@ -369,6 +371,25 @@
+@@ -111,6 +113,7 @@
+ use embedder_traits::resources::{self, Resource};
+ use embedder_traits::user_contents::{UserContentManagerId, UserContents};
+ use embedder_traits::{
++    ContextMenuAction,
+     AnimationState, EmbedderControlId, EmbedderControlResponse, EmbedderProxy, FocusSequenceNumber,
+     GenericEmbedderProxy, InputEvent, InputEventAndId, InputEventOutcome, JSValue,
+     JavaScriptEvaluationError, JavaScriptEvaluationId, KeyboardEvent, MediaSessionActionType,
+@@ -123,9 +126,11 @@
+ use ipc_channel::router::ROUTER;
+ use keyboard_types::{Key, KeyState, Modifiers, NamedKey};
+ use layout_api::{LayoutFactory, ScriptThreadFactory};
++use kweb_bridge::theirs::{self, Act, Thing};
+ use log::{debug, error, info, trace, warn};
+ use media::WindowGLContext;
+ use net::image_cache::ImageCacheFactoryImpl;
++use net_traits::theirs::{packed_page, site_of, site_of_origin};
+ use net_traits::pub_domains::registered_domain_name;
+ use net_traits::request::UpgradeInsecureNavigations;
+ use net_traits::{self, AsyncRuntime, FetchThread, ResourceThreads};
+@@ -159,13 +164,17 @@
+ use servo_bluetooth_traits::BluetoothRequest;
+ use servo_canvas::canvas_paint_thread::CanvasPaintThread;
+ use servo_canvas_traits::ConstellationCanvasMsg;
++#[cfg(feature = "multiprocess")]
++use servo_canvas_traits::canvas::CanvasCommand;
+ use servo_canvas_traits::canvas::{CanvasId, CanvasMsg};
++#[cfg(all(feature = "multiprocess", feature = "webgl"))]
++use servo_canvas_traits::webgl::{WebGLContextId, WebGLMsg};
+ use servo_config::{opts, pref};
+ use servo_constellation_traits::{
+-    AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest,
++    AuxiliaryWebViewCreationRequest, AuxiliaryWebViewCreationResponse, ConstellationInterest, LoadOrigin,
+     EmbedderToConstellationMessage, HistoryTraversalSource, IFrameLoadInfo, IFrameLoadInfoWithData,
+     IFrameSizeMsg, LoadData, LogEntry, MessagePortMsg, NavigationHistoryBehavior, PaintMetricEvent,
+-    PortMessageTask, PortTransferInfo, RemoteFocusOperation, SWManagerSenders,
++    PortMessageTask, PortTransferInfo, Redirected, RemoteFocusOperation, SWManagerSenders,
+     ScreenshotReadinessResponse, ScriptToConstellationMessage, ScrollStateUpdate,
+     ServiceWorkerAlgorithm, ServiceWorkerManagerFactory, ServiceWorkerManagerMsg, ServiceWorkerMsg,
+     SessionHistoryTraversalRequest, StructuredSerializedData, TargetSnapshotParams,
+@@ -204,7 +213,7 @@
+ 
+ #[derive(Debug)]
+ /// The state used by MessagePortInfo to represent the various states the port can be in.
+-enum TransferState {
++pub(crate) enum TransferState {
+     /// The port is currently managed by a given global,
+     /// identified by its router id.
+     Managed(MessagePortRouterId),
+@@ -227,12 +236,12 @@
+ 
+ #[derive(Debug)]
+ /// Info related to a message-port tracked by the constellation.
+-struct MessagePortInfo {
++pub(crate) struct MessagePortInfo {
+     /// The current state of the messageport.
+-    state: TransferState,
++    pub(crate) state: TransferState,
+ 
+     /// The id of the entangled port, if any.
+-    entangled_with: Option<MessagePortId>,
++    pub(crate) entangled_with: Option<MessagePortId>,
+ }
+ 
+ #[cfg(feature = "webgpu")]
+@@ -369,6 +378,37 @@
      /// A channel for the embedder (renderer and libservo) to send messages to the [`Constellation`].
      embedder_to_constellation_receiver: Receiver<EmbedderToConstellationMessage>,
  
@@ -51,6 +116,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    pub(crate) page_processes: crate::page_processes::PageProcesses,
 +    #[cfg(feature = "multiprocess")]
 +    page_ended_receiver: Receiver<crate::page_processes::Ended>,
++    /// (kweb) What the pages there say (`gate.rs`).
++    #[cfg(feature = "multiprocess")]
++    from_page_sender: Sender<crate::gate::FromPage>,
++    #[cfg(feature = "multiprocess")]
++    from_page_receiver: Receiver<crate::gate::FromPage>,
++    /// (kweb) The scripts the embedder has run in pages and waits for: each by the page
++    /// process that is to answer.
++    pub(crate) evaluations: FxHashMap<JavaScriptEvaluationId, Option<u64>>,
++    /// (kweb) Loads of frames that the page around them may not see (`gate.rs`), each by the
++    /// number that one was given for it.
++    #[cfg(feature = "multiprocess")]
++    pub(crate) kept_loads: FxHashMap<u64, crate::gate::KeptLoad>,
 +    /// (kweb) From when on each web view's left sites may be let go of. A later change
 +    /// of page puts it off.
 +    left_site_due: FxHashMap<WebViewId, Instant>,
@@ -63,7 +140,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// A channel through which messages can be sent to the embedder. This is not used by the `Constellation`
      /// itself but only needed to create an `EventLoop`.
      /// Messages from the `Constellation` to the embedder are sent using the `constellation_to_embedder_proxy`
-@@ -406,6 +427,12 @@
+@@ -382,7 +422,7 @@
+     pub(crate) paint_proxy: PaintProxy,
+ 
+     /// Bookkeeping data for all webviews in the constellation.
+-    webviews: FxHashMap<WebViewId, ConstellationWebView>,
++    pub(crate) webviews: FxHashMap<WebViewId, ConstellationWebView>,
+ 
+     /// Channels for the constellation to send messages to the public
+     /// resource-related threads. There are two groups of resource threads: one
+@@ -406,6 +446,12 @@
      /// browsing.
      pub(crate) private_storage_threads: StorageThreads,
  
@@ -76,7 +162,49 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// A channel for the constellation to send messages to the font
      /// cache thread.
      pub(crate) system_font_service: Arc<SystemFontServiceProxy>,
-@@ -525,10 +552,6 @@
+@@ -441,7 +487,7 @@
+     webrender_wgpu: WebRenderWGPU,
+ 
+     /// A map of message-port Id to info.
+-    message_ports: FxHashMap<MessagePortId, MessagePortInfo>,
++    pub(crate) message_ports: FxHashMap<MessagePortId, MessagePortInfo>,
+ 
+     /// A map of router-id to ipc-sender, to route messages to ports.
+     message_port_routers: FxHashMap<MessagePortRouterId, GenericCallback<MessagePortMsg>>,
+@@ -454,12 +500,12 @@
+ 
+     /// The set of all the pipelines in the browser.  (See the `pipeline` module
+     /// for more details.)
+-    pipelines: FxHashMap<PipelineId, Pipeline>,
++    pub(crate) pipelines: FxHashMap<PipelineId, Pipeline>,
+ 
+     worker_animation_frame_providers: FxHashMap<WorkerId, WorkerAnimationFrameProvider>,
+ 
+     /// The set of all the browsing contexts in the browser.
+-    browsing_contexts: FxHashMap<BrowsingContextId, BrowsingContext>,
++    pub(crate) browsing_contexts: FxHashMap<BrowsingContextId, BrowsingContext>,
+ 
+     /// Pipeline IDs are namespaced in order to avoid name collisions,
+     /// and the namespaces are allocated by the constellation.
+@@ -494,7 +540,16 @@
+     pub(crate) webxr_registry: Option<webxr_api::Registry>,
+ 
+     /// Lazily initialized channels for canvas paint thread.
+-    canvas: OnceCell<(Sender<ConstellationCanvasMsg>, GenericSender<CanvasMsg>)>,
++    canvas: OnceCell<(
++        Sender<ConstellationCanvasMsg>,
++        GenericSender<CanvasMsg>,
++        Sender<CanvasMsg>,
++    )>,
++    /// (kweb) By which the page processes that have some draw on theirs.
++    #[cfg(feature = "multiprocess")]
++    canvas_doors: FxHashMap<u64, GenericSender<CanvasMsg>>,
++    /// (kweb) The page process whose request is dealt with now.
++    asking_process: Option<u64>,
+ 
+     /// Navigation requests from script awaiting approval from the embedder.
+     pending_approval_navigations: PendingApprovalNavigations,
+@@ -525,10 +580,6 @@
      #[cfg(feature = "multiprocess")]
      pub(crate) broken_image_icon_data: ResourceBytes,
  
@@ -87,7 +215,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// The async runtime.
      async_runtime: Box<dyn AsyncRuntime>,
  
-@@ -555,6 +578,21 @@
+@@ -555,6 +606,21 @@
  }
  
  /// State needed to construct a constellation.
@@ -109,7 +237,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  pub struct InitialConstellationState {
      /// A channel through which messages can be sent to the embedder. This is not used by the `Constellation`
      /// itself but only needed to create an `EventLoop`.
-@@ -590,6 +628,10 @@
+@@ -590,6 +656,10 @@
      /// A channel to the storage thread.
      pub private_storage_threads: StorageThreads,
  
@@ -120,7 +248,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// A channel to the time profiler thread.
      pub time_profiler_chan: time::ProfilerChan,
  
-@@ -695,7 +737,50 @@
+@@ -695,7 +765,58 @@
  
                  let broken_image_icon_data = resources::read_bytes(Resource::BrokenImageIcon);
  
@@ -156,22 +284,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +                let (left_site_sender, left_site_receiver) = unbounded();
 +                #[cfg(feature = "multiprocess")]
 +                let (page_ended_sender, page_ended_receiver) = unbounded();
++                #[cfg(feature = "multiprocess")]
++                let (from_page_sender, from_page_receiver) = unbounded();
                  let mut constellation: Constellation<STF, SWF> = Constellation {
 +                    left_site_sender,
 +                    left_site_receiver,
 +                    #[cfg(feature = "multiprocess")]
 +                    page_processes: crate::page_processes::PageProcesses::new(
 +                        page_ended_sender,
-+                        state.mem_profiler_chan.clone(),
 +                    ),
 +                    #[cfg(feature = "multiprocess")]
 +                    page_ended_receiver,
++                    #[cfg(feature = "multiprocess")]
++                    from_page_sender,
++                    #[cfg(feature = "multiprocess")]
++                    from_page_receiver,
++                    evaluations: Default::default(),
++                    #[cfg(feature = "multiprocess")]
++                    kept_loads: Default::default(),
 +                    left_site_due: Default::default(),
 +                    kweb_frame_visible: Default::default(),
                      event_loops: Default::default(),
                      sw_manager_sender,
                      sw_manager_receiver,
-@@ -725,6 +810,8 @@
+@@ -725,6 +846,8 @@
                      private_resource_threads: state.private_resource_threads,
                      public_storage_threads: state.public_storage_threads,
                      private_storage_threads: state.private_storage_threads,
@@ -180,7 +316,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                      system_font_service: state.system_font_service,
                      sw_managers: Default::default(),
                      message_ports: Default::default(),
-@@ -764,8 +851,6 @@
+@@ -755,6 +878,9 @@
+                     webgl_threads: state.webgl_threads,
+                     webxr_registry: state.webxr_registry,
+                     canvas: OnceCell::new(),
++                    #[cfg(feature = "multiprocess")]
++                    canvas_doors: Default::default(),
++                    asking_process: None,
+                     pending_approval_navigations: Default::default(),
+                     pressed_mouse_buttons: MouseButtons::empty(),
+                     active_keyboard_modifiers: Modifiers::empty(),
+@@ -764,8 +890,6 @@
                      wake_lock_provider: state.wake_lock_provider,
                      #[cfg(feature = "multiprocess")]
                      broken_image_icon_data: broken_image_icon_data.clone(),
@@ -189,7 +335,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                      async_runtime: state.async_runtime,
                      event_loop_join_handles: Default::default(),
                      privileged_urls: state.privileged_urls,
-@@ -807,6 +892,47 @@
+@@ -807,6 +931,63 @@
              .retain(|join_handle| !join_handle.is_finished());
          self.event_loops
              .retain(|event_loop| event_loop.upgrade().is_some());
@@ -214,6 +360,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +            ended.number,
 +            &self.paint_proxy.cross_process_paint_api,
 +        );
++        // What it had in the threads that draw goes with it.
++        self.canvas_doors.remove(&ended.number);
++        if let Some((_, _, canvases)) = self.canvas.get() {
++            for id in theirs::things_left_by(ended.number, Thing::Canvas) {
++                let _ = canvases.send((CanvasId(id), CanvasCommand::Destroy));
++            }
++        }
++        #[cfg(feature = "webgl")]
++        if let Some(threads) = &self.webgl_threads {
++            for id in theirs::things_left_by(ended.number, Thing::WebGl) {
++                let _ = threads.0.send(WebGLMsg::RemoveContext(WebGLContextId(id)));
++            }
++        }
++        for thing in [Thing::Image, Thing::Font, Thing::FontInstance] {
++            theirs::things_left_by(ended.number, thing);
++        }
 +        if let Some(whose) = self.page_processes.forget(ended.number) {
 +            // (The service workers of the site were in it too. They are started again when
 +            // a page registers them.)
@@ -237,16 +399,60 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      }
  
      /// The main event loop for the constellation.
-@@ -978,7 +1104,15 @@
+@@ -926,12 +1107,8 @@
+         // event loop. This must match the logic in the ScriptThread when determining
+         // the proper origin.
+         if load_data.url.as_str() == "about:blank" || load_data.url.as_str() == "about:srcdoc" {
+-            if let Some(parent) =
+-                parent_pipeline_id.and_then(|pipeline_id| self.pipelines.get(&pipeline_id))
+-            {
+-                return Some(parent.event_loop.clone());
+-            }
+-
++            // (kweb) The creator's first, whose origin it has. The parent's came first: that
++            // is another site's when a frame goes to `about:blank` by itself.
+             if let Some(creator) = load_data
+                 .creator_pipeline_id
+                 .and_then(|pipeline_id| self.pipelines.get(&pipeline_id))
+@@ -939,6 +1116,19 @@
+                 return Some(creator.event_loop.clone());
+             }
+ 
++            if let Some(parent) = parent_pipeline_id
++                .and_then(|pipeline_id| self.pipelines.get(&pipeline_id))
++                .filter(|parent| match &load_data.load_origin {
++                    LoadOrigin::Script(origin) => {
++                        origin.immutable().is_tuple() &&
++                            site_of_origin(origin.immutable()) == Some(site_of(&parent.url))
++                    },
++                    _ => true,
++                })
++            {
++                return Some(parent.event_loop.clone());
++            }
++
+             // This might happen if a new Pipeline is requested and in the meantime the parent
+             // Pipeline has shut down. In this case, just make a new ScriptThread.
+             return None;
+@@ -978,7 +1168,24 @@
              return Ok(event_loop);
          }
  
 -        let event_loop = EventLoop::spawn(self, is_private)?;
 +        // (kweb) Which page process it is for, where there are some.
 +        let whose = kweb_bridge::Whose {
-+            site: net_traits::pub_domains::registered_domain_name(&load_data.url)
-+                .map(|host| host.to_string())
-+                .unwrap_or_else(|| format!("{}:", load_data.url.scheme())),
++            site: match &load_data.load_origin {
++                // (A page that is made here by one that is gone, and has its origin.)
++                LoadOrigin::Script(origin)
++                    if load_data.url.scheme() == "about" &&
++                        !load_data.creation_sandboxing_flag_set.contains(
++                            SandboxingFlagSet::SANDBOXED_ORIGIN_BROWSING_CONTEXT_FLAG,
++                        ) =>
++                {
++                    site_of_origin(origin.immutable()).unwrap_or_else(|| site_of(&load_data.url))
++                },
++                _ => site_of(&load_data.url),
++            },
 +            sandboxed: registered_domain_name.is_none() && load_data.url.host().is_some(),
 +            ..Default::default()
 +        };
@@ -254,11 +460,78 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          if let Some(registered_domain_name) = registered_domain_name {
              self.set_event_loop(&event_loop, registered_domain_name, &webview_id);
          }
-@@ -1051,6 +1185,19 @@
+@@ -1043,6 +1250,7 @@
+             user_content_manager_id,
+             target_snapshot_params,
+             frame_name: name,
++            redirected: None,
+         };
+         let pipeline = match Pipeline::spawn(new_pipeline_info, event_loop, self, webview_hidden) {
+             Ok(pipeline) => pipeline,
+@@ -1051,6 +1259,78 @@
  
          assert!(!self.pipelines.contains_key(&new_pipeline_id));
          self.pipelines.insert(new_pipeline_id, pipeline);
 +        self.kweb_tell_new_pipeline_where_it_shows(new_pipeline_id);
++    }
++
++    /// (kweb) What is loaded for a pipeline was sent on to another site: the event loop of
++    /// that site goes on with it. What the one before said of the load is taken only as far as
++    /// it is its own (which addresses it went by); the rest is what it was given.
++    fn handle_load_goes_on(&mut self, pipeline_id: PipelineId, redirected: Box<Redirected>) {
++        let Some(Ok(url)) = redirected.response.location_url.clone() else {
++            return warn!("{pipeline_id}: sent on, but nowhere");
++        };
++        let Some(mut info) = self
++            .pipelines
++            .get(&pipeline_id)
++            .and_then(|pipeline| pipeline.given.clone())
++        else {
++            // (Closed meanwhile.)
++            return debug!("{pipeline_id}: sent on, but is not being loaded");
++        };
++        let webview_id = info.webview_state.id;
++        let Some((hidden, state, pending_viewport_details)) =
++            self.webviews.get(&webview_id).map(|webview| {
++                let details = webview.pending_viewport_details(&info.browsing_context_id);
++                (webview.hidden(), webview.state(), details)
++            })
++        else {
++            return;
++        };
++        info.webview_state = state;
++        // (As large as it is by now: a frame may have been laid out since.)
++        if let Some(context) = self.browsing_contexts.get(&info.browsing_context_id) {
++            info.viewport_details = context.viewport_details;
++        } else if let Some(details) = pending_viewport_details {
++            info.viewport_details = details;
++        }
++        info.redirected = Some(redirected);
++
++        let is_private = net_traits::site_rules::is_private_webview(webview_id);
++        let there = LoadData {
++            url,
++            ..info.load_data.clone()
++        };
++        let event_loop = match self.get_or_create_event_loop_for_new_pipeline(
++            webview_id,
++            info.parent_info,
++            &there,
++            is_private,
++        ) {
++            Ok(event_loop) => event_loop,
++            Err(error) => return self.handle_send_error(pipeline_id, error),
++        };
++        if let Err(error) = Pipeline::give_to(&event_loop, *info) {
++            return self.handle_send_error(pipeline_id, error);
++        }
++        if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
++            pipeline.event_loop = event_loop;
++            if hidden {
++                pipeline.send_throttle_messages(true);
++            }
++        }
++        self.kweb_tell_new_pipeline_where_it_shows(pipeline_id);
 +    }
 +
 +    /// (kweb) A new pipeline in a frame learns what of the frame shows, if its parent
@@ -274,7 +547,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      }
  
      /// Get an iterator for the fully active browsing contexts in a subtree.
-@@ -1178,8 +1325,11 @@
+@@ -1178,8 +1458,14 @@
              Script((WebViewId, PipelineId, ScriptToConstellationMessage)),
              BackgroundHangMonitor(HangAlert),
              Embedder(EmbedderToConstellationMessage),
@@ -285,10 +558,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +            /// (kweb) A page process is no more.
 +            #[cfg(feature = "multiprocess")]
 +            PageProcessEnded(crate::page_processes::Ended),
++            /// (kweb) As `Script`, from a page process.
++            #[cfg(feature = "multiprocess")]
++            FromPage(crate::gate::FromPage),
          }
          // Get one incoming request.
          // This is one of the few places where `Paint` is
-@@ -1198,9 +1348,10 @@
+@@ -1198,9 +1484,12 @@
          sel.recv(&self.script_receiver);
          sel.recv(&self.background_hang_monitor_receiver);
          sel.recv(&self.embedder_to_constellation_receiver);
@@ -297,10 +573,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          #[cfg(feature = "multiprocess")]
 -        self.process_manager.register(&mut sel);
 +        sel.recv(&self.page_ended_receiver);
++        #[cfg(feature = "multiprocess")]
++        sel.recv(&self.from_page_receiver);
  
          let request = {
              let oper = {
-@@ -1230,13 +1381,16 @@
+@@ -1230,13 +1519,21 @@
                      oper.recv(&self.embedder_to_constellation_receiver)
                          .expect("Unexpected embedder channel panic in constellation"),
                  )),
@@ -320,11 +598,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +                    oper.recv(&self.page_ended_receiver)
 +                        .expect("The constellation holds a sender of its own"),
 +                )),
++                #[cfg(feature = "multiprocess")]
++                7 => Ok(Request::FromPage(
++                    oper.recv(&self.from_page_receiver)
++                        .expect("The constellation holds a sender of its own"),
++                )),
 +                _ => unreachable!("There are no more receivers"),
              }
          };
  
-@@ -1260,9 +1414,17 @@
+@@ -1260,9 +1557,25 @@
                  self.handle_request_from_background_hang_monitor(message);
              },
              #[cfg(feature = "multiprocess")]
@@ -332,6 +615,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 -            #[cfg(not(feature = "multiprocess"))]
 -            Request::RemoveProcess(_) => {},
 +            Request::PageProcessEnded(ended) => self.handle_page_process_ended(ended),
++            #[cfg(feature = "multiprocess")]
++            Request::FromPage((process, whose, mut message)) => {
++                if self.heard_from_page(process, &whose, &mut message) {
++                    self.asking_process = Some(process);
++                    self.handle_request_from_script(message);
++                    self.asking_process = None;
++                }
++            },
 +            Request::LeftSites(webview_id) => {
 +                if self
 +                    .left_site_due
@@ -345,7 +636,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          }
      }
  
-@@ -1363,6 +1525,10 @@
+@@ -1363,6 +1676,10 @@
                          return warn!("{}: LoadUrl for unknown browsing context", webview_id);
                      },
                  };
@@ -356,7 +647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  // Since this is a top-level load, initiated by the embedder, go straight to load_url,
                  // bypassing schedule_navigation.
                  self.load_url(
-@@ -1406,6 +1572,9 @@
+@@ -1406,6 +1723,9 @@
              EmbedderToConstellationMessage::ThemeChange(webview_id, theme) => {
                  self.handle_theme_change(webview_id, theme);
              },
@@ -366,7 +657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              EmbedderToConstellationMessage::TickAnimation(webview_ids) => {
                  self.handle_tick_animation(webview_ids)
              },
-@@ -1418,6 +1587,9 @@
+@@ -1418,6 +1738,9 @@
              EmbedderToConstellationMessage::Reload(webview_id) => {
                  self.handle_reload_msg(webview_id);
              },
@@ -376,7 +667,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              EmbedderToConstellationMessage::LogEntry(event_loop_id, thread_name, entry) => {
                  self.handle_log_entry(event_loop_id, thread_name, entry);
              },
-@@ -1622,11 +1794,25 @@
+@@ -1454,6 +1777,12 @@
+             },
+             EmbedderToConstellationMessage::SendImageKeysForPipeline(pipeline_id, image_keys) => {
+                 if let Some(pipeline) = self.pipelines.get(&pipeline_id) {
++                    #[cfg(feature = "multiprocess")]
++                    if let Some(process) = pipeline.event_loop.page_process {
++                        let keys = image_keys.iter().copied();
++                        let keys = keys.map(crate::gate::number_of_image);
++                        theirs::things_are(process, Thing::Image, keys);
++                    }
+                     if pipeline
+                         .event_loop
+                         .send(ScriptThreadMessage::SendImageKeysBatch(
+@@ -1622,11 +1951,25 @@
          script: String,
      ) {
          let browsing_context_id = BrowsingContextId::from(webview_id);
@@ -407,7 +711,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              self.handle_finish_javascript_evaluation(
                  evaluation_id,
                  Err(JavaScriptEvaluationError::InternalError),
-@@ -1842,6 +2028,59 @@
+@@ -1634,6 +1977,8 @@
+             return;
+         };
+ 
++        self.evaluations
++            .insert(evaluation_id, pipeline.event_loop.page_process);
+         if pipeline
+             .event_loop
+             .send(ScriptThreadMessage::EvaluateJavaScript(
+@@ -1814,6 +2159,9 @@
+             ScriptToConstellationMessage::AbortLoadUrl => {
+                 self.handle_abort_load_url_msg(webview_id, source_pipeline_id);
+             },
++            ScriptToConstellationMessage::KwebLoadGoesOn(redirected) => {
++                self.handle_load_goes_on(source_pipeline_id, redirected);
++            },
+             ScriptToConstellationMessage::LoadFinished {
+                 aborted,
+                 initial_about_blank,
+@@ -1842,6 +2190,67 @@
              ScriptToConstellationMessage::JointSessionHistoryLength(response_sender) => {
                  self.handle_joint_session_history_length(webview_id, response_sender);
              },
@@ -434,6 +757,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +            },
 +            // (kweb) A parent document says what of its frame's viewport shows: kept, and
 +            // to the document in the frame. Only the frame's parent may say it.
++            ScriptToConstellationMessage::KwebDisownOpener => {
++                let tab = BrowsingContextId::from(webview_id);
++                for pipeline in self.pipelines.values_mut() {
++                    if pipeline.browsing_context_id == tab {
++                        pipeline.opener = None;
++                    }
++                }
++            },
 +            ScriptToConstellationMessage::KwebFrameVisibleRect(
 +                browsing_context_id,
 +                pipeline_id,
@@ -467,7 +798,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              // Notification that the new document is ready to become active
              ScriptToConstellationMessage::ActivateDocument => {
                  self.handle_activate_document_msg(webview_id, source_pipeline_id);
-@@ -2100,6 +2339,22 @@
+@@ -2100,6 +2509,22 @@
                      );
                  }
              },
@@ -490,10 +821,111 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              ScriptToConstellationMessage::TriggerGarbageCollection => {
                  for event_loop in self.event_loops() {
                      let _ = event_loop.send(ScriptThreadMessage::TriggerGarbageCollection);
-@@ -2680,16 +2935,17 @@
+@@ -2153,6 +2578,34 @@
+         }
+     }
+ 
++    /// (kweb) The page process for these pages, and what it asks Kite through.
++    #[cfg(feature = "multiprocess")]
++    pub(crate) fn doors_of(
++        &mut self,
++        whose: &kweb_bridge::Whose,
++        resources: ResourceThreads,
++        storage: StorageThreads,
++    ) -> std::io::Result<(u64, crate::gate::Doors)> {
++        let behind = crate::gate::Behind {
++            constellation: self.from_page_sender.clone(),
++            service_workers: self.sw_manager_sender.clone(),
++            embedder: self.embedder_proxy.sender.clone(),
++            embedder_waker: self.embedder_proxy.event_loop_waker.clone(),
++            paint: self.paint_proxy.clone(),
++            resources,
++            storage,
++            fonts: self.system_font_service.to_sender(),
++            time_profiler: self.time_profiler_chan.clone(),
++            mem_profiler: self.mem_profiler_chan.clone(),
++            namespaces: self.namespace_ipc_sender.clone(),
++            #[cfg(feature = "webgl")]
++            webgl: self.webgl_threads.clone(),
++        };
++        self.page_processes.ready(whose, |process| {
++            crate::gate::Doors::new(process, whose, behind)
++        })
++    }
++
+     /// Check the origin of a message against that of the pipeline it came from.
+     /// Note: this is still limited as a security check,
+     /// see <https://github.com/servo/servo/issues/11722>
+@@ -2161,14 +2614,19 @@
+         pipeline_id: &PipelineId,
+         origin: &ImmutableOrigin,
+     ) -> Result<(), ()> {
+-        let pipeline_origin = match self.pipelines.get(pipeline_id) {
+-            Some(pipeline) => pipeline.load_data.url.origin(),
+-            None => {
+-                warn!("Received message from closed or unknown pipeline.");
+-                return Err(());
+-            },
+-        };
+-        if &pipeline_origin == origin {
++        let Some(pipeline) = self.pipelines.get(pipeline_id) else {
++            warn!("Received message from closed or unknown pipeline.");
++            return Err(());
++        };
++        // (kweb) That the origin is the process's own is checked already (`gate.rs`), and in
++        // Kite's own process script is what checks. This went by the address the load had
++        // begun with, and refused those that were sent on from another site, and
++        // `about:blank`, which has its creator's origin.
++        if pipeline.event_loop.page_process.is_some() ||
++            pipeline.url.scheme() == "about" ||
++            pipeline.url.origin() == *origin ||
++            pipeline.load_data.url.origin() == *origin
++        {
+             return Ok(());
+         }
+         Err(())
+@@ -2662,6 +3120,26 @@
+             );
+         }
+ 
++        // (kweb) In the process of its site, where the pages have some.
++        #[cfg(feature = "multiprocess")]
++        let whose = kweb_bridge::Whose {
++            site: site_of_origin(&origin).unwrap_or_default(),
++            ..Default::default()
++        };
++        #[cfg(feature = "multiprocess")]
++        let doors = if opts::get().multiprocess && !self.sw_managers.contains_key(&origin) {
++            let (resources, storage) = (
++                self.public_resource_threads.clone(),
++                self.public_storage_threads.clone(),
++            );
++            match self.doors_of(&whose, resources, storage) {
++                Ok((_, doors)) => Some(doors),
++                Err(error) => return warn!("No page process for the SW manager: {error}"),
++            }
++        } else {
++            None
++        };
++
+         // This match is equivalent to Entry.or_insert_with but allows for early return.
+         let sw_manager = match self.sw_managers.entry(origin.clone()) {
+             Entry::Occupied(entry) => entry.into_mut(),
+@@ -2669,7 +3147,8 @@
+                 let (own_sender, receiver) =
+                     generic_channel::channel().expect("Failed to create IPC channel!");
+ 
+-                let sw_senders = SWManagerSenders {
++                #[cfg_attr(not(feature = "multiprocess"), expect(unused_mut))]
++                let mut sw_senders = SWManagerSenders {
+                     constellation_sender: self.sw_manager_sender.clone(),
+                     resource_threads: self.public_resource_threads.clone(),
+                     own_sender: own_sender.clone(),
+@@ -2679,18 +3158,16 @@
+                 };
  
                  #[cfg(feature = "multiprocess")]
-                 if opts::get().multiprocess {
+-                if opts::get().multiprocess {
 -                    let (sender, receiver) = generic_channel::channel()
 -                        .expect("Failed to create lifeline channel for sw");
 -                    let content =
@@ -504,21 +936,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 -                        self.process_manager.add(crossbeam_receiver, process);
 -                    } else {
 -                        return warn!("Failed to spawn process for SW manager.");
-+                    // (kweb) In the process of its site.
-+                    let whose = kweb_bridge::Whose {
-+                        site: site_of_origin(&origin).unwrap_or_default(),
-+                        ..Default::default()
-+                    };
+-                    }
++                if let Some(doors) = doors {
++                    sw_senders.constellation_sender = doors.service_workers;
++                    sw_senders.resource_threads = doors.resources;
++                    sw_senders.paint_api = doors.paint;
++                    sw_senders.system_font_service_sender = doors.fonts;
 +                    let content = ServiceWorkerUnprivilegedContent::new(sw_senders, origin, None);
-+                    if let Err(error) = self.page_processes.give(
-+                        whose,
++                    self.page_processes.give(
++                        &whose,
 +                        crate::sandboxing::UnprivilegedContent::ServiceWorker(content),
-+                    ) {
-+                        return warn!("No page process for the SW manager: {error}");
-                     }
++                    );
                  } else {
                      let content = ServiceWorkerUnprivilegedContent::new(sw_senders, origin, None);
-@@ -2853,6 +3109,9 @@
+                     content.start::<SWF>();
+@@ -2853,6 +3330,9 @@
      fn handle_shutdown(&mut self) {
          debug!("Handling shutdown.");
  
@@ -528,7 +960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          for join_handle in self.event_loop_join_handles.drain(..) {
              if join_handle.join().is_err() {
                  error!("Failed to join on a script-thread.");
-@@ -2972,6 +3231,37 @@
+@@ -2972,6 +3452,37 @@
              warn!("Exit private web storage thread failed ({})", e);
          }
  
@@ -566,7 +998,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          #[cfg(feature = "bluetooth")]
          {
              debug!("Exiting bluetooth thread.");
-@@ -3174,7 +3464,25 @@
+@@ -2987,7 +3498,7 @@
+             }
+         }
+ 
+-        let canvas_exit_receiver = if let Some((canvas_sender, _)) = self.canvas.get() {
++        let canvas_exit_receiver = if let Some((canvas_sender, ..)) = self.canvas.get() {
+             debug!("Exiting Canvas Paint thread.");
+             let (canvas_exit_sender, canvas_exit_receiver) = unbounded();
+             if let Err(e) = canvas_sender.send(ConstellationCanvasMsg::Exit(canvas_exit_sender)) {
+@@ -3105,6 +3616,8 @@
+         let Some(pipeline) = self.pipelines.remove(&pipeline_id) else {
+             return;
+         };
++        kweb_bridge::theirs::page_gone(packed_page(pipeline_id));
++        net_traits::theirs::load_is_over(pipeline_id);
+ 
+         self.stop_waiting_for_pending_service_worker_state_update(&pipeline_id);
+ 
+@@ -3174,7 +3687,25 @@
          }
  
          for webview_id in webview_ids {
@@ -593,7 +1043,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          }
  
          for pipeline_id in crashed_pipelines {
-@@ -3187,6 +3495,99 @@
+@@ -3187,6 +3718,99 @@
          }
      }
  
@@ -693,7 +1143,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      fn handle_panic_in_webview(
          &mut self,
          webview_id: WebViewId,
-@@ -3206,6 +3607,8 @@
+@@ -3206,6 +3830,8 @@
          };
          let viewport_details = browsing_context.viewport_details;
          let pipeline_id = browsing_context.pipeline_id;
@@ -702,7 +1152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          let Some(pipeline) = self.pipelines.get(&pipeline_id) else {
              return warn!("failed pipeline is missing");
-@@ -3241,7 +3644,7 @@
+@@ -3241,7 +3867,7 @@
              ..old_load_data.clone()
          };
  
@@ -711,7 +1161,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          self.new_pipeline(
              new_pipeline_id,
              browsing_context_id,
-@@ -3486,7 +3889,8 @@
+@@ -3486,7 +4112,8 @@
          let pipeline_id = PipelineId::new();
          let browsing_context_id = BrowsingContextId::from(webview_id);
          let load_data = LoadData::new_for_new_unrelated_webview(url);
@@ -721,7 +1171,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          // Register this new top-level browsing context id as a webview and set
          // its focused browsing context to be itself.
-@@ -3532,6 +3936,8 @@
+@@ -3532,6 +4159,8 @@
      #[servo_tracing::instrument(skip_all)]
      /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
      fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
@@ -730,7 +1180,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          debug!("{webview_id}: Closing");
  
          self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
-@@ -3806,6 +4212,7 @@
+@@ -3587,6 +4216,7 @@
+         evaluation_id: JavaScriptEvaluationId,
+         result: Result<JSValue, JavaScriptEvaluationError>,
+     ) {
++        self.evaluations.remove(&evaluation_id);
+         self.constellation_to_embedder_proxy.send(
+             ConstellationToEmbedderMsg::FinishJavaScriptEvaluation(evaluation_id, result),
+         );
+@@ -3806,6 +4436,7 @@
  
          assert!(!self.pipelines.contains_key(&new_pipeline_id));
          self.pipelines.insert(new_pipeline_id, pipeline);
@@ -738,7 +1196,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          // Per <https://html.spec.whatwg.org/multipage/#initialize-the-navigable>
          // we want to set the session history entry directly instead of adding
-@@ -4268,11 +4675,17 @@
+@@ -3828,6 +4459,7 @@
+             load_data,
+             opener_webview_id,
+             opener_pipeline_id,
++            noopener,
+             response_sender,
+         } = load_info;
+ 
+@@ -3891,7 +4523,9 @@
+             new_pipeline_id,
+             new_browsing_context_id,
+             new_webview_id,
+-            Some(opener_browsing_context_id),
++            // (kweb) Servo gave it one always, and only the first, empty page of a tab opened with
++            // `noopener` did not have it.
++            (!noopener).then_some(opener_browsing_context_id),
+             script_sender,
+             self.paint_proxy.clone(),
+             // New auxiliary WebViews start out as visible. The embedder can still
+@@ -4268,11 +4902,17 @@
              self.handle_allow_navigation_response(source_id, true);
          } else {
              // Allow the embedder to handle the url itself
@@ -756,7 +1233,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  ),
              );
          }
-@@ -4340,6 +4753,14 @@
+@@ -4340,6 +4980,14 @@
          history_handling: NavigationHistoryBehavior,
          target_snapshot_params: TargetSnapshotParams,
      ) -> Option<PipelineId> {
@@ -771,7 +1248,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          debug!(
              "{}: Loading ({}replacing): {}",
              source_id,
-@@ -4490,6 +4911,38 @@
+@@ -4402,6 +5050,9 @@
+ 
+         match parent_pipeline_id {
+             Some(parent_pipeline_id) => {
++                #[cfg(feature = "multiprocess")]
++                let load_data =
++                    self.told_to_page_around(parent_pipeline_id, browsing_context_id, load_data);
+                 // Find the script thread for the pipeline containing the iframe
+                 // and issue an iframe load through there.
+                 let msg = ScriptThreadMessage::NavigateIframe(
+@@ -4490,6 +5141,38 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -810,7 +1297,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      fn handle_abort_load_url_msg(&mut self, webview_id: WebViewId, new_pipeline_id: PipelineId) {
          let Some(change) = self
              .webviews
-@@ -4498,6 +4951,11 @@
+@@ -4498,6 +5181,11 @@
          else {
              return;
          };
@@ -822,7 +1309,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          self.close_pipeline(new_pipeline_id, DiscardBrowsingContext::No);
  
-@@ -4561,6 +5019,14 @@
+@@ -4561,6 +5249,14 @@
          new_url: ServoUrl,
          history_handling: NavigationHistoryBehavior,
      ) {
@@ -837,7 +1324,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          let (webview_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
              Some(pipeline) => {
                  let old_url = replace(&mut pipeline.url, new_url.clone());
-@@ -4628,6 +5094,14 @@
+@@ -4628,6 +5324,14 @@
              FxHashMap::<PipelineId, (Option<HistoryStateId>, ServoUrl)>::default();
          let mut url_to_load = FxHashMap::<PipelineId, ServoUrl>::default();
          let webview_id = traversal_request.webview_id;
@@ -852,7 +1339,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          {
              let Some(webview) = self.webviews.get_mut(&webview_id) else {
-@@ -4753,6 +5227,27 @@
+@@ -4753,6 +5457,27 @@
              }
          }
  
@@ -880,7 +1367,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          let pipelines_awaiting_activation: FxHashSet<_> = browsing_context_changes
              .drain()
              .filter_map(|(browsing_context_id, mut pipeline_reloader)| {
-@@ -4929,6 +5424,8 @@
+@@ -4929,6 +5654,8 @@
                      None => None,
                  };
                  let new_pipeline_id = PipelineId::new();
@@ -889,7 +1376,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  if parent_pipeline_id.is_none() {
                      // Report the navigation before creating the pipeline.
                      self.send_webdriver_load_status(
-@@ -5052,6 +5549,66 @@
+@@ -5052,6 +5779,66 @@
          self.send_message_to_pipeline(pipeline_id, msg, "History state updated after closure");
      }
  
@@ -956,7 +1443,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      #[servo_tracing::instrument(skip_all)]
      fn handle_joint_session_history_length(
          &self,
-@@ -5073,6 +5630,11 @@
+@@ -5073,6 +5860,11 @@
          history_state_id: HistoryStateId,
          url: ServoUrl,
      ) {
@@ -968,7 +1455,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          let (webview_id, old_state_id, old_url) = match self.pipelines.get_mut(&pipeline_id) {
              Some(pipeline) => {
                  let old_history_state_id = pipeline.history_state_id;
-@@ -5110,6 +5672,11 @@
+@@ -5110,6 +5902,11 @@
          history_state_id: HistoryStateId,
          url: ServoUrl,
      ) {
@@ -980,7 +1467,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          let webview_id = match self.pipelines.get_mut(&pipeline_id) {
              Some(pipeline) => {
                  pipeline.history_state_id = Some(history_state_id);
-@@ -5586,6 +6153,17 @@
+@@ -5441,9 +6238,25 @@
+         response_sender: GenericSender<Option<(GenericSender<CanvasMsg>, CanvasId)>>,
+     ) {
+         let (canvas_data_sender, canvas_data_receiver) = unbounded();
+-        let (canvas_sender, canvas_ipc_sender) = self
++        let (canvas_sender, canvas_ipc_sender, page_sender) = self
+             .canvas
+             .get_or_init(|| self.create_canvas_paint_thread());
++        // (kweb) A page process draws by a way of its own (`gate.rs`), on its own.
++        #[cfg(feature = "multiprocess")]
++        let canvas_ipc_sender = match self.asking_process {
++            Some(process) => match self.canvas_doors.entry(process) {
++                Entry::Occupied(door) => &*door.into_mut(),
++                Entry::Vacant(none) => {
++                    match crate::gate::canvas(process, page_sender.clone()) {
++                        Ok(door) => &*none.insert(door),
++                        Err(error) => return error!("No canvas for a page process: {error}"),
++                    }
++                },
++            },
++            None => canvas_ipc_sender,
++        };
++        #[cfg(not(feature = "multiprocess"))]
++        let _ = page_sender;
+ 
+         let response = if let Err(e) = canvas_sender.send(ConstellationCanvasMsg::Create {
+             sender: canvas_data_sender,
+@@ -5453,7 +6266,12 @@
+             None
+         } else {
+             match canvas_data_receiver.recv() {
+-                Ok(Some(canvas_id)) => Some((canvas_ipc_sender.clone(), canvas_id)),
++                Ok(Some(canvas_id)) => {
++                    if let Some(process) = self.asking_process {
++                        theirs::things_are(process, Thing::Canvas, [canvas_id.0]);
++                    }
++                    Some((canvas_ipc_sender.clone(), canvas_id))
++                },
+                 Ok(None) => None,
+                 Err(e) => {
+                     warn!("Create canvas paint thread id response failed ({})", e);
+@@ -5586,6 +6404,17 @@
          let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
              return warn!("notify_history_changed error after top-level browsing context closed.");
          };
@@ -998,7 +1526,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          let current_url = match self.pipelines.get(&browsing_context.pipeline_id) {
              Some(pipeline) => pipeline.url.clone(),
-@@ -5684,6 +6262,26 @@
+@@ -5684,6 +6513,26 @@
  
      #[servo_tracing::instrument(skip_all)]
      fn change_session_history(&mut self, change: SessionHistoryChange) {
@@ -1025,7 +1553,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          debug!(
              "{}: Setting to {}",
              change.browsing_context_id, change.new_pipeline_id
-@@ -5717,6 +6315,13 @@
+@@ -5717,6 +6566,13 @@
              self.unload_document(old_pipeline_id);
          }
  
@@ -1039,7 +1567,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          let Some(webview) = self.webviews.get_mut(&change.webview_id) else {
              return warn!("Ignoring history change in non-existent WebView ({webview_id:?}).");
          };
-@@ -5746,10 +6351,20 @@
+@@ -5746,10 +6602,20 @@
                  let (pipelines_to_close, states_to_close) = if let Some(replace_reloader) =
                      change.replace
                  {
@@ -1064,7 +1592,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
                      match replace_reloader {
                          NeedsToReload::No(pipeline_id) => (Some(vec![pipeline_id]), None),
-@@ -5925,6 +6540,111 @@
+@@ -5925,11 +6791,120 @@
                      .replace_reloader(NeedsToReload::No(alive_id), dead);
              }
          };
@@ -1176,7 +1704,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      }
  
      #[servo_tracing::instrument(skip_all)]
-@@ -5959,12 +6679,22 @@
+     fn handle_activate_document_msg(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
+         debug!("{}: Document ready to activate", pipeline_id);
++        if let Some(pipeline) = self.pipelines.get_mut(&pipeline_id) {
++            pipeline.given = None;
++            net_traits::theirs::load_is_over(pipeline_id);
++        }
+ 
+         // Find the pending change whose new pipeline id is pipeline_id. If it is found, remove
+         // it from the pending changes, and make it the active document of its frame.
+@@ -5959,12 +6934,22 @@
          if let Some(parent_pipeline_id) = parent_pipeline_id &&
              let Some(parent_pipeline) = self.pipelines.get(&parent_pipeline_id)
          {
@@ -1200,7 +1737,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              );
              let _ = parent_pipeline.event_loop.send(msg);
          }
-@@ -6122,6 +6852,20 @@
+@@ -6122,6 +7107,20 @@
  
      /// Handle theme change events from the embedder and forward them to all appropriate `ScriptThread`s.
      #[servo_tracing::instrument(skip_all)]
@@ -1221,7 +1758,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      fn handle_theme_change(&mut self, webview_id: WebViewId, theme: Theme) {
          let Some(webview) = self.webviews.get_mut(&webview_id) else {
              warn!("Received theme change request for unknown WebViewId: {webview_id:?}");
-@@ -6165,6 +6909,7 @@
+@@ -6165,6 +7164,7 @@
          browsing_context_id: BrowsingContextId,
      ) -> Option<BrowsingContext> {
          debug!("{}: Closing", browsing_context_id);
@@ -1229,21 +1766,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          self.close_browsing_context_children(
              webview_id,
-@@ -6631,3 +7376,10 @@
+@@ -6529,7 +7529,11 @@
+ 
+     fn create_canvas_paint_thread(
+         &self,
+-    ) -> (Sender<ConstellationCanvasMsg>, GenericSender<CanvasMsg>) {
++    ) -> (
++        Sender<ConstellationCanvasMsg>,
++        GenericSender<CanvasMsg>,
++        Sender<CanvasMsg>,
++    ) {
+         CanvasPaintThread::start(
+             self.paint_proxy.cross_process_paint_api.clone(),
+             self.mem_profiler_chan.clone(),
+@@ -6547,6 +7551,16 @@
+             return;
+         };
+ 
++        // (kweb) What the user chose from the page's menu: see `acts_of`.
++        if let (Some(process), EmbedderControlResponse::ContextMenu(Some(action))) =
++            (pipeline.event_loop.page_process, &response)
++        {
++            theirs::acted(process, Act::Pressed);
++            if matches!(action, ContextMenuAction::Paste | ContextMenuAction::PasteAsText) {
++                theirs::acted(process, Act::Pasted);
++            }
++        }
++
+         if let Err(error) = pipeline
+             .event_loop
+             .send(ScriptThreadMessage::EmbedderControlResponse(id, response))
+@@ -6631,3 +7645,4 @@
          }
      }
  }
 +
-+/// (kweb) The site of an origin, as [`kweb_bridge::Whose`] has it.
-+#[cfg(feature = "multiprocess")]
-+fn site_of_origin(origin: &ImmutableOrigin) -> Option<String> {
-+    let url = ServoUrl::parse(&origin.ascii_serialization()).ok()?;
-+    registered_domain_name(&url).map(|host| host.to_string())
-+}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/constellation_webview.rs b/servo-constellation/constellation_webview.rs
 --- a/servo-constellation/constellation_webview.rs
 +++ b/servo-constellation/constellation_webview.rs
-@@ -91,6 +91,9 @@
+@@ -7,8 +7,12 @@
+ use std::rc::Rc;
+ 
+ use embedder_traits::user_contents::UserContentManagerId;
+-use embedder_traits::{InputEvent, MouseLeftViewportEvent, Theme, ViewportDetails};
++use embedder_traits::{
++    ClipboardAction, InputEvent, MouseLeftViewportEvent, Theme, ViewportDetails,
++};
+ use euclid::Size2D;
++use keyboard_types::{Key, Modifiers, NamedKey};
++use kweb_bridge::theirs::{self, Act};
+ use log::{debug, warn};
+ use paint_api::{PaintMessage, PaintProxy};
+ use rustc_hash::{FxHashMap, FxHashSet};
+@@ -91,6 +95,9 @@
      /// tracks the frame with focus regardless of system focus state.
      has_system_focus: bool,
  
@@ -1253,7 +1828,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Whether accessibility is active for this webview.
      ///
      /// Set by [`crate::Constellation::set_accessibility_active()`], and forwarded to the
-@@ -128,6 +131,7 @@
+@@ -128,6 +135,7 @@
              theme: Theme::Light,
              hidden: false,
              has_system_focus: true,
@@ -1261,7 +1836,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              accessibility_active: false,
              screenshot_readiness_requests: Default::default(),
          }
-@@ -160,9 +164,15 @@
+@@ -160,9 +168,15 @@
              id: self.webview_id,
              theme: Cell::new(self.theme),
              has_system_focus: Cell::new(self.has_system_focus),
@@ -1277,7 +1852,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Set whether or not this [`ConstellationWebView`] is hidden, returning true if the
      /// value changed.
      pub(crate) fn set_hidden(&mut self, hidden: bool) -> bool {
-@@ -216,8 +226,14 @@
+@@ -216,8 +230,14 @@
              return false;
          };
  
@@ -1293,7 +1868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  let old_hovered_context_id = std::mem::replace(
                      &mut self.hovered_browsing_context_id,
                      newly_hovered_browsing_context_id,
-@@ -225,29 +241,56 @@
+@@ -225,29 +245,56 @@
                  if old_hovered_context_id == newly_hovered_browsing_context_id {
                      return;
                  }
@@ -1370,6 +1945,62 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              };
  
          if let InputEvent::MouseLeftViewport(_) = &event.event.event {
+@@ -259,6 +306,13 @@
+             update_hovered_browsing_context(Some(pipeline.browsing_context_id), true);
+         }
+ 
++        // (kweb) `gate.rs` goes by it: a page process has the clipboard when the user pastes.
++        if let Some(process) = pipeline.event_loop.page_process {
++            for act in acts_of(&event) {
++                theirs::acted(process, act);
++            }
++        }
++
+         let _ = pipeline
+             .event_loop
+             .send(ScriptThreadMessage::SendInputEvent(
+@@ -490,6 +544,11 @@
+             .insert(browsing_context_id, viewport_details);
+     }
+ 
++    /// (kweb) What a frame whose first page is still on its way has been laid out to.
++    pub(crate) fn pending_viewport_details(&self, id: &BrowsingContextId) -> Option<ViewportDetails> {
++        self.pending_viewport_details.get(id).copied()
++    }
++
+     pub(crate) fn take_pending_viewport_details(
+         &mut self,
+         browsing_context_id: &BrowsingContextId,
+@@ -509,3 +568,29 @@
+     /// the pipelines are ready or have failed to load.
+     pub pipelines_awaiting_activation: FxHashSet<PipelineId>,
+ }
++
++/// (kweb) What the user does with this.
++fn acts_of(event: &ConstellationInputEvent) -> Vec<Act> {
++    match &event.event.event {
++        InputEvent::Keyboard(key) if key.event.state.is_down() => {
++            let modifiers = key.event.modifiers;
++            let pastes = match &key.event.key {
++                Key::Character(character) => {
++                    character.eq_ignore_ascii_case("v") &&
++                        modifiers.intersects(Modifiers::CONTROL | Modifiers::META)
++                },
++                Key::Named(NamedKey::Insert) => modifiers.contains(Modifiers::SHIFT),
++                Key::Named(NamedKey::Paste) => true,
++                _ => false,
++            };
++            if pastes { vec![Act::Pressed, Act::Pasted] } else { vec![Act::Pressed] }
++        },
++        InputEvent::EditingAction(ClipboardAction::Paste | ClipboardAction::PasteAsText) => {
++            vec![Act::Pressed, Act::Pasted]
++        },
++        InputEvent::EditingAction(_) | InputEvent::MouseButton(_) | InputEvent::Touch(_) => {
++            vec![Act::Pressed]
++        },
++        _ => vec![],
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/embedder.rs b/servo-constellation/embedder.rs
 --- a/servo-constellation/embedder.rs
 +++ b/servo-constellation/embedder.rs
@@ -1437,7 +2068,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      ) -> Result<Rc<Self>, SendError> {
          let (script_chan, script_port) =
              servo_base::generic_channel::channel().expect("Pipeline script chan");
-@@ -71,6 +85,34 @@
+@@ -71,9 +85,38 @@
          } else {
              constellation.public_storage_threads.clone()
          };
@@ -1471,17 +2102,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +        };
  
          let event_loop_id = ScriptEventLoopId::new();
-         let initial_script_state = InitialScriptState {
-@@ -105,7 +147,7 @@
+-        let initial_script_state = InitialScriptState {
++        #[cfg_attr(not(feature = "multiprocess"), expect(unused_mut))]
++        let mut initial_script_state = InitialScriptState {
+             id: event_loop_id,
+             script_to_constellation_sender: constellation.script_sender.clone(),
+             script_to_embedder_sender,
+@@ -105,7 +148,33 @@
  
          #[cfg(feature = "multiprocess")]
          let event_loop = if opts::get().multiprocess {
 -            Self::spawn_in_process(constellation, initial_script_state)?
-+            Self::spawn_in_process(constellation, initial_script_state, whose)?
++            // (kweb) A page process asks through doors of its own: see `gate.rs`.
++            let (process, doors) = constellation
++                .doors_of(
++                    &whose,
++                    initial_script_state.resource_threads.clone(),
++                    initial_script_state.storage_threads.clone(),
++                )
++                .map_err(|error| {
++                    error!("No page process: {error}");
++                    SendError::Disconnected
++                })?;
++            let state = &mut initial_script_state;
++            kweb_bridge::theirs::space_is(state.pipeline_namespace_id.0, process);
++            state.script_to_constellation_sender = doors.constellation;
++            state.script_to_embedder_sender = doors.embedder;
++            state.namespace_request_sender = doors.namespaces;
++            state.system_font_service = doors.fonts;
++            state.resource_threads = doors.resources;
++            state.storage_threads = doors.storage;
++            state.time_profiler_sender = doors.time_profiler;
++            state.memory_profiler_sender = doors.mem_profiler;
++            state.cross_process_paint_api = doors.paint;
++            #[cfg(feature = "webgl")]
++            {
++                state.webgl_chan = doors.webgl;
++            }
++            Self::spawn_in_process(constellation, initial_script_state, &whose, process)
          } else {
              Self::spawn_in_thread(constellation, initial_script_state)
          };
-@@ -139,6 +181,7 @@
+@@ -139,6 +208,7 @@
              script_chan,
              id,
              background_hang_monitor_sender: None,
@@ -1489,12 +2151,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              dont_send_or_sync: PhantomData,
          }
      }
-@@ -147,36 +190,35 @@
+@@ -147,38 +217,32 @@
      fn spawn_in_process<STF: ScriptThreadFactory, SWF: ServiceWorkerManagerFactory>(
          constellation: &mut Constellation<STF, SWF>,
          initial_script_state: InitialScriptState,
-+        whose: kweb_bridge::Whose,
-     ) -> Result<Self, SendError> {
+-    ) -> Result<Self, SendError> {
++        whose: &kweb_bridge::Whose,
++        page_process: u64,
++    ) -> Self {
          let script_chan = initial_script_state.constellation_to_script_sender.clone();
          let id = initial_script_state.id;
  
@@ -1528,23 +2192,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +            prefs: Box::new(prefs::get().clone()),
 +            broken_image_icon_data: constellation.broken_image_icon_data.clone(),
 +        });
-+        let page_process = match constellation.page_processes.give(whose, content) {
-+            Ok(number) => number,
-+            Err(error) => {
-+                error!("No page process: {error}");
-+                return Err(SendError::Disconnected);
-+            },
-+        };
++        constellation.page_processes.give(whose, content);
  
-         Ok(Self {
+-        Ok(Self {
++        Self {
              script_chan,
              id,
              background_hang_monitor_sender: Some(background_hand_monitor_sender),
 +            page_process: Some(page_process),
              dont_send_or_sync: PhantomData,
-         })
+-        })
++        }
      }
-@@ -211,7 +253,6 @@
+ 
+     pub(crate) fn id(&self) -> ScriptEventLoopId {
+@@ -211,7 +275,6 @@
      pub initial_script_state: InitialScriptState,
      pub constellation_to_bhm_receiver: GenericReceiver<BackgroundHangMonitorControlMsg>,
      pub bhm_to_constellation_sender: GenericSender<HangAlert>,
@@ -1552,12 +2214,1507 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      pub opts: Opts,
      pub prefs: Box<Preferences>,
      /// The broken image icon data that is used to create an image to show in place of broken images.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/gate.rs b/servo-constellation/gate.rs
+--- a/servo-constellation/gate.rs
++++ b/servo-constellation/gate.rs
+@@ -0,0 +1,1488 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) What a page process may say.
++//!
++//! Servo hands every script thread the same senders, and does as whoever holds one asks. A
++//! page process gets senders of its own instead, its [`Doors`], so that Kite knows who asks;
++//! and what it asks for is checked by whose the process is, not by what it says of itself.
++//! Script checks the same things for well-behaved pages, so nothing here is ever refused to
++//! one of those: what is refused is logged as an error (`KWEB_GATE=log` lets it through).
++//!
++//! What goes to the constellation is checked where it is dealt with, which knows the pages
++//! ([`Constellation::page_may_say`]); all else here, before it goes on.
++
++use std::collections::{HashMap, HashSet};
++use std::sync::{Arc, Mutex};
++use std::time::Duration;
++
++use crossbeam_channel::Sender;
++use embedder_traits::{EmbedderMsg, ScriptToEmbedderChan};
++use fonts::{SystemFontServiceMessage, SystemFontServiceProxySender};
++use ipc_channel::ipc::{self, IpcMessage, IpcReceiverSet, IpcSelectionResult};
++use ipc_channel::router::ROUTER;
++use kweb_bridge::theirs::{Act, Thing};
++use kweb_bridge::{Whose, theirs};
++use layout_api::ScriptThreadFactory;
++use log::{error, warn};
++use net_traits::filemanager_thread::FileManagerThreadMsg;
++use net_traits::request::Referrer;
++use net_traits::theirs::{
++    is_their_page, is_theirs, load_of, may_fetch, packed_page, packed_view, site_of,
++};
++use net_traits::{CookieSource, CoreResourceMsg, ResourceThreads};
++use paint_api::{
++    CrossProcessPaintApi, ImageUpdate, PaintMessage, PaintProxy, PipelineExitSource,
++    SerializableImageData,
++};
++use profile_traits::mem::{
++    ProfilerChan as MemProfilerChan, ProfilerMsg as MemProfilerMsg, Reporter, ReporterRequest,
++    ReportsChan,
++};
++use profile_traits::time::{ProfilerChan as TimeProfilerChan, ProfilerMsg as TimeProfilerMsg};
++use serde::{Deserialize, Serialize};
++use servo_base::generic_channel::{
++    self, GenericCallback, GenericReceiver, GenericSend, GenericSender,
++};
++use servo_base::id::{
++    BrowsingContextId, MessagePortId, PipelineId, PipelineNamespaceId, PipelineNamespaceRequest,
++    TEST_WEBVIEW_ID, WebViewId,
++};
++use servo_canvas_traits::canvas::{CanvasCommand, CanvasMsg, FillOrStrokeStyle};
++#[cfg(feature = "webgl")]
++use servo_canvas_traits::webgl::{
++    FromPageProcess, WebGLChan, WebGLContextId, WebGLMsg, WebGLPipeline, WebGLThreads,
++};
++use servo_constellation_traits::{
++    LoadData, LoadOrigin, ScriptToConstellationMessage, ServiceWorkerAlgorithm,
++    ServiceWorkerManagerFactory, ServiceWorkerManagerMsg,
++};
++use servo_url::{ImmutableOrigin, ServoUrl};
++use storage_traits::StorageThreads;
++use storage_traits::cache_storage::CacheStorageThreadMessage;
++use storage_traits::client_storage::{
++    ClientStorageThreadHandle, ClientStorageThreadMessage, StorageProxyMap,
++};
++use storage_traits::indexeddb::{IndexedDBThreadMsg, SyncOperation};
++use storage_traits::webstorage_thread::WebStorageThreadMsg;
++
++use webrender_api::{FontInstanceKey, FontKey, ImageDescriptor, ImageKey};
++
++use crate::Constellation;
++use crate::constellation::TransferState;
++
++/// What a check comes to: why not.
++type May = Result<(), String>;
++
++fn unless(refuse: bool, what: impl Into<String>) -> May {
++    if refuse { Err(what.into()) } else { Ok(()) }
++}
++
++/// What a script thread of a page process says to the constellation, and which process.
++pub(crate) type FromPage = (
++    u64,
++    Arc<Whose>,
++    (WebViewId, PipelineId, ScriptToConstellationMessage),
++);
++
++/// The senders a page process gets, for all its script threads and service workers.
++#[derive(Clone)]
++pub(crate) struct Doors {
++    pub constellation: GenericSender<(WebViewId, PipelineId, ScriptToConstellationMessage)>,
++    pub service_workers: GenericSender<ServiceWorkerManagerMsg>,
++    pub embedder: ScriptToEmbedderChan,
++    pub paint: CrossProcessPaintApi,
++    pub namespaces: GenericSender<PipelineNamespaceRequest>,
++    pub resources: ResourceThreads,
++    pub storage: StorageThreads,
++    pub fonts: SystemFontServiceProxySender,
++    pub time_profiler: TimeProfilerChan,
++    pub mem_profiler: MemProfilerChan,
++    #[cfg(feature = "webgl")]
++    pub webgl: Option<WebGLPipeline>,
++}
++
++/// Where the doors lead.
++pub(crate) struct Behind {
++    pub constellation: Sender<FromPage>,
++    pub service_workers: GenericSender<ServiceWorkerManagerMsg>,
++    pub embedder: Sender<EmbedderMsg>,
++    pub embedder_waker: Box<dyn embedder_traits::EventLoopWaker>,
++    pub paint: PaintProxy,
++    pub resources: ResourceThreads,
++    pub storage: StorageThreads,
++    pub fonts: SystemFontServiceProxySender,
++    pub time_profiler: TimeProfilerChan,
++    pub mem_profiler: MemProfilerChan,
++    pub namespaces: GenericSender<PipelineNamespaceRequest>,
++    #[cfg(feature = "webgl")]
++    pub webgl: Option<WebGLThreads>,
++}
++
++/// A load of a frame's, while the page around it has it to begin.
++pub(crate) struct KeptLoad {
++    frame: BrowsingContextId,
++    load: LoadData,
++}
++
++/// The header that has the number of a [`KeptLoad`] in what stands for it. (Never sent: the load
++/// has its own.)
++const KEPT_LOAD: &str = "x-kweb-kept-load";
++
++fn kept_load_in(load: &LoadData) -> Option<u64> {
++    load.headers.get(KEPT_LOAD)?.to_str().ok()?.parse().ok()
++}
++
++/// Listens to what a page process asks of the threads behind, on one thread for all of it: a
++/// process that asks for much keeps no other waiting.
++struct Listener {
++    set: IpcReceiverSet,
++    heard: HashMap<u64, Box<dyn FnMut(IpcMessage) + Send>>,
++}
++
++impl Listener {
++    fn hear<T>(
++        &mut self,
++        process: u64,
++        heard: impl FnMut(T) + Send + 'static,
++    ) -> std::io::Result<GenericSender<T>>
++    where
++        T: for<'de> Deserialize<'de> + Serialize + 'static,
++    {
++        self.hear_as(process, heard)
++    }
++
++    /// With whichever kind of sender is asked for.
++    fn hear_as<T, S>(
++        &mut self,
++        process: u64,
++        mut heard: impl FnMut(T) + Send + 'static,
++    ) -> std::io::Result<S>
++    where
++        T: for<'de> Deserialize<'de> + Serialize + 'static,
++        S: From<ipc::IpcSender<T>>,
++    {
++        let (sender, receiver) = ipc::channel()?;
++        let id = self.set.add(receiver)?;
++        self.heard.insert(
++            id,
++            Box::new(move |message| match message.to() {
++                Ok(message) => heard(message),
++                Err(error) => error!("Page process {process} said what cannot be read: {error}"),
++            }),
++        );
++        Ok(sender.into())
++    }
++
++    fn run(mut self) {
++        while !self.heard.is_empty() {
++            let Ok(events) = self.set.select() else {
++                return;
++            };
++            for event in events {
++                match event {
++                    IpcSelectionResult::MessageReceived(id, message) => {
++                        if let Some(heard) = self.heard.get_mut(&id) {
++                            heard(message);
++                        }
++                    },
++                    // (Each has what it was heard with, which goes too.)
++                    IpcSelectionResult::ChannelClosed(id) => drop(self.heard.remove(&id)),
++                }
++            }
++        }
++    }
++}
++
++/// Whether what was asked is let through.
++fn passes(process: u64, may: May) -> bool {
++    match may {
++        Ok(()) => true,
++        Err(what) => !theirs::refused(process, what),
++    }
++}
++
++impl Doors {
++    pub fn new(process: u64, whose: &Whose, behind: Behind) -> std::io::Result<Self> {
++        let whose = Arc::new(whose.clone());
++        let mut listener = Listener {
++            set: IpcReceiverSet::new()?,
++            heard: HashMap::new(),
++        };
++
++        // These come in the order they were said on Servo's own thread for such, as ever.
++        let (constellation, receiver) = ipc::channel()?;
++        let (to_constellation, site) = (behind.constellation, whose.clone());
++        ROUTER.add_typed_route(
++            receiver,
++            Box::new(move |said| match said {
++                Ok(said) => drop(to_constellation.send((process, site.clone(), said))),
++                Err(error) => error!("Page process {process} said what cannot be read: {error}"),
++            }),
++        );
++        let (to_embedder, waker) = (behind.embedder, behind.embedder_waker);
++        let embedder = GenericCallback::new(move |said| match said {
++            Ok(said) => {
++                if passes(process, may_tell_embedder(process, &said)) {
++                    let _ = to_embedder.send(said);
++                    waker.wake();
++                }
++            },
++            Err(error) => error!("Page process {process} said what cannot be read: {error}"),
++        })
++        .map_err(|error| std::io::Error::other(error.to_string()))?;
++        let to_paint = behind.paint;
++        // (A display list is waited for here, so that a process that announces one and does not
++        // send it keeps nobody waiting but itself.)
++        let paint = listener.hear_as(process, move |mut said: PaintMessage| {
++            if passes(process, may_paint(process, &mut said)) {
++                to_paint.send(said);
++            }
++        })?;
++
++        let to_service_workers = behind.service_workers;
++        let site = whose.clone();
++        let service_workers = listener.hear(process, move |said: ServiceWorkerManagerMsg| {
++            let ServiceWorkerManagerMsg::UpdateWorkerState { origin, .. } = &said;
++            if passes(process, own_origin(&site, origin)) {
++                let _ = to_service_workers.send(said);
++            }
++        })?;
++
++        // (A number space of its own for each of its threads: `theirs` keeps whose they are.)
++        let to_namespaces = behind.namespaces;
++        let namespaces = listener.hear(process, move |asked: PipelineNamespaceRequest| {
++            let PipelineNamespaceRequest(answer) = asked;
++            let Some((sender, receiver)) = servo_base::generic_channel::channel() else {
++                return;
++            };
++            if to_namespaces.send(PipelineNamespaceRequest(sender)).is_ok() &&
++                let Ok(PipelineNamespaceId(space)) = receiver.recv()
++            {
++                theirs::space_is(space, process);
++                let _ = answer.send(PipelineNamespaceId(space));
++            }
++        })?;
++
++        let to_resources = behind.resources.core_thread;
++        let site = whose.clone();
++        let resources = listener.hear(process, move |mut asked: CoreResourceMsg| {
++            if passes(process, may_ask_network(process, &site, &mut asked)) {
++                let _ = to_resources.send(asked);
++            }
++        })?;
++        let storage = storage(process, &whose, behind.storage, &mut listener)?;
++
++        let to_fonts = behind.fonts.0;
++        let fonts = listener.hear(process, move |mut asked: SystemFontServiceMessage| {
++            let may = match &mut asked {
++                SystemFontServiceMessage::Exit(_) |
++                SystemFontServiceMessage::CollectMemoryReport(_) => {
++                    Err("end the font service".into())
++                },
++                // Numbers for the page's own fonts. (Those of the system's are for everybody,
++                // and nobody's: Kite gives them to the painter itself.)
++                SystemFontServiceMessage::GetFontKey(_, answer) => {
++                    let noted = seen(answer.clone(), move |key: &FontKey| {
++                        theirs::things_are(process, Thing::Font, [number_of_font(*key)]);
++                    });
++                    noted.map(|noted| *answer = noted).ok_or("have an answer".into())
++                },
++                SystemFontServiceMessage::GetFontInstanceKey(_, answer) => {
++                    let noted = seen(answer.clone(), move |key: &FontInstanceKey| {
++                        let key = number_of_font_instance(*key);
++                        theirs::things_are(process, Thing::FontInstance, [key]);
++                    });
++                    noted.map(|noted| *answer = noted).ok_or("have an answer".into())
++                },
++                SystemFontServiceMessage::GetFontTemplates(..) |
++                SystemFontServiceMessage::GetFontInstance(..) |
++                SystemFontServiceMessage::PrefetchFontKeys(_) |
++                SystemFontServiceMessage::Ping => Ok(()),
++            };
++            if passes(process, may) {
++                let _ = to_fonts.send(asked);
++            }
++        })?;
++
++        let time_profiler = match behind.time_profiler.0 {
++            Some(to_profiler) => {
++                Some(listener.hear(process, move |said: TimeProfilerMsg| {
++                    let refuse = !matches!(
++                        said,
++                        TimeProfilerMsg::Time(..) | TimeProfilerMsg::BlockedLayoutQuery(_)
++                    );
++                    if passes(process, unless(refuse, "ask what others took")) {
++                        let _ = to_profiler.send(said);
++                    }
++                })?)
++            },
++            None => None,
++        };
++        let mut reporters = Reporters {
++            process,
++            names: HashSet::new(),
++            profiler: behind.mem_profiler,
++        };
++        let mem_profiler =
++            listener.hear(process, move |said: MemProfilerMsg| reporters.heard(said))?;
++
++        #[cfg(feature = "webgl")]
++        let webgl = match behind.webgl {
++            Some(threads) => Some(webgl(process, threads)?),
++            None => None,
++        };
++
++        std::thread::Builder::new()
++            .name(format!("asked by page {process}"))
++            .spawn(move || listener.run())?;
++        Ok(Self {
++            constellation: constellation.into(),
++            service_workers,
++            embedder: ScriptToEmbedderChan::with(embedder),
++            paint: CrossProcessPaintApi::new(paint),
++            namespaces,
++            resources: ResourceThreads::new(resources),
++            storage,
++            fonts: SystemFontServiceProxySender(fonts),
++            time_profiler: TimeProfilerChan(time_profiler),
++            mem_profiler: MemProfilerChan(mem_profiler),
++            #[cfg(feature = "webgl")]
++            webgl,
++        })
++    }
++}
++
++/// Those of a process who tell how much memory it has, by names of its own. (The memory
++/// profiler ends all of Kite over a name it has already, or has not.)
++struct Reporters {
++    process: u64,
++    names: HashSet<String>,
++    profiler: MemProfilerChan,
++}
++
++impl Reporters {
++    fn heard(&mut self, said: MemProfilerMsg) {
++        let own = |name: String| format!("{name} (page process {})", self.process);
++        match said {
++            MemProfilerMsg::RegisterReporter(name, reporter) => {
++                let name = own(name);
++                if !self.names.contains(&name) &&
++                    let Some(reporter) = that_may_be_gone(name.clone(), reporter)
++                {
++                    self.names.insert(name.clone());
++                    self.profiler
++                        .send(MemProfilerMsg::RegisterReporter(name, reporter));
++                }
++            },
++            MemProfilerMsg::UnregisterReporter(name) => {
++                let name = own(name);
++                if self.names.remove(&name) {
++                    self.profiler.send(MemProfilerMsg::UnregisterReporter(name));
++                }
++            },
++            MemProfilerMsg::Exit | MemProfilerMsg::Report(_) => {
++                // (Not even with `KWEB_GATE=log`.)
++                theirs::refused(self.process, "ask how much memory others have");
++            },
++        }
++    }
++}
++
++impl Drop for Reporters {
++    fn drop(&mut self) {
++        for name in self.names.drain() {
++            self.profiler.send(MemProfilerMsg::UnregisterReporter(name));
++        }
++    }
++}
++
++/// The profiler takes it that everyone it asks is there and answers. A page process may have
++/// ended a moment ago, or may never answer.
++fn that_may_be_gone(name: String, reporter: Reporter) -> Option<Reporter> {
++    let reporter = Arc::new(reporter);
++    let asked = move |asked: Result<ReporterRequest, _>| {
++        let (Ok(asked), reporter, name) = (asked, reporter.clone(), name.clone()) else {
++            return;
++        };
++        // (Not here: this is the thread all callbacks are called on.)
++        let _ = std::thread::Builder::new()
++            .name("memory of a page".into())
++            .spawn(move || {
++                let Some((sender, receiver)) = generic_channel::channel() else {
++                    return;
++                };
++                let request = ReporterRequest {
++                    reports_channel: ReportsChan(sender),
++                };
++                if let Err(error) = reporter.0.send(request) {
++                    warn!("Nobody tells of the memory of {name}: {error}");
++                    return;
++                }
++                match receiver.try_recv_timeout(Duration::from_secs(5)) {
++                    Ok(reports) => {
++                        let _ = asked.reports_channel.0.send(reports);
++                    },
++                    Err(_) => warn!("No answer of how much memory {name} has"),
++                }
++            });
++    };
++    GenericCallback::new(asked).ok().map(Reporter)
++}
++
++fn own_origin(whose: &Whose, origin: &ImmutableOrigin) -> May {
++    unless(
++        !is_theirs(whose, origin),
++        format!("act as {}", origin.ascii_serialization()),
++    )
++}
++
++fn own_page(process: u64, id: PipelineId) -> May {
++    unless(!theirs::has_page(process, packed_page(id)), "speak for another's page")
++}
++
++fn has_gone(process: u64, id: PipelineId) -> May {
++    unless(
++        !theirs::may_say_gone(process, packed_page(id)),
++        "say that another's page is no more",
++    )
++}
++
++fn own_view(process: u64, id: WebViewId) -> May {
++    unless(!theirs::has_view(process, packed_view(id)), "speak for another tab")
++}
++
++/// An address a document may say it has. (What has no site is told apart by its scheme.)
++fn own_address(whose: &Whose, url: &ServoUrl) -> May {
++    let anyones = matches!(url.scheme(), "about" | "data" | "blob" | "javascript") &&
++        !url.origin().is_tuple();
++    unless(
++        !anyones && !is_their_page(whose, url),
++        format!("be at {}", site_of(url)),
++    )
++}
++
++// ---- the network ----
++
++fn may_ask_network(process: u64, whose: &Whose, asked: &mut CoreResourceMsg) -> May {
++    // Cookies of the process's own site, and never those that no script may see.
++    let cookies = |url: &ServoUrl, source: &mut CookieSource| {
++        *source = CookieSource::NonHTTP;
++        unless(
++            whose.sandboxed || !is_theirs(whose, &url.origin()),
++            format!("have cookies of {}", site_of(url)),
++        )
++    };
++    match asked {
++        CoreResourceMsg::Fetch(request, _) => may_fetch(process, whose, request, None),
++        CoreResourceMsg::FetchRedirect(request, from, _) => {
++            may_fetch(process, whose, request, Some(from))
++        },
++        // (By numbers that cannot be guessed.)
++        CoreResourceMsg::Cancel(_) |
++        CoreResourceMsg::RemoveCookieListener(_) |
++        CoreResourceMsg::GetHistoryState(..) |
++        CoreResourceMsg::SetHistoryState(..) |
++        CoreResourceMsg::RemoveHistoryStates(_) => Ok(()),
++        CoreResourceMsg::SetCookieForUrl(url, _, source, _) |
++        CoreResourceMsg::SetCookiesForUrl(url, _, source) |
++        CoreResourceMsg::SetCookieForUrlAsync(_, url, _, source) |
++        CoreResourceMsg::GetCookieStringForUrl(url, _, source) |
++        CoreResourceMsg::GetCookiesForUrl(url, _, source) => cookies(url, source),
++        CoreResourceMsg::GetCookieDataForUrlAsync(_, url, _) |
++        CoreResourceMsg::GetAllCookieDataForUrlAsync(_, url, _) |
++        CoreResourceMsg::NewCookieListener(_, _, url) => {
++            cookies(url, &mut CookieSource::NonHTTP)
++        },
++        CoreResourceMsg::NetworkMediator(_, origin) => own_origin(whose, origin),
++        CoreResourceMsg::ToFileManager(asked) => may_ask_files(process, whose, asked),
++        CoreResourceMsg::TotalSizeOfInFlightKeepAliveRecords(id, _) => own_page(process, *id),
++        CoreResourceMsg::EmbedderGetCookiesForUrl(..) |
++        CoreResourceMsg::EmbedderSetCookieForUrl(..) |
++        CoreResourceMsg::EmbedderClearCookies(_) |
++        CoreResourceMsg::EmbedderClearSessionCookies(_) |
++        CoreResourceMsg::DeleteCookiesForSites(..) |
++        CoreResourceMsg::DeleteCookies(..) |
++        CoreResourceMsg::DeleteSessionCookies(_) |
++        CoreResourceMsg::DeleteCookie(..) |
++        CoreResourceMsg::ListCookies(_) |
++        CoreResourceMsg::ListAllCookies(_) |
++        CoreResourceMsg::ForgetCookie(..) => Err("have everybody's cookies".into()),
++        CoreResourceMsg::GetCacheEntries(_) |
++        CoreResourceMsg::ClearCache(_) |
++        CoreResourceMsg::StoreCacheToDisk(_) => Err("have the cache".into()),
++        CoreResourceMsg::RevokeTokenForFile(_) |
++        CoreResourceMsg::RefreshTokenForFile(_) |
++        CoreResourceMsg::CollectMemoryReport(_) |
++        CoreResourceMsg::Exit(_) => Err("ask the network that".into()),
++    }
++}
++
++fn may_ask_files(process: u64, whose: &Whose, asked: &mut FileManagerThreadMsg) -> May {
++    match asked {
++        FileManagerThreadMsg::SelectFiles(control, request, _) => {
++            // (Files named by whoever asks, without a dialog: for tests of Servo's.)
++            request.accept_current_paths_for_testing = false;
++            request.current_paths.clear();
++            own_origin(whose, &request.origin)?;
++            own_view(process, control.webview_id)?;
++            own_page(process, control.pipeline_id)
++        },
++        FileManagerThreadMsg::ReadFile(_, _, origin) |
++        FileManagerThreadMsg::PromoteMemory(_, _, _, origin) |
++        FileManagerThreadMsg::AddSlicedURLEntry(_, _, _, origin) |
++        FileManagerThreadMsg::DecRef(_, origin, _) |
++        FileManagerThreadMsg::ActivateBlobURL(_, _, origin) |
++        FileManagerThreadMsg::RevokeBlobURL(_, origin, _) => own_origin(whose, origin),
++        // (By numbers that cannot be guessed.)
++        FileManagerThreadMsg::GetTokenForFile(..) |
++        FileManagerThreadMsg::RevokeTokenForFile(..) => Ok(()),
++        _ => Err("name files".into()),
++    }
++}
++
++// ---- storage ----
++
++/// The senders to the storage threads. Where a database is kept is worked out by asking the
++/// thread that a `StorageProxyMap` names, so none from a page goes on as it is: it names the
++/// real one, for the site's own folders ("bottles") only.
++fn storage(
++    process: u64,
++    whose: &Arc<Whose>,
++    behind: StorageThreads,
++    listener: &mut Listener,
++) -> std::io::Result<StorageThreads> {
++    let bottles: Arc<Mutex<HashSet<i64>>> = Default::default();
++    let to_client: GenericSender<ClientStorageThreadMessage> = behind.sender();
++    let real = ClientStorageThreadHandle::new(to_client.clone());
++    let own_bottle = {
++        let bottles = bottles.clone();
++        move |map: &mut StorageProxyMap| {
++            map.handle = real.clone();
++            let own = bottles
++                .lock()
++                .unwrap_or_else(|e| e.into_inner())
++                .contains(&map.bottle_id);
++            unless(!own, "have what another site keeps")
++        }
++    };
++
++    // (The process is to find this door in what it is given, and not the thread itself.)
++    let own_door: Arc<Mutex<Option<GenericSender<ClientStorageThreadMessage>>>> =
++        Default::default();
++    let site = whose.clone();
++    let door = own_door.clone();
++    let client = listener.hear(process, move |mut asked: ClientStorageThreadMessage| {
++        let may = match &mut asked {
++            ClientStorageThreadMessage::ObtainBottleMap { origin, sender, .. } => {
++                let may = own_origin(&site, origin);
++                if may.is_ok() {
++                    let door = door.lock().unwrap_or_else(|e| e.into_inner()).clone();
++                    let Some(answered) = answered_through(sender.clone(), bottles.clone(), door)
++                    else {
++                        return;
++                    };
++                    *sender = answered;
++                }
++                may
++            },
++            ClientStorageThreadMessage::Persisted { origin, .. } |
++            ClientStorageThreadMessage::Persist { origin, .. } |
++            ClientStorageThreadMessage::Estimate { origin, .. } => own_origin(&site, origin),
++            // (What asks for these is Kite's own: the storage threads.)
++            ClientStorageThreadMessage::CreateDatabase { .. } |
++            ClientStorageThreadMessage::DeleteDatabase { .. } |
++            ClientStorageThreadMessage::Exit(_) => Err("have the storage's folders".into()),
++        };
++        if passes(process, may) {
++            let _ = to_client.send(asked);
++        }
++    })?;
++    *own_door.lock().unwrap_or_else(|e| e.into_inner()) = Some(client.clone());
++
++    let to_databases: GenericSender<IndexedDBThreadMsg> = behind.sender();
++    let (site, bottle) = (whose.clone(), own_bottle.clone());
++    let databases = listener.hear(process, move |mut asked: IndexedDBThreadMsg| {
++        if passes(process, may_ask_databases(&site, &bottle, &mut asked)) {
++            let _ = to_databases.send(asked);
++        }
++    })?;
++
++    let to_web_storage: GenericSender<WebStorageThreadMsg> = behind.sender();
++    let site = whose.clone();
++    let web_storage = listener.hear(process, move |asked: WebStorageThreadMsg| {
++        let may = match &asked {
++            WebStorageThreadMsg::Length(_, _, _, origin) |
++            WebStorageThreadMsg::Key(_, _, _, origin, _) |
++            WebStorageThreadMsg::Keys(_, _, _, origin) |
++            WebStorageThreadMsg::GetItem(_, _, _, origin, _) |
++            WebStorageThreadMsg::SetItem(_, _, _, origin, _, _) |
++            WebStorageThreadMsg::RemoveItem(_, _, _, origin, _) |
++            WebStorageThreadMsg::Clear(_, _, _, origin) => own_origin(&site, origin),
++            WebStorageThreadMsg::Clone { src, dest, .. } => {
++                own_view(process, *src).and_then(|_| own_view(process, *dest))
++            },
++            WebStorageThreadMsg::ListOrigins(..) |
++            WebStorageThreadMsg::ClearDataForSites(..) |
++            WebStorageThreadMsg::Exit(_) |
++            WebStorageThreadMsg::CollectMemoryReport(_) => {
++                Err("have what everybody keeps".into())
++            },
++        };
++        if passes(process, may) {
++            let _ = to_web_storage.send(asked);
++        }
++    })?;
++
++    let to_caches: GenericSender<CacheStorageThreadMessage> = behind.sender();
++    let (site, bottle) = (whose.clone(), own_bottle);
++    let caches = listener.hear(process, move |mut asked: CacheStorageThreadMessage| {
++        let may = match &mut asked {
++            CacheStorageThreadMessage::HasCache { proxy, origin, .. } |
++            CacheStorageThreadMessage::OpenCache { proxy, origin, .. } |
++            CacheStorageThreadMessage::DeleteCache { proxy, origin, .. } => {
++                own_origin(&site, origin).and_then(|_| bottle(proxy))
++            },
++            CacheStorageThreadMessage::Keys { origin, .. } => own_origin(&site, origin),
++            CacheStorageThreadMessage::Exit(_) => Err("end the storage".into()),
++        };
++        if passes(process, may) {
++            let _ = to_caches.send(asked);
++        }
++    })?;
++    Ok(StorageThreads::new(client, databases, web_storage, caches))
++}
++
++type BottleAnswer = Result<StorageProxyMap, String>;
++
++/// The answer for `to` comes by here: which bottle it is, is noted.
++fn answered_through(
++    to: GenericSender<BottleAnswer>,
++    bottles: Arc<Mutex<HashSet<i64>>>,
++    door: Option<GenericSender<ClientStorageThreadMessage>>,
++) -> Option<GenericSender<BottleAnswer>> {
++    let door = door?;
++    let (sender, receiver) = ipc::channel::<BottleAnswer>().ok()?;
++    ROUTER.add_typed_route(
++        receiver,
++        Box::new(move |answer| {
++            let Ok(answer) = answer else {
++                return;
++            };
++            let _ = to.send(answer.map(|map| {
++                bottles
++                    .lock()
++                    .unwrap_or_else(|e| e.into_inner())
++                    .insert(map.bottle_id);
++                StorageProxyMap {
++                    bottle_id: map.bottle_id,
++                    handle: ClientStorageThreadHandle::new(door.clone()),
++                }
++            }));
++        }),
++    );
++    Some(sender.into())
++}
++
++fn may_ask_databases(
++    whose: &Whose,
++    own_bottle: &impl Fn(&mut StorageProxyMap) -> May,
++    asked: &mut IndexedDBThreadMsg,
++) -> May {
++    let origin = match asked {
++        IndexedDBThreadMsg::Sync(asked) => match asked {
++            SyncOperation::OpenDatabase(_, origin, _, _, _, map) |
++            SyncOperation::DeleteDatabase(_, origin, _, map, _) |
++            SyncOperation::AbortPendingUpgrades {
++                origin,
++                proxy_map: map,
++                ..
++            } => {
++                own_bottle(map)?;
++                origin
++            },
++            SyncOperation::GetDatabases(_, origin) |
++            SyncOperation::UpgradeVersion(_, origin, ..) |
++            SyncOperation::GetObjectStore(_, origin, ..) |
++            SyncOperation::Commit(_, origin, ..) |
++            SyncOperation::Abort(_, origin, ..) |
++            SyncOperation::UpgradeTransactionFinished { origin, .. } |
++            SyncOperation::RequestHandled { origin, .. } |
++            SyncOperation::CreateTransaction { origin, .. } |
++            SyncOperation::TxnMaybeCommit { origin, .. } |
++            SyncOperation::TransactionFinished { origin, .. } |
++            SyncOperation::CloseDatabase(origin, ..) |
++            SyncOperation::Version(_, origin, _) |
++            SyncOperation::NotifyEndOfVersionChange { origin, .. } => origin,
++            SyncOperation::Exit(_) => return Err("end the storage".into()),
++        },
++        IndexedDBThreadMsg::Async(origin, ..) |
++        IndexedDBThreadMsg::AsyncSchemaOperation { origin, .. } |
++        IndexedDBThreadMsg::EngineTxnBatchComplete { origin, .. } => origin,
++        IndexedDBThreadMsg::CollectMemoryReport(_) => {
++            return Err("have what everybody keeps".into());
++        },
++    };
++    own_origin(whose, origin)
++}
++
++// ---- the browser around the page ----
++
++fn may_tell_embedder(process: u64, said: &EmbedderMsg) -> May {
++    // What is the tab's, and not a frame's in it, is for its own page to say.
++    let top = |id: &WebViewId| {
++        unless(
++            !theirs::is_top_of(process, packed_view(*id)),
++            "speak for the page it is in",
++        )
++    };
++    match said {
++        EmbedderMsg::ChangePageTitle(id, _) |
++        EmbedderMsg::SetFavicon(id, _) |
++        EmbedderMsg::NotifyLoadStatusChanged(id, _) => top(id),
++        EmbedderMsg::Status(id, _) |
++        EmbedderMsg::MoveTo(id, _) |
++        EmbedderMsg::ResizeTo(id, _) |
++        EmbedderMsg::AllowProtocolHandlerRequest(id, ..) |
++        EmbedderMsg::AllowUnload(id, _) |
++        EmbedderMsg::SetCursor(id, _) |
++        EmbedderMsg::GetWindowRect(id, _) |
++        EmbedderMsg::GetScreenMetrics(id, _) |
++        EmbedderMsg::NotifyFullscreenStateChanged(id, _) |
++        EmbedderMsg::InputEventsHandled(id, _) |
++        EmbedderMsg::AccessibilityTreeUpdate(id, ..) => own_view(process, *id),
++        #[cfg(feature = "gamepad")]
++        EmbedderMsg::PlayGamepadHapticEffect(id, ..) |
++        EmbedderMsg::StopGamepadHapticEffect(id, ..) => own_view(process, *id),
++        // What the user is asked, or loses, is not for a page that has just gone.
++        EmbedderMsg::ShowSimpleDialog(id, _) |
++        EmbedderMsg::PromptPermission(id, ..) |
++        EmbedderMsg::RequestPermission(id, ..) |
++        EmbedderMsg::RequestGeolocationPosition(id, ..) |
++        EmbedderMsg::ClearClipboard(id) |
++        EmbedderMsg::SetClipboardText(id, _) => unless(
++            !theirs::has_view_now(process, packed_view(*id)),
++            "speak for another tab",
++        ),
++        // What the user pastes; or they are asked, for which the page has said so before.
++        EmbedderMsg::GetClipboardText(id, _) => unless(
++            !theirs::has_view_now(process, packed_view(*id)) ||
++                !theirs::acted_lately(process, Act::Pasted) &&
++                    !theirs::said_it_asks_to_read(process),
++            "read the clipboard",
++        ),
++        EmbedderMsg::ShowNotification(id, _) | EmbedderMsg::ShowConsoleApiMessage(id, ..) => {
++            id.map_or(Ok(()), |id| own_view(process, id))
++        },
++        EmbedderMsg::ShowEmbedderControl(control, rect, _) => {
++            own_view(process, control.webview_id)?;
++            own_page(process, control.pipeline_id)?;
++            own_page(process, rect.pipeline_id)
++        },
++        EmbedderMsg::HideEmbedderControl(control) => own_page(process, control.pipeline_id),
++        EmbedderMsg::StartGeolocationWatch(watch, ..) |
++        EmbedderMsg::StopGeolocationWatch(watch) => own_view(process, watch.webview_id),
++        EmbedderMsg::GetSelectedBluetoothDevice(..) |
++        EmbedderMsg::OnDevtoolsStarted(..) |
++        EmbedderMsg::RequestDevtoolsConnection(_) => Err("ask Kite that".into()),
++    }
++}
++
++// ---- drawing ----
++
++/// Pictures and fonts are known by numbers that count up: each process has its own.
++fn own_thing(process: u64, thing: Thing, id: u64) -> May {
++    unless(!theirs::has_thing(process, thing, id), format!("have another's {thing:?}"))
++}
++
++pub(crate) fn number_of_image(key: ImageKey) -> u64 {
++    theirs::packed(key.0.0, key.1)
++}
++
++fn number_of_font(key: FontKey) -> u64 {
++    theirs::packed(key.0.0, key.1)
++}
++
++fn number_of_font_instance(key: FontInstanceKey) -> u64 {
++    theirs::packed(key.0.0, key.1)
++}
++
++fn own_image(process: u64, key: &ImageKey) -> May {
++    own_thing(process, Thing::Image, number_of_image(*key))
++}
++
++fn own_font(process: u64, key: &FontKey) -> May {
++    own_thing(process, Thing::Font, number_of_font(*key))
++}
++
++fn own_font_instance(process: u64, key: &FontInstanceKey) -> May {
++    own_thing(process, Thing::FontInstance, number_of_font_instance(*key))
++}
++
++/// A picture that has as many bytes as it says.
++fn is_whole(descriptor: &ImageDescriptor, data: &SerializableImageData) -> May {
++    let SerializableImageData::Raw(bytes) = data else {
++        // (What the graphics card has for somebody.)
++        return Err("show a picture that is not its own".into());
++    };
++    unless(
++        !paint_api::is_within(descriptor, bytes.len()),
++        "show a picture that is not all there",
++    )
++}
++
++fn may_update_images(process: u64, updates: &[ImageUpdate]) -> May {
++    for update in updates {
++        match update {
++            ImageUpdate::AddImage(key, descriptor, data, _) |
++            ImageUpdate::UpdateImage(key, descriptor, data, _) |
++            ImageUpdate::PutBackImage(key, descriptor, data) |
++            ImageUpdate::UpdateVideoFrame(key, descriptor, data) |
++            ImageUpdate::UpdateCanvasFrame(key, descriptor, data) => {
++                own_image(process, key)?;
++                is_whole(descriptor, data)?;
++            },
++            // (Whether it is in the picture is seen where that is: `Painter::update_images`.)
++            ImageUpdate::UpdateImageForAnimation(key, _) => own_image(process, key)?,
++            ImageUpdate::AddSnapshotImage(key) => own_image(process, key)?,
++            ImageUpdate::DeleteImage(key) | ImageUpdate::DeleteSnapshotImage(key) => {
++                own_image(process, key)?;
++            },
++        }
++    }
++    // (One that is deleted stays the process's: a picture nobody sees is let go of, and put back
++    // later. Its number is not given out again.)
++    Ok(())
++}
++
++/// The answer for `to` comes by here first.
++fn seen<T>(to: GenericSender<T>, see: impl Fn(&T) + Send + 'static) -> Option<GenericSender<T>>
++where
++    T: for<'de> Deserialize<'de> + Serialize + Send + 'static,
++{
++    let (sender, receiver) = ipc::channel::<T>().ok()?;
++    ROUTER.add_typed_route(
++        receiver,
++        Box::new(move |answer| {
++            if let Ok(answer) = answer {
++                see(&answer);
++                let _ = to.send(answer);
++            }
++        }),
++    );
++    Some(sender.into())
++}
++
++fn may_paint(process: u64, said: &mut PaintMessage) -> May {
++    match said {
++        PaintMessage::ChangeRunningAnimationsState(_, id, _) |
++        PaintMessage::WheelListenerMayCancel(_, id) |
++        PaintMessage::GenerateImageKeysForPipeline(_, id) |
++        PaintMessage::DelayNewFrameForCanvas(_, id, ..) |
++        PaintMessage::UpdateEpoch {
++            pipeline_id: id, ..
++        } |
++        PaintMessage::UpdateAnimatedValues {
++            pipeline_id: id, ..
++        } => own_page(process, *id),
++        PaintMessage::PipelineExited(_, id, from) => {
++            unless(*from != PipelineExitSource::Script, "say that in Kite's place")?;
++            has_gone(process, *id)
++        },
++        PaintMessage::SendInitialTransaction(_, id) |
++        PaintMessage::ScrollNodeByDelta(_, id, ..) |
++        PaintMessage::GlideScroll(_, id, ..) => own_page(process, (*id).into()),
++        PaintMessage::ScrollViewportByDelta(id, _) => own_view(process, *id),
++        PaintMessage::SendDisplayList {
++            webview_id: id,
++            display_list_info_receiver: info,
++            display_list_data_receiver: data,
++            ..
++        } => {
++            own_view(process, *id)?;
++            let (Ok(said), Ok(list)) = (info.recv(), data.recv()) else {
++                return Err("announce a display list and not send it".into());
++            };
++            own_page(process, said.pipeline_id.into())?;
++            // (What the list itself shows is held against these: `Painter::handle_new_display_list`.)
++            let view = packed_view(*id);
++            let others = |frame: &webrender_api::PipelineId| {
++                theirs::is_elsewhere(packed_page((*frame).into()), view)
++            };
++            unless(said.iframes.keys().any(others), "show another tab's page")?;
++            *info = GenericReceiver::holding(said);
++            *data = GenericReceiver::holding(list);
++            Ok(())
++        },
++        PaintMessage::GenerateImageKey(id, answer) => {
++            own_view(process, *id)?;
++            let noted = seen(answer.clone(), move |key: &ImageKey| {
++                theirs::things_are(process, Thing::Image, [number_of_image(*key)]);
++            });
++            *answer = noted.ok_or("have an answer")?;
++            Ok(())
++        },
++        PaintMessage::Viewport(id, _) => unless(
++            !theirs::is_top_of(process, packed_view(*id)),
++            "speak for the page it is in",
++        ),
++        PaintMessage::GenerateFrame(_) => Ok(()),
++        PaintMessage::UpdateImages(_, updates) => may_update_images(process, updates),
++        PaintMessage::GenerateFontKeys(_, _, answer, _) => {
++            type Keys = (Vec<FontKey>, Vec<FontInstanceKey>);
++            let noted = seen(answer.clone(), move |(fonts, instances): &Keys| {
++                let fonts = fonts.iter().map(|key| number_of_font(*key));
++                theirs::things_are(process, Thing::Font, fonts);
++                let instances = instances.iter().map(|key| number_of_font_instance(*key));
++                theirs::things_are(process, Thing::FontInstance, instances);
++            });
++            *answer = noted.ok_or("have an answer")?;
++            Ok(())
++        },
++        PaintMessage::AddFont(_, key, ..) => own_font(process, key),
++        PaintMessage::AddFontInstance(_, instance, font, ..) => {
++            own_font_instance(process, instance)?;
++            own_font(process, font)
++        },
++        PaintMessage::RemoveFonts(_, fonts, instances) => {
++            fonts.iter().try_for_each(|key| own_font(process, key))?;
++            instances
++                .iter()
++                .try_for_each(|key| own_font_instance(process, key))
++        },
++        // (A font of the system's by its file, and all that is the constellation's to say.)
++        PaintMessage::AddSystemFont(..) |
++        PaintMessage::SetFrameTreeForWebView(..) |
++        PaintMessage::SetThrottled(..) |
++        PaintMessage::NewWebRenderFrameReady(..) |
++        PaintMessage::CollectMemoryReport(_) |
++        PaintMessage::ScreenshotReadinessReponse(..) => Err("say that to the renderer".into()),
++    }
++}
++
++// ---- canvases ----
++
++/// By which a page process draws on its canvases: what comes in goes on to the thread that draws
++/// without another way in between.
++pub(crate) fn canvas(process: u64, to: Sender<CanvasMsg>) -> std::io::Result<GenericSender<CanvasMsg>> {
++    let (sender, receiver) = ipc::channel()?;
++    ROUTER.add_typed_route(
++        receiver,
++        Box::new(move |said| match said {
++            Ok(said) => {
++                if passes(process, may_draw(process, &said)) {
++                    if let (id, CanvasCommand::Destroy) = &said {
++                        theirs::thing_gone(Thing::Canvas, id.0);
++                    }
++                    let _ = to.send(said);
++                }
++            },
++            Err(error) => error!("Page process {process} said what cannot be read: {error}"),
++        }),
++    );
++    Ok(sender.into())
++}
++
++fn may_draw(process: u64, (id, command): &CanvasMsg) -> May {
++    own_thing(process, Thing::Canvas, id.0)?;
++    let is_whole = |picture: &pixels::SharedSnapshot| {
++        unless(!picture.is_whole(), "draw a picture that is not all there")
++    };
++    let style = match command {
++        CanvasCommand::SetImageKey(key) => return own_image(process, key),
++        CanvasCommand::DrawImageInOther(other, ..) => {
++            return own_thing(process, Thing::Canvas, other.0);
++        },
++        CanvasCommand::DrawImage(picture, ..) | CanvasCommand::PutImageData(_, picture) => {
++            return is_whole(picture);
++        },
++        CanvasCommand::FillText(_, _, style, ..) |
++        CanvasCommand::StrokeText(_, _, style, ..) |
++        CanvasCommand::FillRect(_, style, ..) |
++        CanvasCommand::StrokeRect(_, style, ..) |
++        CanvasCommand::FillPath(style, ..) |
++        CanvasCommand::StrokePath(_, style, ..) => style,
++        _ => return Ok(()),
++    };
++    match style {
++        FillOrStrokeStyle::Surface(surface) => is_whole(&surface.surface_data),
++        _ => Ok(()),
++    }
++}
++
++#[cfg(feature = "webgl")]
++fn webgl(process: u64, threads: WebGLThreads) -> std::io::Result<WebGLPipeline> {
++    let (sender, receiver) = ipc::channel()?;
++    let way = WebGLChan(sender.into());
++    let (to, answers) = (threads.1, way.clone());
++    ROUTER.add_typed_route(
++        receiver,
++        Box::new(move |said| match said {
++            Ok(message) => {
++                if passes(process, may_draw_webgl(process, &message)) {
++                    if let WebGLMsg::RemoveContext(id) | WebGLMsg::ReplaceContext(id, _) = &message
++                    {
++                        theirs::thing_gone(Thing::WebGl, id.0);
++                    }
++                    let _ = to.send(FromPageProcess {
++                        process,
++                        way: answers.clone(),
++                        message,
++                    });
++                }
++            },
++            Err(error) => error!("Page process {process} said what cannot be read: {error}"),
++        }),
++    );
++    Ok(WebGLPipeline(way))
++}
++
++#[cfg(feature = "webgl")]
++fn may_draw_webgl(process: u64, said: &WebGLMsg) -> May {
++    let own = |id: &WebGLContextId| own_thing(process, Thing::WebGl, id.0);
++    match said {
++        WebGLMsg::WebGLCommand(id, ..) => own(id),
++        WebGLMsg::SwapBuffers(ids, ..) => ids.iter().try_for_each(own),
++        WebGLMsg::CreateContext(..) => Ok(()),
++        WebGLMsg::SetImageKey(id, key) => {
++            own(id)?;
++            own_image(process, key)
++        },
++        WebGLMsg::ReplaceContext(old, new) => {
++            own(old)?;
++            own(new)
++        },
++        WebGLMsg::ResizeContext(id, ..) |
++        WebGLMsg::RemoveContext(id) |
++        WebGLMsg::CommitFrame(id, ..) |
++        WebGLMsg::ReadPresented(id, _) => own(id),
++        WebGLMsg::WebXRCommand(_) |
++        WebGLMsg::FinishedRenderingToContext(_) |
++        WebGLMsg::ClearPainterResources(..) |
++        WebGLMsg::Exit => Err("say that of WebGL".into()),
++    }
++}
++
++// ---- the constellation ----
++
++impl<STF, SWF> Constellation<STF, SWF>
++where
++    STF: ScriptThreadFactory,
++    SWF: ServiceWorkerManagerFactory,
++{
++    /// Whether a page process may say this, as a page in a tab.
++    pub(crate) fn page_may_say(
++        &self,
++        process: u64,
++        whose: &Whose,
++        view: WebViewId,
++        page: PipelineId,
++        said: &ScriptToConstellationMessage,
++    ) -> May {
++        use ScriptToConstellationMessage as Said;
++
++        if let Said::LoadUrl(load, ..) = said {
++            // (The page is the one to go elsewhere, which may be another site's: of a frame,
++            // of the page around it, of a window it opened or was opened by.)
++            unless(!self.knows_view(process, view), "send another's tab elsewhere")?;
++            return self.may_load(process, whose, view, load);
++        }
++        match said {
++            // Asked in the name of the page it is about: the one around a frame, say.
++            Said::GetBrowsingContextInfo(..) => {
++                return unless(!self.knows_view(process, view), "ask about another's tab");
++            },
++            // In nobody's name. A thread that panics takes its pages with it: its own.
++            Said::LogEntry(thread, ..) => {
++                let others = thread.is_some_and(|thread| {
++                    self.pipelines.values().any(|pipeline| {
++                        pipeline.event_loop.id() == thread &&
++                            pipeline.event_loop.page_process != Some(process)
++                    })
++                });
++                return unless(others, "say that another's pages broke");
++            },
++            Said::PipelineExited => return has_gone(process, page),
++            _ => own_page(process, page)?,
++        }
++        if let Some(known) = self.pipelines.get(&page) {
++            // (Workers say no tab.)
++            unless(
++                known.webview_id != view && view != TEST_WEBVIEW_ID,
++                "speak for another tab",
++            )?;
++        }
++        match said {
++            Said::ServiceWorkerAlgorithm(algorithm) => match algorithm {
++                ServiceWorkerAlgorithm::StartRegister(job) |
++                ServiceWorkerAlgorithm::Unregister(job) => {
++                    own_origin(whose, &job.storage_key)?;
++                    own_origin(whose, &job.scope_url.origin())?;
++                    own_origin(whose, &job.script_url.origin())
++                },
++                ServiceWorkerAlgorithm::MatchServiceWorkerRegistration {
++                    storage_key,
++                    client_url,
++                    ..
++                } => {
++                    own_origin(whose, storage_key)?;
++                    own_origin(whose, &client_url.origin())
++                },
++            },
++            Said::ForwardDOMMessage(_, url) => own_origin(whose, &url.origin()),
++
++            Said::NewBroadcastChannelRouter(_, _, origin) |
++            Said::RemoveBroadcastChannelRouter(_, origin) |
++            Said::NewBroadcastChannelNameInRouter(_, _, origin) |
++            Said::RemoveBroadcastChannelNameInRouter(_, _, origin) => own_origin(whose, origin),
++            Said::ScheduleBroadcast(_, message) => own_origin(whose, &message.origin),
++            Said::BroadcastStorageEvent(_, url, ..) => own_origin(whose, &url.origin()),
++
++            Said::CompleteMessagePortTransfer(router, ports) => {
++                self.own_router(process, router)?;
++                self.own_ports(process, ports)
++            },
++            Said::MessagePortTransferResult(router, moved, failed) => {
++                if let Some(router) = router {
++                    self.own_router(process, router)?;
++                }
++                self.own_ports(process, moved)?;
++                self.own_ports(process, failed.keys())
++            },
++            Said::NewMessagePort(router, port) => {
++                self.own_router(process, router)?;
++                self.own_ports(process, [port])
++            },
++            Said::NewMessagePortRouter(router, _) | Said::RemoveMessagePortRouter(router) => {
++                self.own_router(process, router)
++            },
++            Said::RerouteMessagePort(port, task) => {
++                own_origin(whose, &task.origin)?;
++                // (It is the other end's, of one of its own.)
++                match self.message_ports.get(port).map(|port| port.entangled_with) {
++                    Some(Some(own)) => self.own_ports(process, [&own]),
++                    _ => Ok(()),
++                }
++            },
++            Said::MessagePortShipped(port) => self.own_ports(process, [port]),
++            Said::EntanglePorts(one, other) => self.own_ports(process, [one, other]),
++            Said::DisentanglePorts(one, other) => match other {
++                Some(_) => self.own_ports(process, [one]),
++                None => Ok(()),
++            },
++
++            Said::PostMessage {
++                source,
++                source_origin,
++                ..
++            } => {
++                own_page(process, *source)?;
++                own_origin(whose, source_origin)
++            },
++
++            Said::NavigatedToFragment(url, _) |
++            Said::PushHistoryState(_, url) |
++            Said::ReplaceHistoryState(_, url) |
++            Said::SetFinalUrl(url) => own_address(whose, url),
++            Said::KwebLoadGoesOn(redirected) => {
++                let known = load_of(page).map(|load| load.by_way_of).unwrap_or_default();
++                let made_up = redirected.url_list.len() < known.len() ||
++                    known
++                        .iter()
++                        .zip(&redirected.url_list)
++                        .any(|(known, said)| known.url() != said.url()) ||
++                    redirected.url_list[known.len()..]
++                        .iter()
++                        .any(|own| !is_their_page(whose, &own.url())) ||
++                    !is_their_page(whose, &redirected.response.url);
++                unless(made_up, "make up how it was sent on")
++            },
++            Said::TraverseHistory(asked) => unless(
++                !self.knows_view(process, asked.webview_id),
++                "go back in another's tab",
++            ),
++
++            Said::RemoveIFrame(frame, _) => self.own_frame(process, *frame),
++            Said::IFrameSizes(sizes) => sizes
++                .iter()
++                .try_for_each(|size| self.own_frame(process, size.browsing_context_id)),
++            Said::ScriptLoadedURLInIFrame(frame) | Said::ScriptNewIFrame(frame) => {
++                let info = &frame.info;
++                own_page(process, info.parent_pipeline_id)?;
++                unless(info.webview_id != view, "put a frame in another tab")?;
++                unless(
++                    self.pipelines.contains_key(&info.new_pipeline_id) ||
++                        !theirs::made(process, info.new_pipeline_id.namespace_id.0),
++                    "have a page Kite did not give it",
++                )?;
++                self.own_frame(process, info.browsing_context_id)?;
++                if let Said::ScriptLoadedURLInIFrame(_) = said &&
++                    let Some(number) = kept_load_in(&frame.load_data)
++                {
++                    let kept = self.kept_loads.get(&number);
++                    unless(
++                        kept.is_none_or(|kept| kept.frame != info.browsing_context_id),
++                        "begin a load Kite did not give it",
++                    )?;
++                    return self.knows_page_around(whose, view, &frame.load_data);
++                }
++                self.may_load(process, whose, view, &frame.load_data)
++            },
++            Said::CreateAuxiliaryWebView(asked) => {
++                own_view(process, asked.opener_webview_id)?;
++                own_page(process, asked.opener_pipeline_id)?;
++                self.may_load(process, whose, view, &asked.load_data)
++            },
++
++            Said::MediaSessionEvent(id, _) | Said::TitleChanged(id, _) => own_page(process, *id),
++            Said::FinishJavaScriptEvaluation(id, _) => unless(
++                self.evaluations.get(id) != Some(&Some(process)) && id.0 != usize::MAX,
++                "answer for another's page",
++            ),
++            Said::ReportMemory(_) | Said::TriggerGarbageCollection => {
++                unless(whose.site != "about:", "ask for that")
++            },
++
++            // Of the page itself, or something anyone may ask of the windows it can reach.
++            Said::ServiceWorkerStateUpdateDone(..) |
++            Said::RegisterInterest(_) |
++            Said::UnregisterInterest(_) |
++            Said::ChangeRunningAnimationsState(_) |
++            Said::RegisterWorkerAnimationFrameProvider(..) |
++            Said::UnregisterWorkerAnimationFrameProvider(_) |
++            Said::ChangeWorkerAnimationFrameProviderState(..) |
++            Said::CreateCanvasPaintThread(..) |
++            Said::FocusAncestorBrowsingContextsForFocusingSteps(..) |
++            Said::FocusRemoteBrowsingContext(..) |
++            Said::GetTopForBrowsingContext(..) |
++            Said::GetChildBrowsingContextCount(..) |
++            Said::GetChildBrowsingContextId(..) |
++            Said::GetDocumentOrigin(..) |
++            Said::GetDocumentOriginDetails(..) |
++            Said::IsCurrentlyFullyActive(..) |
++            Said::LoadFinished { .. } |
++            Said::AbortLoadUrl |
++            Said::JointSessionHistoryLength(_) |
++            Said::SameDocumentEntries(_) |
++            Said::KwebFrameFullscreen(_) |
++            Said::KwebExitFrameFullscreen(_) |
++            Said::KwebFrameVisibleRect(..) |
++            Said::KwebDisownOpener |
++            Said::ActivateDocument |
++            Said::DiscardDocument |
++            Said::DiscardTopLevelBrowsingContext |
++            Said::ForwardKeyboardScroll(..) |
++            Said::RespondToScreenshotReadinessRequest(_) |
++            Said::PrintFrame(..) |
++            Said::AcquireWakeLock(_) |
++            Said::ReleaseWakeLock(_) |
++            Said::AddTupleToUpgradeInsecureNavigationsSet(_) => Ok(()),
++            #[cfg(feature = "webgpu")]
++            Said::RequestAdapter(..) | Said::GetWebGPUChan(_) => Ok(()),
++            Said::LoadUrl(..) |
++            Said::GetBrowsingContextInfo(..) |
++            Said::LogEntry(..) |
++            Said::PipelineExited => {
++                unreachable!("dealt with above")
++            },
++        }
++    }
++
++    /// What a page of this process has loaded, in a frame or a tab. Whose doing it is, whose
++    /// document it would take its origin from and what is in it are all in here.
++    fn may_load(&self, process: u64, whose: &Whose, view: WebViewId, load: &LoadData) -> May {
++        match &load.load_origin {
++            LoadOrigin::Script(origin) => own_origin(whose, origin.immutable())?,
++            LoadOrigin::Constellation | LoadOrigin::WebDriver => {
++                return Err("load something in Kite's name".into());
++            },
++        }
++        if let Some(creator) = load.creator_pipeline_id {
++            own_page(process, creator)?;
++        }
++        // That the user asked the browser for it, a page says only of itself (a reload).
++        if load
++            .headers
++            .get(net_traits::request::USER_NAVIGATION_HEADER)
++            .is_some_and(|said| said.as_bytes().starts_with(b"browser"))
++        {
++            own_address(whose, &load.url)?;
++        }
++        // A document made here and not fetched is one of the process's own.
++        if load.js_eval_result.is_some() {
++            own_address(whose, &load.url)?;
++        }
++        // Where no site may lead: the user's files, and what is the browser's own. (Not an
++        // extension's pages, which it may let sites show; and an address of another program's,
++        // `mailto:` say, is for the browser to ask about.)
++        if matches!(
++            load.url.scheme(),
++            "file" | "view-source" | "resource" | "chrome" | "kite" | "kweb-pdfjs" | "kweb-svgobject"
++        ) {
++            own_address(whose, &load.url)?;
++        }
++        self.knows_page_around(whose, view, load)
++    }
++
++    /// Whether it says rightly what page its frame is in.
++    fn knows_page_around(&self, whose: &Whose, view: WebViewId, load: &LoadData) -> May {
++        if let Some(page) = &load.kweb_page_origin &&
++            !is_theirs(whose, page)
++        {
++            // What the page around the frames is, Kite knows itself.
++            let known = self
++                .browsing_contexts
++                .get(&view.into())
++                .and_then(|context| self.pipelines.get(&context.pipeline_id))
++                .map(|top| top.url.origin());
++            unless(
++                known.as_ref() != Some(page),
++                format!("say it is in a page of {}", page.ascii_serialization()),
++            )?;
++        }
++        Ok(())
++    }
++
++    /// Whether pages of the process can reach the windows of this tab: they are in it, or in
++    /// one that opened it or was opened from it.
++    fn knows_view(&self, process: u64, view: WebViewId) -> bool {
++        if theirs::has_view(process, packed_view(view)) {
++            return true;
++        }
++        let Some(group) = self
++            .webviews
++            .get(&view)
++            .map(|webview| webview.browsing_context_group())
++        else {
++            // (No more; what is asked of it comes to nothing.)
++            return true;
++        };
++        self.webviews.iter().any(|(id, webview)| {
++            std::rc::Rc::ptr_eq(&webview.browsing_context_group(), &group) &&
++                theirs::has_view(process, packed_view(*id))
++        })
++    }
++
++    /// A frame in one of the process's pages, or one it has made and not told of yet.
++    fn own_frame(&self, process: u64, frame: servo_base::id::BrowsingContextId) -> May {
++        match self.browsing_contexts.get(&frame) {
++            Some(context) => match context.parent_pipeline_id {
++                Some(parent) => own_page(process, parent),
++                None => Err("take a tab for a frame".into()),
++            },
++            None => Ok(()),
++        }
++    }
++
++    fn own_router(&self, process: u64, router: &servo_base::id::MessagePortRouterId) -> May {
++        unless(
++            !theirs::made(process, router.namespace_id.0),
++            "take another's messages",
++        )
++    }
++
++    /// Ports that no other process has. (One on its way between two may be taken by either:
++    /// where it is going is not known until it is there.)
++    fn own_ports<'a>(
++        &self,
++        process: u64,
++        ports: impl IntoIterator<Item = &'a MessagePortId>,
++    ) -> May {
++        for port in ports {
++            let own = match self.message_ports.get(port).map(|port| &port.state) {
++                Some(
++                    TransferState::Managed(router) |
++                    TransferState::CompletionInProgress(router) |
++                    TransferState::CompletionRequested(router, _),
++                ) => theirs::made(process, router.namespace_id.0),
++                Some(TransferState::TransferInProgress(_) | TransferState::CompletionFailed(_)) => {
++                    true
++                },
++                None => theirs::made(process, port.namespace_id.0),
++            };
++            unless(!own, "take another's messages")?;
++        }
++        Ok(())
++    }
++
++    /// Something a page process has said: whether it is done.
++    pub(crate) fn heard_from_page(
++        &mut self,
++        process: u64,
++        whose: &Whose,
++        said: &mut (WebViewId, PipelineId, ScriptToConstellationMessage),
++    ) -> bool {
++        let may = self.page_may_say(process, whose, said.0, said.1, &said.2);
++        if !passes(process, may.map_err(|what| format!("{what} ({:?})", said.2))) {
++            return false;
++        }
++        if let ScriptToConstellationMessage::ScriptLoadedURLInIFrame(frame) = &mut said.2 &&
++            let Some(kept) = kept_load_in(&frame.load_data)
++                .and_then(|number| self.kept_loads.remove(&number))
++        {
++            // What a frame may do is for the page around it to say.
++            frame.load_data = LoadData {
++                kweb_fullscreen_allowed: frame.load_data.kweb_fullscreen_allowed,
++                kweb_features_allowed: std::mem::take(&mut frame.load_data.kweb_features_allowed),
++                kweb_page_origin: frame.load_data.kweb_page_origin.take(),
++                ..kept.load
++            };
++        }
++        true
++    }
++
++    /// A load for a frame, as the page around it is told of it, which is the one to begin it. If
++    /// it is of another site's doing (the frame's own page has sent a form, say) and that page is
++    /// in a process of its own, it learns no more than which site it goes to, and gives back the
++    /// number.
++    pub(crate) fn told_to_page_around(
++        &mut self,
++        around: PipelineId,
++        frame: BrowsingContextId,
++        load: LoadData,
++    ) -> LoadData {
++        let Some(whose) = self
++            .pipelines
++            .get(&around)
++            .and_then(|around| around.event_loop.page_process)
++            .and_then(kweb_bridge::whose)
++        else {
++            return load;
++        };
++        let its_own = matches!(
++            &load.load_origin,
++            LoadOrigin::Script(origin) if is_theirs(&whose, origin.immutable())
++        );
++        if its_own || load.url.scheme() == "javascript" {
++            return load;
++        }
++
++        let there = match load.url.origin() {
++            _ if load.url.scheme() == "about" => load.url.clone(),
++            origin @ ImmutableOrigin::Tuple(..) => ServoUrl::parse(&origin.ascii_serialization())
++                .unwrap_or_else(|_| ServoUrl::parse("data:,").expect("an address")),
++            _ => ServoUrl::parse("data:,").expect("an address"),
++        };
++        let mut told = LoadData::new(
++            load.load_origin.clone(),
++            there,
++            None,
++            None,
++            Referrer::NoReferrer,
++            load.referrer_policy,
++            load.inherited_secure_context,
++            load.inherited_insecure_requests_policy,
++            Default::default(),
++            load.has_trustworthy_ancestor_origin,
++            load.creation_sandboxing_flag_set,
++        );
++        let number = kweb_bridge::secret_number();
++        told.headers.insert(KEPT_LOAD, number.into());
++        let frames = &self.browsing_contexts;
++        self.kept_loads
++            .retain(|_, kept| frames.contains_key(&kept.frame));
++        self.kept_loads.insert(number, KeptLoad { frame, load });
++        told
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/lib.rs b/servo-constellation/lib.rs
 --- a/servo-constellation/lib.rs
 +++ b/servo-constellation/lib.rs
-@@ -16,16 +16,18 @@
+@@ -15,17 +15,21 @@
+ mod constellation_webview;
  mod embedder;
  mod event_loop;
++#[cfg(feature = "multiprocess")]
++mod gate;
  mod logging;
 -mod pipeline;
  #[cfg(feature = "multiprocess")]
@@ -1607,7 +3764,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/page_processes.rs b/servo-constellation/page_processes.rs
 --- a/servo-constellation/page_processes.rs
 +++ b/servo-constellation/page_processes.rs
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,241 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -1631,9 +3788,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +use ipc_channel::ipc::{IpcOneShotServer, IpcSender};
 +use kweb_bridge::Whose;
 +use log::{debug, error, warn};
-+use profile_traits::mem::{ProfilerChan, ProfilerMsg};
 +
 +use crate::UnprivilegedContent;
++use crate::gate::Doors;
 +
 +/// How long a process without event loops stays: the next page is often of the same site.
 +const GRACE: Duration = Duration::from_secs(5);
@@ -1709,45 +3866,55 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +struct PageProcess {
 +    number: u64,
 +    feed: Arc<Feed>,
++    /// What its event loops ask Kite through.
++    doors: Doors,
 +}
 +
 +pub(crate) struct PageProcesses {
 +    processes: HashMap<Whose, PageProcess>,
 +    ended: Sender<Ended>,
-+    mem_profiler: ProfilerChan,
 +}
 +
 +impl PageProcesses {
-+    pub fn new(ended: Sender<Ended>, mem_profiler: ProfilerChan) -> Self {
++    pub fn new(ended: Sender<Ended>) -> Self {
 +        Self {
 +            processes: HashMap::new(),
 +            ended,
-+            mem_profiler,
 +        }
 +    }
 +
-+    /// Hands an event loop (or a service worker) to the process for its site, which is
-+    /// started if there is none. The number of that process.
-+    pub fn give(&mut self, whose: Whose, content: UnprivilegedContent) -> std::io::Result<u64> {
-+        if let Some(process) = self.processes.get(&whose) {
++    /// The number of the process for a site, which is started if there is none, and waits for
++    /// something to do; and what it asks Kite through. (Whoever made that keeps it here.)
++    pub fn ready(
++        &mut self,
++        whose: &Whose,
++        doors: impl FnOnce(u64) -> std::io::Result<Doors>,
++    ) -> std::io::Result<(u64, Doors)> {
++        if let Some(process) = self.processes.get(whose) {
 +            let mut queue = process.feed.queue();
 +            if !queue.closed {
 +                queue.idle = false;
-+                queue.contents.push_back(content);
-+                process.feed.changed.notify_all();
-+                return Ok(process.number);
++                return Ok((process.number, process.doors.clone()));
 +            }
 +        }
 +        let feed = Arc::new(Feed::default());
-+        feed.queue().contents.push_back(content);
-+        let number = start(
-+            whose.clone(),
-+            feed.clone(),
-+            self.ended.clone(),
-+            self.mem_profiler.clone(),
-+        )?;
-+        self.processes.insert(whose, PageProcess { number, feed });
-+        Ok(number)
++        let number = start(whose.clone(), feed.clone(), self.ended.clone())?;
++        let doors = doors(number).inspect_err(|_| feed.close())?;
++        let process = PageProcess {
++            number,
++            feed,
++            doors: doors.clone(),
++        };
++        self.processes.insert(whose.clone(), process);
++        Ok((number, doors))
++    }
++
++    /// Hands an event loop (or a service worker) to the process that is [`Self::ready`] for it.
++    pub fn give(&mut self, whose: &Whose, content: UnprivilegedContent) {
++        if let Some(process) = self.processes.get(whose) {
++            process.feed.queue().contents.push_back(content);
++            process.feed.changed.notify_all();
++        }
 +    }
 +
 +    /// `has_event_loops` says of a process, by its number, whether it still has any.
@@ -1786,26 +3953,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    }
 +}
 +
-+fn start(
-+    whose: Whose,
-+    feed: Arc<Feed>,
-+    ended: Sender<Ended>,
-+    mem_profiler: ProfilerChan,
-+) -> std::io::Result<u64> {
++fn start(whose: Whose, feed: Arc<Feed>, ended: Sender<Ended>) -> std::io::Result<u64> {
 +    let (number_known, number_of_it) = std::sync::mpsc::channel::<u64>();
 +    let of_child = feed.clone();
 +    let door = kweb_bridge::open(whose.clone(), move || {
 +        of_child.close();
 +        // (Its end of the bridge is closed: it has ended, or is about to.)
 +        let child = of_child.child.lock().unwrap_or_else(|e| e.into_inner()).take();
-+        let fault = match child.map(|mut child| {
-+            // (What the process measured of itself for `about:memory`: see servo.rs.)
-+            mem_profiler.send(ProfilerMsg::UnregisterReporter(format!(
-+                "system-content-{}",
-+                child.id()
-+            )));
-+            child.wait()
-+        }) {
++        let fault = match child.map(|mut child| child.wait()) {
 +            Some(Ok(status)) => kweb_bridge::fault_of(status),
 +            Some(Err(error)) => Some(format!("ended, nobody knows how: {error}")),
 +            None => Some("could not be started".to_owned()),
@@ -1854,28 +4009,128 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/pipeline.rs b/servo-constellation/pipeline.rs
 --- a/servo-constellation/pipeline.rs
 +++ b/servo-constellation/pipeline.rs
-@@ -93,13 +93,21 @@
+@@ -6,7 +6,9 @@
+ 
+ use embedder_traits::{AnimationState, FocusSequenceNumber};
+ use layout_api::ScriptThreadFactory;
++use kweb_bridge::theirs;
+ use log::{debug, error, warn};
++use net_traits::theirs::{Load, load_is, packed_page, packed_view};
+ use paint_api::{CompositionPipeline, PaintMessage, PaintProxy};
+ use rustc_hash::FxHashSet;
+ use script_traits::{
+@@ -14,7 +16,7 @@
+ };
+ use servo_base::generic_channel::SendError;
+ use servo_base::id::{BrowsingContextId, HistoryStateId, PipelineId, WebViewId, WorkerId};
+-use servo_constellation_traits::{LoadData, ServiceWorkerManagerFactory};
++use servo_constellation_traits::{LoadData, LoadOrigin, ServiceWorkerManagerFactory};
+ use servo_url::ServoUrl;
+ 
+ use crate::Constellation;
+@@ -64,6 +66,10 @@
+     /// The Load Data used to create this pipeline.
+     pub load_data: LoadData,
+ 
++    /// (kweb) What its event loop was given to begin with, until it has a document: a
++    /// redirect may take the load to another one.
++    pub(crate) given: Option<Box<NewPipelineInfo>>,
++
+     /// The active history state for this pipeline.
+     pub history_state_id: Option<HistoryStateId>,
+ 
+@@ -93,14 +99,10 @@
          constellation: &Constellation<STF, SWF>,
          webview_hidden: bool,
      ) -> Result<Self, SendError> {
-+        let told = event_loop.page_process.map_or(0, kweb_bridge::told_so_far);
-         if let Err(error) = event_loop.send(ScriptThreadMessage::SpawnPipeline(
-             new_pipeline_info.clone(),
-+            told,
-         )) {
-             error!("Could not spawn Pipeline in EventLoop: {error}");
-             return Err(error);
-         }
+-        if let Err(error) = event_loop.send(ScriptThreadMessage::SpawnPipeline(
+-            new_pipeline_info.clone(),
+-        )) {
+-            error!("Could not spawn Pipeline in EventLoop: {error}");
+-            return Err(error);
+-        }
++        Self::give_to(&event_loop, new_pipeline_info.clone())?;
  
-+        // (kweb) Whose pictures its display lists draw is to be told there.
-+        if let Some(process) = event_loop.page_process {
-+            let id: webrender_api::PipelineId = new_pipeline_info.new_pipeline_id.into();
-+            pixels::discard::set_home(((id.0 as u64) << 32) | id.1 as u64, process);
-+        }
-+
-         Ok(Self::new_already_spawned(
+-        Ok(Self::new_already_spawned(
++        let given = Some(Box::new(new_pipeline_info.clone()));
++        let mut pipeline = Self::new_already_spawned(
              new_pipeline_info.new_pipeline_id,
              new_pipeline_info.browsing_context_id,
+             new_pipeline_info.webview_state.id,
+@@ -109,7 +111,54 @@
+             constellation.paint_proxy.clone(),
+             webview_hidden,
+             new_pipeline_info.load_data,
+-        ))
++        );
++        pipeline.given = given;
++        Ok(pipeline)
++    }
++
++    /// (kweb) Tells `gate.rs` which page process it is in.
++    fn is_of(process: u64, id: PipelineId, webview_id: WebViewId, top: bool) {
++        let page = theirs::Page {
++            process,
++            view: packed_view(webview_id),
++            top,
++        };
++        theirs::page_is(packed_page(id), page);
++    }
++
++    /// Has an event loop load it.
++    pub(crate) fn give_to(event_loop: &EventLoop, info: NewPipelineInfo) -> Result<(), SendError> {
++        let id: webrender_api::PipelineId = info.new_pipeline_id.into();
++        let told = event_loop.page_process.map_or(0, kweb_bridge::told_so_far);
++        // (kweb) Whose it is, and what it is given to load: `gate.rs` goes by it.
++        if let Some(process) = event_loop.page_process {
++            Self::is_of(process, info.new_pipeline_id, info.webview_state.id, info.parent_info.is_none());
++            load_is(
++                info.new_pipeline_id,
++                Load {
++                    begun_by: match &info.load_data.load_origin {
++                        LoadOrigin::Script(origin) => Some(origin.immutable().clone()),
++                        LoadOrigin::Constellation | LoadOrigin::WebDriver => None,
++                    },
++                    referrer: info.load_data.referrer.clone(),
++                    by_way_of: info
++                        .redirected
++                        .as_ref()
++                        .map(|redirected| redirected.url_list.clone())
++                        .unwrap_or_default(),
++                },
++            );
++        }
++        if let Err(error) = event_loop.send(ScriptThreadMessage::SpawnPipeline(info, told)) {
++            error!("Could not spawn Pipeline in EventLoop: {error}");
++            return Err(error);
++        }
++
++        // (kweb) Whose pictures its display lists draw is to be told there.
++        if let Some(process) = event_loop.page_process {
++            pixels::discard::set_home(((id.0 as u64) << 32) | id.1 as u64, process);
++        }
++        Ok(())
+     }
+ 
+     /// Creates a new `Pipeline`, after it has been spawned in its [`EventLoop`].
+@@ -124,6 +173,9 @@
+         webview_hidden: bool,
+         load_data: LoadData,
+     ) -> Self {
++        if let Some(process) = event_loop.page_process {
++            Self::is_of(process, id, webview_id, webview_id == browsing_context_id);
++        }
+         let pipeline = Self {
+             id,
+             browsing_context_id,
+@@ -138,6 +190,7 @@
+             worker_callbacks_active: FxHashSet::default(),
+             last_callbacks_active_sent_to_paint: false,
+             load_data,
++            given: None,
+             history_state_id: None,
+             completely_loaded: false,
+             load_finished: false,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/sandboxing.rs b/servo-constellation/sandboxing.rs
 --- a/servo-constellation/sandboxing.rs
 +++ b/servo-constellation/sandboxing.rs
@@ -2294,7 +4549,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  #[cfg(feature = "gamepad")]
                  InputEvent::Gamepad(..) => target_variant!("Gamepad"),
                  InputEvent::Ime(..) => target_variant!("Ime"),
-@@ -180,6 +183,10 @@
+@@ -174,12 +177,18 @@
+                 Self::LoadFinished { .. } => target!("LoadFinished"),
+                 Self::LoadUrl(..) => target!("LoadUrl"),
+                 Self::AbortLoadUrl => target!("AbortLoadUrl"),
++                Self::KwebLoadGoesOn(..) => target!("KwebLoadGoesOn"),
+                 Self::PostMessage { .. } => target!("PostMessage"),
+                 Self::NavigatedToFragment(..) => target!("NavigatedToFragment"),
+                 Self::TraverseHistory(..) => target!("TraverseHistory"),
                  Self::PushHistoryState(..) => target!("PushHistoryState"),
                  Self::ReplaceHistoryState(..) => target!("ReplaceHistoryState"),
                  Self::JointSessionHistoryLength(..) => target!("JointSessionHistoryLength"),
@@ -2302,10 +4564,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +                Self::KwebFrameFullscreen(..) => target!("KwebFrameFullscreen"),
 +                Self::KwebExitFrameFullscreen(..) => target!("KwebExitFrameFullscreen"),
 +                Self::KwebFrameVisibleRect(..) => target!("KwebFrameVisibleRect"),
++                Self::KwebDisownOpener => target!("KwebDisownOpener"),
                  Self::RemoveIFrame(..) => target!("RemoveIFrame"),
                  Self::ScriptLoadedURLInIFrame(..) => target!("ScriptLoadedURLInIFrame"),
                  Self::ScriptNewIFrame(..) => target!("ScriptNewIFrame"),
-@@ -204,6 +211,7 @@
+@@ -204,6 +213,7 @@
                  Self::RespondToScreenshotReadinessRequest(..) => {
                      target!("RespondToScreenshotReadinessRequest")
                  },

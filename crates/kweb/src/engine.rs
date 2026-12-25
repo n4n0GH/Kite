@@ -1965,15 +1965,17 @@ thread_local! {
     /// Reads of the clipboard a page asked for (`readText`), waiting for the user's
     /// answer (`Event::ClipboardRead`, `View::answer_clipboard_read`), with the clipboard
     /// they would read.
-    static PAGE_READS: RefCell<HashMap<u64, (servo::StringRequest, Option<Arc<dyn Clipboard>>)>> =
+    static PAGE_READS: RefCell<HashMap<u64, (servo::StringRequest, Option<Arc<dyn Clipboard>>, servo::WebViewId)>> =
         RefCell::new(HashMap::new());
 }
 
 /// The user's answer to a page's read of the clipboard: the text, or a refusal.
 fn answer_page_read(id: u64, allowed: bool) {
-    let Some((request, clipboard)) = PAGE_READS.with(|reads| reads.borrow_mut().remove(&id)) else {
+    let Some((request, clipboard, webview)) = PAGE_READS.with(|reads| reads.borrow_mut().remove(&id)) else {
         return;
     };
+    // (Before the page hears of it: it asks for the rest then.)
+    script::clipboard_page_read_answered(webview, allowed);
     match (allowed, clipboard.as_ref().and_then(|c| c.text())) {
         (true, Some(text)) => request.success(text),
         (true, None) => request.failure("nothing to paste".into()),
@@ -1993,7 +1995,7 @@ impl servo::ClipboardDelegate for ClipboardBridge {
         // asked for is answered at once.
         if script::take_clipboard_page_read(webview.id()) {
             let id = crate::next_id();
-            PAGE_READS.with(|reads| reads.borrow_mut().insert(id, (request, self.0.clone())));
+            PAGE_READS.with(|reads| reads.borrow_mut().insert(id, (request, self.0.clone(), webview.id())));
             self.1.push(Event::ClipboardRead(id));
             return;
         }

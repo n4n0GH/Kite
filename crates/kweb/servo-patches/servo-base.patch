@@ -1,0 +1,55 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-base/generic_channel/callback.rs b/servo-base/generic_channel/callback.rs
+--- a/servo-base/generic_channel/callback.rs
++++ b/servo-base/generic_channel/callback.rs
+@@ -115,6 +115,17 @@
+     }
+ }
+ 
++/// (kweb) One that is heard together with other messages (`IpcReceiverSet`), not on the router's
++/// thread: what a page process sends into (`servo-constellation/gate.rs`).
++impl<T> From<IpcSender<T>> for GenericCallback<T>
++where
++    T: Serialize + Send + 'static,
++{
++    fn from(sender: IpcSender<T>) -> Self {
++        GenericCallback(GenericCallbackVariants::CrossProcess(sender))
++    }
++}
++
+ impl<T> MallocSizeOf for GenericCallback<T>
+ where
+     T: Serialize + Send + 'static,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-base/generic_channel/mod.rs b/servo-base/generic_channel/mod.rs
+--- a/servo-base/generic_channel/mod.rs
++++ b/servo-base/generic_channel/mod.rs
+@@ -219,6 +219,15 @@
+     }
+ }
+ 
++/// (kweb) The sender of a channel that is read together with others, of other messages
++/// (`IpcReceiverSet`), and not as a [`GenericReceiver`]: what a page process sends into
++/// (`servo-constellation/gate.rs`).
++impl<T: Serialize> From<ipc_channel::ipc::IpcSender<T>> for GenericSender<T> {
++    fn from(sender: ipc_channel::ipc::IpcSender<T>) -> Self {
++        GenericSender(GenericSenderVariants::Ipc(sender))
++    }
++}
++
+ impl<T: Serialize> fmt::Debug for GenericSender<T> {
+     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+         write!(f, "Sender(..)")
+@@ -435,6 +444,14 @@
+ where
+     T: for<'de> Deserialize<'de> + Serialize,
+ {
++    /// (kweb) A receiver that has its one message already, for one that has been looked at on its
++    /// way (`servo-constellation/gate.rs`). Only for this process, whatever the mode.
++    pub fn holding(message: T) -> Self {
++        let (sender, receiver) = new_generic_channel_crossbeam();
++        let _ = sender.send(message);
++        receiver
++    }
++
+     #[inline]
+     pub fn recv(&self) -> ReceiveResult<T> {
+         match &self.0 {

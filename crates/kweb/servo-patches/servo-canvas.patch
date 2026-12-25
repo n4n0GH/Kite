@@ -323,7 +323,47 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas/canvas_paint_thread.rs b/servo-canvas/canvas_paint_thread.rs
 --- a/servo-canvas/canvas_paint_thread.rs
 +++ b/servo-canvas/canvas_paint_thread.rs
-@@ -128,6 +128,30 @@
+@@ -42,7 +42,13 @@
+     pub fn start(
+         paint_api: CrossProcessPaintApi,
+         mem_profiler_chan: ProfilerChan,
+-    ) -> (Sender<ConstellationCanvasMsg>, GenericSender<CanvasMsg>) {
++    ) -> (
++        Sender<ConstellationCanvasMsg>,
++        GenericSender<CanvasMsg>,
++        Sender<CanvasMsg>,
++    ) {
++        // (kweb) What page processes send, once that is found to be theirs to send.
++        let (page_sender, page_receiver) = unbounded::<CanvasMsg>();
+         let (ipc_sender, ipc_receiver) = generic_channel::channel::<CanvasMsg>().unwrap();
+         let msg_receiver = ipc_receiver.route_preserving_errors();
+         let (create_sender, create_receiver) = unbounded();
+@@ -73,6 +79,15 @@
+                                 },
+                             }
+                         }
++                        recv(page_receiver) -> msg => {
++                            let Ok((canvas_id, command)) = msg else {
++                                break;
++                            };
++                            // (One that is given up already, or never was: nothing.)
++                            if canvas_paint_thread.canvases.contains_key(&canvas_id) {
++                                canvas_paint_thread.process_command(command, canvas_id);
++                            }
++                        }
+                         recv(create_receiver) -> msg => {
+                             match msg {
+                                 Ok(ConstellationCanvasMsg::Create { sender: creator, size }) => {
+@@ -98,7 +113,7 @@
+             })
+             .expect("Thread spawning failed");
+ 
+-        (create_sender, ipc_sender)
++        (create_sender, ipc_sender, page_sender)
+     }
+ 
+     #[servo_tracing::instrument(skip_all)]
+@@ -128,6 +143,30 @@
          fields(message = message.to_string())
      )]
      fn process_command(&mut self, message: CanvasCommand, canvas_id: CanvasId) {
@@ -354,7 +394,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          match message {
              CanvasCommand::Recreate(size) => self.canvas(canvas_id).recreate(size),
              CanvasCommand::Destroy => {
-@@ -313,6 +337,14 @@
+@@ -313,6 +352,14 @@
              CanvasCommand::UpdateImage(canvas_epoch) => {
                  self.canvas(canvas_id).update_image_rendering(canvas_epoch);
              },
@@ -369,7 +409,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              CanvasCommand::PopClips(clips) => self.canvas(canvas_id).pop_clips(clips),
              CanvasCommand::ProcessBatchMessages(messages) => {
                  for message in messages {
-@@ -626,6 +658,22 @@
+@@ -626,6 +673,22 @@
          }
      }
  

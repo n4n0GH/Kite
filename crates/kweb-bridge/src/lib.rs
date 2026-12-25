@@ -17,6 +17,7 @@
 //! a Unix socket ([`wire`]), which can hand over file descriptors as well ([`Handed`]).
 
 mod shared_set;
+pub mod theirs;
 mod wire;
 
 use std::cell::RefCell;
@@ -97,6 +98,25 @@ pub fn next_id() -> u64 {
 /// The process whose [`next_id`] gave this number.
 pub fn process_of(id: u64) -> u64 {
     id >> NUMBER_SHIFT
+}
+
+/// Whether the page process now heard made this number; so too where it is none that is heard.
+pub fn is_callers(id: u64) -> bool {
+    caller().is_none_or(|(number, _)| process_of(id) == number)
+}
+
+/// A number that a page process cannot guess, and so has only if it was told.
+pub fn secret_number() -> u64 {
+    let mut bytes = [0; 8];
+    let mut have = 0;
+    while have < bytes.len() {
+        match rustix::rand::getrandom(&mut bytes[have..], rustix::rand::GetRandomFlags::empty()) {
+            Ok(more) => have += more,
+            Err(rustix::io::Errno::INTR) => {}
+            Err(error) => panic!("no random numbers: {error}"),
+        }
+    }
+    u64::from_ne_bytes(bytes)
 }
 
 // ---- the page processes, as Kite knows them ----
@@ -245,6 +265,11 @@ pub fn told_so_far(number: u64) -> u64 {
 /// The numbers of the page processes there are, with whose pages they have.
 pub fn pages() -> Vec<(u64, Arc<Whose>)> {
     locked(&PAGES).iter().map(|(number, page)| (*number, page.whose.clone())).collect()
+}
+
+/// Whose pages the page process of this number has, if it is still there.
+pub fn whose(number: u64) -> Option<Arc<Whose>> {
+    locked(&PAGES).get(&number).map(|page| page.whose.clone())
 }
 
 fn answer_with(heard: &HeardFn, link: &Link, packet: &Packet) {
@@ -433,6 +458,7 @@ pub struct Word<M: 'static> {
     /// process, as in tests, hears for itself.)
     heard: RwLock<Option<Arc<dyn Fn(M) + Send + Sync>>>,
     always: Option<fn(M)>,
+    only: Option<fn(&M) -> bool>,
 }
 
 impl<M: Serialize + DeserializeOwned + 'static> AnyHeard for Word<M> {
@@ -445,25 +471,34 @@ impl<M: Serialize + DeserializeOwned + 'static> AnyHeard for Word<M> {
 
 impl<M: Serialize + DeserializeOwned + 'static> Word<M> {
     pub const fn new(name: &'static str) -> Self {
-        Word { name, heard: RwLock::new(None), always: None }
+        Word { name, heard: RwLock::new(None), always: None, only: None }
     }
 
     /// With what Kite does when it hears it.
     pub const fn with(name: &'static str, always: fn(M)) -> Self {
-        Word { name, heard: RwLock::new(None), always: Some(always) }
+        Word { name, heard: RwLock::new(None), always: Some(always), only: None }
+    }
+
+    /// Heard from a page process only if `may`: whether what it says is of its own pages
+    /// ([`theirs`]; [`caller`] is the process).
+    pub const fn only(mut self, may: fn(&M) -> bool) -> Self {
+        self.only = Some(may);
+        self
     }
 
     /// In Kite: `heard` hears it from now on.
     pub fn hear(&self, heard: impl Fn(M) + Send + Sync + 'static) {
         let heard: Arc<dyn Fn(M) + Send + Sync> = Arc::new(heard);
         *self.heard.write().unwrap_or_else(|e| e.into_inner()) = Some(heard.clone());
-        let name = self.name;
+        let (name, only) = (self.name, self.only);
         locked(&HEARD).insert(
             name,
             (
                 Arc::new(move |packet| {
                     if let Some(word) = wire::unpack(name, packet) {
-                        heard(word);
+                        if theirs::caller_may(only.is_none_or(|only| only(&word)), format_args!("say that: {name}")) {
+                            heard(word);
+                        }
                     }
                     None
                 }),
@@ -502,6 +537,7 @@ pub struct Question<Q: 'static, A: 'static> {
     name: &'static str,
     answers: RwLock<Option<Answers<Q, A>>>,
     always: Option<fn(Q) -> A>,
+    only: Option<fn(&Q) -> bool>,
     slow: bool,
 }
 
@@ -515,31 +551,41 @@ impl<Q: Serialize + DeserializeOwned + 'static, A: Serialize + DeserializeOwned 
 
 impl<Q: Serialize + DeserializeOwned + 'static, A: Serialize + DeserializeOwned + 'static> Question<Q, A> {
     pub const fn new(name: &'static str) -> Self {
-        Question { name, answers: RwLock::new(None), always: None, slow: false }
+        Question { name, answers: RwLock::new(None), always: None, only: None, slow: false }
     }
 
     /// One with its answer built in, which takes a while.
     pub const fn with_slow(name: &'static str, always: fn(Q) -> A) -> Self {
-        Question { name, answers: RwLock::new(None), always: Some(always), slow: true }
+        Question { name, answers: RwLock::new(None), always: Some(always), only: None, slow: true }
     }
 
     /// One whose answer takes a while.
     pub const fn slow(name: &'static str) -> Self {
-        Question { name, answers: RwLock::new(None), always: None, slow: true }
+        Question { name, answers: RwLock::new(None), always: None, only: None, slow: true }
     }
 
     /// With what Kite answers.
     pub const fn with(name: &'static str, always: fn(Q) -> A) -> Self {
-        Question { name, answers: RwLock::new(None), always: Some(always), slow: false }
+        Question { name, answers: RwLock::new(None), always: Some(always), only: None, slow: false }
+    }
+
+    /// As [`Word::only`]: else a page process gets no answer.
+    pub const fn only(mut self, may: fn(&Q) -> bool) -> Self {
+        self.only = Some(may);
+        self
     }
 
     /// In Kite: `answers` answers it from now on.
     pub fn answer(&self, answers: impl Fn(Q) -> A + Send + Sync + 'static) {
         let answers: Answers<Q, A> = Arc::new(answers);
         *self.answers.write().unwrap_or_else(|e| e.into_inner()) = Some(answers.clone());
-        let name = self.name;
-        let slow = self.slow;
-        locked(&HEARD).insert(name, (Arc::new(move |packet| wire::pack(name, &answers(wire::unpack(name, packet)?))), slow));
+        let (name, slow, only) = (self.name, self.slow, self.only);
+        let answer = move |packet: &Packet| {
+            let question = wire::unpack(name, packet)?;
+            let may = only.is_none_or(|only| only(&question));
+            theirs::caller_may(may, format_args!("ask that: {name}")).then(|| wire::pack(name, &answers(question))).flatten()
+        };
+        locked(&HEARD).insert(name, (Arc::new(answer), slow));
     }
 
     /// In a page. `None`: nobody answers, or Kite is gone.
