@@ -11,6 +11,294 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  [dependencies.log]
  version = "0.4.32"
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/cookie_sites.rs b/servo-net-traits/cookie_sites.rs
+--- a/servo-net-traits/cookie_sites.rs
++++ b/servo-net-traits/cookie_sites.rs
+@@ -0,0 +1,284 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Whose doing a request is, for the cookies that go with it (`SameSite`): a cookie of
++//! `Strict` goes only with what its own site asks for, one of `Lax` also where the user is led
++//! to the site by a link on another. The engine sent all, whoever asked.
++//!
++//! As in Firefox 162 (which was asked, case by case: `kwebt/samesite.py`, `samesitenav.py`): a
++//! cookie that says nothing goes everywhere; `http:` and `https:` are one site; a request that
++//! another site has sent on on its way is that site's doing too; a page in a frame is another
++//! site's if any page around it is; and a page that is loaded again is still the doing of who
++//! led there first.
++//!
++//! What is around a page, and who led there, the constellation notes here, in Kite's process.
++
++use std::collections::HashMap;
++use std::sync::{LazyLock, RwLock};
++use std::time::{Duration, Instant};
++
++use kweb_bridge::{Known, Question};
++use servo_base::id::PipelineId;
++use servo_url::{Host, ImmutableOrigin, ServoUrl};
++
++use crate::CookieSource;
++use crate::request::{Origin, Request, RequestBuilder, RequestMode, UserNavigation};
++
++/// What a page process has of this.
++pub fn known(known: &mut Known) {
++    known.heard.push(&ALL_AROUND as &dyn kweb_bridge::AnyHeard);
++}
++
++/// The pages around one.
++#[derive(Clone, Debug, PartialEq)]
++enum Around {
++    /// None: it is at the top.
++    Nothing,
++    /// All of this site.
++    Site(String),
++    /// Of several, or of one that is nobody's.
++    Several,
++}
++
++struct Page {
++    around: Around,
++    /// Its own site; None: nobody's (sandboxed, `data:`).
++    site: Option<String>,
++    sandboxed: bool,
++    /// The origin whose doing it is that it is loaded; None: the user's, in the browser.
++    led_by: Option<ImmutableOrigin>,
++    gone: Option<Instant>,
++}
++
++static PAGES: LazyLock<RwLock<HashMap<PipelineId, Page>>> = LazyLock::new(Default::default);
++
++/// How long a page that is gone is still known: for its last words.
++const KNOWN_FOR: Duration = Duration::from_secs(60);
++
++fn site_of(origin: &ImmutableOrigin) -> Option<String> {
++    let ImmutableOrigin::Tuple(_, host, _) = origin else {
++        return None;
++    };
++    Some(match host {
++        Host::Domain(domain) => match crate::pub_domains::reg_suffix(domain) {
++            "" => domain.clone(),
++            site => site.to_owned(),
++        },
++        address => address.to_string(),
++    })
++}
++
++/// What the constellation knows of a page it is about to have loaded.
++pub struct NewPage<'a> {
++    pub parent: Option<PipelineId>,
++    pub url: &'a ServoUrl,
++    /// Whose doing it is, if not the user's in the browser.
++    pub led_by: Option<ImmutableOrigin>,
++    /// Whose the page is if it has no address of its own (`about:blank`).
++    pub creator: Option<ImmutableOrigin>,
++    pub sandboxed: bool,
++    /// The page it is that is loaded again.
++    pub again: Option<PipelineId>,
++}
++
++/// Before anything is asked for in its name.
++pub fn page_is(id: PipelineId, page: NewPage) {
++    let mut pages = PAGES.write().unwrap_or_else(|e| e.into_inner());
++    pages.retain(|_, page| page.gone.is_none_or(|when| when.elapsed() < KNOWN_FOR));
++    let around = match page.parent.map(|parent| pages.get(&parent)) {
++        None => Around::Nothing,
++        Some(Some(Page {
++            around,
++            site: Some(site),
++            ..
++        })) if *around == Around::Nothing || *around == Around::Site(site.clone()) => {
++            Around::Site(site.clone())
++        },
++        Some(_) => Around::Several,
++    };
++    let site = if page.sandboxed {
++        None
++    } else if page.url.scheme() == "about" {
++        page.creator.as_ref().and_then(site_of)
++    } else {
++        site_of(&page.url.origin())
++    };
++    // (Only of the same site: that a page of another is "loaded again" is its own word.)
++    let led_by = match page.again.and_then(|again| pages.get(&again)) {
++        Some(before) if before.site.is_some() && before.site == site => before.led_by.clone(),
++        _ => page.led_by,
++    };
++    pages.insert(
++        id,
++        Page {
++            around,
++            site,
++            sandboxed: page.sandboxed,
++            led_by,
++            gone: None,
++        },
++    );
++}
++
++/// It was sent on, and is at this address.
++pub fn page_is_at(id: PipelineId, url: &ServoUrl) {
++    let mut pages = PAGES.write().unwrap_or_else(|e| e.into_inner());
++    if let Some(page) = pages.get_mut(&id) &&
++        !page.sandboxed &&
++        url.scheme() != "about"
++    {
++        page.site = site_of(&url.origin());
++    }
++}
++
++pub fn page_has_gone(id: PipelineId) {
++    let mut pages = PAGES.write().unwrap_or_else(|e| e.into_inner());
++    if let Some(page) = pages.get_mut(&id) {
++        page.gone = Some(Instant::now());
++    }
++}
++
++/// Whether all pages around this one are of the site of this address.
++fn all_around(id: PipelineId, url: &ServoUrl) -> Option<bool> {
++    let site = site_of(&url.origin());
++    let pages = PAGES.read().unwrap_or_else(|e| e.into_inner());
++    pages.get(&id).map(|page| match &page.around {
++        Around::Nothing => true,
++        Around::Site(around) => Some(around) == site.as_ref(),
++        Around::Several => false,
++    })
++}
++
++static ALL_AROUND: Question<(PipelineId, ServoUrl), bool> =
++    Question::with("all around are of its site", |(id, url): (PipelineId, ServoUrl)| {
++        all_around(id, &url).unwrap_or(true)
++    })
++    .only(|(id, _)| crate::theirs::caller_has_page(*id));
++
++/// Which cookies a script of this page has and may set.
++pub fn of_scripts(id: PipelineId, url: &ServoUrl) -> CookieSource {
++    match ALL_AROUND.ask((id, url.clone())) {
++        Some(true) => CookieSource::NonHTTP,
++        _ => CookieSource::CrossSiteNonHTTP,
++    }
++}
++
++/// What of a request says whose doing it is.
++pub struct Asked<'a> {
++    origin: &'a Origin,
++    page: Option<PipelineId>,
++    navigates: bool,
++    again: bool,
++    by_user: bool,
++    /// (`GET` and the like, which change nothing.)
++    safe: bool,
++    in_frame: bool,
++    third_party: bool,
++}
++
++impl<'a> From<&'a Request> for Asked<'a> {
++    fn from(request: &'a Request) -> Self {
++        Self {
++            origin: match (&request.origin, &request.client) {
++                (Origin::Client, Some(client)) => &client.origin,
++                (origin, _) => origin,
++            },
++            page: request.pipeline_id,
++            navigates: matches!(request.mode, RequestMode::Navigate),
++            again: request.reload_navigation,
++            by_user: matches!(
++                request.user_navigation,
++                UserNavigation::Browser | UserNavigation::ReloadOfBrowserLoad
++            ),
++            safe: request.method.is_safe(),
++            in_frame: request
++                .client
++                .as_ref()
++                .is_some_and(|client| client.is_nested_browsing_context),
++            third_party: crate::site_rules::is_third_party(
++                request.target_webview_id,
++                &request.current_url(),
++            ),
++        }
++    }
++}
++
++impl<'a> From<&'a RequestBuilder> for Asked<'a> {
++    /// (For a WebSocket.)
++    fn from(request: &'a RequestBuilder) -> Self {
++        Self {
++            origin: match (&request.origin, &request.client) {
++                (Origin::Client, Some(client)) => &client.origin,
++                (origin, _) => origin,
++            },
++            page: request.pipeline_id,
++            navigates: false,
++            again: false,
++            by_user: false,
++            safe: false,
++            in_frame: false,
++            third_party: crate::site_rules::is_third_party(
++                request.target_webview_id,
++                &request.url.url(),
++            ),
++        }
++    }
++}
++
++impl Asked<'_> {
++    /// The origin whose doing it is; None: the user's, in the browser.
++    pub fn led_by(&self) -> Option<Origin> {
++        if self.navigates && self.again {
++            let pages = PAGES.read().unwrap_or_else(|e| e.into_inner());
++            if let Some(page) = self.page.and_then(|id| pages.get(&id)) {
++                return page.led_by.clone().map(Origin::Origin);
++            }
++        }
++        (!(self.navigates && self.by_user)).then(|| self.origin.clone())
++    }
++
++    fn is_of(&self, url: &ServoUrl) -> bool {
++        self.led_by().is_none_or(|by| match by {
++            Origin::Origin(by) => {
++                let site = site_of(&by);
++                site.is_some() && site == site_of(&url.origin())
++            },
++            Origin::Client => false,
++        })
++    }
++
++    /// (Not known of what is not a page's, or of one long gone: by the page at the top then.)
++    fn all_around_are_of(&self, url: &ServoUrl) -> bool {
++        self.page
++            .and_then(|id| all_around(id, url))
++            .unwrap_or(!self.third_party)
++    }
++
++    /// Which cookies go with it to this address, which it came to by way of these.
++    pub fn sends<'u>(&self, url: &ServoUrl, mut way: impl Iterator<Item = &'u ServoUrl>) -> CookieSource {
++        let site = site_of(&url.origin());
++        let own = self.is_of(url) && way.all(|by| site_of(&by.origin()) == site);
++        if self.navigates && !self.in_frame {
++            return match own {
++                true => CookieSource::HTTP,
++                false if self.safe => CookieSource::CrossSiteLink,
++                false => CookieSource::CrossSiteHTTP,
++            };
++        }
++        match own && self.all_around_are_of(url) {
++            true => CookieSource::HTTP,
++            false => CookieSource::CrossSiteHTTP,
++        }
++    }
++
++    /// Which cookies the answer from this address may set. (By way of what it came there does
++    /// not matter.)
++    pub fn may_set(&self, url: &ServoUrl) -> CookieSource {
++        if self.navigates && !self.in_frame || self.is_of(url) && self.all_around_are_of(url) {
++            CookieSource::HTTP
++        } else {
++            CookieSource::CrossSiteHTTP
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/filemanager_thread.rs b/servo-net-traits/filemanager_thread.rs
 --- a/servo-net-traits/filemanager_thread.rs
 +++ b/servo-net-traits/filemanager_thread.rs
@@ -55,7 +343,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  impl Image {
      pub fn metadata(&self) -> ImageMetadata {
          match self {
-@@ -262,6 +277,28 @@
+@@ -237,6 +252,17 @@
+         cors_setting: Option<CorsSettings>,
+     ) -> ImageCacheResult;
+ 
++    /// (kweb) If this picture could not be loaded, that is no longer known: it is to be asked
++    /// for again. (Only pictures that are there are in the standard's "list of available
++    /// images"; that a load failed is kept for layout, which asks at every pass.)
++    fn forget_failure(
++        &self,
++        _url: &ServoUrl,
++        _origin: &ImmutableOrigin,
++        _cors_setting: Option<CorsSettings>,
++    ) {
++    }
++
+     /// Returns `RasterizationResult::Image` if the given `image_id` has already been rasterized at the given `size`.
+     /// Returns `RasterizationResult::PendingRasterization` if a new job was triggered to perform the rasterization.
+     /// If a notification is needed after rasterization is completed, the `add_rasterization_complete_listener`
+@@ -262,6 +288,28 @@
      );
  
      /// Removes the rasterized image from the image_cache, identified by the id of the SVG
@@ -87,7 +393,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/lib.rs b/servo-net-traits/lib.rs
 --- a/servo-net-traits/lib.rs
 +++ b/servo-net-traits/lib.rs
-@@ -64,9 +64,13 @@
+@@ -53,6 +53,7 @@
+ use crate::response::{Response, ResponseInit};
+ 
+ pub mod blob_url_store;
++pub mod cookie_sites;
+ pub mod fetch;
+ pub mod filemanager_thread;
+ pub mod http_status;
+@@ -64,9 +65,13 @@
  pub mod request;
  pub(crate) mod resource_fetch_timing;
  pub mod response;
@@ -102,7 +416,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  };
  
  /// <https://fetch.spec.whatwg.org/#document-accept-header-value>
-@@ -546,8 +550,10 @@
+@@ -546,8 +551,10 @@
  
  impl FetchTaskTarget for ProfileGenericCallback<WebSocketNetworkEvent> {
      fn process_request_body(&mut self, _: &Request) {}
@@ -114,7 +428,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              let _ = self.send(WebSocketNetworkEvent::Fail);
          }
      }
-@@ -582,6 +588,26 @@
+@@ -582,6 +589,26 @@
  /// Handle to a resource thread
  pub type CoreResourceThread = GenericSender<CoreResourceMsg>;
  
@@ -141,7 +455,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  // FIXME: Originally we will construct an Arc<ResourceThread> from ResourceThread
  // in script_thread to avoid some performance pitfall. Now we decide to deal with
  // the "Arc" hack implicitly in future.
-@@ -625,6 +651,26 @@
+@@ -625,6 +652,26 @@
          receiver.recv().unwrap()
      }
  
@@ -168,7 +482,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      pub fn clear_cookies_for_sites(&self, sites: &[&str]) {
          let sites = sites.iter().map(|site| site.to_string()).collect();
          let (sender, receiver) = generic_channel::channel().unwrap();
-@@ -856,6 +902,11 @@
+@@ -840,8 +887,8 @@
+     EmbedderClearCookies(CookieOperationId),
+     /// Clear session cookies on behalf of the embedder. The response is sent via NetToEmbedderMsg.
+     EmbedderClearSessionCookies(CookieOperationId),
+-    GetCookieDataForUrlAsync(CookieStoreId, ServoUrl, Option<String>),
+-    GetAllCookieDataForUrlAsync(CookieStoreId, ServoUrl, Option<String>),
++    GetCookieDataForUrlAsync(CookieStoreId, ServoUrl, Option<String>, CookieSource),
++    GetAllCookieDataForUrlAsync(CookieStoreId, ServoUrl, Option<String>, CookieSource),
+     DeleteCookiesForSites(Vec<String>, GenericSender<()>),
+     /// This currently is used by unit tests and WebDriver only.
+     /// When url is `None`, this clears cookies across all origins.
+@@ -856,6 +903,11 @@
      ),
      RemoveCookieListener(CookieStoreId),
      ListCookies(GenericSender<Vec<SiteDescriptor>>),
@@ -180,7 +505,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Get a history state by a given history state id
      GetHistoryState(HistoryStateId, GenericSender<Option<Vec<u8>>>),
      /// Set a history state for a given history state id
-@@ -892,6 +943,22 @@
+@@ -892,6 +944,22 @@
      pub new_token_sender: GenericSender<Uuid>,
  }
  
@@ -203,7 +528,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  #[derive(Clone, Debug, Deserialize, Serialize)]
  pub struct SiteDescriptor {
      pub name: String,
-@@ -1396,7 +1463,21 @@
+@@ -1258,6 +1326,32 @@
+     HTTP,
+     /// A non-HTTP API
+     NonHTTP,
++    /// (kweb) A request that is another site's doing: no cookie of `SameSite=Lax` or `Strict`
++    /// goes with it, or is set by its answer. See [`cookie_sites`].
++    CrossSiteHTTP,
++    /// (kweb) As that, but the user is led to the site by it: those of `Lax` go along.
++    CrossSiteLink,
++    /// (kweb) A script in a frame on another site's page.
++    CrossSiteNonHTTP,
++}
++
++impl CookieSource {
++    /// (kweb) Whether it has cookies that are not for scripts.
++    pub fn is_http(self) -> bool {
++        !matches!(self, Self::NonHTTP | Self::CrossSiteNonHTTP)
++    }
++
++    /// (kweb) Whether it has, or sets, a cookie that says this in `SameSite`. (Nothing: as
++    /// `None`, as in Firefox.)
++    pub fn may_have(self, same_site: Option<cookie::SameSite>) -> bool {
++        match self {
++            Self::HTTP | Self::NonHTTP => true,
++            Self::CrossSiteLink => same_site != Some(cookie::SameSite::Strict),
++            Self::CrossSiteHTTP | Self::CrossSiteNonHTTP => {
++                matches!(same_site, None | Some(cookie::SameSite::None))
++            },
++        }
++    }
+ }
+ 
+ #[derive(Clone, Debug, Deserialize, Serialize)]
+@@ -1396,7 +1490,21 @@
      }
  
      pub fn from_hyper_error(error: &HyperError, certificate: Option<CertificateDer>) -> Self {
@@ -226,7 +584,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          match certificate {
              Some(certificate) => NetworkError::SslValidation(error_string, certificate.to_vec()),
              _ => NetworkError::HttpError(error_string),
-@@ -1458,6 +1539,11 @@
+@@ -1458,6 +1566,11 @@
          return;
      }
  

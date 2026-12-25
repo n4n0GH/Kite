@@ -389,7 +389,7 @@ static QByteArray cookieJson(const QNetworkCookie &c)
     case QNetworkCookie::SameSite::Strict: o["sameSite"] = "strict"; break;
     case QNetworkCookie::SameSite::Lax: o["sameSite"] = "lax"; break;
     case QNetworkCookie::SameSite::None: o["sameSite"] = "no_restriction"; break;
-    default: o["sameSite"] = "lax"; break;
+    default: o["sameSite"] = "unspecified"; break;   // (it said nothing: kweb, as Firefox, sends it everywhere)
     }
     return QJsonDocument(o).toJson(QJsonDocument::Compact);
 }

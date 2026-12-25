@@ -18321,14 +18321,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              top_layer: Default::default(),
              paint_timing_handler: Default::default(),
              pending_container_timing_records: Default::default(),
-@@ -945,9 +1983,198 @@
+@@ -945,7 +1983,196 @@
              pending_accessibility_actions: RefCell::new(vec![]),
              web_font_finished_loading_callback: Arc::new(web_font_finished_loading_callback)
                  as StylesheetWebFontLoadFinishedCallback,
 +            printing: None,
-         }
-     }
- 
++        }
++    }
++
 +    /// (kweb) The document is styled and laid out anew, all of it, for another medium.
 +    fn start_over(&mut self) {
 +        self.device_has_changed = true;
@@ -18508,18 +18508,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                margins[one] *= whole * 0.8 / both;
 +                margins[other] *= whole * 0.8 / both;
 +            }
-+        }
+         }
 +        (size, margins)
 +    }
 +
 +    fn style_document(document: &TrustedNodeAddress) -> Option<ServoDangerousStyleDocument<'_>> {
 +        let document = unsafe { ServoLayoutNode::new(document) };
 +        unsafe { document.dangerous_style_node() }.as_document()
-+    }
-+
+     }
+ 
      fn build_shared_style_context<'a>(
-         &'a self,
-         guards: StylesheetGuards<'a>,
 @@ -960,7 +2187,8 @@
              stylist: &self.stylist,
              options: GLOBAL_STYLE_DATA.options.clone(),
@@ -18588,9 +18586,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +                .pending_svg_elements_for_serialization
 +                .lock()
 +                .push(svg.into());
-         }
--        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
--            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
++        }
 +
 +        // (kweb) Container queries: if this layout found containers of another size
 +        // than the styles were worked out with, script styles and lays out again right
@@ -18610,7 +18606,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        // shape that is another now moves its boxes anew.
 +        if crate::motion_path::find_shapes_for_urls(root_element.as_node(), self.url.as_url()) {
 +            self.need_new_stacking_context_tree.set(true);
-+        }
+         }
+-        if self.build_display_list(&reflow_request, &image_resolver, &mut reflow_statistics) {
+-            reflow_phases_run.insert(ReflowPhasesRun::BuiltDisplayList);
 +        // And `filter: url()`: the `<filter>` elements that boxes are drawn through.
 +        if crate::svg_filter::find_filters_for_urls(root_element.as_node(), self.url.as_url()) {
 +            self.need_new_stacking_context_tree.set(true);
@@ -18912,7 +18910,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          {
              let _span = profile_traits::trace_span!("Styling").entered();
  
-@@ -1415,10 +2854,16 @@
+@@ -1411,14 +2850,26 @@
+ 
+             if !token.should_traverse() {
+                 layout_context.style_context.stylist.rule_tree().maybe_gc();
+-                return Default::default();
++                // (kweb) With the web fonts: a style sheet of `@font-face` rules alone concerns
++                // no element, and script never heard of its fonts.
++                return (
++                    ReflowPhasesRun::empty(),
++                    IFrameSizes::default(),
++                    stylist_update.changed_web_fonts,
++                );
              }
  
              dirty_root = driver::traverse_dom(&recalc_style_traversal, token, rayon_pool).as_node();
@@ -18930,7 +18939,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LayoutDamage::Relayout
          } else {
              LayoutDamage::empty()
-@@ -1446,12 +2891,60 @@
+@@ -1446,12 +2897,60 @@
              }
          };
  
@@ -18991,7 +19000,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let mut insert_accessibility_damage_if_necessary = |node: ServoLayoutNode<'dom>| {
              if let Some(map) = accessibility_damage.as_mut() {
-@@ -1565,16 +3058,180 @@
+@@ -1565,16 +3064,180 @@
          self.build_stacking_context_tree(reflow_request.viewport_details)
      }
  
@@ -19176,7 +19185,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // This will be done during `StackingContextTree::new` below
          self.need_containing_block_calculation.set(false);
-@@ -1582,6 +3239,8 @@
+@@ -1582,6 +3245,8 @@
          // Build the StackingContextTree. This turns the `FragmentTree` into a
          // tree of fragments in CSS painting order and also creates all
          // applicable spatial and clip nodes.
@@ -19185,7 +19194,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut new_stacking_context_tree = StackingContextTree::new(
              fragment_tree,
              viewport_details,
-@@ -1589,17 +3248,61 @@
+@@ -1589,17 +3254,61 @@
              TopLayerContents::new(&self.top_layer.borrow()),
              !self.have_ever_generated_display_list.get(),
              &self.debug,
@@ -19250,7 +19259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          if self.debug.is_enabled(DiagnosticsLoggingOption::ScrollTree) {
              new_stacking_context_tree
-@@ -1650,6 +3353,17 @@
+@@ -1650,6 +3359,17 @@
          // ensuring that the Epoch is passed to any method that can creates `StackingContextTree`.
          stacking_context_tree.paint_info.epoch = reflow_request.epoch;
  
@@ -19268,7 +19277,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut paint_timing_handler = self.paint_timing_handler.borrow_mut();
          // This ensures that we only create the PaintTimingHandler once per layout thread.
          let paint_timing_handler = match paint_timing_handler.as_mut() {
-@@ -1665,6 +3379,12 @@
+@@ -1665,6 +3385,12 @@
              },
          };
  
@@ -19281,7 +19290,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let built_display_list = DisplayListBuilder::build(
              stacking_context_tree,
              fragment_tree,
-@@ -1675,7 +3395,17 @@
+@@ -1675,7 +3401,17 @@
              paint_timing_handler,
              reflow_statistics,
              reflow_request.frame_focused,
@@ -19299,7 +19308,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          stacking_context_tree.paint_info.paint_timing_info = reflow_request.paint_timing_info;
          stacking_context_tree.paint_info.paint_timing_report = paint_timing_handler
-@@ -1705,6 +3435,10 @@
+@@ -1705,6 +3441,10 @@
              &stacking_context_tree.paint_info,
              built_display_list,
          );
@@ -19310,7 +19319,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let (keys, instance_keys) = self
              .font_context
-@@ -1716,6 +3450,7 @@
+@@ -1716,6 +3456,7 @@
          self.need_new_display_list.set(false);
          self.previously_highlighted_dom_node
              .set(reflow_request.highlighted_dom_node);
@@ -19318,7 +19327,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          true
      }
  
-@@ -1724,6 +3459,19 @@
+@@ -1724,6 +3465,19 @@
          external_scroll_id: ExternalScrollId,
          offset: LayoutVector2D,
      ) -> bool {
@@ -19338,7 +19347,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let mut stacking_context_tree = self.stacking_context_tree.borrow_mut();
          let Some(stacking_context_tree) = stacking_context_tree.as_mut() else {
              return false;
-@@ -1745,6 +3493,24 @@
+@@ -1745,6 +3499,24 @@
                  external_scroll_id,
              );
  
@@ -19363,7 +19372,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              if self.accessibility_active() &&
                  let Some(accessibility_tree) = self.accessibility_tree.borrow_mut().as_mut()
              {
-@@ -1760,6 +3526,249 @@
+@@ -1760,6 +3532,249 @@
          }
      }
  
@@ -19613,7 +19622,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      /// Returns profiling information which is passed to the time profiler.
      fn profiler_metadata(&self) -> Option<TimerMetadata> {
          Some(TimerMetadata {
-@@ -1820,17 +3829,114 @@
+@@ -1820,17 +3835,114 @@
          })
      }
  
@@ -19734,7 +19743,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          self.need_containing_block_calculation.set(false)
      }
  }
-@@ -1848,6 +3954,44 @@
+@@ -1848,6 +3960,44 @@
      })
  }
  
@@ -19779,7 +19788,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  fn get_ua_stylesheets(shared_lock: &SharedRwLock) -> Rc<UserAgentStylesheets> {
      // There is an assumption here that there is only a single ScriptThread per thread, which
      // is currently the case in Servo. If this were to change, these user agent stylesheets
-@@ -1883,15 +4027,25 @@
+@@ -1883,15 +4033,25 @@
              .get_or_init(|| {
                  // FIXME: presentational-hints.css should be at author origin with zero specificity.
                  //        (Does it make a difference?)
@@ -19811,7 +19820,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
                  let html_mode_stylesheet =
                      parse_ua_stylesheet(shared_lock, "html-mode.css", HTML_MODE_CSS);
-@@ -1975,80 +4129,6 @@
+@@ -1975,80 +4135,6 @@
      }
  }
  
@@ -19892,7 +19901,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  struct SnapshotSetter<'dom> {
      elements_with_snapshot: Vec<ServoLayoutElement<'dom>>,
  }
-@@ -2149,12 +4229,14 @@
+@@ -2149,12 +4235,14 @@
                  QueryMsg::NodesFromPointQuery => {
                      Self::StackingContextTreeConstruction | Self::DisplayListConstruction
                  },

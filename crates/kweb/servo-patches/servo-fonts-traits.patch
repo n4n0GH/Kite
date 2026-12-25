@@ -115,7 +115,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
  pub use font_descriptor::*;
  pub use font_identifier::*;
-@@ -201,12 +201,18 @@
+@@ -201,12 +201,21 @@
      ///
      /// This can cause different fonts to be selected during font matching.
      pub cascade_index_of_any_rule_changed: bool,
@@ -123,6 +123,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +    /// priority (the same family and descriptors): their fonts are loaded only if that
 +    /// one's can't be. In `document.fonts` they are "unloaded" faces.
 +    pub standby_font_faces: Vec<ServoArc<FontFaceRuleInfo>>,
++    /// (kweb) Those of `removed_font_faces` that are still there, but overridden from now on:
++    /// their fonts go, and they stay in `document.fonts`.
++    pub overridden_font_faces: Vec<ServoArc<FontFaceRuleInfo>>,
  }
  
  impl WebFontSetDifference {
@@ -135,7 +138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  }
  
-@@ -223,4 +229,19 @@
+@@ -223,4 +232,19 @@
      /// to the set of live `@font-face` rules.
      #[conditional_malloc_size_of]
      pub rule: ServoArc<LockedFontFaceRule>,

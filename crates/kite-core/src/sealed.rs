@@ -222,8 +222,9 @@ impl CookieStore {
                 }
                 let same_site = match same_site {
                     0 => "no_restriction",
+                    1 => "lax",
                     2 => "strict",
-                    _ => "lax",
+                    _ => "unspecified",
                 }
                 .to_owned();
                 self.add(Cookie { name, value, domain, path, secure: secure != 0, http_only: http_only != 0, expires, same_site });
@@ -382,14 +383,16 @@ mod tests {
         let chromium = |unix: i64| (unix + 11_644_473_600) * 1_000_000;
         db.execute("INSERT INTO cookies VALUES ('.youtube.com', 'LOGIN', 'x', x'', '/', ?1, 1, 1, 1, 0)", [chromium(now() + 3600)]).unwrap();
         db.execute("INSERT INTO cookies VALUES ('.youtube.com', 'S', 'x', x'', '/', 0, 1, 1, 0, 1)", []).unwrap();
+        db.execute("INSERT INTO cookies VALUES ('.youtube.com', 'QUIET', 'x', x'', '/', ?1, 1, 1, 1, -1)", [chromium(now() + 3600)]).unwrap();
         db.execute("INSERT INTO cookies VALUES ('.youtube.com', 'OLD', 'x', x'', '/', ?1, 1, 1, 1, 1)", [chromium(now() - 5)]).unwrap();
         drop(db);
         let key = [2u8; 32];
         let mut s = CookieStore::load(dir.path(), &key).unwrap();
-        assert_eq!(s.take_in_chromium(dir.path()).unwrap(), 1);
+        assert_eq!(s.take_in_chromium(dir.path()).unwrap(), 2);
         assert!(!dir.path().join("Cookies").exists());
         let back: Vec<serde_json::Value> = serde_json::from_str(&s.restore_json()).unwrap();
-        assert_eq!(back[0]["name"], "LOGIN");
-        assert_eq!(back[0]["sameSite"], "no_restriction");
+        let same_site = |name: &str| back.iter().find(|c| c["name"] == name).unwrap()["sameSite"].clone();
+        assert_eq!(same_site("LOGIN"), "no_restriction");
+        assert_eq!(same_site("QUIET"), "unspecified");
     }
 }

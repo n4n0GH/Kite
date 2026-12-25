@@ -321,7 +321,9 @@ fn set_cookie_line(c: &serde_json::Value) -> Option<(String, String)> {
     line.push_str(match c["sameSite"].as_str() {
         Some("strict") => "; SameSite=Strict",
         Some("no_restriction") => "; SameSite=None",
-        _ => "; SameSite=Lax",
+        Some("lax") => "; SameSite=Lax",
+        // (It said nothing, which is not the same.)
+        _ => "",
     });
     let session = c["session"].as_bool().unwrap_or(true);
     let expires = c["expirationDate"].as_f64().unwrap_or(0.0) as i64;
@@ -2368,6 +2370,10 @@ mod cookie_copy_tests {
         let (url, line) = set_cookie_line(&host).unwrap();
         assert_eq!(url, "https://accounts.google.com/");
         assert_eq!(line, "__Host-x=1; Path=/; Secure; SameSite=Lax");
+        // (What a site did not say is not said for it: such a cookie goes everywhere.)
+        let c = serde_json::json!({"name": "y", "value": "2", "domain": "example.com", "path": "/", "secure": false,
+            "httpOnly": false, "session": true, "expirationDate": 0.0, "sameSite": "unspecified"});
+        assert_eq!(set_cookie_line(&c).unwrap().1, "y=2; Path=/");
         let bad = serde_json::json!({"name": "a", "value": "x; Domain=evil.com", "domain": "example.com"});
         assert!(set_cookie_line(&bad).is_none());
     }

@@ -150,6 +150,7 @@ fn known() -> Known {
     pixels::discard::known(&mut known);
     pixels::placeholder::known(&mut known);
     net_traits::site_rules::known(&mut known);
+    net_traits::cookie_sites::known(&mut known);
     net_traits::user_agents::known(&mut known);
     paint_api::known(&mut known);
     script::known(&mut known);

@@ -972,7 +972,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  if font_face_rules_conflict(
                      &known_font_face.font_face_rule_entry.descriptors,
                      &borrowed_rule.descriptors,
-@@ -1694,13 +2064,32 @@
+@@ -1694,13 +2064,35 @@
                  // This @font-face rule was already present in the cascade prior to this update.
                  // But if during this update we inserted a rule with higher priority that overrides this one
                  // then we should not update its generation so it will be dropped at the end.
@@ -992,6 +992,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +                        difference
 +                            .removed_font_faces
 +                            .push(entry.font_face_rule_entry.clone());
++                        difference
++                            .overridden_font_faces
++                            .push(entry.font_face_rule_entry.clone());
 +                    }
 +                    entry.generation = self.generation;
 +                    entry
@@ -1010,7 +1013,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                      number_of_unchanged_rules += 1;
  
                      let previous_cascade_index_of_this_rule = known_font_faces_for_family
-@@ -1715,7 +2104,24 @@
+@@ -1715,7 +2107,24 @@
                  }
              } else if conflicting_declaration_with_higher_priority_exists {
                  // This (new) rule does not apply to the document because another rule with higher cascade priority
@@ -1036,7 +1039,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  continue;
              } else {
                  // This is a new rule that does not conflict with anything that previously existed, so insert it.
-@@ -1723,6 +2129,7 @@
+@@ -1723,6 +2132,7 @@
                      cascade_index: AtomicUsize::new(cascade_index),
                      descriptors: borrowed_rule.descriptors.clone(),
                      rule: rule_with_origin.rule,
@@ -1044,7 +1047,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
                  });
                  difference
                      .added_font_faces
-@@ -1730,6 +2137,8 @@
+@@ -1730,6 +2140,8 @@
                  known_font_faces_for_family.push(KnownFontFaceRule {
                      font_face_rule_entry,
                      generation: self.generation,
