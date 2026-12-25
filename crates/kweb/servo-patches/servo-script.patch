@@ -33549,7 +33549,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
              return validatable.is_instance_validatable(cx.no_gc()) &&
                  !validatable.satisfies_constraints();
-@@ -5834,6 +6912,14 @@
+@@ -5834,9 +6912,19 @@
              return;
          }
  
@@ -33563,8 +33563,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
          // Add a pending restyle for this node which captures a snapshot of the state
          // before the change.
-         {
-@@ -6052,7 +7138,9 @@
+-        {
++        // (kweb: not for one that is not in the document, as for its attributes: it is styled
++        // once it is inserted. Every `<img>` changes its state before that.)
++        if self.upcast::<Node>().is_connected() {
+             let document = self.owner_document_unrooted(no_gc);
+             let mut entry = document.ensure_pending_restyle(self);
+             if entry.snapshot.is_none() {
+@@ -6052,7 +7140,9 @@
          // >  - element's node document is not fully active; or
          // >  - element is not an a element and is not connected.
          let document = self.owner_document();
@@ -33575,7 +33581,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn get_computed_role(&self, cx: &mut JSContext) -> Option<DOMString> {
-@@ -6302,3 +7390,25 @@
+@@ -6302,3 +7392,25 @@
          Some(NodeTraits::owner_window(self))
      }
  }
@@ -42469,7 +42475,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  use atomic_refcell::{AtomicRef, AtomicRefCell};
  use bytes::Bytes;
-@@ -73,6 +74,7 @@
+@@ -13,7 +14,7 @@
+ use html5ever::{LocalName, Prefix, QualName, local_name, ns};
+ use js::context::{JSContext, NoGC};
+ use js::rust::HandleObject;
+-use layout_api::BoxAreaType;
++use layout_api::{BoxAreaType, ShownAlternativeText};
+ use mime::{self, Mime};
+ use net_traits::image_cache::{
+     Image, ImageCache, ImageCacheResult, ImageOrMetadataAvailable, ImageResponse, PendingImageId,
+@@ -30,6 +31,8 @@
+ use servo_url::origin::MutableOrigin;
+ use style::Atom;
+ use style::attr::{AttrValue, LengthOrPercentageOrAuto, parse_unsigned_integer};
++use style::context::QuirksMode;
++use stylo_dom::ElementState;
+ 
+ use crate::dom::activation::Activatable;
+ use crate::dom::bindings::cell::AtomicSafeBorrowMut;
+@@ -73,6 +76,7 @@
  use crate::dom::{RootedPromise, TracedPromise};
  use crate::event_loop::document_loader::{LoadBlocker, LoadType};
  use crate::event_loop::script_thread::ScriptThread;
@@ -42477,7 +42501,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::fetch::fetch::{RequestWithGlobalScope, create_a_potential_cors_request};
  use crate::fetch::network_listener::{self, FetchResponseListener, ResourceTimingListener};
  use crate::realms::enter_auto_realm;
-@@ -133,6 +135,9 @@
+@@ -133,6 +137,9 @@
      line_number: u64,
      image_request: Cell<ImageRequestPhase>,
      generation: Cell<u32>,
@@ -42487,7 +42511,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HTMLImageElement {
-@@ -163,11 +168,27 @@
+@@ -163,11 +170,27 @@
  
      /// Gets the copy of the raster image data.
      pub(crate) fn get_raster_image_data(&self) -> Option<Snapshot> {
@@ -42520,7 +42544,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
-@@ -183,6 +204,8 @@
+@@ -183,6 +206,8 @@
      aborted: bool,
      url: ServoUrl,
      element: Trusted<HTMLImageElement>,
@@ -42529,7 +42553,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl FetchResponseListener for ImageContext {
-@@ -200,6 +223,7 @@
+@@ -200,6 +225,7 @@
          metadata: Result<FetchMetadata, NetworkError>,
      ) {
          debug!("got {:?} for {:?}", metadata.as_ref().map(|_| ()), self.url);
@@ -42537,7 +42561,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 14.5 of https://html.spec.whatwg.org/multipage/#img-environment-changes
          if let Ok(fetch_metadata) = metadata.as_ref() &&
-@@ -233,7 +257,9 @@
+@@ -233,7 +259,9 @@
          request_id: RequestId,
          payload: Bytes,
      ) {
@@ -42548,7 +42572,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              self.image_cache.notify_pending_response(
                  self.id,
                  FetchResponseMsg::ProcessResponseChunk(request_id, payload),
-@@ -242,13 +268,22 @@
+@@ -242,13 +270,22 @@
      }
  
      fn process_response_eof(
@@ -42572,7 +42596,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.image_cache.notify_pending_response(
              self.id,
              FetchResponseMsg::ProcessResponseEOF(request_id, response.clone(), timing.clone()),
-@@ -289,18 +324,23 @@
+@@ -289,18 +326,23 @@
      /// Update the current image with a valid URL.
      fn fetch_image(&self, cx: &mut JSContext, img_url: &ServoUrl) {
          let window = self.owner_window_unrooted(cx.no_gc());
@@ -42599,7 +42623,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ImageCacheResult::Available(ImageOrMetadataAvailable::MetadataAvailable(
                  metadata,
                  id,
-@@ -316,11 +356,32 @@
+@@ -316,11 +358,32 @@
                  self.register_image_cache_callback(id, ChangeType::Element);
              },
              ImageCacheResult::FailedToLoadOrDecode => {
@@ -42633,7 +42657,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn register_image_cache_callback(&self, id: PendingImageId, change_type: ChangeType) {
          let trusted_node = Trusted::new(self);
          let generation = self.generation_id();
-@@ -367,6 +428,7 @@
+@@ -367,6 +430,7 @@
              aborted: false,
              element: Trusted::new(self),
              url: img_url.clone(),
@@ -42641,7 +42665,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
  
          // https://html.spec.whatwg.org/multipage/#update-the-image-data steps 17-20
-@@ -387,6 +449,15 @@
+@@ -387,6 +451,15 @@
              request = request.initiator(Initiator::ImageSet);
          }
  
@@ -42657,7 +42681,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // This is a background load because the load blocker already fulfills the
          // purpose of delaying the document's load event.
          document.fetch_background(request, context);
-@@ -430,6 +501,14 @@
+@@ -430,6 +503,14 @@
  
      /// <https://html.spec.whatwg.org/multipage/#update-the-image-data>
      fn process_image_response(&self, cx: &mut JSContext, image: ImageResponse) {
@@ -42672,7 +42696,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 27. As soon as possible, jump to the first applicable entry from the following list:
  
          // TODO => "If the resource type is multipart/x-mixed-replace"
-@@ -510,20 +589,54 @@
+@@ -453,6 +534,7 @@
+                 // available.
+                 self.current_request.safe_borrow_mut(cx.no_gc()).state = State::PartiallyAvailable;
+                 self.current_request.safe_borrow_mut(cx.no_gc()).metadata = Some(meta);
++                self.note_broken(cx.no_gc());
+                 (false, false)
+             },
+             (ImageResponse::MetadataLoaded(_), ImageRequestPhase::Pending) => {
+@@ -502,6 +584,7 @@
+ 
+                 // Step 3. Set the current request's state to broken.
+                 self.current_request.safe_borrow_mut(cx.no_gc()).state = State::Broken;
++                self.note_broken(cx.no_gc());
+ 
+                 self.load_broken_image_icon(cx.no_gc());
+ 
+@@ -510,20 +593,54 @@
              },
          };
  
@@ -42685,14 +42725,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            Some(atom!("load"))
 +        } else {
 +            trigger_image_error.then(|| atom!("error"))
-         }
++        }
 +    }
- 
--        // Fire image.onerror
--        if trigger_image_error {
--            self.fire_event_including_host(cx, atom!("error"));
--            self.upcast::<EventTarget>()
--                .fire_event(cx, atom!("loadend"));
++
 +    /// (kweb) How long the page waits to hear that a picture could not be loaded: not at all,
 +    /// but for one address that failed more than five times in a row in this element. A handler
 +    /// that sets the address again each time asks the server for ever, as fast as it answers
@@ -42713,9 +42748,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    pub(crate) fn tell_of_failure(&self, cx: &mut JSContext, generation: u32) {
 +        if self.generation_id() == generation {
 +            self.fire_events_now(cx, atom!("error"));
-+        }
+         }
 +    }
-+
+ 
+-        // Fire image.onerror
+-        if trigger_image_error {
+-            self.fire_event_including_host(cx, atom!("error"));
+-            self.upcast::<EventTarget>()
+-                .fire_event(cx, atom!("loadend"));
 +    fn fire_events_of_response(&self, cx: &mut JSContext, event: Atom) {
 +        if event != atom!("error") {
 +            *self.failed_again.borrow_mut() = None;
@@ -42737,7 +42777,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// The response part of
-@@ -1074,8 +1187,17 @@
+@@ -591,6 +708,7 @@
+             },
+         };
+ 
++        self.note_broken(cx.no_gc());
+         if matches!(state, State::Broken) {
+             self.reject_image_decode_promises(cx);
+         } else if matches!(state, State::CompletelyAvailable) {
+@@ -875,6 +993,7 @@
+         // Always first set the current request to unavailable, ensuring img.complete is false.
+         // <https://html.spec.whatwg.org/multipage/#when-to-obtain-images>
+         self.current_request.safe_borrow_mut(cx.no_gc()).state = State::Unavailable;
++        self.note_broken(cx.no_gc());
+ 
+         // TODO Step 3. Let previousURL be the current request's current URL.
+ 
+@@ -1074,8 +1193,17 @@
          };
  
          match cache_result {
@@ -42757,7 +42813,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      selected_source,
                      generation,
                      selected_pixel_density,
-@@ -1296,6 +1418,7 @@
+@@ -1280,7 +1408,13 @@
+         creator: ElementCreator,
+     ) -> HTMLImageElement {
+         HTMLImageElement {
+-            htmlelement: HTMLElement::new_inherited(local_name, prefix, document),
++            // (kweb: without a picture until one is asked for, see `note_broken`.)
++            htmlelement: HTMLElement::new_inherited_with_state(
++                ElementState::BROKEN,
++                local_name,
++                prefix,
++                document,
++            ),
+             image_request: Cell::new(ImageRequestPhase::Current),
+             current_request: AtomicRefCell::new(Box::new(ImageRequest {
+                 state: State::Unavailable,
+@@ -1296,6 +1430,7 @@
              pending_request: DomRefCell::new(None),
              form_owner: Default::default(),
              generation: Default::default(),
@@ -42765,7 +42836,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              source_set: DomRefCell::new(SourceSet::new()),
              dimension_attribute_source: Default::default(),
              last_selected_source: DomRefCell::new(None),
-@@ -1489,6 +1612,17 @@
+@@ -1370,6 +1505,21 @@
+         self.generation.get()
+     }
+ 
++    /// (kweb) Keeps the element's state in step with the current request's: whether there is
++    /// no picture to show, because it could not be loaded or because none was asked for
++    /// (`:-moz-broken`, by which the alternative text is shown). While a picture is being
++    /// loaded, or waits to come near the view, it is not broken.
++    fn note_broken(&self, no_gc: &NoGC) {
++        let broken = matches!(self.current_request.borrow().state, State::Broken);
++        let element = self.upcast::<Element>();
++        if element.state().contains(ElementState::BROKEN) == broken {
++            return;
++        }
++        element.set_state(no_gc, ElementState::BROKEN, broken);
++        // (The box is another one: of the text, or of the picture.)
++        element.upcast::<Node>().dirty(no_gc, NodeDamage::Other);
++    }
++
+     fn load_broken_image_icon(&self, no_gc: &NoGC) {
+         let window = self.owner_window();
+         let Some(broken_image_icon) = window.image_cache().get_broken_image_icon() else {
+@@ -1430,14 +1580,22 @@
+         // then return the width and height of element's content box, in CSS pixels. [CSS]
+         // Transforms don't change the content box size, only map it to a new coordinate system.
+         // <https://drafts.csswg.org/css-transforms-1/#transform-rendering>
+-        if let Some(content_box) =
+-            element
+-                .owner_window()
+-                .box_area_query(cx, element.upcast(), BoxAreaType::Content, true)
+-        {
++        // (kweb: rounded, as other browsers do it. An alternative text that is shown in place
++        // of the picture is within lines: then the size is that of its first piece, as in
++        // Firefox.)
++        let window = element.owner_window();
++        let content_box = window
++            .box_area_query(cx, element.upcast(), BoxAreaType::Content, true)
++            .or_else(|| {
++                window
++                    .box_areas_query(cx, element.upcast(), BoxAreaType::Content)
++                    .first()
++                    .copied()
++            });
++        if let Some(content_box) = content_box {
+             return (
+-                content_box.size.width.to_px() as u32,
+-                content_box.size.height.to_px() as u32,
++                content_box.size.width.to_nearest_px() as u32,
++                content_box.size.height.to_nearest_px() as u32,
+             );
+         }
+         // Step 2. Let width and height be 0.
+@@ -1489,6 +1647,17 @@
          // Step 6. If intrinsicHeight is not absent, then set intrinsicHeight to intrinsicHeight divided by density.
          // Step 7. Return the result of applying the default sizing algorithm with intrinsicWidth,
          // intrinsicHeight, and intrinsicRatio, using a default object size of 300 by 150.
@@ -42783,7 +42906,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let intrinsic_width = current_request
              .metadata
              .map(|metadata| (metadata.width as f64 / density) as u32)
-@@ -1614,6 +1748,10 @@
+@@ -1589,7 +1758,27 @@
+     }
+ 
+     pub(crate) fn showing_broken_image_icon(self) -> bool {
+-        matches!(self.current_request().state, State::Broken)
++        self.upcast::<Element>()
++            .get_state_for_layout()
++            .contains(ElementState::BROKEN)
++    }
++
++    /// (kweb) The alternative text, if it is shown because there is no picture.
++    pub(crate) fn shown_alternative_text(self) -> Option<ShownAlternativeText> {
++        if !self.showing_broken_image_icon() {
++            return None;
++        }
++        let text = self
++            .upcast::<Element>()
++            .get_attr_val_for_layout(&ns!(), &local_name!("alt"))
++            .filter(|text| !text.is_empty())?;
++        // (The picture of an `<input type=image>` is as large as the button says.)
++        let node = self.upcast::<Node>();
++        Some(ShownAlternativeText {
++            text: text.to_owned(),
++            boxed_if_sized: node.owner_doc_for_layout().quirks_mode() == QuirksMode::Quirks &&
++                !node.is_in_ua_widget(),
++        })
+     }
+ 
+     pub(crate) fn width(self) -> LengthOrPercentageOrAuto {
+@@ -1614,6 +1803,10 @@
  }
  
  impl HTMLImageElementMethods<crate::DomTypeHolder> for HTMLImageElement {
@@ -42794,7 +42946,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-image>
      fn Image(
          cx: &mut JSContext,
-@@ -1705,6 +1843,19 @@
+@@ -1705,6 +1898,19 @@
      // <https://html.spec.whatwg.org/multipage/#dom-img-width>
      make_dimension_uint_setter!(SetWidth, "width");
  
@@ -42814,7 +42966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // <https://html.spec.whatwg.org/multipage/#dom-img-height>
      fn Height(&self, cx: &mut JSContext) -> u32 {
          // > The height getter steps are to return the height of this's dimensions.
-@@ -1795,6 +1946,36 @@
+@@ -1795,6 +2001,36 @@
      // <https://html.spec.whatwg.org/multipage/#dom-img-referrerpolicy>
      make_setter!(SetReferrerPolicy, "referrerpolicy");
  
@@ -42851,6 +43003,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-img-decode>
      fn Decode(&self, cx: &mut JSContext) -> RootedPromise {
          // Step 1. Let promise be a new promise.
+@@ -1919,6 +2155,16 @@
+                     self.update_the_image_data(cx);
+                 }
+             },
++            // (kweb) Without a picture there is a box of the text, or one of the picture's
++            // size if there is no text.
++            &local_name!("alt")
++                if self
++                    .upcast::<Element>()
++                    .state()
++                    .contains(ElementState::BROKEN) =>
++            {
++                self.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
++            },
+             _ => {},
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/embedded_content/htmlmediaelement.rs b/servo-script/dom/html/embedded_content/htmlmediaelement.rs
 --- a/servo-script/dom/html/embedded_content/htmlmediaelement.rs
 +++ b/servo-script/dom/html/embedded_content/htmlmediaelement.rs
@@ -47957,7 +48126,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/image_input_type.rs b/servo-script/dom/html/form_controls/input_type/image_input_type.rs
 --- a/servo-script/dom/html/form_controls/input_type/image_input_type.rs
 +++ b/servo-script/dom/html/form_controls/input_type/image_input_type.rs
-@@ -157,6 +157,10 @@
+@@ -61,7 +61,10 @@
+         attr: AttrRef<'_>,
+         _: AttributeMutation,
+     ) {
+-        if matches!(*attr.local_name(), local_name!("src") | local_name!("alt")) {
++        if matches!(
++            *attr.local_name(),
++            local_name!("src") | local_name!("alt") | local_name!("value")
++        ) {
+             self.update_shadow_tree(cx, input);
+         }
+     }
+@@ -157,6 +160,10 @@
      pub(crate) fn new(cx: &mut JSContext, shadow_root: &Node) -> Self {
          let document = shadow_root.owner_document();
          let img = Self::create_element_in_ua_shadowroot(cx, &document, local_name!("img"));
@@ -47968,6 +48149,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // An inline image would sit on the baseline, making the input taller than the image.
          img.set_string_attribute(
              cx,
+@@ -177,7 +184,14 @@
+     fn update(&self, cx: &mut JSContext, _: &ImageInputType, input_element: &HTMLInputElement) {
+         let input_element = input_element.upcast::<Element>();
+         for name in [&local_name!("src"), &local_name!("alt")] {
+-            let new = input_element.get_attribute_string_value(name);
++            let mut new = input_element.get_attribute_string_value(name);
++            // (kweb) A button always says something if its picture is not there: its value
++            // without an alternative text, and without that what a submit button says.
++            if new.is_none() && *name == local_name!("alt") {
++                new = input_element
++                    .get_attribute_string_value(&local_name!("value"))
++                    .or_else(|| Some("Submit Query".into()));
++            }
+             let image_element = self.image_element.upcast::<Element>();
+             if new == image_element.get_attribute_string_value(name) {
+                 continue;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/html/form_controls/input_type/mod.rs b/servo-script/dom/html/form_controls/input_type/mod.rs
 --- a/servo-script/dom/html/form_controls/input_type/mod.rs
 +++ b/servo-script/dom/html/form_controls/input_type/mod.rs
@@ -58506,7 +58703,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn replaced_is_selected(&self) -> bool {
          let unsafe_self = self.unsafe_get();
          if !unsafe_self.get_flag(NodeFlags::OVERLAPS_DOCUMENT_SELECTION) ||
-@@ -386,6 +401,46 @@
+@@ -342,6 +357,11 @@
+             .unwrap_or_default()
+     }
+ 
++    pub(crate) fn shown_alternative_text(self) -> Option<layout_api::ShownAlternativeText> {
++        self.downcast::<HTMLImageElement>()?
++            .shown_alternative_text()
++    }
++
+     pub(crate) fn canvas_data(self) -> Option<HTMLCanvasData> {
+         self.downcast::<HTMLCanvasElement>()
+             .map(|canvas| canvas.data())
+@@ -386,6 +406,46 @@
          self.unsafe_get().is_in_ua_widget()
      }
  
@@ -107065,7 +107274,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              NonTSPseudoClass::Checked |
              NonTSPseudoClass::Default |
              NonTSPseudoClass::Defined |
-@@ -840,7 +984,14 @@
+@@ -825,6 +969,7 @@
+             NonTSPseudoClass::Indeterminate |
+             NonTSPseudoClass::Invalid |
+             NonTSPseudoClass::Modal |
++            NonTSPseudoClass::MozBroken |
+             NonTSPseudoClass::MozInert |
+             NonTSPseudoClass::MozMeterOptimum |
+             NonTSPseudoClass::MozMeterSubOptimum |
+@@ -840,7 +985,14 @@
              NonTSPseudoClass::Target |
              NonTSPseudoClass::UserInvalid |
              NonTSPseudoClass::UserValid |
@@ -107081,7 +107298,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  .element
                  .get_state_for_layout()
                  .contains(pseudo_class.state_flag()),
-@@ -852,7 +1003,10 @@
+@@ -852,7 +1004,10 @@
          pseudo: &PseudoElement,
          _context: &mut MatchingContext<Self::Impl>,
      ) -> bool {
@@ -107093,7 +107310,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[inline]
-@@ -868,6 +1022,15 @@
+@@ -868,6 +1023,15 @@
                      .get_attr_val_for_layout(&ns!(), &local_name!("href"))
                      .is_some()
              },
@@ -107109,7 +107326,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => false,
          }
      }
-@@ -934,6 +1097,24 @@
+@@ -934,6 +1098,24 @@
          {
              p.element.insert_selector_flags(flags);
          }
@@ -107186,7 +107403,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Get the first child of this node.
      ///
      /// # Safety
-@@ -299,6 +310,10 @@
+@@ -283,6 +294,10 @@
+         self.node.showing_broken_image_icon()
+     }
+ 
++    fn shown_alternative_text(&self) -> Option<layout_api::ShownAlternativeText> {
++        self.node.shown_alternative_text()
++    }
++
+     fn image_data(&self) -> Option<(Option<Image>, Option<ImageMetadata>)> {
+         self.node.image_data()
+     }
+@@ -299,6 +314,10 @@
          self.node.media_data()
      }
  

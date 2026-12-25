@@ -181,6 +181,15 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - `window.open` and links with a target open a tab shown by kweb.
 - Zoom with Ctrl and plus or minus, and Kite's other shortcuts while the page has the
   keyboard.
+- A picture that isn't there shows its alternative text (2026-12-25: it was a broken icon
+  whatever the page said), as in Firefox: a picture that couldn't be loaded or read, or
+  that has no address, is an ordinary element whose `::before` holds the `alt` text. The
+  text wraps and is styled as any other, and the size the page gives counts only where it
+  would for a `<span>` (a block, a flex item). In quirks mode a picture with a width and
+  height keeps its box, with the text beside the icon. Without an `alt` there is the icon
+  in a box of 24 pixels; with `alt=""` nothing, or an empty box of the size given. A
+  picture button says its text, else its value, else "Submit Query". The state behind it
+  is `:-moz-broken`, for the engine's own sheets only. `site/alttext1.html`.
 - The context menu: Kite's own page menu, on a link, a picture, a video or sound,
   selected text, a field and the page. Opening a link in a new tab from it; Play / Pause,
   Loop and Show Controls on a video or sound.
@@ -2272,6 +2281,11 @@ outside what has the focus is not regarded: the first Tab in a page was lost to 
 Pages say `toolkit: Gecko`. By that Orca reads them with what it has for web pages: moving by
 headings, links and form fields, reading by lines, tables, live regions. Its script for programs
 made with Qt knows nothing of those.
+
+White space that stands alone between two elements where a line is wrapped is not shown and has
+no fragment in layout, but it keeps the words apart: the line box remembers it
+(`PositioningFragment::wrapped_at`). Without that `<b>one</b> <i>two</i>` was read as one word
+when the line happened to end there.
 
 Two things in it are for Orca's sake. The document has a `tag`, as Chromium's has; without one the
 arrow keys stop at each block right below it. And what has `role="status"` is told as a section

@@ -8021,7 +8021,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
      FocusWithin,
      FocusVisible,
      Fullscreen,
-@@ -405,10 +774,38 @@
+@@ -390,6 +759,9 @@
+     Lang(Lang),
+     Link,
+     Modal,
++    /// (kweb) An `<img>` that has no picture to show: it failed to load, or none was asked
++    /// for. Only for the engine's own sheets, as in Firefox.
++    MozBroken,
+     MozInert,
+     MozMeterOptimum,
+     MozMeterSubOptimum,
+@@ -405,10 +777,38 @@
      Required,
      ServoNonZeroBorder,
      Target,
@@ -8060,7 +8070,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  }
  
  impl ::selectors::parser::NonTSPseudoClass for NonTSPseudoClass {
-@@ -419,9 +816,19 @@
+@@ -419,9 +819,19 @@
  
      #[inline]
      fn is_user_action_state(&self) -> bool {
@@ -8081,7 +8091,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          )
      }
  
-@@ -437,26 +844,69 @@
+@@ -437,26 +847,69 @@
      {
          use self::NonTSPseudoClass::*;
          if let Lang(ref lang) = *self {
@@ -8152,7 +8162,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              Self::FocusVisible => ":focus-visible",
              Self::FocusWithin => ":focus-within",
              Self::Fullscreen => ":fullscreen",
-@@ -481,11 +931,25 @@
+@@ -467,6 +920,7 @@
+             Self::Link => ":link",
+             Self::Modal => ":modal",
+             Self::MozInert => ":-moz-inert",
++            Self::MozBroken => ":-moz-broken",
+             Self::MozMeterOptimum => ":-moz-meter-optimum",
+             Self::MozMeterSubOptimum => ":-moz-meter-sub-optimum",
+             Self::MozMeterSubSubOptimum => ":-moz-meter-sub-sub-optimum",
+@@ -481,11 +935,25 @@
              Self::Required => ":required",
              Self::ServoNonZeroBorder => ":-servo-nonzero-border",
              Self::Target => ":target",
@@ -8179,7 +8197,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
          })
      }
  }
-@@ -504,6 +968,9 @@
+@@ -504,6 +972,9 @@
              Self::Disabled => ElementState::DISABLED,
              Self::Enabled => ElementState::ENABLED,
              Self::Focus => ElementState::FOCUS,
@@ -8189,7 +8207,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              Self::FocusVisible => ElementState::FOCUSRING,
              Self::FocusWithin => ElementState::FOCUS_WITHIN,
              Self::Fullscreen => ElementState::FULLSCREEN,
-@@ -531,7 +998,28 @@
+@@ -513,6 +984,7 @@
+             Self::Invalid => ElementState::INVALID,
+             Self::Link => ElementState::UNVISITED,
+             Self::Modal => ElementState::MODAL,
++            Self::MozBroken => ElementState::BROKEN,
+             Self::MozInert => ElementState::INERT,
+             Self::MozMeterOptimum => ElementState::OPTIMUM,
+             Self::MozMeterSubOptimum => ElementState::SUB_OPTIMUM,
+@@ -531,7 +1003,28 @@
              Self::UserValid => ElementState::USER_VALID,
              Self::Valid => ElementState::VALID,
              Self::Visited => ElementState::VISITED,
@@ -8219,7 +8245,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
                  ElementState::empty()
              },
          }
-@@ -622,11 +1110,20 @@
+@@ -622,11 +1115,20 @@
              "active" => NonTSPseudoClass::Active,
              "any-link" => NonTSPseudoClass::AnyLink,
              "autofill" => NonTSPseudoClass::Autofill,
@@ -8240,7 +8266,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "focus" => NonTSPseudoClass::Focus,
              "focus-visible" => NonTSPseudoClass::FocusVisible,
              "focus-within" => NonTSPseudoClass::FocusWithin,
-@@ -646,10 +1143,25 @@
+@@ -646,10 +1148,25 @@
              "read-write" => NonTSPseudoClass::ReadWrite,
              "required" => NonTSPseudoClass::Required,
              "target" => NonTSPseudoClass::Target,
@@ -8266,7 +8292,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "-moz-inert" => {
                  if !self.in_user_agent_stylesheet() {
                      return Err(ParseError::custom(
-@@ -690,22 +1202,95 @@
+@@ -669,6 +1186,14 @@
+                 }
+                 NonTSPseudoClass::MozTopmostModal
+             },
++            "-moz-broken" => {
++                if !self.in_user_agent_stylesheet() {
++                    return Err(ParseError::custom(
++                        SelectorParseErrorKind::UnexpectedIdent
++                    ))
++                }
++                NonTSPseudoClass::MozBroken
++            },
+             "-servo-nonzero-border" => {
+                 if !self.in_user_agent_stylesheet() {
+                     return Err(ParseError::custom(
+@@ -690,22 +1215,95 @@
          after_part: bool,
      ) -> Result<NonTSPseudoClass, ParseError> {
          let pseudo_class = match_ignore_ascii_case! { &name,
@@ -8363,7 +8404,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "before" => Before,
              "after" => After,
              "backdrop" => Backdrop,
-@@ -714,9 +1299,14 @@
+@@ -714,9 +1312,14 @@
              "first-letter" => FirstLetter,
              "first-line" if crate::pref!("layout.css.first-line.enabled") => FirstLine,
              "marker" => Marker,
@@ -8378,7 +8419,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
              "-servo-text-control-inner-container" => {
                  if !self.in_user_agent_stylesheet() {
                      return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
-@@ -769,7 +1359,16 @@
+@@ -769,7 +1372,16 @@
                  }
                  ServoTableWrapper
              },
@@ -8396,7 +8437,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo/ser
  
          };
  
-@@ -1018,33 +1617,28 @@
+@@ -1018,33 +1630,28 @@
  
          let mut current_tag_subtag = tag_subtags.next();
  
