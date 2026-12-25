@@ -72,7 +72,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Sender for the constellation’s response to our request.
      pub response_sender: GenericSender<Option<AuxiliaryWebViewCreationResponse>>,
  }
-@@ -655,6 +678,19 @@
+@@ -624,6 +647,28 @@
+     pub type_: WindowSizeType,
+ }
+ 
++/// (kweb) What a document that has loaded is, as far as an `<object>` has to know it that
++/// shows the document in a frame of its own: whether to show its fallback content instead,
++/// or an `<img>`, and how large the thing is by itself. The page the element is in can't
++/// look at a document of another origin, and may be in another process.
++#[derive(Clone, Debug, Deserialize, MallocSizeOf, PartialEq, Serialize)]
++pub enum LoadedContent {
++    /// Nothing that was asked for: an error page, of the server or of the engine.
++    Failed,
++    /// A picture.
++    Image,
++    /// A document without a size of its own.
++    Document,
++    /// An SVG document: the lengths its root says, in CSS pixels, and its proportions.
++    Svg {
++        width: Option<f64>,
++        height: Option<f64>,
++        ratio: Option<(f64, f64)>,
++    },
++    /// What an `<object>` doesn't show: a sound for one.
++    Other,
++}
++
+ /// An enum that describe a type of keyboard scroll.
+ #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+ pub enum KeyboardScroll {
+@@ -655,6 +700,19 @@
      NoLongerActive,
  }
  
@@ -92,7 +121,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  /// Identifies a category of events/notifications that a pipeline can register
  /// interest in with the constellation. When a pipeline has active listeners for
  /// events in a given category, it registers interest so the constellation only
-@@ -802,6 +838,9 @@
+@@ -796,12 +854,17 @@
+     LoadFinished {
+         aborted: bool,
+         initial_about_blank: bool,
++        /// (kweb) What came, for an `<object>` that may be showing it.
++        content: LoadedContent,
+     },
+     /// A new load has been requested, with an option to replace the current entry once loaded
+     /// instead of adding a new entry.
      LoadUrl(LoadData, NavigationHistoryBehavior, TargetSnapshotParams),
      /// Abort loading after sending a LoadUrl message.
      AbortLoadUrl,
@@ -102,7 +139,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Post a message to the currently active window of a given browsing context.
      PostMessage {
          /// The target of the posted message.
-@@ -826,6 +865,24 @@
+@@ -826,6 +889,24 @@
      ReplaceHistoryState(HistoryStateId, ServoUrl),
      /// Gets the length of the joint session history from the constellation.
      JointSessionHistoryLength(GenericSender<u32>),
@@ -127,7 +164,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Notification that this iframe should be removed.
      /// Returns a list of pipelines which were closed.
      RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
-@@ -878,6 +935,10 @@
+@@ -878,6 +959,10 @@
      ForwardKeyboardScroll(PipelineId, KeyboardScroll),
      /// Notify the Constellation of the screenshot readiness of a given pipeline.
      RespondToScreenshotReadinessRequest(ScreenshotReadinessResponse),
@@ -138,7 +175,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Request the constellation to force garbage collection in all `ScriptThread`'s.
      TriggerGarbageCollection,
      /// Request to acquire a wake lock of the given type. The constellation will track the
-@@ -937,3 +998,16 @@
+@@ -937,3 +1022,16 @@
      /// [`BrowsingContextId`] as the starting point and in the given direction.
      Sequential(SequentialFocusDirection, Option<BrowsingContextId>),
  }

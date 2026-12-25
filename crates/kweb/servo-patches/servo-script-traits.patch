@@ -6,7 +6,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use servo_config::prefs::PrefValue;
  use servo_constellation_traits::{
 -    KeyboardScroll, LoadData, NavigationHistoryBehavior, PaintMetricEvent, RemoteFocusOperation,
-+    KeyboardScroll, LoadData, NavigationHistoryBehavior, PaintMetricEvent, Redirected, RemoteFocusOperation,
++    KeyboardScroll, LoadData, LoadedContent, NavigationHistoryBehavior, PaintMetricEvent, Redirected, RemoteFocusOperation,
      ScriptToConstellationSender, ScrollStateUpdate, ServiceWorkerState, StructuredSerializedData,
      TargetSnapshotParams, WindowSizeType,
  };
@@ -54,3 +54,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Notifies the script that the document associated with this pipeline should 'unload'.
      UnloadDocument(PipelineId),
      /// Notifies the script that a pipeline should be closed.
+@@ -289,6 +303,8 @@
+         aborted: bool,
+         /// Whether the document that loaded was the initial about:blank.
+         initial_about_blank: bool,
++        /// (kweb) What came, for an `<object>`.
++        content: LoadedContent,
+     },
+     /// Cause a `storage` event to be dispatched at the appropriate window.
+     /// The strings are key, old value and new value.
