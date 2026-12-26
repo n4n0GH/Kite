@@ -23,9 +23,9 @@ Kirigami.ScrollablePage {
     readonly property var shown: {
         const q = search.text.trim().toLowerCase()
         if (!q) return sites
-        return sites.filter(s => s.site.toLowerCase().includes(q) || s.cookies.some(c => c.name.toLowerCase().includes(q) || c.domain.toLowerCase().includes(q)))
+        return sites.filter(s => s.site.toLowerCase().includes(q) || s.cookies.some(c => c.name.toLowerCase().includes(q) || c.domain.toLowerCase().includes(q)) || s.workers.some(k => k.scope.toLowerCase().includes(q)))
     }
-    readonly property int total: sites.reduce((n, s) => n + s.cookies.length, 0)
+    readonly property int total: sites.reduce((n, s) => n + s.cookies.length + s.workers.length, 0)
     Component.onCompleted: reload()
     // Sites keep setting and removing them, and removing takes a moment.
     Timer { interval: 1000; repeat: true; running: true; onTriggered: page.reload() }
@@ -33,6 +33,12 @@ Kirigami.ScrollablePage {
     function expires(c) {
         if (c.session) return "Until Kite closes"
         return "Until " + new Date(c.expirationDate * 1000).toLocaleDateString(Qt.locale(), Locale.ShortFormat)
+    }
+    function amount(s) {
+        const out = []
+        if (s.cookies.length || !s.workers.length) out.push(s.cookies.length + (s.cookies.length === 1 ? " cookie" : " cookies"))
+        if (s.workers.length) out.push(s.workers.length + (s.workers.length === 1 ? " service worker" : " service workers"))
+        return out.join(", ")
     }
     // The two engines keep their cookies apart: whose each is.
     function flags(c) {
@@ -70,7 +76,7 @@ Kirigami.ScrollablePage {
             wrapMode: Text.Wrap
             opacity: 0.7
             font: Kirigami.Theme.smallFont
-            text: "Those of regular windows, in QtWebEngine and in kweb, which keep theirs apart; private windows forget theirs on closing, and containers keep their own. To always allow or block a site's cookies, use its site settings."
+            text: "Those of regular windows, in QtWebEngine and in kweb, which keep theirs apart; private windows forget theirs on closing, and containers keep their own. To always allow or block a site's cookies, use its site settings. Service workers are scripts that sites leave in kweb to answer for their pages, also without a connection; they go with a site's cookies."
         }
         QQC2.Label {
             visible: page.shown.length === 0
@@ -101,7 +107,7 @@ Kirigami.ScrollablePage {
                         }
                     }
                     QQC2.Label { textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; text: site.modelData.site }
-                    QQC2.Label { opacity: 0.7; text: site.modelData.cookies.length + (site.modelData.cookies.length === 1 ? " cookie" : " cookies") }
+                    QQC2.Label { opacity: 0.7; text: page.amount(site.modelData) }
                     KiteToolButton {
                         icon.name: "configure"
                         display: QQC2.AbstractButton.IconOnly
@@ -115,6 +121,35 @@ Kirigami.ScrollablePage {
                         text: "Remove This Site's Cookies"
                         onClicked: Browser.removeSiteCookies(site.modelData.site)
                         QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                    }
+                }
+                Repeater {
+                    model: site.expanded ? site.modelData.workers : []
+                    delegate: RowLayout {
+                        id: workerRow
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Kirigami.Units.gridUnit * 2
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+                            QQC2.Label { Layout.fillWidth: true; elide: Text.ElideRight; text: "Service worker" }
+                            QQC2.Label {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                font: Kirigami.Theme.smallFont
+                                opacity: 0.7
+                                textFormat: Text.PlainText
+                                text: ["For " + workerRow.modelData.scope, Qt.locale().formattedDataSize(workerRow.modelData.size), "kweb"].join(" · ")
+                            }
+                        }
+                        KiteToolButton {
+                            icon.name: "edit-delete-remove"
+                            display: QQC2.AbstractButton.IconOnly
+                            text: "Remove Service Worker"
+                            onClicked: Browser.removeServiceWorker(workerRow.modelData.id)
+                            QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                        }
                     }
                 }
                 Repeater {

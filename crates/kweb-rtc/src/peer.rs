@@ -2,7 +2,8 @@
 //! (`media`), tied together for the page's `RTCPeerConnection`.
 
 use crate::jsep::{Line, Negotiator, Plan, Told, Trouble, Type, Way};
-use crate::media::{self, Desk, In, Out};
+use crate::media::{self, Desk, In, Out, Spot};
+use crate::transform::{Gate, Transform};
 use crate::transport::{Channel, Config, Connection, Identity, News, Order, Statistics};
 use crate::Kind;
 use kweb_capture::{Feed, Track};
@@ -26,6 +27,8 @@ pub struct Peer {
     /// By transceiver.
     tracks: HashMap<u32, Track>,
     received: HashMap<u32, (Track, Arc<Feed>)>,
+    /// Where a page can have a hand in what a transceiver sends (true) or receives.
+    gates: HashMap<(u32, bool), Arc<Gate>>,
     plan: Option<Plan>,
     early: Vec<String>,
     channels: u32,
@@ -43,6 +46,7 @@ impl Peer {
             tell,
             tracks: HashMap::new(),
             received: HashMap::new(),
+            gates: HashMap::new(),
             plan: None,
             early: Vec::new(),
             channels: 0,
@@ -146,25 +150,60 @@ impl Peer {
         let Some(plan) = self.plan.take() else { return };
         let (mut outs, mut ins) = (Vec::new(), Vec::new());
         for line in &plan.lines {
-            let Line::Media { mid, way, .. } = line else { continue };
+            let Line::Media { mid, way, sends: numbers, .. } = line else { continue };
             let Some(t) = self.negotiator.transceivers.iter().find(|t| t.mid.as_deref() == Some(mid)) else { continue };
             let (id, sends, receives) = (t.id, way.sends() && t.way.sends() && !t.stopping, way.receives() && t.way != Way::None && !t.stopping);
-            if let Some(codec) = t.send.iter().find(|c| c.name != "telephone-event").filter(|_| sends) {
-                for encoding in &t.encodings {
-                    outs.push(Out { mid: mid.clone(), codec: *codec, encoding: encoding.clone(), track: self.tracks.get(&id).cloned() });
+            if let Some(codec) = t.send.iter().find(|c| c.is_whole()).filter(|_| sends) {
+                let gate = self.gates.entry((id, true)).or_default();
+                let keys = t.send.iter().find(|c| c.name == "telephone-event").copied();
+                for (at, encoding) in t.encodings.iter().enumerate() {
+                    outs.push(Out {
+                        id,
+                        mid: mid.clone(),
+                        codec: *codec,
+                        keys,
+                        encoding: encoding.clone(),
+                        first_layer: at == 0,
+                        ssrc: numbers.iter().find(|(rid, ..)| *rid == encoding.rid).map_or(0, |(_, ssrc, _)| *ssrc),
+                        track: self.tracks.get(&id).cloned(),
+                        gate: gate.clone(),
+                    });
                 }
             }
             if receives {
                 let codecs = t.receive.clone();
                 let _ = self.received(id);
                 if let Some((_, feed)) = self.received.get(&id) {
-                    ins.push(In { mid: mid.clone(), codecs, feed: feed.clone() });
+                    let gate = self.gates.entry((id, false)).or_default().clone();
+                    ins.push(In { id, mid: mid.clone(), codecs, feed: feed.clone(), gate });
                 }
             }
         }
         self.desk.set_outs(outs);
         self.desk.set_ins(ins);
         self.plan = Some(plan);
+    }
+
+    /// What a transceiver sends, or receives, passes through a transform of the page's from now
+    /// on; or no longer. False: the transform is in use elsewhere.
+    pub fn set_transform(&mut self, id: u32, sends: bool, transform: Option<Arc<Transform>>) -> bool {
+        if let Some(transform) = &transform {
+            let Some(kind) = self.negotiator.transceiver(id).map(|t| t.kind) else { return true };
+            if !transform.claim(Arc::new(Spot { desk: Arc::downgrade(&self.desk), id, kind, sends })) {
+                return false;
+            }
+        }
+        self.gates.entry((id, sends)).or_default().set(transform);
+        true
+    }
+
+    /// Whether a telephone's keys can be pressed on what a transceiver sends.
+    pub fn has_keys(&self, id: u32) -> bool {
+        self.negotiator.transceiver(id).is_some_and(|t| t.send.iter().any(|c| c.name == "telephone-event"))
+    }
+    /// Presses one (0 to 15), for so many milliseconds.
+    pub fn press(&self, id: u32, key: u8, length: u32) -> bool {
+        self.desk.press(id, key, length)
     }
 
     /// A transceiver is no more: its track ends.
@@ -213,6 +252,7 @@ impl Peer {
         self.order(Order::Close);
         self.connection = None;
         self.tracks.clear();
+        self.gates.clear();
         for (_, feed) in self.received.drain().map(|(_, r)| r) {
             feed.end();
         }

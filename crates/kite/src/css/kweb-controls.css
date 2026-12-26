@@ -155,8 +155,8 @@
     background-color: transparent;
   }
   input[type="radio"]::before {
-    width: 11px;
-    height: 11px;
+    width: min(13px, 100%);
+    height: min(13px, 100%);
     border: 1px solid light-dark(#9a9c9e, #6e7173);
     background: light-dark(#ffffff, #1b1e20);
   }
@@ -167,8 +167,8 @@
     border-color: __KITE_ACCENT__;
   }
   input[type="radio"]::after {
-    width: 7px;
-    height: 7px;
+    width: min(7px, 60%);
+    height: min(7px, 60%);
   }
   input[type="radio"]:checked:not(:disabled)::after {
     background: __KITE_ACCENT__;
@@ -180,7 +180,7 @@
 
   /* ---- sliders ---- */
   input[type="range"]::slider-track {
-    height: 4px;
+    block-size: 4px;
     border: none;
     border-radius: 3px;
     background-color: light-dark(#c9cbcc, #56595c);
@@ -190,7 +190,7 @@
     background: light-dark(#c9cbcc, #56595c);
   }
   input[type="range"]::slider-fill {
-    height: 4px;
+    block-size: 4px;
     border: none;
     border-radius: 3px;
     background-color: __KITE_ACCENT__;

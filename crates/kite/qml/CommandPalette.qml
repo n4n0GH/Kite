@@ -61,6 +61,7 @@ CommandBar {
         out.push({prefix: "Profiles", title: "Manage profiles", icon: "user-identity", run: () => Browser.manageProfiles()})
         for (const t of Palette.TOGGLES) {
             if (settingsLocked && !Browser.maySetSetting(t.key)) continue
+            if (t.key === "privacy.push" && !Browser.kwebAvailable()) continue
             const item = t
             out.push({prefix: "Settings: " + Palette.PAGE_TITLES[t.page] + (t.prefix ? ", " + t.prefix : ""), title: t.text, weight: settingWeight, icon: "configure", checked: !!app.setting(t.key), run: () => palette.toggle_(item)})
         }

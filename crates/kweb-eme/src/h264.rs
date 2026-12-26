@@ -111,6 +111,13 @@ pub struct Pictures {
     pub colours: Option<(bool, u8, u8, u8)>,
 }
 
+impl Pictures {
+    /// What a sequence parameter set in the stream says (a unit without its start code).
+    pub fn of_sequence(unit: &[u8]) -> Option<Self> {
+        read_sequence(unit)
+    }
+}
+
 /// The bits of a unit, without the bytes put in against start codes.
 struct Bits {
     data: Vec<u8>,

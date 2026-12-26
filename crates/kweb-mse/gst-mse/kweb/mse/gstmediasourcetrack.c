@@ -43,6 +43,9 @@ struct _KwebMediaSourceTrack
 
   gsize queue_size;
   GstDataQueue *samples;
+  /* kweb: see kweb_media_source_track_hold. Under the object's lock. */
+  gboolean held;
+  gboolean resume_when_released;
 };
 
 G_DEFINE_TYPE (KwebMediaSourceTrack, kweb_media_source_track, GST_TYPE_OBJECT);
@@ -397,15 +400,53 @@ void
 kweb_media_source_track_flush (KwebMediaSourceTrack * self)
 {
   g_return_if_fail (KWEB_IS_MEDIA_SOURCE_TRACK (self));
+  GST_OBJECT_LOCK (self);
+  self->resume_when_released = FALSE;
   gst_data_queue_set_flushing (self->samples, TRUE);
+  GST_OBJECT_UNLOCK (self);
   gst_data_queue_flush (self->samples);
+}
+
+/* kweb: a flush that holds until kweb_media_source_track_release, for who waits for the
+ * task that takes from the track to end. A plain flush did not see to that: the track's
+ * feed starts with every frame that is appended, and lets the track through again. Where
+ * that came between the flush and the task's next look, the task waited for a frame, and
+ * who waited for the task (a seek, a player that goes) did so for ever, and with it the
+ * page, or every player that was to be freed after that one. */
+void
+kweb_media_source_track_hold (KwebMediaSourceTrack * self)
+{
+  g_return_if_fail (KWEB_IS_MEDIA_SOURCE_TRACK (self));
+  GST_OBJECT_LOCK (self);
+  self->held = TRUE;
+  GST_OBJECT_UNLOCK (self);
+  kweb_media_source_track_flush (self);
+}
+
+void
+kweb_media_source_track_release (KwebMediaSourceTrack * self)
+{
+  g_return_if_fail (KWEB_IS_MEDIA_SOURCE_TRACK (self));
+  GST_OBJECT_LOCK (self);
+  self->held = FALSE;
+  if (self->resume_when_released) {
+    self->resume_when_released = FALSE;
+    gst_data_queue_set_flushing (self->samples, FALSE);
+  }
+  GST_OBJECT_UNLOCK (self);
 }
 
 void
 kweb_media_source_track_resume (KwebMediaSourceTrack * self)
 {
   g_return_if_fail (KWEB_IS_MEDIA_SOURCE_TRACK (self));
-  gst_data_queue_set_flushing (self->samples, FALSE);
+  GST_OBJECT_LOCK (self);
+  if (self->held) {
+    self->resume_when_released = TRUE;
+  } else {
+    gst_data_queue_set_flushing (self->samples, FALSE);
+  }
+  GST_OBJECT_UNLOCK (self);
 }
 
 gboolean

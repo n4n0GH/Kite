@@ -1,18 +1,19 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/client/builder.rs b/rustls/src/client/builder.rs
 --- a/rustls/src/client/builder.rs
 +++ b/rustls/src/client/builder.rs
-@@ -187,6 +187,7 @@
+@@ -187,6 +187,8 @@
              cert_decompressors: compress::default_cert_decompressors().to_vec(),
              ech_mode: self.state.client_ech_mode,
              send_ticket_request: None,
 +            kweb_firefox: false,
++            kweb_known_suites_only: false,
          }
      }
  }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/client/client_conn.rs b/rustls/src/client/client_conn.rs
 --- a/rustls/src/client/client_conn.rs
 +++ b/rustls/src/client/client_conn.rs
-@@ -298,6 +298,17 @@
+@@ -298,6 +298,21 @@
      ///
      /// [RFC 9149]: https://datatracker.ietf.org/doc/html/rfc9149
      pub send_ticket_request: Option<TicketRequest>,
@@ -27,10 +28,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
 +    /// signature schemes and certificate compression come from the provider, verifier
 +    /// and decompressors as always; the embedder orders them as Firefox does.
 +    pub kweb_firefox: bool,
++
++    /// kweb: with `kweb_firefox`, but without the cipher suites that Firefox has and nobody here:
++    /// for another attempt with a server that picked one of them.
++    pub kweb_known_suites_only: bool,
  }
  
  /// Desired session ticket counts for the RFC 9149 `ticket_request` extension.
-@@ -310,6 +321,12 @@
+@@ -310,6 +325,12 @@
  }
  
  impl ClientConfig {
@@ -77,7 +82,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
  use crate::msgs::handshake::{
      CertificateStatusRequest, ClientExtensions, ClientExtensionsInput, ClientHelloPayload,
      ClientSessionTicket, ClientTicketRequest, EncryptedClientHello, HandshakeMessagePayload,
-@@ -179,6 +179,54 @@
+@@ -179,6 +179,57 @@
      }
  }
  
@@ -102,9 +107,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
 +    ExtensionType::CompressCertificate,
 +];
 +
-+/// kweb: the cipher suites Firefox 161 offers after its AEAD ones, which rustls has not:
-+/// ECDHE-RSA with AES-CBC-SHA, RSA key exchange with AES-GCM and AES-CBC-SHA.
-+const KWEB_FIREFOX_MORE_SUITES: &[u16] = &[0xc013, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035];
++/// kweb: the cipher suites Firefox 161 offers after its others, which nobody here has: RSA key
++/// exchange with AES-GCM and AES-CBC-SHA. (The two before them, ECDHE-RSA with AES-CBC-SHA, are
++/// the embedder's: servo-net's `cbc.rs`.) A server that picks one gets an alert, and
++/// `PeerMisbehaved::SelectedUnofferedCipherSuite` is the error; see
++/// `ClientConfig::kweb_known_suites_only`.
++const KWEB_FIREFOX_MORE_SUITES: &[u16] = &[0x009c, 0x009d, 0x002f, 0x0035];
 +
 +/// kweb: a server's record size limit (RFC 8449), answering the client's: records
 +/// sent are kept within it. In TLS 1.3 the limit counts the content type byte too.
@@ -132,7 +140,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
  /// Emits the initial ClientHello or a ClientHello in response to
  /// a HelloRetryRequest.
  ///
-@@ -231,6 +279,16 @@
+@@ -231,6 +282,16 @@
          ..Default::default()
      });
  
@@ -149,7 +157,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
      if !config
          .crypto_provider()
          .cipher_suites
-@@ -361,7 +419,24 @@
+@@ -361,7 +422,24 @@
          })
          .collect();
  
@@ -158,7 +166,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
 +        // kweb: as Firefox: renegotiation_info instead of the signalling suite, the suites
 +        // it offers that rustls has not (after the others, as Firefox lists them), its
 +        // further extensions, and its order.
-+        if supported_versions.tls12 {
++        if supported_versions.tls12 && !config.kweb_known_suites_only {
 +            cipher_suites.extend(KWEB_FIREFOX_MORE_SUITES.iter().map(|s| CipherSuite::from(*s)));
 +        }
 +        exts.renegotiation_info = Some(PayloadU8::empty());
@@ -175,7 +183,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
          // We don't do renegotiation at all, in fact.
          cipher_suites.push(CipherSuite::TLS_EMPTY_RENEGOTIATION_INFO_SCSV);
      }
-@@ -383,6 +458,8 @@
+@@ -383,6 +461,8 @@
                  config.provider.secure_random,
                  input.server_name.clone(),
                  &chp_payload,
@@ -184,7 +192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
              )),
              _ => None,
          });
-@@ -417,6 +494,12 @@
+@@ -417,6 +497,12 @@
  
      // Note what extensions we sent.
      input.hello.sent_extensions = chp_payload.collect_used();
@@ -256,6 +264,72 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
      Ok(())
  }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/crypto/cipher.rs b/rustls/src/crypto/cipher.rs
+--- a/rustls/src/crypto/cipher.rs
++++ b/rustls/src/crypto/cipher.rs
+@@ -63,6 +63,13 @@
+     /// is split up prior to calling `encrypter()`, `decrypter()` and/or `extract_keys()`.
+     fn key_block_shape(&self) -> KeyBlockShape;
+ 
++    /// kweb: how long the key of a separate MAC is, for the suites that have one (rustls has
++    /// none itself; servo-net's `cbc.rs` brings some). `encrypter()` and `decrypter()` are then
++    /// given the MAC's key with the cipher's after it.
++    fn kweb_mac_key_len(&self) -> usize {
++        0
++    }
++
+     /// Convert the key material from `key`/`iv`, into a `ConnectionTrafficSecrets` item.
+     ///
+     /// The length of `key` is set by [`KeyBlockShape::enc_key_len`].
+@@ -286,17 +293,19 @@
+ ///
+ /// This is a value type for a byte string up to `AeadKey::MAX_LEN` bytes in length.
+ pub struct AeadKey {
+-    buf: [u8; Self::MAX_LEN],
++    buf: [u8; Self::KWEB_BUF_LEN],
+     used: usize,
+ }
+ 
+ impl AeadKey {
+     #[cfg(feature = "tls12")]
+     pub(crate) fn new(buf: &[u8]) -> Self {
+-        debug_assert!(buf.len() <= Self::MAX_LEN);
+-        let mut key = Self::from([0u8; Self::MAX_LEN]);
++        debug_assert!(buf.len() <= Self::KWEB_BUF_LEN);
++        let mut key = Self {
++            buf: [0u8; Self::KWEB_BUF_LEN],
++            used: buf.len(),
++        };
+         key.buf[..buf.len()].copy_from_slice(buf);
+-        key.used = buf.len();
+         key
+     }
+ 
+@@ -310,6 +319,9 @@
+ 
+     /// Largest possible AEAD key in the ciphersuites we support.
+     pub(crate) const MAX_LEN: usize = 32;
++
++    /// kweb: and with HMAC-SHA1's in front (`Tls12AeadAlgorithm::kweb_mac_key_len`).
++    const KWEB_BUF_LEN: usize = Self::MAX_LEN + 20;
+ }
+ 
+ impl Drop for AeadKey {
+@@ -325,9 +337,12 @@
+ }
+ 
+ impl From<[u8; Self::MAX_LEN]> for AeadKey {
+-    fn from(bytes: [u8; Self::MAX_LEN]) -> Self {
++    fn from(mut bytes: [u8; Self::MAX_LEN]) -> Self {
++        let mut buf = [0u8; Self::KWEB_BUF_LEN];
++        buf[..Self::MAX_LEN].copy_from_slice(&bytes);
++        bytes.zeroize();
+         Self {
+-            buf: bytes,
++            buf,
+             used: Self::MAX_LEN,
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/msgs/enums.rs b/rustls/src/msgs/enums.rs
 --- a/rustls/src/msgs/enums.rs
 +++ b/rustls/src/msgs/enums.rs
@@ -407,3 +481,81 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/sr
              })?;
          }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rustls/src/tls12/mod.rs b/rustls/src/tls12/mod.rs
+--- a/rustls/src/tls12/mod.rs
++++ b/rustls/src/tls12/mod.rs
+@@ -157,9 +157,13 @@
+     pub(crate) fn make_cipher_pair(&self, side: Side) -> MessageCipherPair {
+         // Make a key block, and chop it up.
+         // Note: we don't implement any ciphersuites with nonzero mac_key_len.
++        // (kweb: but an embedder may, see `Tls12AeadAlgorithm::kweb_mac_key_len`.)
+         let key_block = self.make_key_block();
+         let shape = self.suite.aead_alg.key_block_shape();
++        let mac_key_len = self.suite.aead_alg.kweb_mac_key_len();
+ 
++        let (client_mac_key, key_block) = key_block.split_at(mac_key_len);
++        let (server_mac_key, key_block) = key_block.split_at(mac_key_len);
+         let (client_write_key, key_block) = key_block.split_at(shape.enc_key_len);
+         let (server_write_key, key_block) = key_block.split_at(shape.enc_key_len);
+         let (client_write_iv, key_block) = key_block.split_at(shape.fixed_iv_len);
+@@ -180,20 +184,28 @@
+             ),
+         };
+ 
++        let (write_mac_key, read_mac_key) = match side {
++            Side::Client => (client_mac_key, server_mac_key),
++            Side::Server => (server_mac_key, client_mac_key),
++        };
++
+         (
+             self.suite
+                 .aead_alg
+-                .decrypter(AeadKey::new(read_key), read_iv),
++                .decrypter(kweb_with_mac_key(read_mac_key, read_key), read_iv),
+             self.suite
+                 .aead_alg
+-                .encrypter(AeadKey::new(write_key), write_iv, extra),
++                .encrypter(kweb_with_mac_key(write_mac_key, write_key), write_iv, extra),
+         )
+     }
+ 
+     fn make_key_block(&self) -> Vec<u8> {
+         let shape = self.suite.aead_alg.key_block_shape();
+ 
+-        let len = (shape.enc_key_len + shape.fixed_iv_len) * 2 + shape.explicit_nonce_len;
++        // (kweb: the MAC keys come first, in the suites that have them.)
++        let mac_key_len = self.suite.aead_alg.kweb_mac_key_len();
++        let len = (mac_key_len + shape.enc_key_len + shape.fixed_iv_len) * 2 +
++            shape.explicit_nonce_len;
+ 
+         let mut out = vec![0u8; len];
+ 
+@@ -260,6 +272,10 @@
+     }
+ 
+     pub(crate) fn extract_secrets(&self, side: Side) -> Result<PartiallyExtractedSecrets, Error> {
++        // kweb: secrets with a separate MAC key have no form to be handed out in.
++        if self.suite.aead_alg.kweb_mac_key_len() != 0 {
++            return Err(crypto::cipher::UnsupportedOperationError.into());
++        }
+         // Make a key block, and chop it up
+         let key_block = self.make_key_block();
+         let shape = self.suite.aead_alg.key_block_shape();
+@@ -288,6 +304,17 @@
+     }
+ }
+ 
++/// kweb: a MAC's key and the cipher's after it. (Usually there is no MAC key.)
++fn kweb_with_mac_key(mac_key: &[u8], key: &[u8]) -> AeadKey {
++    if mac_key.is_empty() {
++        return AeadKey::new(key);
++    }
++    let mut both = [mac_key, key].concat();
++    let made = AeadKey::new(&both);
++    both.zeroize();
++    made
++}
++
+ impl Drop for ConnectionSecrets {
+     fn drop(&mut self) {
+         self.master_secret.zeroize();

@@ -4,10 +4,13 @@
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use kweb_capture::{Kind as Device, Track, Wish};
+use kweb_rtc::codecs::{Codec, ALL};
 use kweb_rtc::jsep::{Type, Way};
 use kweb_rtc::peer::{Happened, Peer};
+use kweb_rtc::transform::Transform;
 use kweb_rtc::transport::{Channel, Config, Ice, Identity, News};
 use kweb_rtc::Kind;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -178,4 +181,161 @@ fn seen_heard_and_written() {
     assert!(!back.ended(), "that is the page's to say");
     a.peer.close();
     assert!(back.ended() && pictures.ended());
+}
+
+/// Two sides that are connected, one of which sends a camera (red) as `codec` and a tone.
+fn call(codec: Codec, prepare: impl FnOnce(&mut Side, &mut Side)) -> (Side, Side) {
+    std::env::set_var("KWEB_TEST_CAPTURE", "1");
+    let _ = env_logger::builder().is_test(true).try_init();
+    let _ = gst::init();
+    let (mut a, mut b) = (Side::new(), Side::new());
+    for (kind, device) in [(Kind::Audio, Device::Microphone), (Kind::Video, Device::Camera)] {
+        let id = a.peer.negotiator.add_transceiver(kind, Way::Both, true);
+        a.peer.set_track(id, Some(kweb_capture::open(device, &Wish::default()).unwrap()));
+        if codec.kind == kind {
+            let line = a.peer.negotiator.transceiver_mut(id).unwrap();
+            line.preferred = ALL.iter().copied().filter(|c| c.is_same(&codec) || c.name == "telephone-event").collect();
+        }
+    }
+    let offer = a.peer.negotiator.create_offer(false);
+    a.peer.set_local(Type::Offer, &offer).unwrap();
+    b.peer.set_remote(Type::Offer, &offer).unwrap();
+    prepare(&mut a, &mut b);
+    let answer = b.peer.negotiator.create_answer().unwrap();
+    b.peer.set_local(Type::Answer, &answer).unwrap();
+    a.peer.set_remote(Type::Answer, &answer).unwrap();
+    until(&mut a, &mut b, "a connection and what comes", |_, b| b.seen.iter().filter(|n| n.contains("Began")).count() == 2);
+    (a, b)
+}
+
+/// A page's worker that turns every bit from the 10th byte on around, so that only another can
+/// make something of it. How many frames it has had, and how many whole pictures.
+fn turn_around(transform: &Arc<Transform>) -> Arc<(AtomicU32, AtomicU32)> {
+    let had = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
+    let (wake, woken) = channel();
+    let wake = std::sync::Mutex::new(wake);
+    transform.begin(Arc::new(move || {
+        let _ = wake.lock().unwrap().send(());
+    }));
+    let (transform, count) = (transform.clone(), had.clone());
+    std::thread::spawn(move || {
+        while woken.recv().is_ok() && !transform.is_over() {
+            while let Some(mut frame) = transform.take() {
+                let clear = if frame.codec.kind == Kind::Audio { 1 } else { 10 };
+                frame.data.iter_mut().skip(clear).for_each(|b| *b = !*b);
+                count.0.fetch_add(1, Ordering::Relaxed);
+                count.1.fetch_add(frame.look.whole as u32, Ordering::Relaxed);
+                transform.put(frame);
+            }
+        }
+    });
+    had
+}
+
+fn is_red((y, u, v): (u8, u8, u8)) -> bool {
+    (70..95).contains(&y) && (80..100).contains(&u) && v > 225
+}
+
+#[test]
+fn every_codec() {
+    let _ = gst::init();
+    let pictures = ["VP8", "VP9", "H264", "AV1"];
+    let sound = ["opus", "G722", "PCMU", "PCMA"];
+    for codec in pictures.iter().chain(&sound).filter_map(|name| ALL.iter().find(|c| c.name == *name)) {
+        if !kweb_rtc::media::available().contains(codec) {
+            eprintln!("{} can't be tried here", codec.name);
+            continue;
+        }
+        let (mut a, mut b) = call(*codec, |_, _| {});
+        let ids: Vec<u32> = b.peer.negotiator.transceivers.iter().map(|t| t.id).collect();
+        let used = a.peer.negotiator.transceivers.iter().any(|t| t.send.first().is_some_and(|c| c.is_same(codec)));
+        assert!(used, "{} is what is agreed on", codec.name);
+        let (loud, ..) = look(&b.peer.received(ids[0]).unwrap());
+        assert!((40..=100).contains(&loud), "the tone, with {}: {loud}", codec.name);
+        let seen = look(&b.peer.received(ids[1]).unwrap());
+        assert!(is_red(seen), "red, with {}: {seen:?}", codec.name);
+        a.peer.close();
+        b.peer.close();
+    }
+}
+
+#[test]
+fn through_workers() {
+    let codec = *ALL.iter().find(|c| c.name == "VP8").unwrap();
+    let all: Vec<Arc<Transform>> = (0..4).map(|_| Arc::default()).collect();
+    let had: Vec<_> = all.iter().map(turn_around).collect();
+    let (mut a, mut b) = call(codec, |a, b| {
+        for (n, side) in [(0, a), (2, b)] {
+            let ids: Vec<u32> = side.peer.negotiator.transceivers.iter().map(|t| t.id).collect();
+            for (i, id) in ids.iter().enumerate() {
+                assert!(side.peer.set_transform(*id, n == 0, Some(all[n + i].clone())));
+            }
+        }
+    });
+    let ids: Vec<u32> = b.peer.negotiator.transceivers.iter().map(|t| t.id).collect();
+    let (sound, pictures) = (b.peer.received(ids[0]).unwrap(), b.peer.received(ids[1]).unwrap());
+    let seen = look(&pictures);
+    assert!(is_red(seen), "red: {seen:?}");
+    assert!((60..=100).contains(&look(&sound).0));
+    assert!(had.iter().all(|h| h.0.load(Ordering::Relaxed) > 10), "{had:?}");
+
+    // A whole picture, from either end.
+    all[1].take_made();
+    for by_sender in [true, false] {
+        let before = had[1].1.load(Ordering::Relaxed);
+        let asked = if by_sender { all[1].make_whole(None) } else { all[3].ask_whole() };
+        assert_eq!(asked, Ok(()));
+        until(&mut a, &mut b, "a whole picture", |_, _| had[1].1.load(Ordering::Relaxed) > before);
+    }
+    assert!(all[1].take_made().iter().all(|(rid, first, _)| rid.is_empty() && *first));
+    assert!(all[0].make_whole(None).is_err() && all[3].make_whole(None).is_err() && all[1].ask_whole().is_err());
+
+    // The one that reads it gone: what comes is of no use. The other gone as well: clear again.
+    let id = a.peer.negotiator.transceivers[1].id;
+    assert!(b.peer.set_transform(ids[1], false, None) && a.peer.set_transform(id, true, None));
+    assert!(all[1].is_over() && all[3].is_over());
+    std::thread::sleep(Duration::from_millis(900));
+    let seen = look(&pictures);
+    assert!(is_red(seen), "red again: {seen:?}");
+    a.peer.close();
+    b.peer.close();
+}
+
+#[test]
+fn a_telephones_keys() {
+    let codec = *ALL.iter().find(|c| c.name == "opus").unwrap();
+    let (mut a, mut b) = call(codec, |_, _| {});
+    let (from, to) = (a.peer.negotiator.transceivers[0].id, b.peer.negotiator.transceivers[0].id);
+    let track = b.peer.received(to).unwrap();
+    let (source, _listener) = track.listen();
+    let pipeline = gst::Pipeline::new();
+    let sink = gstreamer_app::AppSink::builder().sync(false).build();
+    pipeline.add_many([source.upcast_ref::<gst::Element>(), sink.upcast_ref()]).unwrap();
+    source.link(&sink).unwrap();
+    pipeline.set_state(gst::State::Playing).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(a.peer.has_keys(from) && a.peer.press(from, 5, 600));
+    let mut wave: Vec<f32> = Vec::new();
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(1600) {
+        if let Some(sample) = sink.try_pull_sample(gst::ClockTime::from_mseconds(100)) {
+            let map = sample.buffer().unwrap().map_readable().unwrap();
+            wave.extend(map.as_chunks::<4>().0.iter().step_by(2).map(|b| f32::from_le_bytes(*b)));
+        }
+    }
+    // How much of a tone there is in each 20 ms.
+    let of = |hz: f32, part: &[f32]| {
+        let (mut x, mut y) = (0f32, 0f32);
+        for (n, v) in part.iter().enumerate() {
+            let turn = std::f32::consts::TAU * hz * n as f32 / 48_000.;
+            (x, y) = (x + v * turn.cos(), y + v * turn.sin());
+        }
+        x.hypot(y) * 2. / part.len() as f32
+    };
+    let key = wave.chunks_exact(960).filter(|p| of(770., p) > 0.1 && of(1336., p) > 0.15).count();
+    let other = wave.chunks_exact(960).filter(|p| of(941., p) > 0.12 && of(1209., p) > 0.12).count();
+    assert!((26..=32).contains(&key) && other == 0, "the key 5 for 0.6 s: {key} parts of 20 ms; others {other}");
+    pipeline.set_state(gst::State::Null).unwrap();
+    a.peer.close();
+    b.peer.close();
 }

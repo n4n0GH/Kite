@@ -182,18 +182,167 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/lib.rs b/servo-paint/lib.rs
 --- a/servo-paint/lib.rs
 +++ b/servo-paint/lib.rs
-@@ -21,6 +21,7 @@
+@@ -21,6 +21,8 @@
  #[macro_use]
  mod tracing;
  
 +mod glide;
++mod old_page;
  mod paint;
  mod painter;
  mod pinch_zoom;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/old_page.rs b/servo-paint/old_page.rs
+--- a/servo-paint/old_page.rs
++++ b/servo-paint/old_page.rs
+@@ -0,0 +1,127 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The page before stays on the screen until the page that follows it has something to
++//! show.
++//!
++//! A new page is put in the place of the old one as soon as its document is made, and paints
++//! nothing until its style sheets are there. Servo showed an empty white page meanwhile, at
++//! every change of page. Here the view keeps the picture it has: the painter asks for no
++//! painting until there is a frame with the first painting of the new page in it. Input goes to
++//! the new page all the while, as before. As in Chromium the old page stays no longer than four
++//! seconds (the address is the new page's already); a page that has a display list and nothing
++//! in it is given half a second to fill itself.
++
++use std::cell::Cell;
++use std::rc::Rc;
++use std::time::{Duration, Instant};
++
++use embedder_traits::EventLoopWaker;
++
++use crate::refresh_driver::TimerRefreshDriver;
++
++/// While the new page has sent no display list.
++pub(crate) const WITHOUT_A_LIST: Duration = Duration::from_secs(4);
++/// Once it has sent one with nothing in it.
++pub(crate) const WITH_AN_EMPTY_LIST: Duration = Duration::from_millis(500);
++
++#[derive(Clone, Copy, PartialEq)]
++enum State {
++    /// What is shown is the page that is there.
++    Gone,
++    /// The new page has painted nothing yet.
++    Stays,
++    /// The first painting of the new page has come: it is in the next frame that is made.
++    GoesWithNextFrame,
++    /// It is in the last of this many frames that are being made.
++    GoesAfter(usize),
++}
++
++pub(crate) struct OldPage {
++    state: Cell<State>,
++    until: Cell<Option<Instant>>,
++    event_loop_waker: Box<dyn EventLoopWaker>,
++    timer: Rc<TimerRefreshDriver>,
++}
++
++impl OldPage {
++    pub(crate) fn new(
++        event_loop_waker: Box<dyn EventLoopWaker>,
++        timer: Rc<TimerRefreshDriver>,
++    ) -> Self {
++        Self {
++            state: Cell::new(State::Gone),
++            until: Cell::new(None),
++            event_loop_waker,
++            timer,
++        }
++    }
++
++    pub(crate) fn is_shown(&self) -> bool {
++        self.state.get() != State::Gone
++    }
++
++    /// The old page stays, for `most` at the longest.
++    pub(crate) fn stay(&self, most: Duration) {
++        self.state.set(State::Stays);
++        self.until.set(Some(Instant::now() + most));
++        self.wake_after(most);
++    }
++
++    /// The new page has a display list with nothing in it.
++    pub(crate) fn new_page_is_empty(&self) {
++        if self.state.get() != State::Stays {
++            return;
++        }
++        let until = Instant::now() + WITH_AN_EMPTY_LIST;
++        if self.until.get().is_none_or(|before| before > until) {
++            self.until.set(Some(until));
++            self.wake_after(WITH_AN_EMPTY_LIST);
++        }
++    }
++
++    pub(crate) fn new_page_has_painted(&self) {
++        if self.state.get() == State::Stays {
++            self.state.set(State::GoesWithNextFrame);
++        }
++    }
++
++    /// A frame is asked for, the last of `pending` that are being made.
++    pub(crate) fn frame_asked_for(&self, pending: usize) {
++        if self.state.get() == State::GoesWithNextFrame {
++            self.state.set(State::GoesAfter(pending));
++        }
++    }
++
++    /// A frame has been made. Returns whether the old page goes with it.
++    pub(crate) fn frame_made(&self) -> bool {
++        match self.state.get() {
++            State::GoesAfter(frames) if frames <= 1 => self.go(),
++            State::GoesAfter(frames) => {
++                self.state.set(State::GoesAfter(frames - 1));
++                false
++            },
++            _ => false,
++        }
++    }
++
++    /// Returns whether the old page was shown until now.
++    pub(crate) fn go(&self) -> bool {
++        self.until.set(None);
++        self.state.replace(State::Gone) != State::Gone
++    }
++
++    pub(crate) fn has_stayed_too_long(&self) -> bool {
++        self.is_shown() && self.until.get().is_none_or(|until| Instant::now() >= until)
++    }
++
++    fn wake_after(&self, duration: Duration) {
++        let waker = self.event_loop_waker.clone_box();
++        // (A little later, so that the time is over when the event loop looks.)
++        self.timer.queue_timer(
++            duration + Duration::from_millis(5),
++            Box::new(move || waker.wake()),
++        );
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/painter.rs b/servo-paint/painter.rs
 --- a/servo-paint/painter.rs
 +++ b/servo-paint/painter.rs
-@@ -98,6 +98,9 @@
+@@ -3,6 +3,8 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use std::cell::{Cell, LazyCell};
++#[cfg(feature = "webgpu")]
++use std::cell::RefCell;
+ use std::collections::hash_map::Entry;
+ use std::rc::Rc;
+ use std::sync::Arc;
+@@ -58,6 +60,7 @@
+ use wr_malloc_size_of::MallocSizeOfOps;
+ 
+ use crate::Paint;
++use crate::old_page::{self, OldPage};
+ use crate::paint::{RepaintReason, WebRenderDebugOption};
+ use crate::refresh_driver::{AnimationRefreshDriverObserver, BaseRefreshDriver};
+ use crate::render_notifier::RenderNotifier;
+@@ -98,6 +101,9 @@
      /// A [`RefreshDriverObserver`] for WebView content animations.
      animation_refresh_driver_observer: Rc<AnimationRefreshDriverObserver>,
  
@@ -203,7 +352,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// The WebRender [`RenderApi`] interface used to communicate with WebRender.
      pub(crate) webrender_api: RenderApi,
  
-@@ -135,6 +138,14 @@
+@@ -122,6 +128,10 @@
+     /// `ScriptThread` display list construction.
+     pub(crate) frame_delayer: FrameDelayer,
+ 
++    /// (kweb) What is made of the pictures of WebGPU's canvases.
++    #[cfg(feature = "webgpu")]
++    drawn_of_webgpu: Rc<RefCell<webgpu::kite::Drawn>>,
++
+     /// The channel on which messages can be sent to the constellation.
+     embedder_to_constellation_sender: Sender<EmbedderToConstellationMessage>,
+ 
+@@ -135,6 +145,17 @@
  
      /// A counter used to generate new property binding keys for [`WebView`]s.
      property_binding_key_counter: Cell<u64>,
@@ -215,10 +375,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +    /// transforms of the views as values that may change (while a view is zoomed by
 +    /// pinching), not as fixed ones: see [`Self::any_pinch_zoom`].
 +    root_transforms_may_change: Cell<bool>,
++
++    /// (kweb) The page before stays on the screen until the new one has something to show.
++    old_page: OldPage,
  }
  
  impl Drop for Painter {
-@@ -261,6 +272,13 @@
+@@ -149,6 +170,9 @@
+         if let Some(renderer) = self.webrender_renderer.take() {
+             renderer.deinit();
+         }
++        // (kweb)
++        #[cfg(feature = "webgpu")]
++        self.drawn_of_webgpu.borrow_mut().end(&*self.webrender_gl);
+     }
+ }
+ 
+@@ -178,10 +202,13 @@
+         }
+ 
+         #[cfg(feature = "webgpu")]
+-        external_image_handlers.set_handler(
+-            Box::new(webgpu::WebGpuExternalImages::new(paint.webgpu_image_map())),
+-            WebRenderImageHandlerType::WebGpu,
+-        );
++        let drawn_of_webgpu = {
++            let images = webgpu::WebGpuExternalImages::new(webrender_gl.clone());
++            let drawn = images.drawn();
++            external_image_handlers
++                .set_handler(Box::new(images), WebRenderImageHandlerType::WebGpu);
++            drawn
++        };
+ 
+         WindowGLContext::initialize_image_handler(&mut external_image_handlers);
+ 
+@@ -261,6 +288,13 @@
                  render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
                  scene_builder_hooks: Some(Box::new(BoostWebRenderThread)),
                  shared_font_namespace: Some(painter_id.into()),
@@ -232,7 +423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                  ..Default::default()
              },
              None,
-@@ -286,6 +304,7 @@
+@@ -286,18 +320,33 @@
              screenshot_taker: Default::default(),
              refresh_driver,
              animation_refresh_driver_observer,
@@ -240,11 +431,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              webrender_renderer: Some(webrender_renderer),
              webrender_api,
              webrender_document,
-@@ -298,6 +317,14 @@
+             webrender_gl,
+             last_mouse_move_position: None,
+             frame_delayer: Default::default(),
++            #[cfg(feature = "webgpu")]
++            drawn_of_webgpu,
+             animation_image_cache: FxHashMap::default(),
+             web_content_animator: WebContentAnimator::new(
+                 paint.event_loop_waker.clone_box(),
                  (*timer_refresh_driver).clone(),
              ),
              property_binding_key_counter: Default::default(),
 +            root_transforms_may_change: Cell::new(false),
++            old_page: OldPage::new(
++                paint.event_loop_waker.clone_box(),
++                (*timer_refresh_driver).clone(),
++            ),
 +            cursor_refresh: CursorRefresh {
 +                event_loop_waker: paint.event_loop_waker.clone_box(),
 +                timer_refresh_driver: (*timer_refresh_driver).clone(),
@@ -255,7 +457,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          };
          painter.assert_gl_framebuffer_complete();
          painter.clear_background();
-@@ -311,8 +338,29 @@
+@@ -311,8 +360,47 @@
          PropertyBindingKey::<T>::new(value)
      }
  
@@ -279,13 +481,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +        })
 +    }
 +
++    /// (kweb) The view shows what there is of the page that is there now.
++    fn let_old_page_go(&self) {
++        if self.old_page.go() {
++            self.set_needs_repaint(RepaintReason::NewWebRenderFrame);
++        }
++    }
++
      pub(crate) fn perform_updates(&mut self) {
++        // (kweb) While the page before is on the screen nothing is painted, and it is painting
++        // that has the new page's animation callbacks run (it may well build itself in one).
++        if self.old_page.has_stayed_too_long() {
++            self.let_old_page_go();
++        } else if self.old_page.is_shown() && self.needs_repaint() {
++            let refresh_driver = self.refresh_driver.clone();
++            if refresh_driver.notify_will_paint(self) {
++                self.needs_repaint.set(RepaintReason::empty());
++            }
++        }
++
          let mut need_zoom = false;
 +        let scroll_glides = &mut self.scroll_glides;
          let scroll_offset_updates: Vec<_> = self
              .webview_renderers
              .values_mut()
-@@ -320,10 +368,21 @@
+@@ -320,10 +408,21 @@
                  let (zoom, scroll_result) = webview_renderer
                      .process_pending_scroll_and_pinch_zoom_events(&self.webrender_api);
                  need_zoom = need_zoom || (zoom == PinchZoomResult::DidPinchZoom);
@@ -307,7 +527,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          let dynamic_properties_updated =
              self.web_content_animator.update(&self.webview_renderers) || need_zoom;
          self.maybe_send_scroll_and_dynamic_property_updates_transaction(
-@@ -631,6 +690,7 @@
+@@ -436,6 +535,8 @@
+                     let size = self.rendering_context.size2d().to_i32();
+                     renderer.render(size, 0 /* buffer_age */).ok();
+                 }
++                #[cfg(feature = "webgpu")]
++                self.drawn_of_webgpu.borrow_mut().tidy(&*self.webrender_gl);
+             }
+         );
+ 
+@@ -610,6 +711,7 @@
+     pub(crate) fn generate_frame(&self, transaction: &mut Transaction, reason: RenderReasons) {
+         transaction.generate_frame(0, true /* present */, false /* tracked */, reason);
+         self.pending_frames.set(self.pending_frames.get() + 1);
++        self.old_page.frame_asked_for(self.pending_frames.get());
+     }
+ 
+     pub(crate) fn hit_test_at_point_with_api_and_document(
+@@ -631,6 +733,7 @@
                      pipeline_id,
                      point_in_viewport: Point2D::from_untyped(item.point_in_viewport.to_untyped()),
                      external_scroll_id,
@@ -315,7 +552,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                  }
              })
              .collect()
-@@ -648,7 +708,9 @@
+@@ -648,7 +751,9 @@
      fn add_dynamic_properties_to_transaction(&self, transaction: &mut Transaction) {
          transaction.reset_dynamic_properties();
          let colors = self.web_content_animator.values(&self.webview_renderers);
@@ -326,7 +563,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              .webview_renderers
              .values()
              .filter_map(|webview_renderer| {
-@@ -661,9 +723,10 @@
+@@ -661,9 +766,10 @@
                  })
              })
              .collect();
@@ -338,7 +575,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              colors,
          });
      }
-@@ -691,6 +754,8 @@
+@@ -691,6 +797,8 @@
  
          let root_clip_id = builder.define_clip_rect(root_reference_frame, viewport_rect);
          let clip_chain_id = builder.define_clip_chain(None, [root_clip_id]);
@@ -347,7 +584,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          for webview_renderer in self.webview_renderers.values() {
              if webview_renderer.hidden() {
                  continue;
-@@ -700,10 +765,15 @@
+@@ -700,10 +808,15 @@
              };
  
              let transform = webview_renderer.root_transform();
@@ -367,7 +604,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  
              let webview_reference_frame = builder.push_reference_frame(
                  LayoutPoint::zero(),
-@@ -794,7 +864,13 @@
+@@ -794,7 +907,13 @@
  
          let mut transaction = Transaction::new();
          if dynamic_properties_updated {
@@ -382,7 +619,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          }
  
          for update in scroll_offset_updates {
-@@ -884,6 +960,17 @@
+@@ -838,6 +957,9 @@
+ 
+     pub(crate) fn decrement_pending_frames(&self) {
+         self.pending_frames.set(self.pending_frames.get() - 1);
++        if self.old_page.frame_made() {
++            self.set_needs_repaint(RepaintReason::NewWebRenderFrame);
++        }
+     }
+ 
+     pub(crate) fn report_memory(&self) -> MemoryReport {
+@@ -880,10 +1002,41 @@
+             return;
+         };
+ 
++        let before = webview_renderer.root_pipeline_id;
+         webview_renderer.set_frame_tree(frame_tree);
++
++        // (kweb) Another page, and one that has shown nothing yet: see `old_page.rs`. (Of
++        // several views in one window each would need its own picture.)
++        let page = frame_tree.pipeline.id;
++        if before.is_some_and(|before| before != page) {
++            let details = webview_renderer.pipelines.get(&page);
++            let has_list = details.is_some_and(|details| details.viewport_scale.is_some());
++            let has_painted = details
++                .is_some_and(|details| details.first_paint_metric != PaintMetricState::Waiting);
++            if has_painted || webview_renderer.hidden() || self.webview_renderers.len() != 1 {
++                self.let_old_page_go();
++            } else {
++                self.old_page.stay(if has_list {
++                    old_page::WITH_AN_EMPTY_LIST
++                } else {
++                    old_page::WITHOUT_A_LIST
++                });
++            }
++        }
          self.send_root_pipeline_display_list();
      }
  
@@ -400,7 +671,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub(crate) fn set_throttled(
          &mut self,
          webview_id: WebViewId,
-@@ -928,6 +1015,8 @@
+@@ -928,6 +1081,8 @@
              let mut transaction = Transaction::new();
              transaction.remove_pipeline(pipeline_id.into());
              self.send_transaction(transaction);
@@ -409,7 +680,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          }
      }
  
-@@ -967,6 +1056,10 @@
+@@ -967,6 +1122,10 @@
              return;
          };
  
@@ -420,7 +691,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          let Some(offset) = pipeline_details
              .scroll_tree
              .set_scroll_offset_for_node_with_external_scroll_id(
-@@ -994,6 +1087,86 @@
+@@ -994,6 +1153,86 @@
          self.send_transaction(transaction);
      }
  
@@ -507,7 +778,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub(crate) fn scroll_viewport_by_delta(
          &mut self,
          webview_id: WebViewId,
-@@ -1054,6 +1227,27 @@
+@@ -1054,6 +1293,27 @@
              return warn!("Could not find WebView for incoming display list");
          };
  
@@ -535,7 +806,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          let old_scale = webview_renderer.device_pixels_per_page_pixel();
          let pipeline_id = display_list_info.pipeline_id;
          let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
-@@ -1113,6 +1307,47 @@
+@@ -1075,6 +1335,8 @@
+                 PaintMetricState::Seen(epoch, first_reflow, display_list_info.paint_timing_info);
+         }
+ 
++        let has_painted = details.first_paint_metric != PaintMetricState::Waiting;
++
+         if details.first_contentful_paint_metric == PaintMetricState::Waiting &&
+             display_list_info
+                 .paint_timing_report
+@@ -1106,6 +1368,14 @@
+ 
+         let mut transaction = Transaction::new();
+         let is_root_pipeline = Some(pipeline_id.into()) == webview_renderer.root_pipeline_id;
++        // (kweb) See `old_page.rs`.
++        if is_root_pipeline {
++            if has_painted {
++                self.old_page.new_page_has_painted();
++            } else {
++                self.old_page.new_page_is_empty();
++            }
++        }
+         if is_root_pipeline && old_scale != webview_renderer.device_pixels_per_page_pixel() {
+             self.send_root_pipeline_display_list_in_transaction(&mut transaction);
+         }
+@@ -1113,6 +1383,47 @@
          transaction.set_display_list(epoch, (pipeline_id, built_display_list));
  
          self.update_transaction_with_all_scroll_offsets(&mut transaction);
@@ -583,7 +878,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          self.send_transaction(transaction);
      }
  
-@@ -1160,8 +1395,36 @@
+@@ -1160,8 +1471,40 @@
  
      pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
          let mut txn = Transaction::new();
@@ -617,10 +912,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +                    txn.update_image(key, description, data.into(), &DirtyRect::All);
 +                    canvas_frame |= pixels::discard::drawn_anywhere(key);
 +                },
++                // (kweb)
++                ImageUpdate::NoMoreFrames(key) => {
++                    self.frame_delayer.update_image(key, Epoch(u32::MAX));
++                },
                  ImageUpdate::AddImage(key, description, data, is_animated_image) => {
                      txn.add_image(
                          key,
-@@ -1179,6 +1442,13 @@
+@@ -1179,9 +1522,18 @@
                      self.frame_delayer.delete_image(key);
                      self.animation_image_cache.remove(&key);
                  },
@@ -632,9 +931,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +                    txn.delete_snapshot_image(webrender_api::SnapshotImageKey(key));
 +                },
                  ImageUpdate::UpdateImage(key, desc, data, epoch) => {
-                     if let Some(epoch) = epoch {
-                         self.frame_delayer.update_image(key, epoch);
-@@ -1190,6 +1460,10 @@
+-                    if let Some(epoch) = epoch {
+-                        self.frame_delayer.update_image(key, epoch);
++                    if let Some(epoch) = epoch &&
++                        self.frame_delayer.update_image(key, epoch)
++                    {
++                        canvas_frame |= pixels::discard::drawn_anywhere(key);
+                     }
+                     txn.update_image(key, desc, data.into(), &DirtyRect::All)
+                 },
+@@ -1190,6 +1542,10 @@
                          error!("Could not find image key in image cache.");
                          continue;
                      };
@@ -645,7 +951,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                      txn.update_image(
                          image_key,
                          desc,
-@@ -1213,9 +1487,17 @@
+@@ -1213,9 +1569,17 @@
  
              self.screenshot_taker
                  .prepare_screenshot_requests_for_render(&*self);
@@ -663,7 +969,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      }
  
      pub(crate) fn delay_new_frames_for_canvas(
-@@ -1262,8 +1544,17 @@
+@@ -1262,8 +1626,17 @@
  
          let mut transaction = Transaction::new();
  
@@ -681,7 +987,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              ..Default::default()
          };
          transaction.add_font_instance(
-@@ -1359,6 +1650,13 @@
+@@ -1359,6 +1732,14 @@
          if !webview_renderer.set_hidden(hidden) {
              return Ok(());
          }
@@ -692,10 +998,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +            .map(|pipeline_id| discard_owner((*pipeline_id).into()))
 +            .collect();
 +        pixels::discard::set_hidden(&owners, hidden);
++        self.let_old_page_go();
          self.send_root_pipeline_display_list();
          Ok(())
      }
-@@ -1552,7 +1850,7 @@
+@@ -1400,6 +1781,8 @@
+             error!("Failed to make the rendering context current: {error:?}");
+         }
+         self.rendering_context.resize(new_size);
++        // (kweb) The picture of the page before has the old size.
++        self.let_old_page_go();
+ 
+         let new_size = Size2D::new(new_size.width as f32, new_size.height as f32);
+         let new_viewport_rect = Rect::from(new_size).to_box2d();
+@@ -1508,6 +1891,8 @@
+             return;
+         };
+ 
++        // (kweb) It is of the page that is there now, and is taken as that is painted.
++        self.let_old_page_go();
+         let rect = rect.map(|rect| rect.as_device_rect(webview.device_pixels_per_page_pixel()));
+         self.screenshot_taker
+             .request_screenshot(webview_id, rect, callback);
+@@ -1552,7 +1937,7 @@
      }
  
      pub(crate) fn handle_new_webrender_frame_ready(&self, repaint_needed: bool) {
@@ -704,7 +1029,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              self.refresh_cursor()
          }
  
-@@ -1719,3 +2017,111 @@
+@@ -1570,7 +1955,7 @@
+     }
+ 
+     pub(crate) fn webviews_needing_repaint(&self) -> Vec<WebViewId> {
+-        if self.needs_repaint() {
++        if self.needs_repaint() && !self.old_page.is_shown() {
+             self.webview_renderers
+                 .values()
+                 .map(|webview_renderer| webview_renderer.id)
+@@ -1613,22 +1998,29 @@
+     /// A list of pipelines that should be notified when we are no longer waiting for
+     /// canvas images.
+     waiting_pipelines: FxHashSet<PipelineId>,
++    /// (kweb) Canvases whose graphics process had ended (their last epoch is the highest there
++    /// is), and that draw again: nothing waited for the frame that is still to come.
++    late: FxHashSet<ImageKey>,
+ }
+ 
+ impl FrameDelayer {
+     pub(crate) fn delete_image(&mut self, image_key: ImageKey) {
++        self.late.remove(&image_key);
+         self.image_epochs.remove(&image_key);
+         self.pending_canvas_images.remove(&image_key);
+     }
+ 
+-    pub(crate) fn update_image(&mut self, image_key: ImageKey, epoch: Epoch) {
++    /// (kweb) Whether it needs a frame of its own.
++    pub(crate) fn update_image(&mut self, image_key: ImageKey, epoch: Epoch) -> bool {
+         self.image_epochs.insert(image_key, epoch);
++        let late = self.late.remove(&image_key);
+         let Entry::Occupied(entry) = self.pending_canvas_images.entry(image_key) else {
+-            return;
++            return late;
+         };
+         if *entry.get() <= epoch {
+             entry.remove();
+         }
++        false
+     }
+ 
+     pub(crate) fn add_delay(
+@@ -1638,6 +2030,10 @@
+         image_keys: Vec<ImageKey>,
+     ) {
+         for image_key in image_keys.into_iter() {
++            if self.image_epochs.get(&image_key) == Some(&Epoch(u32::MAX)) {
++                self.late.insert(image_key);
++                continue;
++            }
+             // If we've already seen the necessary epoch for this image, do not
+             // start waiting for it.
+             if self
+@@ -1719,3 +2115,111 @@
  
      fn deregister(&self) {}
  }
@@ -819,7 +1196,105 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/paint.rs b/servo-paint/paint.rs
 --- a/servo-paint/paint.rs
 +++ b/servo-paint/paint.rs
-@@ -448,6 +448,11 @@
+@@ -3,7 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use std::cell::{Cell, Ref, RefCell, RefMut};
+-use std::collections::HashMap;
++use std::collections::{HashMap, HashSet};
+ use std::env;
+ use std::fs::create_dir_all;
+ use std::rc::Rc;
+@@ -23,7 +23,7 @@
+ use log::{debug, warn};
+ use paint_api::rendering_context::RenderingContext;
+ use paint_api::{
+-    PaintMessage, PaintProxy, PainterSurfmanDetails, PainterSurfmanDetailsMap,
++    ImageUpdate, PaintMessage, PaintProxy, PainterSurfmanDetails, PainterSurfmanDetailsMap,
+     WebRenderExternalImageIdManager, WebViewTrait,
+ };
+ use profile_traits::mem::{
+@@ -47,8 +47,6 @@
+ use webgl::WebGLComm;
+ #[cfg(feature = "webgl")]
+ use webgl::webgl_thread::WebGLContextBusyMap;
+-#[cfg(feature = "webgpu")]
+-use webgpu::canvas_context::WebGpuExternalImageMap;
+ use webrender::{CaptureBits, MemoryReport};
+ use webrender_api::units::{DevicePixel, DevicePoint, DeviceRect};
+ use webrender_api::{FontInstanceKey, FontKey, ImageKey};
+@@ -163,9 +161,6 @@
+     #[cfg(feature = "webxr")]
+     webxr_main_thread: RefCell<webxr::MainThreadRegistry>,
+ 
+-    /// An map of external images shared between all `WebGpuExternalImages`.
+-    #[cfg(feature = "webgpu")]
+-    webgpu_image_map: std::cell::OnceCell<WebGpuExternalImageMap>,
+ }
+ 
+ /// Why we need to be repainted. This is used for debugging.
+@@ -191,6 +186,39 @@
+     }
+ }
+ 
++/// (kweb) Takes the frames of videos out of `messages` that another frame of the same video
++/// follows. (Not over anything else that is said of that image.)
++fn keep_the_last_video_frames(messages: &mut [PaintMessage]) {
++    let mut followed = HashSet::new();
++    for message in messages.iter_mut().rev() {
++        let PaintMessage::UpdateImages(_, updates) = message else {
++            continue;
++        };
++        let mut index = updates.len();
++        while index > 0 {
++            index -= 1;
++            match &updates[index] {
++                ImageUpdate::UpdateVideoFrame(key, ..) => {
++                    if !followed.insert(*key) {
++                        updates.remove(index);
++                    }
++                },
++                ImageUpdate::AddImage(key, ..) |
++                ImageUpdate::DeleteImage(key) |
++                ImageUpdate::AddSnapshotImage(key) |
++                ImageUpdate::DeleteSnapshotImage(key) |
++                ImageUpdate::UpdateImage(key, ..) |
++                ImageUpdate::UpdateImageForAnimation(key, ..) |
++                ImageUpdate::PutBackImage(key, ..) |
++                ImageUpdate::UpdateCanvasFrame(key, ..) |
++                ImageUpdate::NoMoreFrames(key) => {
++                    followed.remove(key);
++                },
++            }
++        }
++    }
++}
++
+ impl Paint {
+     pub fn new(state: InitialPaintState) -> Rc<RefCell<Self>> {
+         let registration = state.mem_profiler_chan.prepare_memory_reporting(
+@@ -247,8 +275,6 @@
+             painter_surfman_details_map,
+             #[cfg(feature = "webxr")]
+             webxr_main_thread: RefCell::new(webxr_main_thread),
+-            #[cfg(feature = "webgpu")]
+-            webgpu_image_map: Default::default(),
+         }))
+     }
+ 
+@@ -378,11 +404,6 @@
+         self.webxr_main_thread.borrow().registry()
+     }
+ 
+-    #[cfg(feature = "webgpu")]
+-    pub fn webgpu_image_map(&self) -> WebGpuExternalImageMap {
+-        self.webgpu_image_map.get_or_init(Default::default).clone()
+-    }
+-
+     pub fn webviews_needing_repaint(&self) -> Vec<WebViewId> {
+         self.painters
+             .iter()
+@@ -448,6 +469,11 @@
                      painter.set_throttled(webview_id, pipeline_id, throttled);
                  }
              },
@@ -831,7 +1306,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              PaintMessage::PipelineExited(webview_id, pipeline_id, pipeline_exit_source) => {
                  if let Some(mut painter) = self.maybe_painter_mut(webview_id.into()) {
                      painter.notify_pipeline_exited(webview_id, pipeline_id, pipeline_exit_source);
-@@ -481,6 +486,11 @@
+@@ -481,6 +507,11 @@
                      painter.scroll_viewport_by_delta(webview_id, delta);
                  }
              },
@@ -843,7 +1318,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              PaintMessage::UpdateEpoch {
                  webview_id,
                  pipeline_id,
-@@ -490,6 +500,16 @@
+@@ -490,6 +521,16 @@
                      painter.update_epoch(webview_id, pipeline_id, epoch);
                  }
              },
@@ -860,6 +1335,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              PaintMessage::SendDisplayList {
                  webview_id,
                  display_list_descriptor,
+@@ -783,6 +824,11 @@
+             _ => true,
+         });
+ 
++        // (kweb) Of a video's frames only the last is taken: where painting takes longer than a
++        // frame lasts (a heavy page, a slow machine) they piled up in here, each with its
++        // picture, and openai.com came to twelve gigabytes.
++        keep_the_last_video_frames(&mut messages);
++
+         for message in messages {
+             self.handle_browser_message(message);
+             if self.shutdown_state() == ShutdownState::FinishedShuttingDown {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/pipeline_details.rs b/servo-paint/pipeline_details.rs
 --- a/servo-paint/pipeline_details.rs
 +++ b/servo-paint/pipeline_details.rs

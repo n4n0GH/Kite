@@ -62,6 +62,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "kwebAvailable"]
         fn kweb_available(self: &Browser) -> bool;
+        /// How it stands with them, as JSON (crate::push::status).
+        #[qinvokable]
+        #[cxx_name = "pushStatus"]
+        fn push_status(self: &Browser) -> QString;
+        /// Opens the desktop's settings of its push service.
+        #[qinvokable]
+        #[cxx_name = "openPushSettings"]
+        fn open_push_settings(self: &Browser);
         #[qinvokable]
         #[cxx_name = "setKwebScripts"]
         fn set_kweb_scripts(self: &Browser, list: &QString);
@@ -580,6 +588,20 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "listenForStarts"]
         fn listen_for_starts(self: &Browser);
+        /// A site's service worker opens a page in a new tab (the user clicked one of its
+        /// notifications).
+        #[qsignal]
+        #[cxx_name = "serviceWorkerOpens"]
+        fn service_worker_opens(self: Pin<&mut Browser>, url: QString, container: QString, in_private: bool);
+        /// A site's service worker shows a notification: {origin, title, body, icon, stays,
+        /// silent, buttons, private}. Empty: it is to be taken away.
+        #[qsignal]
+        #[cxx_name = "siteNotice"]
+        fn site_notice(self: Pin<&mut Browser>, id: QString, notice: QString);
+        /// What became of it: 0 it was clicked (this one of its buttons, or -1), 1 it is gone.
+        #[qinvokable]
+        #[cxx_name = "siteNoticeIs"]
+        fn site_notice_is(self: &Browser, id: &QString, what: i32, button: i32);
         /// A Kite started on this profile: {urls, newWindow, token}.
         #[qsignal]
         #[cxx_name = "startedAgain"]
@@ -904,6 +926,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "removeCookie"]
         fn remove_cookie(self: &Browser, cookie: &QString);
+        /// One of kweb's service workers, as `cookiesBySite` lists them.
+        #[qinvokable]
+        #[cxx_name = "removeServiceWorker"]
+        fn remove_service_worker(self: &Browser, id: &QString);
         #[qinvokable]
         #[cxx_name = "removeSiteCookies"]
         fn remove_site_cookies(self: &Browser, site: &QString);
@@ -1269,6 +1295,11 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         #[cfg(feature = "kweb")]
         "web.localStorage" => kweb::set_local_storage(v.as_bool().unwrap_or(true)),
         #[cfg(feature = "kweb")]
+        "engine.kwebServiceWorkers" => {
+            kweb::set_service_workers(v.as_bool().unwrap_or(true));
+            crate::push::setting_changed();
+        }
+        #[cfg(feature = "kweb")]
         "tabs.releaseIdleVideos" => kweb::set_idle_video_release(v.as_bool().unwrap_or(true).then_some(15)),
         "tabs.keepAnimationFrames" => kweb::set_keep_animation_frames(v.as_bool().unwrap_or(true)),
         #[cfg(feature = "kweb")]
@@ -1282,6 +1313,8 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         "engine.kwebWidevine" => kweb::set_widevine(v.as_bool().unwrap_or(true)),
         "engine.kwebCrossOriginIsolation" => crate::kwebview::cross_origin_isolation_changed(),
         "privacy.webrtc" | "privacy.webrtcPublicOnly" => crate::kwebview::web_rtc_changed(),
+        #[cfg(feature = "kweb")]
+        "privacy.push" => crate::push::setting_changed(),
         // ("web.userAgent" counts in kweb from the next start, and so for this as well.)
         k if k.starts_with("privacy.") || k == "engine.kwebOwnNameOnYouTube" => a.privacy.apply(k, v),
         _ => {}
@@ -2012,6 +2045,10 @@ impl qobject::Browser {
         let _ = kite_core::sitesettings::clear_if_empty(&db, &host.to_string());
         drop(db);
         app().privacy.load_site_rules(&app().shared);
+        #[cfg(feature = "kweb")]
+        if key.to_string() == "notifications" {
+            crate::push::permissions_changed();
+        }
     }
     fn set_link_handler(self: Pin<&mut Self>, scheme: &QString, url: &QString, decision: i32) {
         let a = app();
@@ -2038,6 +2075,8 @@ impl qobject::Browser {
     fn clear_site_settings(self: Pin<&mut Self>, host: &QString) {
         let _ = kite_core::sitesettings::clear(&app().shared.db(), &host.to_string());
         app().privacy.load_site_rules(&app().shared);
+        #[cfg(feature = "kweb")]
+        crate::push::permissions_changed();
     }
     fn https_upgrade_failed(&self, url: &QString) -> bool {
         let url = url.to_string();
@@ -2196,6 +2235,8 @@ impl qobject::Browser {
     fn reset_site_settings(self: Pin<&mut Self>, host: &QString) {
         let _ = kite_core::sitesettings::reset(&app().shared.db(), &host.to_string());
         app().privacy.load_site_rules(&app().shared);
+        #[cfg(feature = "kweb")]
+        crate::push::permissions_changed();
     }
 
     // ---- content blocking ---------------------------------------------------
@@ -2671,6 +2712,22 @@ impl qobject::Browser {
         self.plasma_runner().answer_tabs(serde_json::from_str(&tabs.to_string()).unwrap_or_default());
     }
     fn listen_for_starts(&self) {
+        let qt = self.qt_thread();
+        crate::kwebview::set_tab_opener(move |url, container, private| {
+            let (url, container) = (url.to_owned(), container.to_owned());
+            let _ = qt.queue(move |o| o.service_worker_opens(QString::from(&url), QString::from(&container), private));
+        });
+        let qt = self.qt_thread();
+        crate::kwebview::set_notice_shower(move |id, notice| {
+            let _ = qt.queue(move |o| {
+                let notice = notice.map(|notice| js(&notice)).unwrap_or_default();
+                o.site_notice(QString::from(&id.to_string()), notice)
+            });
+        });
+        let qt = self.qt_thread();
+        crate::push::begin(move || {
+            let _ = qt.queue(|_| crate::kwebview::start_engine());
+        });
         let Some(instance) = crate::state::INSTANCE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
         let qt = self.qt_thread();
         std::thread::spawn(move || {
@@ -2681,6 +2738,11 @@ impl qobject::Browser {
                 });
             });
         });
+    }
+    fn site_notice_is(&self, id: &QString, what: i32, button: i32) {
+        if let Ok(id) = id.to_string().parse() {
+            crate::kwebview::site_notice_is(id, what, button);
+        }
     }
     fn midi_start(&self, tab_id: i32, site: &QString, sysex: bool) -> QString {
         let qt = self.qt_thread();
@@ -2853,6 +2915,17 @@ impl qobject::Browser {
         q(std::mem::take(&mut *crate::state::STARTUP_NOTICE.lock().unwrap_or_else(|e| e.into_inner())))
     }
 
+    fn push_status(&self) -> QString {
+        #[cfg(feature = "kweb")]
+        return js(&crate::push::status());
+        #[cfg(not(feature = "kweb"))]
+        QString::from("{}")
+    }
+    fn open_push_settings(&self) {
+        #[cfg(feature = "kweb")]
+        crate::push::open_settings();
+    }
+
     fn settings_index(&self) -> QString {
         static INDEX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
         QString::from(INDEX.get_or_init(|| serde_json::to_string(&settings_index_entries()).unwrap_or_else(|_| "[]".into())).as_str())
@@ -2921,7 +2994,7 @@ impl qobject::Browser {
     }
 
     /// The cookies of both engines, by site; each says whose it is (`engine`: "qt" or
-    /// "kweb"), as the two keep them apart.
+    /// "kweb"), as the two keep them apart. And what service workers the sites have in kweb.
     fn cookies_by_site(&self) -> QString {
         let mut cookies: Vec<(kite_core::shared::Cookie, &str)> = app().shared.cookies().iter().cloned().map(|c| (c, "qt")).collect();
         #[cfg(feature = "kweb")]
@@ -2932,6 +3005,16 @@ impl qobject::Browser {
             let domain = c.domain.trim_start_matches('.').to_owned();
             let site = crate::ffi::site_of(&domain);
             sites.entry(if site.is_empty() { domain } else { site }).or_default().push((c, engine));
+        }
+        #[allow(unused_mut)]
+        let mut workers: std::collections::BTreeMap<String, Vec<serde_json::Value>> = Default::default();
+        #[cfg(feature = "kweb")]
+        for worker in crate::kwebview::service_workers() {
+            let site = crate::ffi::site_of(&worker.host);
+            let site = if site.is_empty() { worker.host } else { site };
+            sites.entry(site.clone()).or_default();
+            // (Its number as text: it is more than a script's numbers are exact to.)
+            workers.entry(site).or_default().push(json!({"id": worker.id.to_string(), "scope": worker.scope, "size": worker.size}));
         }
         let sites: Vec<(String, Vec<serde_json::Value>)> = sites
             .into_iter()
@@ -2948,7 +3031,11 @@ impl qobject::Browser {
                 (site, list)
             })
             .collect();
-        js(&json!(sites.into_iter().map(|(site, cookies)| json!({"site": site, "cookies": cookies})).collect::<Vec<_>>()))
+        let with_workers = |(site, cookies): (String, Vec<serde_json::Value>)| {
+            let workers = workers.get(&site).cloned().unwrap_or_default();
+            json!({"site": site, "cookies": cookies, "workers": workers})
+        };
+        js(&json!(sites.into_iter().map(with_workers).collect::<Vec<_>>()))
     }
 
     fn remove_cookie(&self, cookie: &QString) {
@@ -2964,6 +3051,15 @@ impl qobject::Browser {
             return;
         }
         crate::ffi::delete_cookie(&json);
+    }
+
+    fn remove_service_worker(&self, id: &QString) {
+        #[cfg(feature = "kweb")]
+        if let Ok(id) = id.to_string().parse() {
+            crate::kwebview::forget_service_worker(id);
+        }
+        #[cfg(not(feature = "kweb"))]
+        let _ = id;
     }
 
     fn remove_site_cookies(&self, site: &QString) {

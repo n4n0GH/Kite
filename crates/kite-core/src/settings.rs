@@ -146,6 +146,7 @@ pub fn defaults() -> Map<String, Value> {
         "privacy.httpsOnly": true,             // upgrade page loads to https
         "privacy.webrtc": true,                // calls and data between browsers (kweb only)
         "privacy.webrtcPublicOnly": true,      // WebRTC doesn't reveal local network addresses
+        "privacy.push": true,                  // push messages, by the desktop's push service (kweb only)
         "privacy.dnsOverHttps": "off",         // "off" | "auto" (fall back to system DNS) | "secure"
         "privacy.dnsServer": "https://cloudflare-dns.com/dns-query",
         "privacy.proxy": "system",             // "system" | "none" | "manual" (restart)
@@ -198,6 +199,7 @@ pub fn defaults() -> Map<String, Value> {
         // it left, this many seconds after (kweb::set_left_site_release).
         "engine.kwebReleaseLeftSites": true,
         "engine.kwebLeftSiteSeconds": 30,
+        "engine.kwebServiceWorkers": true,    // service workers in kweb's pages (kweb::set_service_workers)
         "engine.kwebCrossOriginIsolation": true,
         // kweb's pages move at most 60 frames a second, whatever the screen's rate (off:
         // at the screen's, as Chromium and Firefox; kweb::set_frame_rate_cap).
@@ -213,6 +215,9 @@ pub fn defaults() -> Map<String, Value> {
         // EGL, hands it the pictures without a copy); off: on the CPU, as at first. Read
         // when the engine starts.
         "engine.kwebGpu": true,
+        // Pages may use the graphics card themselves, by WebGPU. Off, as in Firefox on Linux,
+        // which kweb says it is. Read when the engine starts; needs `engine.kwebProcesses`.
+        "engine.kwebWebGpu": false,
         // Form controls in kweb's pages drawn as the desktop's are (Breeze), where a
         // page does not style them itself; and in the desktop's accent colour (off:
         // Breeze's blue, whatever the desktop's is; pages can read the colour).

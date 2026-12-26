@@ -62,6 +62,25 @@ pub enum Effect {
     Changed(String),
 }
 
+/// A document of a tab (`Runtime::frames_in`).
+#[derive(Debug)]
+struct Frame {
+    id: i64,
+    /// The number it has where there is no better one, by its place in the list. It holds on
+    /// once the frame has a better one, which the extension's first script there brings.
+    place: i64,
+    parent: i64,
+    url: String,
+    /// The address its permissions go by.
+    whose: String,
+}
+
+impl Frame {
+    fn is(&self, id: i64) -> bool {
+        self.id == id || self.place == id
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Context {
     ext: String,
@@ -190,6 +209,8 @@ pub struct Runtime {
     private_tabs: BTreeMap<i64, Value>,
     private_windows: BTreeMap<i64, Value>,
     private_focused_window: i64,
+    /// The windows that have had the focus, private ones too, the last at the end.
+    focused_before: Vec<i64>,
     /// The focused window is a private one.
     private_has_focus: bool,
     /// Handling an event of a private window: only allowed extensions hear it.
@@ -324,6 +345,7 @@ impl Runtime {
             private_tabs: BTreeMap::new(),
             private_windows: BTreeMap::new(),
             private_focused_window: -1,
+            focused_before: vec![],
             private_has_focus: false,
             private_event: false,
             msgs: HashMap::new(),
@@ -701,11 +723,23 @@ impl Runtime {
         t
     }
 
+    /// The window an extension takes for the current one where it has none itself, and the one
+    /// "last focused": the focused one, and where none is (Kite has only just started, the
+    /// focused one was closed, another program is in front) the last that was, as in Firefox.
+    /// `tabs.query({active: true, currentWindow: true})` found nothing then.
+    fn last_focused_window(&self) -> i64 {
+        if self.windows.contains_key(&self.focused_window) {
+            return self.focused_window;
+        }
+        let when = |id: &i64| self.focused_before.iter().position(|before| before == id);
+        self.windows.keys().copied().max_by_key(|id| (when(id), *id)).unwrap_or(-1)
+    }
+
     /// (tab id, window id) of the active tab in the focused window.
     pub fn active_tab(&self) -> (i64, i64) {
         self.tabs
             .values()
-            .find(|t| t["active"] == true && t["windowId"].as_i64() == Some(self.focused_window))
+            .find(|t| t["active"] == true && t["windowId"].as_i64() == Some(self.last_focused_window()))
             .or_else(|| self.tabs.values().find(|t| t["active"] == true))
             .map(|t| (t["id"].as_i64().unwrap_or(-1), t["windowId"].as_i64().unwrap_or(-1)))
             .unwrap_or((-1, self.focused_window))
@@ -754,7 +788,8 @@ impl Runtime {
 
     fn query_tabs(&self, ext: &Extension, q: &Value, origin: &Origin) -> Vec<Value> {
         let q = obj(q);
-        let current_window = if origin.window_id >= 0 { origin.window_id } else { self.focused_window };
+        let last_focused = self.last_focused_window();
+        let current_window = if origin.window_id >= 0 { origin.window_id } else { last_focused };
         let url_set = match q.get("url") {
             Some(Value::String(s)) => Some(MatchSet::parse([s.as_str()])),
             Some(Value::Array(a)) => Some(MatchSet::parse(a.iter().filter_map(Value::as_str))),
@@ -778,7 +813,7 @@ impl Runtime {
                             actual.as_bool().unwrap_or(false) == v.as_bool().unwrap_or(false)
                         }
                         "currentWindow" => (wid == current_window) == v.as_bool().unwrap_or(true),
-                        "lastFocusedWindow" => (wid == self.focused_window) == v.as_bool().unwrap_or(true),
+                        "lastFocusedWindow" => (wid == last_focused) == v.as_bool().unwrap_or(true),
                         "windowId" => v.as_i64().map(|w| if w == -2 { wid == current_window } else { wid == w }).unwrap_or(true),
                         "index" => t["index"] == *v,
                         "status" => t["status"] == *v,
@@ -954,12 +989,15 @@ impl Runtime {
             "windowRemoved" => {
                 let id = d["windowId"].as_i64().unwrap_or(-1);
                 self.windows.remove(&id);
+                self.focused_before.retain(|before| *before != id);
                 fx.extend(self.fire_all("windows.onRemoved", |_| Some(json!([id]))));
             }
             "windowFocused" => {
                 let id = d["windowId"].as_i64().unwrap_or(-1);
                 if id != self.focused_window {
                     self.focused_window = id;
+                    self.focused_before.retain(|before| *before != id);
+                    self.focused_before.push(id);
                     fx.extend(self.fire_all("windows.onFocusChanged", |_| Some(json!([id]))));
                 }
             }
@@ -1632,7 +1670,7 @@ impl Runtime {
                 return Ok(c.tab_id);
             }
         }
-        let wid = if origin.window_id >= 0 { origin.window_id } else { self.focused_window };
+        let wid = if origin.window_id >= 0 { origin.window_id } else { self.last_focused_window() };
         self.tabs
             .values()
             .find(|t| t["active"] == true && t["windowId"].as_i64() == Some(wid))
@@ -1718,6 +1756,7 @@ impl Runtime {
                 let kind = if self.from_content(origin, ext_id) { "content".to_owned() } else { info["kind"].as_str().unwrap_or("content").to_owned() };
                 let url = context_url(info["url"].as_str().unwrap_or_default(), &origin.document, kind == "content");
                 let frame_id = info["frameId"].as_i64().unwrap_or(0);
+                let parent_frame_id = info["parentFrameId"].as_i64().unwrap_or(0);
                 let committed = (kind == "content" && frame_id != 0).then(|| url.clone());
                 self.ctxs.insert(
                     ctx.into(),
@@ -1744,7 +1783,7 @@ impl Runtime {
                 let mut fx = vec![];
                 if let Some(url) = committed.filter(|_| e.has_permission("webNavigation")) {
                     for event in ["onBeforeNavigate", "onCommitted"] {
-                        let mut details = json!({"tabId": origin.tab_id, "url": url, "frameId": frame_id, "parentFrameId": 0, "processId": -1, "timeStamp": now_ms()});
+                        let mut details = json!({"tabId": origin.tab_id, "url": url, "frameId": frame_id, "parentFrameId": parent_frame_id, "processId": -1, "timeStamp": now_ms()});
                         if event == "onCommitted" {
                             details["transitionType"] = "auto_subframe".into();
                             details["transitionQualifiers"] = json!([]);
@@ -2127,7 +2166,12 @@ impl Runtime {
                     Err(err) => return now!(Err(err)),
                 };
                 let (page, url) = self.page_to_inject(ext_id, tab);
-                if !self.can_inject(e, tab, &url) {
+                let frames = match self.frames_aimed_at(e, tab, details["frameId"].as_i64().as_slice(), &details["allFrames"], details["matchAboutBlank"] == true) {
+                    Ok(frames) => frames,
+                    Err(err) => return now!(Err(err)),
+                };
+                // (For frames each is looked at.)
+                if frames.is_null() && !self.can_inject(e, tab, &url) {
                     return now!(Err(format!("Missing host permission for the tab")));
                 }
                 let src = if let Some(f) = details["file"].as_str() {
@@ -2138,16 +2182,12 @@ impl Runtime {
                 } else {
                     details["code"].as_str().unwrap_or_default().to_owned()
                 };
-                let frames = match self.frames_aimed_at(e, tab, details["frameId"].as_i64().as_slice()) {
-                    Ok(frames) => frames,
-                    Err(err) => return now!(Err(err)),
-                };
                 // uBO's scriptlets must run in the page's world (see compat).
                 if name == "executeScript" {
                     if let Some(inj) = super::compat::split_main_world_injector(&src) {
                         let Some(world) = self.world_of(ext_id) else { return now!(Err(NO_WORLD.into())) };
                         let isolated = self.world_code(e, &inj.isolated);
-                        return self.ui(origin, ctx, call_id, ext_id, "tabs.runInWorld", json!({"tabId": tab, "world": 0, "ownWorld": world, "code": inj.main, "isolated": isolated, "wrapResult": true, "frames": frames, "allFrames": details["allFrames"], "page": page, "checkedUrl": url}));
+                        return self.ui(origin, ctx, call_id, ext_id, "tabs.runInWorld", json!({"tabId": tab, "world": 0, "ownWorld": world, "code": inj.main, "isolated": isolated, "wrapResult": true, "frames": frames, "page": page, "checkedUrl": url}));
                     }
                 }
                 let code = match name {
@@ -2155,7 +2195,7 @@ impl Runtime {
                     _ => Self::css_code(&src, &src, name == "removeCSS"),
                 };
                 let Some(world) = self.world_of(ext_id) else { return now!(Err(NO_WORLD.into())) };
-                self.ui(origin, ctx, call_id, ext_id, "tabs.runInWorld", json!({"tabId": tab, "world": world, "ownWorld": world, "code": code, "wrapResult": name == "executeScript", "frames": frames, "allFrames": details["allFrames"], "page": page, "checkedUrl": url}))
+                self.ui(origin, ctx, call_id, ext_id, "tabs.runInWorld", json!({"tabId": tab, "world": world, "ownWorld": world, "code": code, "wrapResult": name == "executeScript", "frames": frames, "page": page, "checkedUrl": url}))
             }
 
             // ---------------- scripting (MV3) ----------------
@@ -2166,14 +2206,14 @@ impl Runtime {
                 if !self.tabs.contains_key(&tab) {
                     return now!(Err(format!("Invalid tab ID: {tab}")));
                 }
-                if !self.can_inject(e, tab, &url) {
-                    return now!(Err("Missing host permission for the tab".into()));
-                }
                 let ids: Vec<i64> = d["target"]["frameIds"].as_array().map(|ids| ids.iter().filter_map(Value::as_i64).collect()).unwrap_or_default();
-                let frames = match self.frames_aimed_at(e, tab, &ids) {
+                let frames = match self.frames_aimed_at(e, tab, &ids, &d["target"]["allFrames"], true) {
                     Ok(frames) => frames,
                     Err(err) => return now!(Err(err)),
                 };
+                if frames.is_null() && !self.can_inject(e, tab, &url) {
+                    return now!(Err("Missing host permission for the tab".into()));
+                }
                 let files: Vec<Value> = d["files"].as_array().cloned().unwrap_or_default();
                 let file_src = match Self::read_ext_files(e, &files) {
                     Ok(v) => v.join("\n"),
@@ -2195,7 +2235,7 @@ impl Runtime {
                     let css = d["css"].as_str().map(str::to_owned).unwrap_or(file_src);
                     (Self::css_code(&css, &css, name == "removeCSS"), own_world)
                 };
-                self.ui(origin, ctx, call_id, ext_id, "tabs.runInWorld", json!({"tabId": tab, "world": world, "ownWorld": own_world, "code": code, "wrapResult": name == "executeScript", "scripting": true, "frames": frames, "allFrames": d["target"]["allFrames"], "page": page, "checkedUrl": url}))
+                self.ui(origin, ctx, call_id, ext_id, "tabs.runInWorld", json!({"tabId": tab, "world": world, "ownWorld": own_world, "code": code, "wrapResult": name == "executeScript", "scripting": true, "frames": frames, "page": page, "checkedUrl": url}))
             }
             ("scripting", "registerContentScripts") | ("contentScripts", "register") => {
                 let list = if ns == "contentScripts" { vec![arg(args, 0)] } else { arg(args, 0).as_array().cloned().unwrap_or_default() };
@@ -2279,12 +2319,12 @@ impl Runtime {
             ("windows", "get") | ("windows", "getCurrent") | ("windows", "getLastFocused") => {
                 let (id, opts) = if name == "get" { (arg_i64(args, 0).unwrap_or(-1), arg(args, 1)) } else { (-2, arg(args, 0)) };
                 let id = match (name, id) {
-                    ("getLastFocused", _) => self.focused_window,
+                    ("getLastFocused", _) => self.last_focused_window(),
                     (_, -2) => {
                         if origin.window_id >= 0 {
                             origin.window_id
                         } else {
-                            self.focused_window
+                            self.last_focused_window()
                         }
                     }
                     (_, id) => id,
@@ -2688,13 +2728,18 @@ impl Runtime {
             ("webNavigation", "getFrame" | "getAllFrames") if !e.has_permission("webNavigation") => now!(Err("Missing webNavigation permission".into())),
             ("webNavigation", "getFrame") => {
                 let d = arg(args, 0);
-                let t = d["tabId"].as_i64().and_then(|t| self.tabs.get(&t));
-                now!(Ok(t.map(|t| json!({"errorOccurred": false, "url": t["url"], "parentFrameId": -1, "frameId": 0})).unwrap_or(Value::Null)))
+                match (self.resolve_tab(origin, ctx, Some(d["tabId"].as_i64().unwrap_or(-1))), d["frameId"].as_i64()) {
+                    (Err(err), _) => now!(Err(err)),
+                    (Ok(tab), Some(0)) => now!(Ok(self.tabs.get(&tab).map_or(Value::Null, |t| json!({"errorOccurred": false, "url": t["url"], "parentFrameId": -1, "frameId": 0, "tabId": tab})))),
+                    (Ok(tab), id) => self.ui(origin, ctx, call_id, ext_id, "tabs.frames", json!({"tabId": tab, "ownWorld": self.world_of(ext_id), "frameId": id.unwrap_or(-1)})),
+                }
             }
             ("webNavigation", "getAllFrames") => {
                 let d = arg(args, 0);
-                let t = d["tabId"].as_i64().and_then(|t| self.tabs.get(&t));
-                now!(Ok(t.map(|t| json!([{"errorOccurred": false, "url": t["url"], "parentFrameId": -1, "frameId": 0}])).unwrap_or(Value::Null)))
+                match self.resolve_tab(origin, ctx, Some(d["tabId"].as_i64().unwrap_or(-1))) {
+                    Ok(tab) => self.ui(origin, ctx, call_id, ext_id, "tabs.frames", json!({"tabId": tab, "ownWorld": self.world_of(ext_id), "frameId": null})),
+                    Err(err) => now!(Err(err)),
+                }
             }
 
             // ---------------- declarativeNetRequest ----------------
@@ -2899,7 +2944,14 @@ impl Runtime {
     /// extension's own content script in it, which says where it is ("" for the page
     /// itself). Null for the page alone, as without any ids. A frame is the extension's to
     /// reach as a page of its address would be.
-    fn frames_aimed_at(&self, e: &Extension, tab: i64, ids: &[i64]) -> Result<Value, String> {
+    ///
+    /// With `all_frames`, or an id that no content script of the extension's has, it is
+    /// `{"listed": …}`: what the tab has is then looked through (`frames_to_inject`).
+    /// (`blank`: also frames without an address of their own.)
+    fn frames_aimed_at(&self, e: &Extension, tab: i64, ids: &[i64], all_frames: &Value, blank: bool) -> Result<Value, String> {
+        if all_frames == true {
+            return Ok(json!({"listed": {"ids": null, "blank": blank}}));
+        }
         if ids.iter().all(|id| *id == 0) {
             return Ok(Value::Null);
         }
@@ -2909,8 +2961,13 @@ impl Runtime {
                 out.push(json!({"frameId": 0, "ctx": ""}));
                 continue;
             }
-            let there = self.ctxs.iter().find(|(_, c)| c.ext == e.info.id && c.kind == "content" && c.tab_id == tab && c.frame_id == *id);
-            let Some((ctx, context)) = there else { return Err(format!("Invalid frame ID: {id}")) };
+            // (The last to come: the page before in the same frame may not have said yet that it went.)
+            let there = self
+                .ctxs
+                .iter()
+                .filter(|(_, c)| c.ext == e.info.id && c.kind == "content" && c.tab_id == tab && c.frame_id == *id)
+                .max_by_key(|(_, c)| c.registered);
+            let Some((ctx, context)) = there else { return Ok(json!({"listed": {"ids": ids, "blank": true}})) };
             // (One without an address of its own, about:blank, is its page's.)
             if !context.url.starts_with("about:") && !self.can_inject(e, tab, &context.url) {
                 return Err("Missing host permission for the frame".into());
@@ -2918,6 +2975,78 @@ impl Runtime {
             out.push(json!({"frameId": id, "ctx": ctx}));
         }
         Ok(out.into())
+    }
+
+    /// The documents of a tab as an extension knows them. `listed` is what the tab says of them
+    /// (WebTab.extFrames), the page's first: `[{url, frame, parent}]` with kweb's numbers, or
+    /// `[{url, parentAt, ctx}]` from QtWebEngine, which has none: there a frame is known by the
+    /// number the extension's content script in it chose, else by its place in the list.
+    fn frames_in(&self, listed: &Value) -> Vec<Frame> {
+        let mut frames: Vec<Frame> = vec![];
+        for (at, f) in listed.as_array().into_iter().flatten().enumerate() {
+            let url = f["url"].as_str().unwrap_or_default().to_owned();
+            let own = || f["ctx"].as_str().and_then(|ctx| self.ctxs.get(ctx)).map(|c| c.frame_id);
+            let given = f["frame"].as_i64().or_else(|| (at == 0).then_some(0));
+            // (Larger than any that a content script chooses.)
+            let place = given.unwrap_or(0x4000_0000 + at as i64);
+            let id = given.or_else(own).unwrap_or(place);
+            let above = match f["parentAt"].as_u64() {
+                Some(parent) => frames.get(parent as usize),
+                None => frames.iter().find(|frame| Some(frame.id) == f["parent"].as_i64()),
+            };
+            // (One without an address of its own, about:blank or srcdoc, is its page's.)
+            let whose = above.filter(|_| url.starts_with("about:")).map_or_else(|| url.clone(), |above| above.whose.clone());
+            let parent = above.map_or(-1, |above| above.id);
+            frames.push(Frame { id, place, parent, url, whose });
+        }
+        frames
+    }
+
+    /// Which of a tab's documents (`listed`, see `frames_in`) a script of the extension's is to
+    /// run in, for what `frames_aimed_at` has said: `[{at, frameId}]`, `at` being the place in the
+    /// list, or `{error}`. Those it has no permission for are left out, as in Firefox.
+    pub fn frames_to_inject(&mut self, ext: &str, tab: i64, listed: &Value, asked: &Value) -> Value {
+        self.with_private_view(ext, |rt| {
+            let Some(e) = rt.registry.get(ext).cloned() else { return json!({"error": "Unknown extension"}) };
+            let frames = rt.frames_in(listed);
+            let ids: Option<Vec<i64>> = asked["ids"].as_array().map(|ids| ids.iter().filter_map(Value::as_i64).collect());
+            let missing: Vec<String> = ids.iter().flatten().filter(|id| !frames.iter().any(|f| f.is(**id))).map(i64::to_string).collect();
+            if !missing.is_empty() {
+                return json!({"error": format!("Invalid frame IDs: [{}].", missing.join(", "))});
+            }
+            let aimed = |f: &Frame| match &ids {
+                Some(ids) => ids.iter().any(|id| f.is(*id)),
+                None => asked["blank"] == true || f.id == 0 || !f.url.starts_with("about:"),
+            };
+            let out: Vec<Value> = frames
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| aimed(f) && rt.can_inject(&e, tab, &f.whose))
+                .map(|(at, f)| json!({"at": at, "frameId": ids.iter().flatten().find(|id| f.is(**id)).unwrap_or(&f.id)}))
+                .collect();
+            if out.is_empty() {
+                return json!({"error": "Missing host permission for the tab or frames"});
+            }
+            out.into()
+        })
+    }
+
+    /// A tab's documents (`listed`, see `frames_in`) for webNavigation.getAllFrames; with a
+    /// number, for getFrame, the one that has it or `{error}`.
+    pub fn frames_told(&mut self, ext: &str, tab: i64, listed: &Value, only: Option<i64>) -> Value {
+        self.with_private_view(ext, |rt| {
+            let mut frames = rt.frames_in(listed);
+            if frames.is_empty() {
+                // (Not loaded: the page it will show.)
+                let url = rt.tabs.get(&tab).and_then(|t| t["url"].as_str()).unwrap_or_default().to_owned();
+                frames.push(Frame { id: 0, place: 0, parent: -1, whose: url.clone(), url });
+            }
+            let told = |f: &Frame| json!({"errorOccurred": false, "frameId": f.id, "parentFrameId": f.parent, "tabId": tab, "url": f.url});
+            match only {
+                Some(id) => frames.iter().find(|f| f.is(id)).map_or_else(|| json!({"error": format!("No frame found with frameId: {id}")}), told),
+                None => frames.iter().map(told).collect(),
+            }
+        })
     }
 
     fn can_inject(&self, e: &Extension, tab_id: i64, url: &str) -> bool {
@@ -3832,7 +3961,7 @@ mod tests {
         assert_eq!(asked["frames"][0]["ctx"], "ad");
         // Several, the page among them (`scripting`'s `frameIds`).
         let e = rt.registry.get("t@x").unwrap().clone();
-        assert_eq!(rt.frames_aimed_at(&e, 5, &[0, 77]), Ok(json!([{"frameId": 0, "ctx": ""}, {"frameId": 77, "ctx": "ad"}])));
+        assert_eq!(rt.frames_aimed_at(&e, 5, &[0, 77], &Value::Null, true), Ok(json!([{"frameId": 0, "ctx": ""}, {"frameId": 77, "ctx": "ad"}])));
         // The page's script is ahead of what is known of its tab: it is the script's page.
         rt.call(&content("https://next.example/"), &tok, "new", "_.register", json!([{"kind": "content", "frameId": 0, "url": "https://next.example/"}]), 1);
         let asked = run(&mut rt, "tabs.insertCSS", json!([5, {"code": "a{}", "frameId": 0}])).unwrap();
@@ -3841,8 +3970,78 @@ mod tests {
         rt.browser_event("tabUpdated", &json!({"tab": {"id": 5, "url": "https://plain.example/"}, "changes": {"url": "https://plain.example/"}}));
         let asked = run(&mut rt, "tabs.insertCSS", json!([5, {"code": "a{}"}])).unwrap();
         assert_eq!((&asked["page"], &asked["checkedUrl"]), (&Value::Null, &json!("https://plain.example/")));
-        // No such frame: not the page in its place.
-        assert_eq!(run(&mut rt, "tabs.insertCSS", json!([5, {"code": "a{}", "frameId": 78}])), Err("Invalid frame ID: 78".into()));
+        // One it has no script in: looked for among the tab's (`frames_to_inject`).
+        let asked = run(&mut rt, "tabs.insertCSS", json!([5, {"code": "a{}", "frameId": 78}])).unwrap();
+        assert_eq!(asked["frames"], json!({"listed": {"ids": [78], "blank": true}}));
+        let asked = run(&mut rt, "tabs.insertCSS", json!([5, {"code": "a{}", "allFrames": true}])).unwrap();
+        assert_eq!(asked["frames"], json!({"listed": {"ids": null, "blank": false}}));
+    }
+
+    #[test]
+    fn frames_are_those_the_extension_may_reach() {
+        let (_d, mut rt, tok) = setup();
+        rt.registry.get_mut("t@x").unwrap().manifest.host_permissions = vec!["https://kde.org/*".into()];
+        rt.tabs.insert(5, json!({"id": 5, "url": "https://kde.org/"}));
+        // As kweb tells them.
+        let listed = json!([
+            {"frame": 0, "parent": -1, "url": "https://kde.org/"},
+            {"frame": 70, "parent": 0, "url": "https://ads.example/x"},
+            {"frame": 71, "parent": 70, "url": "about:blank"},
+            {"frame": 72, "parent": 0, "url": "about:srcdoc"},
+            {"frame": 73, "parent": 70, "url": "https://kde.org/within"},
+        ]);
+        let into = |rt: &mut Runtime, asked: Value| rt.frames_to_inject("t@x", 5, &listed, &asked);
+        let ids = |v: Value| v.as_array().map(|l| l.iter().map(|f| f["frameId"].as_i64().unwrap()).collect::<Vec<_>>()).ok_or(v["error"].clone());
+        // Those of its sites; one without an address is its page's.
+        assert_eq!(ids(into(&mut rt, json!({"ids": null, "blank": true}))), Ok(vec![0, 72, 73]));
+        assert_eq!(ids(into(&mut rt, json!({"ids": null, "blank": false}))), Ok(vec![0, 73]));
+        assert_eq!(ids(into(&mut rt, json!({"ids": [73, 70], "blank": true}))), Ok(vec![73]));
+        assert_eq!(ids(into(&mut rt, json!({"ids": [71], "blank": true}))), Err(json!("Missing host permission for the tab or frames")));
+        assert_eq!(ids(into(&mut rt, json!({"ids": [0, 9], "blank": true}))), Err(json!("Invalid frame IDs: [9].")));
+        let told = rt.frames_told("t@x", 5, &listed, None);
+        assert_eq!(told.as_array().unwrap().len(), 5);
+        assert_eq!((&told[2]["frameId"], &told[2]["parentFrameId"], &told[2]["url"]), (&json!(71), &json!(70), &json!("about:blank")));
+        assert_eq!(rt.frames_told("t@x", 5, &listed, Some(73))["parentFrameId"], 70);
+        assert_eq!(rt.frames_told("t@x", 5, &listed, Some(9))["error"], "No frame found with frameId: 9");
+        // A tab that shows nothing yet has the page it will show.
+        assert_eq!(rt.frames_told("t@x", 5, &json!([]), None)[0]["url"], "https://kde.org/");
+        // As QtWebEngine's: their places, for want of numbers.
+        let qt = json!([{"url": "https://kde.org/", "parentAt": null}, {"url": "about:blank", "parentAt": 0}]);
+        let told = rt.frames_told("t@x", 5, &qt, None);
+        assert_eq!((&told[0]["frameId"], &told[0]["parentFrameId"], &told[1]["parentFrameId"]), (&json!(0), &json!(-1), &json!(0)));
+        let place = told[1]["frameId"].as_i64().unwrap();
+        assert!(place > 0);
+        // It holds on when a script of the extension's has come to the frame, with a number of its own.
+        let tab = Origin { view: "tab:5".into(), tab_id: 5, window_id: 1, document: "https://kde.org/".into() };
+        rt.call(&tab, &tok, "in", "_.register", json!([{"kind": "content", "frameId": 77, "url": "about:blank"}]), 1);
+        let qt = json!([{"url": "https://kde.org/", "parentAt": null}, {"url": "about:blank", "parentAt": 0, "ctx": "in"}]);
+        assert_eq!(rt.frames_told("t@x", 5, &qt, None)[1]["frameId"], 77);
+        for id in [77, place] {
+            assert_eq!(rt.frames_to_inject("t@x", 5, &qt, &json!({"ids": [id], "blank": true})), json!([{"at": 1, "frameId": id}]));
+        }
+    }
+
+    #[test]
+    fn some_window_is_always_the_current_one() {
+        let (_d, mut rt, tok) = setup();
+        let bg = page(&rt, "t@x", "bg:t@x", -1);
+        for (tab, window) in [(5, 1), (6, 2)] {
+            rt.browser_event("windowCreated", &json!({"window": {"id": window}}));
+            rt.browser_event("tabCreated", &json!({"tab": {"id": tab, "windowId": window, "active": true, "url": "https://kde.org/"}}));
+        }
+        let current = |rt: &mut Runtime, asked: Value| reply(&rt.call(&bg, &tok, "bg", "tabs.query", json!([asked]), 1)).unwrap();
+        // Before any window has said that it has the focus.
+        assert_eq!(current(&mut rt, json!({"active": true, "currentWindow": true})).as_array().unwrap().len(), 1);
+        assert_eq!(current(&mut rt, json!({"active": true, "lastFocusedWindow": true})).as_array().unwrap().len(), 1);
+        rt.browser_event("windowFocused", &json!({"windowId": 2}));
+        rt.browser_event("windowFocused", &json!({"windowId": 1}));
+        assert_eq!(current(&mut rt, json!({"active": true, "currentWindow": true}))[0]["id"], 5);
+        // The focus goes to another program, then its window is closed.
+        rt.browser_event("windowFocused", &json!({"windowId": -1}));
+        assert_eq!(current(&mut rt, json!({"active": true, "currentWindow": true}))[0]["id"], 5);
+        rt.browser_event("tabRemoved", &json!({"tabId": 5, "windowId": 1, "windowClosing": true}));
+        rt.browser_event("windowRemoved", &json!({"windowId": 1}));
+        assert_eq!(current(&mut rt, json!({"active": true, "lastFocusedWindow": true}))[0]["id"], 6);
     }
 
     #[test]

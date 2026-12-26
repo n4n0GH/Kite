@@ -1,12 +1,96 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/compute/grid/alignment.rs b/taffy/src/compute/grid/alignment.rs
+--- a/taffy/src/compute/grid/alignment.rs
++++ b/taffy/src/compute/grid/alignment.rs
+@@ -9,7 +9,7 @@
+     Position,
+ };
+ use crate::tree::{
+-    Layout, LayoutInput, LayoutPartialTreeExt, NodeId, OofCandidates, RequestedAxis, RunMode, SizingMode,
++    Baselines, Layout, LayoutInput, LayoutPartialTreeExt, NodeId, OofCandidates, RequestedAxis, RunMode, SizingMode,
+ };
+ use crate::util::sys::f32_max;
+ use crate::util::{MaybeMath, MaybeResolve, ResolveOrZero};
+@@ -96,13 +96,15 @@
+     // Percentage basis for the item's styles. Grid passes the grid area size; grid lanes (css-grid-3) items
+     // have the container's content box as their containing block in the stacking axis.
+     containing_block_size: Size<f32>,
++    // (kweb) The axes in which the item is a subgrid
++    subgrid_axes: Size<bool>,
+     container_alignment_styles: InBothAbsAxis<AlignItems>,
+     baseline_shim: f32,
+     direction: Direction,
+     #[cfg(feature = "content_size")] padding_box_inset: Rect<f32>,
+     #[cfg(feature = "content_size")] overflow_container: &ScrollableOverflowContainer,
+     bubbled_candidates: &mut OofCandidates,
+-) -> (Rect<f32>, f32, f32, Option<f32>) {
++) -> (Rect<f32>, f32, f32, Baselines) {
+     let grid_area_size = Size { width: grid_area.right - grid_area.left, height: grid_area.bottom - grid_area.top };
+ 
+     let style = tree.get_grid_child_style(node);
+@@ -167,6 +169,18 @@
+         .maybe_apply_aspect_ratio(aspect_ratio)
+         .maybe_add(box_sizing_adjustment);
+ 
++    // (kweb) A subgrid fills its area in the axes it subgrids, whatever its sizes and its alignment
++    // say: <https://www.w3.org/TR/css-grid-2/#subgrid-box-alignment>.
++    let subgrid_axes = if position.is_out_of_flow() { Size { width: false, height: false } } else { subgrid_axes };
++    let not_subgridded = |size: Size<Option<f32>>| Size {
++        width: size.width.filter(|_| !subgrid_axes.width),
++        height: size.height.filter(|_| !subgrid_axes.height),
++    };
++    let (inherent_size, min_size, max_size) =
++        (not_subgridded(inherent_size), not_subgridded(min_size), not_subgridded(max_size));
++    let justify_self = if subgrid_axes.width { AlignSelf::STRETCH } else { justify_self };
++    let align_self = if subgrid_axes.height { AlignSelf::STRETCH } else { align_self };
++
+     // Resolve `normal` alignment (the default if alignment is set on neither the parent or the node itself)
+     // Note: if the child has a preferred aspect ratio but neither width or height are set, then the width is stretched
+     // and the then height is calculated from the width according the aspect ratio
+@@ -215,7 +229,7 @@
+     // A size that is a sizing keyword (min-content, max-content, fit-content,
+     // fit-content(...), stretch) either resolves to an exact size or is resolved
+     // by measuring the item under the corresponding available space constraint
+-    let keyword_width = inherent_size.width.is_none().then(|| {
++    let keyword_width = (inherent_size.width.is_none() && !subgrid_axes.width).then(|| {
+         resolve_sizing_keyword(
+             size_style.width,
+             Some(grid_area_minus_item_margins_size.width),
+@@ -223,7 +237,7 @@
+             |val, basis| tree.calc(val, basis),
+         )
+     });
+-    let keyword_height = inherent_size.height.is_none().then(|| {
++    let keyword_height = (inherent_size.height.is_none() && !subgrid_axes.height).then(|| {
+         resolve_sizing_keyword(
+             size_style.height,
+             Some(grid_area_minus_item_margins_size.height),
+@@ -458,8 +472,11 @@
+     #[cfg(not(feature = "content_size"))]
+     let contribution = Rect::ZERO;
+ 
+-    let baseline = child_first_baseline(layout_output.baselines.first, height, overflow.y);
+-    (contribution, y_without_relative_offset, height, baseline)
++    let baselines = Baselines {
++        first: child_first_baseline(layout_output.baselines.first, height, overflow.y),
++        last: child_first_baseline(layout_output.baselines.last, height, overflow.y),
++    };
++    (contribution, y_without_relative_offset, height, baselines)
+ }
+ 
+ /// Align and size a grid item along a single axis
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/compute/grid/mod.rs b/taffy/src/compute/grid/mod.rs
 --- a/taffy/src/compute/grid/mod.rs
 +++ b/taffy/src/compute/grid/mod.rs
-@@ -34,11 +34,14 @@
+@@ -33,12 +33,17 @@
+ 
  pub(crate) use types::{GridCoordinate, GridLine, MAX_GRID_TRACKS, MAX_OZ_LINE, MIN_OZ_LINE, OriginZeroLine};
  
- pub use types::{GridLineNames, GridLineNamesIter};
+-pub use types::{GridLineNames, GridLineNamesIter};
++pub use types::{GridLineNames, GridLineNamesIter, SubgridAxisNames, SubgridNames};
 +pub use subgrid::{SubgridTrack, SubgridTracks};
-+use subgrid::{collect_subgrid_items, initialize_subgrid_tracks, prepare_subgrid_item, subgrid_area_tracks};
++use subgrid::{
++    collect_subgrid_items, initialize_subgrid_tracks, prepare_subgrid_item, subgrid_area_tracks, within_subgridded_axis,
++};
  
  mod alignment;
  mod explicit_grid;
@@ -16,7 +100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
  mod track_sizing;
  mod types;
  mod util;
-@@ -252,6 +255,18 @@
+@@ -252,6 +257,25 @@
          mut inner_node_size,
      } = constants;
  
@@ -28,6 +112,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +        handed_down.as_ref().and_then(|t| t.columns.clone()).filter(|t| self_subgrid_axes.width && !t.is_empty());
 +    let handed_rows =
 +        handed_down.as_ref().and_then(|t| t.rows.clone()).filter(|t| self_subgrid_axes.height && !t.is_empty());
++    // The names of its lines there, and how many tracks it spans (known before they are sized)
++    let is_subgrid = self_subgrid_axes.width || self_subgrid_axes.height;
++    let inherited_names = is_subgrid.then(|| tree.get_subgrid_names(node)).flatten().unwrap_or_default();
++    let is_subgridded = Size {
++        width: self_subgrid_axes.width && (handed_columns.is_some() || inherited_names.columns.is_some()),
++        height: self_subgrid_axes.height && (handed_rows.is_some() || inherited_names.rows.is_some()),
++    };
 +    // A subgrid's own content distribution does not apply in a subgridded axis
 +    let justify_content = if handed_columns.is_some() { AlignContent::START } else { justify_content };
 +    let align_content = if handed_rows.is_some() { AlignContent::START } else { align_content };
@@ -35,48 +126,77 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      // Note: we avoid accessing the grid rows/columns methods more than once as this can
      // cause an expensive-ish computation
      let grid_template_columns = style.grid_template_columns();
-@@ -322,8 +337,14 @@
+@@ -318,12 +342,25 @@
+     );
+ 
+     // type CustomIdent<'a> = <<Tree as LayoutPartialTree>::CoreContainerStyle<'_> as CoreStyle>::CustomIdent;
+-    let mut name_resolver = NamedLineResolver::new(&style, col_auto_repetition_count, row_auto_repetition_count);
++    let mut name_resolver = NamedLineResolver::new_with_inherited_names(
++        &style,
++        col_auto_repetition_count,
++        row_auto_repetition_count,
++        &inherited_names,
++    );
  
      // Clamp the explicit grid to MAX_GRID_TRACKS tracks in each axis
      // https://www.w3.org/TR/css-grid-1/#overlarge-grids
 -    let explicit_col_count = grid_template_col_count.max(name_resolver.area_column_count()).min(MAX_GRID_TRACKS);
 -    let explicit_row_count = grid_template_row_count.max(name_resolver.area_row_count()).min(MAX_GRID_TRACKS);
-+    let explicit_col_count = match &handed_columns {
-+        Some(tracks) => (tracks.len() as u16).min(MAX_GRID_TRACKS),
-+        None => grid_template_col_count.max(name_resolver.area_column_count()).min(MAX_GRID_TRACKS),
++    let explicit_col_count = match (&handed_columns, &inherited_names.columns) {
++        (Some(tracks), _) => (tracks.len() as u16).min(MAX_GRID_TRACKS),
++        (None, Some(names)) if is_subgridded.width => names.track_count.clamp(1, MAX_GRID_TRACKS),
++        _ => grid_template_col_count.max(name_resolver.area_column_count()).min(MAX_GRID_TRACKS),
 +    };
-+    let explicit_row_count = match &handed_rows {
-+        Some(tracks) => (tracks.len() as u16).min(MAX_GRID_TRACKS),
-+        None => grid_template_row_count.max(name_resolver.area_row_count()).min(MAX_GRID_TRACKS),
++    let explicit_row_count = match (&handed_rows, &inherited_names.rows) {
++        (Some(tracks), _) => (tracks.len() as u16).min(MAX_GRID_TRACKS),
++        (None, Some(names)) if is_subgridded.height => names.track_count.clamp(1, MAX_GRID_TRACKS),
++        _ => grid_template_row_count.max(name_resolver.area_row_count()).min(MAX_GRID_TRACKS),
 +    };
  
      name_resolver.set_explicit_column_count(explicit_col_count);
      name_resolver.set_explicit_row_count(explicit_row_count);
-@@ -372,31 +393,77 @@
+@@ -359,6 +396,16 @@
+         ));
+     }
+ 
++    // (kweb) A subgridded axis has no implicit tracks
++    for placement in &mut placements {
++        if is_subgridded.width {
++            placement.horizontal = within_subgridded_axis(placement.horizontal, explicit_col_count);
++        }
++        if is_subgridded.height {
++            placement.vertical = within_subgridded_axis(placement.vertical, explicit_row_count);
++        }
++    }
++
+     // 4. Implicit Grid: Estimate Track Counts
+     // Estimate the number of rows and columns in the implicit grid (= the entire grid)
+     // This is necessary as part of placement. Doing it early here is a perf optimisation to reduce allocations.
+@@ -372,31 +419,91 @@
      // sizing and baseline passes sort references to the items rather than the items themselves.
      place_grid_items(&mut cell_occupancy_matrix, &mut items, &placements, style.grid_auto_flow());
  
-+    // (kweb) A subgridded axis has no implicit tracks: items placed outside it are put back in
++    // (kweb) Nor for items that found no room in it: they are put back in, too
 +    let clamp_to = |line: Line<OriginZeroLine>, count: u16| {
 +        let start = line.start.0.clamp(0, count as i16 - 1);
 +        Line { start: OriginZeroLine(start), end: OriginZeroLine(line.end.0.clamp(start + 1, count as i16)) }
 +    };
-+    if handed_columns.is_some() {
++    if is_subgridded.width {
 +        items.iter_mut().for_each(|item| item.column = clamp_to(item.column, explicit_col_count));
 +    }
-+    if handed_rows.is_some() {
++    if is_subgridded.height {
 +        items.iter_mut().for_each(|item| item.row = clamp_to(item.row, explicit_row_count));
 +    }
 +
      // Extract track counts from previous step (auto-placement can expand the number of tracks)
 -    let final_col_counts = *cell_occupancy_matrix.track_counts(AbsoluteAxis::Horizontal);
 -    let final_row_counts = *cell_occupancy_matrix.track_counts(AbsoluteAxis::Vertical);
-+    let final_col_counts = if handed_columns.is_some() {
++    let final_col_counts = if is_subgridded.width {
 +        TrackCounts::from_raw(0, explicit_col_count, 0)
 +    } else {
 +        *cell_occupancy_matrix.track_counts(AbsoluteAxis::Horizontal)
 +    };
-+    let final_row_counts = if handed_rows.is_some() {
++    let final_row_counts = if is_subgridded.height {
 +        TrackCounts::from_raw(0, explicit_row_count, 0)
 +    } else {
 +        *cell_occupancy_matrix.track_counts(AbsoluteAxis::Vertical)
@@ -128,8 +248,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +
 +    // (kweb) Items that are subgrids: their own items take part in the sizing of the axes they
 +    // subgrid, as items of this grid (virtual items, dropped before items are positioned).
++    let gap = style.gap().resolve_or_zero(inner_node_size, |val, basis| tree.calc(val, basis));
 +    let mut next_seq = child_count as u32;
 +    let mut virtual_items: Vec<GridItem> = Vec::new();
++    let mut subgrid_names: Vec<(NodeId, SubgridNames<Tree::CustomIdent>)> = Vec::new();
 +    for item in items.iter_mut() {
 +        let axes = item.subgrid_axes;
 +        if axes.width || axes.height {
@@ -139,7 +261,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +    for item in items.iter() {
 +        let axes = item.subgrid_axes;
 +        if axes.width || axes.height {
-+            collect_subgrid_items(&*tree, item, axes, inner_node_size.width, 1, &mut next_seq, &mut virtual_items);
++            let names = name_resolver.names_for_subgrid(axes, item.column, item.row);
++            collect_subgrid_items(
++                &*tree,
++                item,
++                axes,
++                &names,
++                inner_node_size.width,
++                (gap, gap),
++                1,
++                &mut next_seq,
++                &mut virtual_items,
++            );
++            subgrid_names.push((item.node, names));
 +        }
 +    }
 +    let has_subgrid_items =
@@ -148,7 +282,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
  
      drop(grid_template_rows);
      drop(grid_template_columns);
-@@ -418,6 +485,7 @@
+@@ -404,6 +511,11 @@
+     drop(grid_auto_columns);
+     drop(style);
+ 
++    // (kweb) The subgrids get the names of their lines before anything of them is measured.
++    for (subgrid, names) in subgrid_names {
++        tree.set_subgrid_names(subgrid, names);
++    }
++
+     // 6. Track Sizing
+ 
+     // Convert grid placements in origin-zero coordinates to indexes into the GridTrack (rows and columns) vectors
+@@ -418,6 +530,7 @@
      let has_baseline_aligned_item = items.iter().any(|item| item.participates_in_baseline_alignment());
  
      // Run track sizing algorithm for Inline axis
@@ -156,7 +302,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      track_sizing_algorithm(
          tree,
          AbstractAxis::Inline,
-@@ -435,8 +503,12 @@
+@@ -435,8 +548,12 @@
          },
          has_baseline_aligned_item,
      );
@@ -169,7 +315,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
  
      // If only the container's width has been requested then we can skip sizing the rows entirely (which avoids
      // measuring the height of every item), as column sizing is not re-run when only computing the container's size.
-@@ -451,6 +523,7 @@
+@@ -451,6 +568,7 @@
      items.iter_mut().for_each(|item| item.grid_area_size_cache = None);
  
      // Run track sizing algorithm for Block axis
@@ -177,7 +323,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      track_sizing_algorithm(
          tree,
          AbstractAxis::Block,
-@@ -466,7 +539,11 @@
+@@ -466,7 +584,11 @@
          |track: &GridTrack, _, _| Some(track.base_size),
          false, // TODO: Support baseline alignment in the vertical axis
      );
@@ -189,7 +335,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
  
      debug_log!("initial_column_sum", dbg:initial_column_sum);
      debug_log!(dbg: columns.iter().map(|track| track.base_size).collect::<Vec<_>>());
-@@ -516,7 +593,7 @@
+@@ -516,7 +638,7 @@
      if !rerun_column_sizing {
          // Note: every item must be visited (no short-circuiting) as the closure updates each item's caches
          intrinsic_column_contribution_changed =
@@ -198,7 +344,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
                  let grid_area_size = item.grid_area_size(
                      AbstractAxis::Inline,
                      &columns,
-@@ -569,6 +646,7 @@
+@@ -569,6 +691,7 @@
  
      if rerun_column_sizing {
          // Re-run track sizing algorithm for Inline axis
@@ -206,7 +352,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
          track_sizing_algorithm(
              tree,
              AbstractAxis::Inline,
-@@ -584,13 +662,14 @@
+@@ -584,13 +707,14 @@
              |track: &GridTrack, _, _| Some(track.base_size),
              has_baseline_aligned_item,
          );
@@ -222,7 +368,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
                      let grid_area_size = item.grid_area_size(
                          AbstractAxis::Block,
                          &rows,
-@@ -618,6 +697,7 @@
+@@ -618,6 +742,7 @@
  
      if rerun_row_sizing {
          // Re-run track sizing algorithm for Block axis
@@ -230,7 +376,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
          track_sizing_algorithm(
              tree,
              AbstractAxis::Block,
-@@ -633,6 +713,11 @@
+@@ -633,6 +758,11 @@
              |track: &GridTrack, _, _| Some(track.base_size),
              false, // TODO: Support baseline alignment in the vertical axis
          );
@@ -242,7 +388,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      }
  
      if (intrinsic_column_contribution_changed && !has_percentage_column)
-@@ -667,6 +752,11 @@
+@@ -667,6 +797,11 @@
          return LayoutOutput::from_outer_size(container_border_box);
      }
  
@@ -254,7 +400,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      // 8. Track Alignment
  
      // Align columns
-@@ -693,6 +783,11 @@
+@@ -693,6 +828,11 @@
          false,
      );
  
@@ -266,7 +412,64 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      // 9. Size, Align, and Position Grid Items
  
      #[cfg_attr(not(feature = "content_size"), allow(unused_mut))]
-@@ -983,6 +1078,47 @@
+@@ -740,12 +880,13 @@
+             },
+         };
+         #[cfg_attr(not(feature = "content_size"), allow(unused_variables))]
+-        let (overflow_contribution, y_position, height, baseline) = align_and_position_item(
++        let (overflow_contribution, y_position, height, baselines) = align_and_position_item(
+             tree,
+             item.node,
+             index as u32,
+             grid_area,
+             Size { width: grid_area.right - grid_area.left, height: grid_area.bottom - grid_area.top },
++            item.subgrid_axes,
+             container_alignment_styles,
+             item.baseline_shim,
+             direction,
+@@ -757,7 +898,8 @@
+         );
+         item.y_position = y_position;
+         item.height = height;
+-        item.baseline = baseline;
++        item.baseline = baselines.first;
++        item.last_baseline = baselines.last;
+ 
+         #[cfg(feature = "content_size")]
+         {
+@@ -926,7 +1068,7 @@
+         return output;
+     }
+ 
+-    // Determine the grid container baseline(s) (currently we only compute the first baseline)
++    // Determine the grid container baseline(s)
+     // Layout containment suppresses the box's baseline for baseline-alignment purposes
+     let grid_container_baseline: Option<f32> = if contain.suppresses_baseline() {
+         None
+@@ -946,6 +1088,14 @@
+ 
+         Some(item.y_position + item.baseline.unwrap_or(item.height))
+     };
++    // (kweb) The last baseline: of the last item in the last row. (Items do not take part in
++    // last-baseline alignment here.) An inline-block with a grid at its end stands on the line
++    // with it.
++    let grid_container_last_baseline = grid_container_baseline.and_then(|_| {
++        let last_row = items.iter().map(|item| item.row_indexes.end).max()?;
++        let item = items.iter().rfind(|item| item.row_indexes.end == last_row)?;
++        Some(item.y_position + item.last_baseline.unwrap_or(item.height))
++    });
+ 
+     // A scroll container's own padding at the end of the content is part of its scrollable
+     // overflow region, so it is included in the in-flow overflow rect. Boxes that are not
+@@ -976,13 +1126,54 @@
+     let mut output = LayoutOutput::from_sizes_and_baselines(
+         container_border_box,
+         scrollable_overflow_rect,
+-        Baselines::from_first(grid_container_baseline),
++        Baselines { first: grid_container_baseline, last: grid_container_last_baseline },
+     );
+     output.oof_candidates = oof_candidates;
+     output.oof_positioning_area = oof_positioning_area;
      output
  }
  
@@ -317,7 +520,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/compute/grid/subgrid.rs b/taffy/src/compute/grid/subgrid.rs
 --- a/taffy/src/compute/grid/subgrid.rs
 +++ b/taffy/src/compute/grid/subgrid.rs
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,363 @@
 +//! (kweb) Subgrids: <https://www.w3.org/TR/css-grid-2/#subgrids>
 +//!
 +//! A grid item that is a grid container with `grid-template-columns: subgrid` (or rows) has no
@@ -327,20 +530,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +//!   items (here: "virtual" items, placed in the parent's lines), and the subgrid itself not
 +//!   taking part in that axis. An item at an edge of the subgrid counts the subgrid's margin,
 +//!   border and padding on that side as extra margin. Nested subgrids are followed down.
++//! - A subgrid's own `gap` in a subgridded axis changes no line of the parent: the middles of the
++//!   gutters stay where they are. Half of the difference counts as extra margin of the subgrid's
++//!   items on each side that is not at the subgrid's edge, and the tracks handed down begin and
++//!   end that much later or earlier (<https://www.w3.org/TR/css-grid-2/#subgrid-gaps>).
 +//! - Once sized, the parent hands the subgrid the tracks of its area
 +//!   ([`LayoutGridContainer::set_subgrid_tracks`]), from its content box's start; the subgrid's
 +//!   own layout ([`super::compute_grid_layout`]) uses them as fixed tracks.
 +//!
-+//! Not done: line names of the parent are not seen by the subgrid's items (and the subgrid's
-+//! own line-name list is not used for placement), and a subgrid's own `gap` in a subgridded
-+//! axis is replaced by the parent's.
++//! - Before that, as soon as the subgrid has its place, the parent hands it the names of its lines
++//!   ([`LayoutGridContainer::set_subgrid_names`]): those the parent gives these lines, and its
++//!   named areas as far as they lie within the subgrid. The subgrid's own `<line-name-list>` adds
++//!   to them. The number of tracks comes with the names, so that the subgrid's items have their
++//!   places also when it is measured before the tracks have sizes.
++//!
++//! Not done: a subgrid that is not told how many tracks to span takes one, not as many as its
++//! `<line-name-list>` has names for (Firefox and Chromium do the same).
 +use super::explicit_grid::{compute_explicit_grid_size_in_axis, AutoRepeatStrategy};
 +use super::implicit_grid::compute_grid_size_estimate;
 +use super::placement::{place_grid_items, ItemPlacement};
-+use super::types::{CellOccupancyMatrix, GridItem, GridTrack, NamedLineResolver};
++use super::types::{CellOccupancyMatrix, GridItem, GridTrack, NamedLineResolver, SubgridNames};
 +use super::{OriginZeroLine, MAX_GRID_TRACKS};
++use crate::style::OriginZeroGridPlacement;
 +use crate::geometry::{AbsoluteAxis, AbstractAxis, InBothAbsAxis, Line, Rect, Size};
-+use crate::style::{AlignSelf, LengthPercentage, MaxTrackSizingFunction, MinTrackSizingFunction};
++use crate::style::{AlignSelf, GenericGridPlacement, LengthPercentage, MaxTrackSizingFunction, MinTrackSizingFunction};
 +use crate::tree::LayoutPartialTreeExt;
 +use crate::util::sys::{GridTrackVec, Vec};
 +use crate::util::ResolveOrZero;
@@ -365,8 +578,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +    pub rows: Option<Vec<SubgridTrack>>,
 +}
 +
-+/// How deep subgrids within subgrids are followed (a subgrid's items are depth 1)
-+const MAX_SUBGRID_DEPTH: u8 = 2;
++/// How deep subgrids within subgrids are followed (a subgrid's items are depth 1); one further
++/// down counts like an item that is no subgrid. figma.com's prices have three.
++const MAX_SUBGRID_DEPTH: u8 = 16;
 +
 +/// The resolved margin, border and padding of an item on each side
 +fn margin_border_padding(item: &GridItem, percentage_basis: Option<f32>, tree: &impl LayoutGridContainer) -> Rect<f32> {
@@ -389,6 +603,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +    }
 +}
 +
++/// The place an item asks for in a subgridded axis of `count` tracks. There are no implicit tracks: an
++/// item (partly) outside is put back in before the items without a place look for one, so that they
++/// don't end up in the same cell (<https://www.w3.org/TR/css-grid-2/#subgrid-implicit>).
++pub(super) fn within_subgridded_axis(
++    placement: Line<OriginZeroGridPlacement>,
++    count: u16,
++) -> Line<OriginZeroGridPlacement> {
++    if placement.is_definite() {
++        let line = placement.resolve_definite_grid_lines();
++        let start = line.start.0.clamp(0, count.max(1) as i16 - 1);
++        let end = line.end.0.clamp(start + 1, count.max(1) as i16);
++        Line {
++            start: GenericGridPlacement::Line(OriginZeroLine(start)),
++            end: GenericGridPlacement::Line(OriginZeroLine(end)),
++        }
++    } else {
++        let span = placement.indefinite_span().clamp(1, count.max(1));
++        Line { start: GenericGridPlacement::Span(span), end: GenericGridPlacement::Auto }
++    }
++}
++
 +/// Place the items of the subgrid `sub` (an item of the grid being laid out, its placement in
 +/// that grid's lines) within it, and push them onto `out` as virtual items of the grid being
 +/// laid out, in its lines, taking part in the sizing of `axes`.
@@ -397,14 +632,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +    tree: &Tree,
 +    sub: &GridItem,
 +    axes: Size<bool>,
++    // The names `sub` inherits for its lines in `axes`
++    names: &SubgridNames<Tree::CustomIdent>,
 +    percentage_basis: Option<f32>,
++    // The gutters of the grid being laid out, and those of the grid `sub` is an item of
++    (grid_gap, parent_gap): (Size<f32>, Size<f32>),
 +    depth: u8,
 +    next_seq: &mut u32,
 +    out: &mut Vec<GridItem>,
 +) {
-+    if depth > MAX_SUBGRID_DEPTH {
-+        return;
-+    }
 +    let col_span = sub.column.span();
 +    let row_span = sub.row.span();
 +    if col_span == 0 || row_span == 0 {
@@ -437,7 +673,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +            AbsoluteAxis::Vertical,
 +        )
 +    };
-+    let mut name_resolver = NamedLineResolver::new(&style, col_repetitions, row_repetitions);
++    let mut name_resolver =
++        NamedLineResolver::new_with_inherited_names(&style, col_repetitions, row_repetitions, names);
 +    let explicit_col_count =
 +        if axes.width { col_span } else { col_count.max(name_resolver.area_column_count()).min(MAX_GRID_TRACKS) };
 +    let explicit_row_count =
@@ -465,11 +702,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +    if items.is_empty() {
 +        return;
 +    }
++    for placement in &mut placements {
++        if axes.width {
++            placement.horizontal = within_subgridded_axis(placement.horizontal, col_span);
++        }
++        if axes.height {
++            placement.vertical = within_subgridded_axis(placement.vertical, row_span);
++        }
++    }
 +    let (est_cols, est_rows) = compute_grid_size_estimate(explicit_col_count, explicit_row_count, &placements);
 +    let mut matrix = CellOccupancyMatrix::with_track_counts(est_cols, est_rows);
 +    place_grid_items(&mut matrix, &mut items, &placements, auto_flow);
 +
 +    let mbp = margin_border_padding(sub, percentage_basis, tree);
++    let own_gap = |gap: Option<LengthPercentage>, parent_gap: f32| {
++        gap.map_or(parent_gap, |gap| gap.resolve_or_zero(percentage_basis, |val, basis| tree.calc(val, basis)))
++    };
++    let gap = Size {
++        width: own_gap(sub.subgrid_gap.width, parent_gap.width),
++        height: own_gap(sub.subgrid_gap.height, parent_gap.height),
++    };
++    let half_gap_difference =
++        Size { width: (gap.width - grid_gap.width) / 2.0, height: (gap.height - grid_gap.height) / 2.0 };
 +    for mut item in items {
 +        // A subgridded axis has no implicit tracks: an item placed outside it is put back in.
 +        let clamp = |line: Line<OriginZeroLine>, span: u16| {
@@ -477,6 +731,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +            let end = line.end.0.clamp(start + 1, span as i16);
 +            (start, end)
 +        };
++        // A subgrid within the subgrid, in the same axes, and the names it has from this one
++        let nested = Size { width: axes.width && item.subgrid_axes.width, height: axes.height && item.subgrid_axes.height };
++        let nested_names = (nested.width || nested.height).then(|| {
++            let within = |line: Line<OriginZeroLine>, span: u16| {
++                let (start, end) = clamp(line, span);
++                Line { start: OriginZeroLine(start), end: OriginZeroLine(end) }
++            };
++            name_resolver.names_for_subgrid(nested, within(item.column, col_span), within(item.row, row_span))
++        });
 +        let mut extra = Rect::ZERO;
 +        if axes.width {
 +            let (start, end) = clamp(item.column, col_span);
@@ -484,12 +747,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +                start: OriginZeroLine(sub.column.start.0 + start),
 +                end: OriginZeroLine(sub.column.start.0 + end),
 +            };
-+            if start == 0 {
-+                extra.left = sub.extra_margin.left + mbp.left;
-+            }
-+            if end == col_span as i16 {
-+                extra.right = sub.extra_margin.right + mbp.right;
-+            }
++            extra.left = if start == 0 { sub.extra_margin.left + mbp.left } else { half_gap_difference.width };
++            extra.right =
++                if end == col_span as i16 { sub.extra_margin.right + mbp.right } else { half_gap_difference.width };
 +        } else {
 +            item.column = sub.column;
 +        }
@@ -497,12 +757,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +            let (start, end) = clamp(item.row, row_span);
 +            item.row =
 +                Line { start: OriginZeroLine(sub.row.start.0 + start), end: OriginZeroLine(sub.row.start.0 + end) };
-+            if start == 0 {
-+                extra.top = sub.extra_margin.top + mbp.top;
-+            }
-+            if end == row_span as i16 {
-+                extra.bottom = sub.extra_margin.bottom + mbp.bottom;
-+            }
++            extra.top = if start == 0 { sub.extra_margin.top + mbp.top } else { half_gap_difference.height };
++            extra.bottom =
++                if end == row_span as i16 { sub.extra_margin.bottom + mbp.bottom } else { half_gap_difference.height };
 +        } else {
 +            item.row = sub.row;
 +        }
@@ -512,15 +769,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +        item.seq = *next_seq;
 +        *next_seq += 1;
 +
-+        // A subgrid within the subgrid, in the same axes: its own items take part instead.
-+        let nested = Size { width: axes.width && item.subgrid_axes.width, height: axes.height && item.subgrid_axes.height };
-+        if nested.width || nested.height {
++        // A subgrid within the subgrid: its own items take part instead.
++        if let Some(nested_names) = nested_names.filter(|_| depth < MAX_SUBGRID_DEPTH) {
 +            prepare_subgrid_item(&mut item, nested);
 +            item.sizing_axes = Size {
 +                width: item.sizing_axes.width && axes.width,
 +                height: item.sizing_axes.height && axes.height,
 +            };
-+            collect_subgrid_items(tree, &item, nested, percentage_basis, depth + 1, next_seq, out);
++            collect_subgrid_items(
++                tree,
++                &item,
++                nested,
++                &nested_names,
++                percentage_basis,
++                (grid_gap, gap),
++                depth + 1,
++                next_seq,
++                out,
++            );
 +        }
 +        if item.sizing_axes.width || item.sizing_axes.height {
 +            out.push(item);
@@ -550,6 +816,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +    let mut result: Vec<SubgridTrack> = Vec::new();
 +    let mut position = 0.0;
 +    let mut previous: Option<usize> = None;
++    let own_gap = item
++        .subgrid_gap
++        .get(axis)
++        .map(|gap| gap.resolve_or_zero(percentage_basis, |val, basis| tree.calc(val, basis)));
++    let mut half_gap_differences: Vec<f32> = Vec::new();
 +    let mut index = indexes.start as usize + 1;
 +    while index < indexes.end as usize {
 +        if let Some(prev) = previous {
@@ -566,6 +837,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +                tracks[prev + 1].base_size
 +            };
 +            position += gutter.max(0.0);
++            half_gap_differences.push(own_gap.map_or(0.0, |own_gap| (own_gap - tracks[prev + 1].base_size) / 2.0));
 +        }
 +        result.push(SubgridTrack { start: position, size: tracks[index].base_size });
 +        position += tracks[index].base_size;
@@ -575,9 +847,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +    // From the content box's start; the first and last track lose what the subgrid's margin,
 +    // border and padding take of them.
 +    let content_end = position - inset_start - inset_end;
-+    for track in result.iter_mut() {
++    for (index, track) in result.iter_mut().enumerate() {
 +        let mut start = track.start - inset_start;
 +        let mut end = start + track.size;
++        // The gutters are the subgrid's own, around the same middles.
++        if index > 0 {
++            start += half_gap_differences[index - 1];
++        }
++        end -= half_gap_differences.get(index).copied().unwrap_or(0.0);
 +        start = start.max(0.0);
 +        end = end.min(content_end.max(0.0));
 +        track.start = start;
@@ -607,16 +884,221 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +        tracks.push(GridTrack::gutter(LengthPercentage::length(gutter)));
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/compute/grid/track_sizing.rs b/taffy/src/compute/grid/track_sizing.rs
+--- a/taffy/src/compute/grid/track_sizing.rs
++++ b/taffy/src/compute/grid/track_sizing.rs
+@@ -273,7 +273,11 @@
+ ) {
+     // 11.4 Initialise Track sizes
+     // Initialize each track’s base size and growth limit.
+-    let percentage_basis = inner_node_size.get(axis).or(axis_min_size);
++    // (kweb) Taffy took the container's minimum size where the size itself isn't known. By the standard a
++    // percentage then behaves as `auto`, and is of the size that comes out: with `min-height: 460px` the
++    // rows of kde.org's cards were 20% of 460px, not of the 1800px that the pictures in them need.
++    // <https://drafts.csswg.org/css-grid-1/#valdef-grid-template-columns-length-percentage-0-1>
++    let percentage_basis = inner_node_size.get(axis);
+     initialize_track_sizes(tree, axis_tracks, percentage_basis);
+ 
+     // Resolve fit-content() limits against the container's inner size (these are fixed for the rest of this pass)
+@@ -397,17 +401,21 @@
+ #[inline(always)]
+ fn flush_planned_growth_limit_increases(tracks: &mut [GridTrack], set_infinitely_growable: bool) {
+     for track in tracks {
+-        if track.growth_limit_planned_increase > 0.0 {
+-            track.growth_limit = if track.growth_limit == f32::INFINITY {
+-                track.base_size + track.growth_limit_planned_increase
+-            } else {
+-                track.growth_limit + track.growth_limit_planned_increase
+-            };
++        // (kweb) "If the affected size was an infinite growth limit, set it to the track's base size plus the planned
++        // increase" (12.5.1): also where nothing has to be added. The limit stayed infinite there, and the track took
++        // its share of the space for an item over many tracks, which belongs to those that nothing is in yet: the
++        // headline of the Guardian's galleries stood on the picture, 120px too high.
++        if track.growth_limit == f32::INFINITY && track.growth_limit_is_affected {
++            track.growth_limit = track.base_size + track.growth_limit_planned_increase;
++            track.infinitely_growable = set_infinitely_growable;
++        } else if track.growth_limit_planned_increase > 0.0 {
++            track.growth_limit += track.growth_limit_planned_increase;
+             track.infinitely_growable = set_infinitely_growable;
+         } else {
+             track.infinitely_growable = false;
+         }
+-        track.growth_limit_planned_increase = 0.0
++        track.growth_limit_planned_increase = 0.0;
++        track.growth_limit_is_affected = false;
+     }
+ }
+ 
+@@ -617,28 +625,23 @@
+                     }
+                     // If the container size is indefinite and has not yet been resolved then percentage sized
+                     // tracks are treated as auto
++                    //
++                    // (kweb) The minimum contributions, in place of which the spec has the "limited min-content
++                    // contributions" for a container that is sized to its content: no browser does that, and an item
++                    // with `min-width: 0` made such a container wider than its columns are in the end. What one that is
++                    // sized to its max-content adds to it is what step 3 below does for items over many tracks.
+                     _ if track.min_track_sizing_function.behaves_as_auto(axis_inner_node_size) => {
+-                        let space = match axis_available_grid_space {
+-                            // QUIRK: The spec says that:
+-                            //
+-                            //   If the grid container is being sized under a min- or max-content constraint, use the items’ limited
+-                            //   min-content contributions in place of their minimum contributions here.
+-                            //
+-                            // However, in practice browsers only seem to apply this rule if the item is not a scroll container
+-                            // (note that overflow:hidden counts as a scroll container), giving the automatic minimum size of scroll
+-                            // containers (zero) precedence over the min-content contributions.
+-                            AvailableSpace::MinContent | AvailableSpace::MaxContent
+-                                if !item.overflow.get(axis).is_scroll_container() =>
+-                            {
+-                                let axis_minimum_size = item_sizer.minimum_contribution(item, axis_tracks);
+-                                let axis_min_content_size = item_sizer.min_content_contribution(item, axis_tracks);
+-                                let limit = track
+-                                    .max_track_sizing_function
+-                                    .definite_limit(axis_inner_node_size, |val, basis| item_sizer.calc(val, basis));
+-                                axis_min_content_size.maybe_min(limit).max(axis_minimum_size)
+-                            }
+-                            _ => item_sizer.minimum_contribution(item, axis_tracks),
+-                        };
++                        let mut space = item_sizer.minimum_contribution(item, axis_tracks);
++                        if axis_available_grid_space == AvailableSpace::MaxContent
++                            && track.min_track_sizing_function.is_auto()
++                            && !track.max_track_sizing_function.is_min_content()
++                        {
++                            let max_content_size = item_sizer.max_content_contribution(item, axis_tracks);
++                            let limit = item.spanned_track_limit(axis, axis_tracks, axis_inner_node_size, &|val, basis| {
++                                item_sizer.calc(val, basis)
++                            });
++                            space = f32_max(space, max_content_size.maybe_min(limit));
++                        }
+                         f32_max(track.base_size, space)
+                     }
+                     // Do nothing as it's not an intrinsic track sizing function
+@@ -689,11 +692,13 @@
+                     let track = &mut axis_tracks[track_index as usize];
+                     track.growth_limit_planned_increase =
+                         f32_max(track.growth_limit_planned_increase, planned_increase);
++                    track.growth_limit_is_affected = true;
+                 }
+             }
+ 
+             for track in axis_tracks.iter_mut() {
+-                if track.growth_limit_planned_increase > 0.0 {
++                // (kweb) An item without any size counts as well.
++                if track.growth_limit_is_affected {
+                     track.growth_limit = if track.growth_limit == f32::INFINITY {
+                         track.growth_limit_planned_increase
+                     } else {
+@@ -702,6 +707,7 @@
+                 }
+                 track.infinitely_growable = false;
+                 track.growth_limit_planned_increase = 0.0;
++                track.growth_limit_is_affected = false;
+                 if track.growth_limit < track.base_size {
+                     track.growth_limit = track.base_size;
+                 }
+@@ -722,9 +728,11 @@
+             //
+             // However, in practice browsers only seem to apply this rule if the item is not a scroll container (note that overflow:hidden counts as
+             // a scroll container), giving the automatic minimum size of scroll containers (zero) precedence over the min-content contributions.
++            //
++            // (kweb) For flexible tracks alone: see the items over one track above.
+             let space = match axis_available_grid_space {
+                 AvailableSpace::MinContent | AvailableSpace::MaxContent
+-                    if !item.overflow.get(axis).is_scroll_container() =>
++                    if is_flex && !item.overflow.get(axis).is_scroll_container() =>
+                 {
+                     let axis_minimum_size = item_sizer.minimum_contribution(item, axis_tracks);
+                     let axis_min_content_size = item_sizer.min_content_contribution(item, axis_tracks);
+@@ -741,19 +749,15 @@
+                     // a definite size still spreads over `0fr` tracks in full. This is what lets a `0fr`
+                     // track holding a `min-height: 0` item collapse to zero, which the
+                     // `grid-template-rows: 0fr` to `1fr` collapse animation pattern relies on.
+-                    if is_flex {
+-                        let spanned_tracks = &axis_tracks[item.track_range_excluding_lines(axis)];
+-                        let inflexible_sizes: f32 = spanned_tracks
+-                            .iter()
+-                            .filter(|track| !track.is_flexible())
+-                            .map(|track| track.base_size)
+-                            .sum();
+-                        let scale = f32_min(crossed_flex_factor_sum(spanned_tracks), 1.0);
+-                        let excess = f32_max(limited_min_content - inflexible_sizes, 0.0);
+-                        f32_max(axis_minimum_size, inflexible_sizes + excess * scale)
+-                    } else {
+-                        limited_min_content
+-                    }
++                    let spanned_tracks = &axis_tracks[item.track_range_excluding_lines(axis)];
++                    let inflexible_sizes: f32 = spanned_tracks
++                        .iter()
++                        .filter(|track| !track.is_flexible())
++                        .map(|track| track.base_size)
++                        .sum();
++                    let scale = f32_min(crossed_flex_factor_sum(spanned_tracks), 1.0);
++                    let excess = f32_max(limited_min_content - inflexible_sizes, 0.0);
++                    f32_max(axis_minimum_size, inflexible_sizes + excess * scale)
+                 }
+                 _ => item_sizer.minimum_contribution(item, axis_tracks),
+             };
+@@ -960,9 +964,7 @@
+                 let axis_min_content_size = item_sizer.min_content_contribution(item, axis_tracks);
+                 let space = axis_min_content_size;
+                 let tracks = &mut axis_tracks[item.track_range_excluding_lines(axis)];
+-                if space > 0.0 {
+-                    distribute_item_space_to_growth_limit(space, tracks, has_intrinsic_max_track_sizing_function);
+-                }
++                distribute_item_space_to_growth_limit(space, tracks, has_intrinsic_max_track_sizing_function);
+             }
+             // Mark any tracks whose growth limit changed from infinite to finite in this step as infinitely growable for the next step.
+             flush_planned_growth_limit_increases(axis_tracks, true);
+@@ -981,9 +983,7 @@
+                 let axis_max_content_size = item_sizer.max_content_contribution(item, axis_tracks);
+                 let space = axis_max_content_size;
+                 let tracks = &mut axis_tracks[item.track_range_excluding_lines(axis)];
+-                if space > 0.0 {
+-                    distribute_item_space_to_growth_limit(space, tracks, has_max_content_max_track_sizing_function);
+-                }
++                distribute_item_space_to_growth_limit(space, tracks, has_max_content_max_track_sizing_function);
+             }
+             // Mark any tracks whose growth limit changed from infinite to finite in this step as infinitely growable for the next step.
+             flush_planned_growth_limit_increases(axis_tracks, false);
+@@ -1156,10 +1156,15 @@
+     tracks: &mut [GridTrack],
+     track_is_affected: impl Fn(&GridTrack) -> bool,
+ ) {
++    // (kweb) See `flush_planned_growth_limit_increases`.
++    for track in tracks.iter_mut() {
++        track.growth_limit_is_affected |= track_is_affected(track);
++    }
++
+     // Skip this distribution if there is either
+     //   - no space to distribute
+     //   - no affected tracks to distribute space to
+-    if space == 0.0 || tracks.iter().filter(|track| track_is_affected(track)).count() == 0 {
++    if space <= 0.0 || tracks.iter().filter(|track| track_is_affected(track)).count() == 0 {
+         return;
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/compute/grid/types/grid_item.rs b/taffy/src/compute/grid/types/grid_item.rs
 --- a/taffy/src/compute/grid/types/grid_item.rs
 +++ b/taffy/src/compute/grid/types/grid_item.rs
-@@ -109,6 +109,21 @@
+@@ -67,6 +67,8 @@
+     /// The item's first baseline (horizontal), measured from the top of its border box. Set from the item's
+     /// intrinsic layout when resolving baseline alignment during track sizing, then from its final layout.
+     pub baseline: Option<f32>,
++    /// (kweb) The item's last baseline, from its final layout
++    pub last_baseline: Option<f32>,
+     /// Shim for baseline alignment that acts like an extra top margin
+     /// TODO: Support last baseline and vertical text baselines
+     pub baseline_shim: f32,
+@@ -109,6 +111,24 @@
      /// Out-of-flow candidates bubbled out of this item's subtree (anchors relative to the
      /// container's border box)
      pub oof_candidates: OofCandidates,
 +
 +    /// (kweb) The axes in which the item is a subgrid (columns: width, rows: height)
 +    pub subgrid_axes: Size<bool>,
++    /// (kweb) The gutters a subgrid has of its own (`None`: those of its parent grid)
++    pub subgrid_gap: Size<Option<LengthPercentage>>,
 +    /// (kweb) The axes in whose track sizing the item takes part: a subgrid not in the axes it
 +    /// subgrids (its own items do instead), an item of a subgrid only in those
 +    pub sizing_axes: Size<bool>,
@@ -625,18 +1107,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +    pub is_virtual: bool,
 +    /// (kweb) For an item of a subgrid at an edge of the subgrid: the subgrid's margin, border and
 +    /// padding on that side (and those of subgrids around it), which count as the item's margin
-+    /// <https://www.w3.org/TR/css-grid-2/#subgrid-margins>
++    /// <https://www.w3.org/TR/css-grid-2/#subgrid-margins>. On its other sides half of what the
++    /// subgrid's gutters are wider than the parent's (narrower: less than zero).
 +    pub extra_margin: Rect<f32>,
 +    /// (kweb) The item's place in the list of items, kept while items are set aside per axis
 +    pub seq: u32,
  }
  
  impl GridItem {
-@@ -155,9 +170,20 @@
+@@ -140,6 +160,7 @@
+             align_self: style.align_self().unwrap_or(parent_align_items),
+             justify_self: style.justify_self().unwrap_or(parent_justify_items),
+             baseline: None,
++            last_baseline: None,
+             baseline_shim: 0.0,
+             row_indexes: Line { start: 0, end: 0 }, // Properly initialised later
+             column_indexes: Line { start: 0, end: 0 }, // Properly initialised later
+@@ -155,9 +176,21 @@
              y_position: 0.0,
              height: 0.0,
              oof_candidates: OofCandidates::NONE,
 +            subgrid_axes: style.subgrid_axes(),
++            subgrid_gap: style.subgrid_gap(),
 +            sizing_axes: Size { width: true, height: true },
 +            is_virtual: false,
 +            extra_margin: Rect::ZERO,
@@ -653,7 +1145,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      /// Whether the item has an auto margin in the block axis
      #[inline(always)]
      pub fn has_auto_block_margin(&self) -> bool {
-@@ -179,6 +205,7 @@
+@@ -179,6 +212,7 @@
      #[inline(always)]
      pub fn participates_in_baseline_alignment(&self) -> bool {
          self.align_self.keyword == AlignItemsKeyword::Baseline
@@ -661,7 +1153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
              && !self.has_auto_block_margin()
              && !self.has_cyclic_block_size_dependency()
      }
-@@ -522,14 +549,14 @@
+@@ -522,14 +556,14 @@
          inner_node_width: Option<f32>,
          tree: &impl LayoutPartialTree,
      ) -> Size<f32> {
@@ -679,7 +1171,55 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
      }
  
      /// Compute the item's min content contribution from the provided parameters
-@@ -634,7 +661,8 @@
+@@ -551,7 +585,7 @@
+         // Spec:
+         // https://www.w3.org/TR/css-grid-1/#grid-item-sizing
+         // https://www.w3.org/TR/css-grid-1/#algo-overview
+-        tree.measure_child_size(
++        let size = tree.measure_child_size(
+             self.node,
+             known_dimensions,
+             grid_area_size,
+@@ -566,7 +600,38 @@
+             SizingMode::InherentSize,
+             axis.as_abs_naive(),
+             Line::FALSE,
++        );
++        // (kweb) A replaced element with a percentage for its width, or for the most it may be
++        // wide, can be compressed to nothing: where there is nothing yet to take the percentage
++        // of, it is of zero (<https://drafts.csswg.org/css-sizing-3/#compressible>). Otherwise
++        // a grid with a picture of `width: 100%` in it is as wide as the picture's file.
++        if axis != AbstractAxis::Inline || !self.is_compressible_replaced || grid_area_size.width.is_some() {
++            return size;
++        }
++        // (Nothing where the value is no percentage: that is in the size already.)
++        let of_nothing =
++            |definite: Option<f32>, of_zero: Option<f32>| if definite.is_none() { of_zero } else { None };
++        let preferred = of_nothing(
++            self.size.width.maybe_resolve(None, |val, basis| tree.calc(val, basis)),
++            self.size.width.maybe_resolve(Some(0.0), |val, basis| tree.calc(val, basis)),
++        );
++        let max = of_nothing(
++            self.max_size.width.maybe_resolve(None, |val, basis| tree.calc(val, basis)),
++            self.max_size.width.maybe_resolve(Some(0.0), |val, basis| tree.calc(val, basis)),
+         )
++        .filter(|_| self.is_replaced);
++        if preferred.is_none() && max.is_none() {
++            return size;
++        }
++        let padding = self.padding.resolve_or_zero(None, |val, basis| tree.calc(val, basis));
++        let border = self.border.resolve_or_zero(None, |val, basis| tree.calc(val, basis));
++        let padding_border = (padding + border).sum_axes().width;
++        let adjustment = if self.box_sizing == BoxSizing::ContentBox { padding_border } else { 0.0 };
++        let min = self.min_size.width.maybe_resolve(None, |val, basis| tree.calc(val, basis));
++        size.maybe_min(preferred.map(|preferred| preferred + adjustment))
++            .maybe_min(max.map(|max| max + adjustment))
++            .maybe_max(min.map(|min| min + adjustment))
++            .max(padding_border)
+     }
+ 
+     /// Retrieve the item's min content contribution from the cache or compute it using the provided parameters
+@@ -634,7 +699,8 @@
          if available_space.width.is_none() && available_space.height.is_none() {
              return available_space;
          }
@@ -689,6 +1229,219 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
          Size {
              width: available_space.width.map(|width| f32_max(width - margin.horizontal_axis_sum(), 0.0)),
              height: available_space
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/compute/grid/types/grid_track.rs b/taffy/src/compute/grid/types/grid_track.rs
+--- a/taffy/src/compute/grid/types/grid_track.rs
++++ b/taffy/src/compute/grid/types/grid_track.rs
+@@ -54,6 +54,9 @@
+     pub base_size_planned_increase: f32,
+     /// A temporary scratch value when "distributing space" to avoid clobbering the main variable
+     pub growth_limit_planned_increase: f32,
++    /// (kweb) Whether an item had a say in this track's growth limit in the current step, be it that the limit does
++    /// not have to grow for it: see `flush_planned_growth_limit_increases`.
++    pub growth_limit_is_affected: bool,
+     /// A temporary scratch value when "distributing space"
+     /// See: https://www.w3.org/TR/css3-grid-layout/#infinitely-growable
+     pub infinitely_growable: bool,
+@@ -82,6 +85,7 @@
+             item_incurred_increase: 0.0,
+             base_size_planned_increase: 0.0,
+             growth_limit_planned_increase: 0.0,
++            growth_limit_is_affected: false,
+             infinitely_growable: false,
+             fit_content_limit: f32::INFINITY,
+         }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/compute/grid/types/mod.rs b/taffy/src/compute/grid/types/mod.rs
+--- a/taffy/src/compute/grid/types/mod.rs
++++ b/taffy/src/compute/grid/types/mod.rs
+@@ -13,6 +13,7 @@
+ pub(super) use grid_track::GridTrack;
+ pub(super) use grid_track_counts::TrackCounts;
+ pub(super) use named::{GridAreasMap, NamedLineResolver};
++pub use named::{SubgridAxisNames, SubgridNames};
+ pub use named::{GridLineNames, GridLineNamesIter};
+ 
+ #[allow(unused_imports)]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/compute/grid/types/named.rs b/taffy/src/compute/grid/types/named.rs
+--- a/taffy/src/compute/grid/types/named.rs
++++ b/taffy/src/compute/grid/types/named.rs
+@@ -7,8 +7,8 @@
+ use core::{borrow::Borrow, cmp::Ordering, fmt::Debug};
+ 
+ use super::{GridLine, MAX_GRID_TRACKS, OriginZeroLine};
+-use crate::geometry::AbsoluteAxis;
+-use crate::sys::DefaultCheapStr;
++use crate::geometry::{AbsoluteAxis, Size};
++use crate::sys::{DefaultCheapStr, String};
+ use crate::sys::{Map, Vec};
+ use smallvec::{SmallVec, smallvec};
+ 
+@@ -119,6 +119,34 @@
+     explicit_track_count: u16,
+ }
+ 
++/// (kweb) The names a parent grid hands down to a subgrid for its lines in one axis
++#[derive(Clone, Debug, PartialEq)]
++pub struct SubgridAxisNames<S: CheapCloneStr> {
++    /// How many tracks of the parent grid the subgrid spans
++    pub(crate) track_count: u16,
++    /// The names given to those tracks' lines: (1-indexed line of the subgrid, name)
++    pub(crate) lines: Vec<(u32, S)>,
++    /// The parent's named areas (of `grid-template-areas`) as far as they lie within the subgrid:
++    /// (name, first line, last line), 1-indexed in the subgrid
++    pub(crate) areas: Vec<(S, u32, u32)>,
++}
++
++/// (kweb) The names a parent grid hands down to a subgrid in the axes it subgrids
++/// <https://www.w3.org/TR/css-grid-2/#subgrid-line-name-inheritance>
++#[derive(Clone, Debug, PartialEq)]
++pub struct SubgridNames<S: CheapCloneStr> {
++    /// Those of the subgrid's columns
++    pub(crate) columns: Option<SubgridAxisNames<S>>,
++    /// Those of the subgrid's rows
++    pub(crate) rows: Option<SubgridAxisNames<S>>,
++}
++
++impl<S: CheapCloneStr> Default for SubgridNames<S> {
++    fn default() -> Self {
++        Self { columns: None, rows: None }
++    }
++}
++
+ /// Resolver that takes grid lines names and area names as input and can then be used to
+ /// resolve line names of grid placement properties into line numbers.
+ pub(crate) struct NamedLineResolver<S: CheapCloneStr> {
+@@ -146,6 +174,9 @@
+     /// The (1-indexed line number, name) pairs of every row line named in the track template,
+     /// in source order (excludes the implicit names generated by `grid-template-areas`)
+     row_line_name_pairs: Vec<(u32, S)>,
++    /// (kweb) The areas a subgrid of this grid inherits: those of `grid-template-areas`, and those
++    /// this grid (a subgrid itself) has from its own parent
++    template_areas: Vec<(S, AreaLines)>,
+ }
+ 
+ /// Utility function to create or update an entry in a line name map
+@@ -337,12 +368,30 @@
+         column_auto_repetitions: u16,
+         row_auto_repetitions: u16,
+     ) -> Self {
++        Self::new_with_inherited_names(
++            style,
++            column_auto_repetitions,
++            row_auto_repetitions,
++            &SubgridNames { columns: None, rows: None },
++        )
++    }
++
++    /// (kweb) Create and initialise a new `NamedLineResolver` for a grid that may be a subgrid:
++    /// in the axes `inherited` has something for, its lines have the names of its own
++    /// `<line-name-list>` and those handed down by its parent.
++    pub(crate) fn new_with_inherited_names(
++        style: &impl GridContainerStyle<CustomIdent = S>,
++        column_auto_repetitions: u16,
++        row_auto_repetitions: u16,
++        inherited: &SubgridNames<S>,
++    ) -> Self {
+         let mut column_lines: NamedGridLinesMap<S> = Map::new();
+         let mut row_lines: NamedGridLinesMap<S> = Map::new();
+         let mut areas: GridAreasMap<S> = Map::new();
+ 
+         let mut column_line_name_pairs: Vec<(u32, S)> = Vec::new();
+         let mut row_line_name_pairs: Vec<(u32, S)> = Vec::new();
++        let mut template_areas: Vec<(S, AreaLines)> = Vec::new();
+ 
+         // The size of the area template may be larger than the extents of the named areas
+         // due to unnamed (`.`) cells, so it is taken from the style rather than being derived
+@@ -358,6 +407,44 @@
+                     column_end: area.column_end as u32,
+                 };
+                 areas.insert(StrHasher(area.name.clone()), lines);
++                template_areas.push((area.name.clone(), lines));
++            }
++        }
++
++        // (kweb) The names of a subgrid's lines: those of its own list, and its parent's
++        for (names, axis, lines, pairs) in [
++            (&inherited.columns, GridAreaAxis::Column, &mut column_lines, &mut column_line_name_pairs),
++            (&inherited.rows, GridAreaAxis::Row, &mut row_lines, &mut row_line_name_pairs),
++        ] {
++            let Some(names) = names else { continue };
++            let absolute_axis = match axis {
++                GridAreaAxis::Column => AbsoluteAxis::Horizontal,
++                GridAreaAxis::Row => AbsoluteAxis::Vertical,
++            };
++            pairs.extend(style.subgrid_line_names(absolute_axis, names.track_count as usize + 1));
++            pairs.extend(names.lines.iter().cloned());
++            for (line, name) in pairs.iter() {
++                upsert_line_name_map(lines, &mut areas, axis, name.clone(), *line);
++            }
++            for (name, start, end) in &names.areas {
++                let mut inherited_area = AreaLines::default();
++                *inherited_area.line_mut(axis, GridAreaEnd::Start) = *start;
++                *inherited_area.line_mut(axis, GridAreaEnd::End) = *end;
++                template_areas.push((name.clone(), inherited_area));
++                for (edge, line, suffix) in [(GridAreaEnd::Start, *start, "-start"), (GridAreaEnd::End, *end, "-end")] {
++                    if !areas.contains_key(name.as_ref()) {
++                        areas.insert(StrHasher(name.clone()), AreaLines::default());
++                    }
++                    let known = areas.get_mut(name.as_ref()).unwrap().line_mut(axis, edge);
++                    if *known == 0 {
++                        *known = line;
++                    } else if *known != line {
++                        // Another line has this name too: both are lines of that name.
++                        let mut line_name = String::from(name.as_ref());
++                        line_name.push_str(suffix);
++                        upsert_line_name_map(lines, &mut areas, axis, S::from(line_name), line);
++                    }
++                }
+             }
+         }
+ 
+@@ -513,6 +600,45 @@
+             areas,
+             column_line_name_pairs,
+             row_line_name_pairs,
++            template_areas,
++        }
++    }
++
++    /// (kweb) The names an item of this grid that is a subgrid inherits in the axes it subgrids,
++    /// from its place in this grid.
++    pub(crate) fn names_for_subgrid(
++        &self,
++        axes: Size<bool>,
++        column: Line<OriginZeroLine>,
++        row: Line<OriginZeroLine>,
++    ) -> SubgridNames<S> {
++        let in_axis = |axis: GridAreaAxis, place: Line<OriginZeroLine>| {
++            let (first, last) = (place.start.0 as i32, place.end.0 as i32);
++            // The subgrid's lines are counted from 1.
++            let own_line = |line: i32| (line - first + 1) as u32;
++            let pairs = match axis {
++                GridAreaAxis::Column => &self.column_line_name_pairs,
++                GridAreaAxis::Row => &self.row_line_name_pairs,
++            };
++            let lines = pairs
++                .iter()
++                .filter(|(line, _)| (first..=last).contains(&oz_line(*line)))
++                .map(|(line, name)| (own_line(oz_line(*line)), name.clone()))
++                .collect();
++            let areas = self
++                .template_areas
++                .iter()
++                .filter_map(|(name, area)| {
++                    let start = oz_line(*area.line(axis, GridAreaEnd::Start)?).max(first);
++                    let end = oz_line(*area.line(axis, GridAreaEnd::End)?).min(last);
++                    (start < end).then(|| (name.clone(), own_line(start), own_line(end)))
++                })
++                .collect();
++            SubgridAxisNames { track_count: (last - first).max(0) as u16, lines, areas }
++        };
++        SubgridNames {
++            columns: axes.width.then(|| in_axis(GridAreaAxis::Column, column)),
++            rows: axes.height.then(|| in_axis(GridAreaAxis::Row, row)),
+         }
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/compute/mod.rs b/taffy/src/compute/mod.rs
 --- a/taffy/src/compute/mod.rs
 +++ b/taffy/src/compute/mod.rs
@@ -697,14 +1450,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
  
  #[cfg(feature = "grid")]
 -pub use self::grid::compute_grid_layout;
-+pub use self::grid::{compute_grid_layout, SubgridTrack, SubgridTracks};
++pub use self::grid::{compute_grid_layout, SubgridAxisNames, SubgridNames, SubgridTrack, SubgridTracks};
  
  #[cfg(feature = "float_layout")]
  pub use self::block::FloatMark;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/style/grid.rs b/taffy/src/style/grid.rs
+--- a/taffy/src/style/grid.rs
++++ b/taffy/src/style/grid.rs
+@@ -216,6 +216,12 @@
+     /// Defines the size of implicitly created rows
+     fn grid_template_row_names(&self) -> Option<Self::TemplateLineNames<'_>>;
+ 
++    /// (kweb) The names a subgrid gives its own lines in an axis it subgrids (its
++    /// `<line-name-list>`), which has `line_count` lines: (1-indexed line, name)
++    fn subgrid_line_names(&self, _axis: AbsoluteAxis, _line_count: usize) -> Vec<(u32, Self::CustomIdent)> {
++        Vec::new()
++    }
++
+     /// Controls how items get placed into the grid for auto-placed items
+     #[inline(always)]
+     fn grid_auto_flow(&self) -> GridAutoFlow {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src/style/mod.rs b/taffy/src/style/mod.rs
 --- a/taffy/src/style/mod.rs
 +++ b/taffy/src/style/mod.rs
-@@ -78,6 +78,14 @@
+@@ -78,6 +78,22 @@
      /// The type of custom identifiers used to identify named grid lines and areas
      type CustomIdent: CheapCloneStr;
  
@@ -714,6 +1483,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +    #[inline(always)]
 +    fn subgrid_axes(&self) -> Size<bool> {
 +        Size { width: false, height: false }
++    }
++
++    /// (kweb) The gutters of a subgrid between its columns (width) and its rows (height), or
++    /// `None` where they are `normal`: then they are those of the parent grid.
++    /// <https://www.w3.org/TR/css-grid-2/#subgrid-gaps>
++    #[inline(always)]
++    fn subgrid_gap(&self) -> Size<Option<LengthPercentage>> {
++        Size { width: None, height: None }
 +    }
 +
      /// Which box generation mode should be used
@@ -727,11 +1504,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
  #[cfg(feature = "grid")]
  use crate::compute::grid::DetailedGridInfo;
 +#[cfg(feature = "grid")]
-+use crate::compute::grid::SubgridTracks;
++use crate::compute::grid::{SubgridNames, SubgridTracks};
  
  /// Taffy's abstraction for downward tree traversal.
  ///
-@@ -352,6 +354,19 @@
+@@ -352,6 +354,30 @@
      fn set_detailed_grid_info(&mut self, _node_id: NodeId, _detailed_grid_info: DetailedGridInfo<Self::CustomIdent>) {
          debug_log!("LayoutGridContainer::set_detailed_grid_info called");
      }
@@ -748,6 +1525,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/taffy/src
 +    /// sized, and again once they are aligned; an implementation keeps them for the child's
 +    /// next layout, and must not reuse a layout of the child made with other tracks.
 +    fn set_subgrid_tracks(&mut self, _child_node_id: NodeId, _tracks: SubgridTracks) {}
++
++    /// (kweb) The names the parent grid handed down to this node, a subgrid, and with them how
++    /// many of its tracks the subgrid spans (see [`Self::set_subgrid_names`]).
++    fn get_subgrid_names(&self, _node_id: NodeId) -> Option<SubgridNames<Self::CustomIdent>> {
++        None
++    }
++
++    /// (kweb) Hand a child that is a subgrid the names of its lines, once it has its place and
++    /// before anything of it is measured. Tracks it was handed for other names (another place)
++    /// are no longer its own; otherwise as [`Self::set_subgrid_tracks`].
++    fn set_subgrid_names(&mut self, _child_node_id: NodeId, _names: SubgridNames<Self::CustomIdent>) {}
  }
  
  #[cfg(feature = "block_layout")]

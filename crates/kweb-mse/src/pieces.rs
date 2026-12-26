@@ -33,6 +33,9 @@ const SEGMENT: u32 = 0x1853_8067;
 const INFO: u32 = 0x1549_A966;
 const TRACKS: u32 = 0x1654_AE6B;
 const CLUSTER: u32 = 0x1F43_B675;
+const MDAT: u32 = u32::from_be_bytes(*b"mdat");
+const SIMPLE_BLOCK: u32 = 0xA3;
+const BLOCK_GROUP: u32 = 0xA0;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Pieces {
@@ -51,6 +54,13 @@ pub(crate) struct Pieces {
     header: Vec<u8>,
     /// The parser has forgotten the header.
     restarted: bool,
+    /// Where an MP4's next box should be there is none.
+    nonsense: bool,
+    /// Pictures or sound came, or what was said to be some: an `mdat` that was whole, or a
+    /// block of a cluster.
+    has_media: bool,
+    /// Something may have left out what came: a place moved, a window, a removal.
+    left_out: bool,
 }
 
 impl Pieces {
@@ -61,7 +71,20 @@ impl Pieces {
             Some("webm") => Container::WebM,
             _ => Container::Other,
         };
-        Pieces { container, start: vec![], kind: 0, left: 0, cluster_left: 0, coming: vec![], has_tracks: false, header: vec![], restarted: false }
+        Pieces {
+            container,
+            start: vec![],
+            kind: 0,
+            left: 0,
+            cluster_left: 0,
+            coming: vec![],
+            has_tracks: false,
+            header: vec![],
+            restarted: false,
+            nonsense: false,
+            has_media: false,
+            left_out: false,
+        }
     }
 
     /// The next piece was appended.
@@ -87,7 +110,10 @@ impl Pieces {
             match read_start(self.container, &self.start) {
                 Read::Start(kind, contents) => self.begun(kind, contents),
                 Read::More => {}
-                Read::Nonsense => self.container = Container::Other,
+                Read::Nonsense => {
+                    self.nonsense = self.container == Container::Mp4;
+                    self.container = Container::Other;
+                }
             }
         }
     }
@@ -130,8 +156,25 @@ impl Pieces {
                     self.header.clone_from(&self.coming);
                 }
             }
+            MDAT | SIMPLE_BLOCK | BLOCK_GROUP => self.has_media = true,
             _ => {}
         }
+    }
+
+    /// Whether what was appended is no MP4, though it is said to be one: the standard's "append
+    /// error". (Of WebM GStreamer's demuxer finds that out itself.)
+    pub(crate) fn is_nonsense(&self) -> bool {
+        self.nonsense
+    }
+
+    /// From now on what comes need not be found in the buffer.
+    pub(crate) fn may_leave_out(&mut self) {
+        self.left_out = true;
+    }
+
+    /// Whether what came must be found in the buffer: whole media, and nothing leaves any out.
+    pub(crate) fn must_give_something(&self) -> bool {
+        self.has_media && !self.left_out && !self.is_cut()
     }
 
     /// Whether the last piece ended in the middle of something.
@@ -178,6 +221,11 @@ fn read_start(container: Container, start: &[u8]) -> Read {
                 return Read::More;
             }
             let kind = number(&start[4..8]) as u32;
+            // (A box's name is four letters, digits or spaces, or begins with a copyright sign.
+            // One that nobody knows is passed over.)
+            if !start[4..8].iter().all(|byte| matches!(byte, b' '..=b'~' | 0xA9)) {
+                return Read::Nonsense;
+            }
             match number(&start[..4]) {
                 0 => Read::Start(kind, None),
                 1 if start.len() < 16 => Read::More,
@@ -254,6 +302,35 @@ mod tests {
         for cut in [3, 8, 20, 24, 30, all.len() - 1] {
             both_ways("video/mp4", &all[..cut], |pieces| assert_eq!(pieces.is_cut(), cut != 24, "at {cut}"));
         }
+    }
+
+    #[test]
+    fn media_that_must_give_something() {
+        let header = [mp4_box(b"ftyp", 16), mp4_box(b"moov", 300)].concat();
+        both_ways("video/mp4", &header, |pieces| assert!(!pieces.must_give_something(), "a header alone"));
+        let all = [&header[..], &mp4_box(b"moof", 100), &mp4_box(b"mdat", 900)].concat();
+        both_ways("video/mp4", &all[..all.len() - 9], |pieces| assert!(!pieces.must_give_something(), "half of it"));
+        both_ways("video/mp4", &all, |mut pieces| {
+            assert!(pieces.must_give_something());
+            pieces.may_leave_out();
+            assert!(!pieces.must_give_something());
+        });
+        let webm =
+            |cluster: &[u8]| [element(EBML, &[0x81], &[1]), element(SEGMENT, &[0xFF], &[]), element(TRACKS, &[0x82], &[1, 2]), cluster.to_vec()].concat();
+        let time = element(0xE7, &[0x81], &[0]);
+        both_ways("audio/webm", &webm(&element(CLUSTER, &[0x83], &time)), |pieces| assert!(!pieces.must_give_something(), "a time alone"));
+        let contents = [time, element(SIMPLE_BLOCK, &[0x82], &[1, 2])].concat();
+        both_ways("audio/webm", &webm(&element(CLUSTER, &[0x87], &contents)), |pieces| assert!(pieces.must_give_something()));
+    }
+
+    #[test]
+    fn what_is_no_box_is_noticed() {
+        let header = [mp4_box(b"ftyp", 16), mp4_box(b"moov", 300)].concat();
+        let known = [&header[..], &mp4_box(b"\xA9abc", 5), &mp4_box(b"zz9 ", 5), &mp4_box(b"mdat", 9)].concat();
+        both_ways("video/mp4", &known, |pieces| assert!(!pieces.is_nonsense()));
+        let broken = [&header[..], &[21, 28, 35, 42, 49, 56, 63, 170, 9]].concat();
+        both_ways("video/mp4", &broken, |pieces| assert!(pieces.is_nonsense()));
+        both_ways("video/mp2t", &broken, |pieces| assert!(!pieces.is_nonsense()));
     }
 
     #[test]

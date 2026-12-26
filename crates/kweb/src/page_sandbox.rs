@@ -36,13 +36,41 @@ const READ: &[&str] = &[
     "/dev/urandom",
 ];
 
-/// In Kite's process: what a page process is told of its sandbox.
-pub(crate) fn arguments(number: u64) -> Vec<OsString> {
-    let mode = match std::env::var("KWEB_SANDBOX").as_deref() {
+fn mode() -> &'static str {
+    match std::env::var("KWEB_SANDBOX").as_deref() {
         Ok("log") => "log",
         Ok("0") => "off",
         _ => "on",
-    };
+    }
+}
+
+fn all_of_the_card() -> impl Iterator<Item = OsString> {
+    static CARD: OnceLock<Vec<OsString>> = OnceLock::new();
+    CARD.get_or_init(|| graphics_card().map(said).collect()).iter().cloned()
+}
+
+/// In Kite's process: what a page process's graphics process (`webgpu::process`) is told of its
+/// sandbox. It has no folder of its own, and the graphics card whatever is set for videos.
+pub(crate) fn graphics_arguments() -> Vec<OsString> {
+    let mode = mode();
+    let mut all = vec![OsString::from(mode)];
+    if mode != "off" {
+        // (Which drivers for Vulkan there are; and where whoever starts Kite says they are.)
+        let mut drivers = vec![PathBuf::from("/etc/vulkan"), PathBuf::from("/etc/glvnd"), PathBuf::from("/run/opengl-driver")];
+        for name in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES"] {
+            let named = named(name).map(|value| std::env::split_paths(&value).collect::<Vec<_>>());
+            drivers.extend(named.into_iter().flatten().filter(|path| path.is_absolute()));
+        }
+        all.extend(system_rules().map(said));
+        all.extend(drivers.into_iter().map(|path| said((b'r', path))));
+        all.extend(all_of_the_card());
+    }
+    all
+}
+
+/// In Kite's process: what a page process is told of its sandbox.
+pub(crate) fn arguments(number: u64) -> Vec<OsString> {
+    let mode = mode();
     let mut all = vec![OsString::from(mode)];
     if mode != "off" {
         static RULES: OnceLock<Vec<OsString>> = OnceLock::new();
@@ -53,8 +81,7 @@ pub(crate) fn arguments(number: u64) -> Vec<OsString> {
         }
         // (The user's to say, and to change: for the processes that begin from then on.)
         if crate::page_process::HARDWARE_VIDEO.get().unwrap_or(true) {
-            static CARD: OnceLock<Vec<OsString>> = OnceLock::new();
-            all.extend(CARD.get_or_init(|| graphics_card().map(said).collect()).iter().cloned());
+            all.extend(all_of_the_card());
         }
     }
     all
@@ -124,7 +151,7 @@ fn said((kind, path): (u8, PathBuf)) -> OsString {
     OsString::from_vec([&[kind, b':'], path.as_os_str().as_bytes()].concat())
 }
 
-/// What decoding video on the graphics card takes: the card's render node, by which programs
+/// What decoding video on the graphics card takes, and WebGPU: the card's render node, by which programs
 /// use it that show nothing; not the one that has the screens. And what the kernel and udev say
 /// of it, by which it is found.
 fn graphics_card() -> impl Iterator<Item = (u8, PathBuf)> {
@@ -139,7 +166,8 @@ fn graphics_card() -> impl Iterator<Item = (u8, PathBuf)> {
     nodes.map(|path| (b'd', path)).chain(cards.chain(told).chain(read).map(|path| (b'r', path))).chain(list)
 }
 
-fn rules() -> Vec<OsString> {
+/// What any program needs to run.
+fn system_rules() -> impl Iterator<Item = (u8, PathBuf)> {
     let mut read: Vec<PathBuf> = READ.iter().map(PathBuf::from).collect();
     // The program itself, and what is beside it (an AppImage's own libraries).
     if let Some(folder) = std::env::var_os("APPDIR") {
@@ -148,11 +176,13 @@ fn rules() -> Vec<OsString> {
     if let Ok(program) = std::env::current_exe() {
         read.push(program);
     }
-    read.extend(servo::system_font_folders());
-    read.extend(gstreamers());
-    let read = read.into_iter().map(|path| (b'r', path));
     let devices = [(b'd', PathBuf::from("/dev/null"))];
-    read.chain(devices).map(said).collect()
+    read.into_iter().map(|path| (b'r', path)).chain(devices)
+}
+
+fn rules() -> Vec<OsString> {
+    let more = servo::system_font_folders().into_iter().chain(gstreamers()).map(|path| (b'r', path));
+    system_rules().chain(more).map(said).collect()
 }
 
 /// The folder with GStreamer's list of its plugins, which Kite's process writes; and folders of
@@ -185,6 +215,8 @@ fn set_environment(own: Option<&PathBuf>) {
     }
     set("GST_REGISTRY_UPDATE", OsStr::new("no"));
     set("MESA_SHADER_CACHE_DISABLE", OsStr::new("true"));
+    // (Overlays that games are started with, and the like: nothing for a page.)
+    set("VK_LOADER_LAYERS_DISABLE", OsStr::new("~implicit~"));
     let nowhere = PathBuf::from("/nonexistent");
     let own = own.unwrap_or(&nowhere);
     for name in ["HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"] {
@@ -192,7 +224,7 @@ fn set_environment(own: Option<&PathBuf>) {
     }
 }
 
-/// In a page process, at its beginning: goes into the sandbox Kite's process asks for.
+/// In a page process or a graphics process, at its beginning: goes into the sandbox Kite's process asks for.
 pub(crate) fn enter(arguments: impl Iterator<Item = OsString>) -> std::io::Result<Fence> {
     let mut arguments = arguments;
     let mode = match arguments.next().as_deref().and_then(OsStr::to_str) {
@@ -226,8 +258,8 @@ pub(crate) fn enter(arguments: impl Iterator<Item = OsString>) -> std::io::Resul
 /// Says what has become of it, once that can be said.
 pub(crate) fn say(fence: std::io::Result<Fence>) {
     match fence {
-        Ok(Fence { files: 0, calls: true }) => log::warn!("This system has no Landlock: a page's process can read files"),
+        Ok(Fence { files: 0, calls: true }) => log::warn!("This system has no Landlock: this process can read files"),
         Ok(fence) => log::debug!("The sandbox: {fence:?}"),
-        Err(error) => log::error!("A page's process has no sandbox: {error}"),
+        Err(error) => log::error!("This process has no sandbox: {error}"),
     }
 }

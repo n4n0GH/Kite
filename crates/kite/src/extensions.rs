@@ -128,6 +128,15 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "urlHasPermission"]
         fn url_has_permission(self: &Extensions, url: &QString, permission: &QString) -> bool;
+        /// Which of a tab's documents a script is for (`Runtime::frames_to_inject`).
+        #[qinvokable]
+        #[cxx_name = "framesToInject"]
+        fn frames_to_inject(self: &Extensions, id: &QString, tab: i32, listed: &QString, asked: &QString) -> QString;
+        /// A tab's documents as webNavigation tells them (`Runtime::frames_told`); `only`: one of
+        /// them, as JSON, or null.
+        #[qinvokable]
+        #[cxx_name = "framesTold"]
+        fn frames_told(self: &Extensions, id: &QString, tab: i32, listed: &QString, only: &QString) -> QString;
         #[qinvokable]
         #[cxx_name = "setEnabled"]
         fn set_enabled(self: Pin<&mut Extensions>, id: &QString, enabled: bool);
@@ -548,6 +557,16 @@ impl qobject::Extensions {
         let Ok(u) = url::Url::parse(&url.to_string()) else { return false };
         u.scheme() == "moz-extension"
             && app().runtime().registry.by_uuid(u.host_str().unwrap_or("")).is_some_and(|e| e.info.enabled && e.has_permission(&permission.to_string()))
+    }
+
+    fn frames_to_inject(&self, id: &QString, tab: i32, listed: &QString, asked: &QString) -> QString {
+        let json = |text: &QString| serde_json::from_str(&text.to_string()).unwrap_or_default();
+        q(app().runtime().frames_to_inject(&id.to_string(), tab.into(), &json(listed), &json(asked)).to_string())
+    }
+
+    fn frames_told(&self, id: &QString, tab: i32, listed: &QString, only: &QString) -> QString {
+        let json = |text: &QString| serde_json::from_str(&text.to_string()).unwrap_or_default();
+        q(app().runtime().frames_told(&id.to_string(), tab.into(), &json(listed), json(only).as_i64()).to_string())
     }
 
     fn set_enabled(self: Pin<&mut Self>, id: &QString, enabled: bool) {

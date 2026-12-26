@@ -1,7 +1,27 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/Cargo.toml b/servo-net/Cargo.toml
 --- a/servo-net/Cargo.toml
 +++ b/servo-net/Cargo.toml
-@@ -82,6 +82,27 @@
+@@ -31,6 +31,7 @@
+ [features]
+ aws-lc-rs = [
+     "dep:aws-lc-rs",
++    "dep:aws-lc-sys",
+     "rustls/aws-lc-rs",
+ ]
+ devtools = ["dep:devtools_traits"]
+@@ -75,6 +76,11 @@
+ optional = true
+ default-features = false
+ 
++[dependencies.aws-lc-sys]
++version = "0.47"
++optional = true
++default-features = false
++
+ [dependencies.base64]
+ version = "0.23.0"
+ 
+@@ -82,6 +88,27 @@
  version = "1.0"
  features = ["serde"]
  
@@ -29,7 +49,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  [dependencies.content-security-policy]
  version = "0.9"
  features = ["serde"]
-@@ -235,8 +256,11 @@
+@@ -235,8 +262,11 @@
  [dependencies.resvg]
  version = "0.50.0"
  
@@ -42,6 +62,310 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  features = ["bundled"]
  
  [dependencies.rustc-hash]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/cbc.rs b/servo-net/cbc.rs
+--- a/servo-net/cbc.rs
++++ b/servo-net/cbc.rs
+@@ -0,0 +1,300 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Two older TLS 1.2 cipher suites that rustls does without on principle:
++//! `TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA` and its sister with AES-256. Firefox and Chromium have
++//! them, and there are servers that have nothing better to offer: Windows Server 2012 R2 with an
++//! RSA certificate has no ECDHE with GCM at all. The keys are as good as any other's (ECDHE, so
++//! what is recorded today stays closed when the server's key gets out); what is old is how
++//! a record is put together: authenticated first, then padded and encrypted. Whoever opens such a
++//! record must not let on, not even by the time it takes, whether the padding or the
++//! authentication was wrong (Vaudenay's attack, Lucky Thirteen).
++//!
++//! So nothing of that is done here. AWS-LC, which does all other cryptography of rustls, has
++//! these records as a whole (`EVP_aead_aes_*_cbc_sha1_tls`, from BoringSSL: what Chromium uses),
++//! opened in constant time. This file only hands them over: the key, a random IV, the
++//! header. Every failure is the same error, for which rustls ends the connection.
++//!
++//! rustls's part of it is `Tls12AeadAlgorithm::kweb_mac_key_len`. The suites with RSA key
++//! exchange, which Firefox names too, are not here: see `connector::KnownSuites`.
++
++use aws_lc_rs::rand;
++use aws_lc_sys::{
++    EVP_AEAD, EVP_AEAD_CTX, EVP_AEAD_CTX_cleanup, EVP_AEAD_CTX_init_with_direction,
++    EVP_AEAD_CTX_open, EVP_AEAD_CTX_seal, EVP_AEAD_CTX_zero, EVP_aead_aes_128_cbc_sha1_tls,
++    EVP_aead_aes_256_cbc_sha1_tls, evp_aead_direction_t_evp_aead_open,
++    evp_aead_direction_t_evp_aead_seal,
++};
++use rustls::crypto::KeyExchangeAlgorithm;
++use rustls::crypto::aws_lc_rs::cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256;
++use rustls::crypto::cipher::{
++    AeadKey, InboundOpaqueMessage, InboundPlainMessage, KeyBlockShape, MessageDecrypter,
++    MessageEncrypter, OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload,
++    Tls12AeadAlgorithm, UnsupportedOperationError, make_tls12_aad,
++};
++use rustls::{
++    CipherSuite, CipherSuiteCommon, ConnectionTrafficSecrets, Error, SupportedCipherSuite,
++    Tls12CipherSuite,
++};
++
++/// An AES block: the IV in front of each record, and what records are padded to.
++const BLOCK: usize = 16;
++/// HMAC-SHA1's key, and what it makes.
++const MAC: usize = 20;
++/// The most a record holds (RFC 5246, 6.2.1).
++const MOST_IN_A_RECORD: usize = 1 << 14;
++/// What AWS-LC takes for the header: number, type and version. (It adds the length itself, which
++/// is only known for certain once the record is open.)
++const HEADER: usize = 11;
++
++pub(crate) static TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA: SupportedCipherSuite =
++    SupportedCipherSuite::Tls12(&Tls12CipherSuite {
++        common: CipherSuiteCommon {
++            suite: CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
++            ..LIKE.common
++        },
++        aead_alg: &AesCbcSha1 { aes_key: 16 },
++        ..LIKE
++    });
++
++pub(crate) static TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA: SupportedCipherSuite =
++    SupportedCipherSuite::Tls12(&Tls12CipherSuite {
++        common: CipherSuiteCommon {
++            suite: CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
++            ..LIKE.common
++        },
++        aead_alg: &AesCbcSha1 { aes_key: 32 },
++        ..LIKE
++    });
++
++/// The rest (key exchange, signatures, SHA-256 for the keys) is this one's.
++const LIKE: Tls12CipherSuite = match &TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 {
++    SupportedCipherSuite::Tls12(suite) => Tls12CipherSuite {
++        common: CipherSuiteCommon {
++            suite: suite.common.suite,
++            hash_provider: suite.common.hash_provider,
++            confidentiality_limit: suite.common.confidentiality_limit,
++        },
++        prf_provider: suite.prf_provider,
++        kx: KeyExchangeAlgorithm::ECDHE,
++        sign: suite.sign,
++        aead_alg: suite.aead_alg,
++    },
++    _ => panic!("a TLS 1.2 suite"),
++};
++
++struct AesCbcSha1 {
++    aes_key: usize,
++}
++
++impl AesCbcSha1 {
++    fn algorithm(&self) -> *const EVP_AEAD {
++        #[expect(unsafe_code)]
++        // SAFETY: these give the address of a constant.
++        unsafe {
++            match self.aes_key {
++                16 => EVP_aead_aes_128_cbc_sha1_tls(),
++                _ => EVP_aead_aes_256_cbc_sha1_tls(),
++            }
++        }
++    }
++}
++
++impl Tls12AeadAlgorithm for AesCbcSha1 {
++    /// (`key`: the MAC's and then AES's, as AWS-LC wants them.)
++    fn encrypter(&self, key: AeadKey, _: &[u8], _: &[u8]) -> Box<dyn MessageEncrypter> {
++        Box::new(Sealing(Records::new(self.algorithm(), key.as_ref(), true)))
++    }
++
++    fn decrypter(&self, key: AeadKey, _: &[u8]) -> Box<dyn MessageDecrypter> {
++        Box::new(Opening(Records::new(self.algorithm(), key.as_ref(), false)))
++    }
++
++    fn key_block_shape(&self) -> KeyBlockShape {
++        // (No IVs: TLS 1.2 puts one in front of each record.)
++        KeyBlockShape {
++            enc_key_len: self.aes_key,
++            fixed_iv_len: 0,
++            explicit_nonce_len: 0,
++        }
++    }
++
++    fn kweb_mac_key_len(&self) -> usize {
++        MAC
++    }
++
++    fn extract_keys(
++        &self,
++        _: AeadKey,
++        _: &[u8],
++        _: &[u8],
++    ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
++        Err(UnsupportedOperationError)
++    }
++}
++
++/// AWS-LC's state for the records of one direction of a connection.
++struct Records(Box<EVP_AEAD_CTX>);
++
++#[expect(unsafe_code)]
++// SAFETY: the state belongs to this alone, is bound to no thread, and is used only by `&mut`.
++unsafe impl Send for Records {}
++#[expect(unsafe_code)]
++// SAFETY: as above: nothing can be done with a `&Records`.
++unsafe impl Sync for Records {}
++
++impl Records {
++    /// None if AWS-LC won't have the key (or there is no memory): then no record is made or read.
++    fn new(algorithm: *const EVP_AEAD, key: &[u8], seals: bool) -> Option<Self> {
++        let direction = if seals {
++            evp_aead_direction_t_evp_aead_seal
++        } else {
++            evp_aead_direction_t_evp_aead_open
++        };
++        let mut state = Box::new(std::mem::MaybeUninit::<EVP_AEAD_CTX>::uninit());
++        #[expect(unsafe_code)]
++        // SAFETY: `EVP_AEAD_CTX_zero` makes any memory of that size a state that can be set up and
++        // cleaned up; the key is as long as is said. (0: the usual length of the tag.)
++        let (state, done) = unsafe {
++            EVP_AEAD_CTX_zero(state.as_mut_ptr());
++            let mut state = state.assume_init();
++            let done = EVP_AEAD_CTX_init_with_direction(
++                &mut *state,
++                algorithm,
++                key.as_ptr(),
++                key.len(),
++                0,
++                direction,
++            );
++            (state, done)
++        };
++        // (Cleaned up by `drop` also where it was not set up.)
++        let records = Self(state);
++        (done == 1).then_some(records)
++    }
++
++    /// Seals what the first `plain` bytes of `record` hold, in place; how long it is then.
++    fn seal(&mut self, record: &mut [u8], plain: usize, iv: &[u8; BLOCK], header: &[u8; HEADER]) -> Option<usize> {
++        if plain > record.len() {
++            return None;
++        }
++        let mut length = 0;
++        #[expect(unsafe_code)]
++        // SAFETY: all lengths are those of the slices; reading and writing the very same place is
++        // allowed.
++        let done = unsafe {
++            EVP_AEAD_CTX_seal(
++                &*self.0,
++                record.as_mut_ptr(),
++                &mut length,
++                record.len(),
++                iv.as_ptr(),
++                iv.len(),
++                record.as_ptr(),
++                plain,
++                header.as_ptr(),
++                header.len(),
++            )
++        };
++        (done == 1 && length <= record.len()).then_some(length)
++    }
++
++    /// Opens `record` in place; how much of it is what was sent. None if anything about it is
++    /// wrong, whatever it is.
++    fn open(&mut self, record: &mut [u8], iv: &[u8; BLOCK], header: &[u8; HEADER]) -> Option<usize> {
++        let mut length = 0;
++        #[expect(unsafe_code)]
++        // SAFETY: as in `seal`.
++        let done = unsafe {
++            EVP_AEAD_CTX_open(
++                &*self.0,
++                record.as_mut_ptr(),
++                &mut length,
++                record.len(),
++                iv.as_ptr(),
++                iv.len(),
++                record.as_ptr(),
++                record.len(),
++                header.as_ptr(),
++                header.len(),
++            )
++        };
++        (done == 1 && length <= record.len()).then_some(length)
++    }
++}
++
++impl Drop for Records {
++    fn drop(&mut self) {
++        #[expect(unsafe_code)]
++        // SAFETY: zeroed or set up in `new`, and never used again.
++        unsafe {
++            EVP_AEAD_CTX_cleanup(&mut *self.0);
++        }
++    }
++}
++
++fn header(seq: u64, typ: rustls::ContentType, version: rustls::ProtocolVersion) -> [u8; HEADER] {
++    let with_length = make_tls12_aad(seq, typ, version, 0);
++    let mut header = [0; HEADER];
++    header.copy_from_slice(&with_length[..HEADER]);
++    header
++}
++
++struct Sealing(Option<Records>);
++
++impl MessageEncrypter for Sealing {
++    fn encrypt(
++        &mut self,
++        message: OutboundPlainMessage<'_>,
++        seq: u64,
++    ) -> Result<OutboundOpaqueMessage, Error> {
++        let records = self.0.as_mut().ok_or(Error::EncryptError)?;
++        // (A new IV for each, that nobody can tell in advance: TLS 1.0's could be, for BEAST.)
++        let mut iv = [0; BLOCK];
++        rand::fill(&mut iv).map_err(|_| Error::EncryptError)?;
++        let header = header(seq, message.typ, message.version);
++
++        let plain = message.payload.len();
++        let mut payload = PrefixedPayload::with_capacity(BLOCK + plain + MAC + BLOCK);
++        payload.extend_from_slice(&iv);
++        payload.extend_from_chunks(&message.payload);
++        payload.extend_from_slice(&[0; MAC + BLOCK]);
++        let sealed = records
++            .seal(&mut payload.as_mut()[BLOCK..], plain, &iv, &header)
++            .ok_or(Error::EncryptError)?;
++        payload.truncate(BLOCK + sealed);
++
++        Ok(OutboundOpaqueMessage::new(message.typ, message.version, payload))
++    }
++
++    fn encrypted_payload_len(&self, plain: usize) -> usize {
++        // (At least one byte of padding.)
++        BLOCK + ((plain + MAC) / BLOCK + 1) * BLOCK
++    }
++}
++
++struct Opening(Option<Records>);
++
++impl MessageDecrypter for Opening {
++    fn decrypt<'a>(
++        &mut self,
++        mut message: InboundOpaqueMessage<'a>,
++        seq: u64,
++    ) -> Result<InboundPlainMessage<'a>, Error> {
++        let records = self.0.as_mut().ok_or(Error::DecryptError)?;
++        let header = header(seq, message.typ, message.version);
++        let (iv, record) = message
++            .payload
++            .split_first_chunk_mut::<BLOCK>()
++            .ok_or(Error::DecryptError)?;
++        let iv = *iv;
++        let length = records
++            .open(record, &iv, &header)
++            .ok_or(Error::DecryptError)?;
++        if length > MOST_IN_A_RECORD {
++            return Err(Error::PeerSentOversizedRecord);
++        }
++        Ok(message.into_plain_message_range(BLOCK..BLOCK + length))
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/certificates.rs b/servo-net/certificates.rs
 --- a/servo-net/certificates.rs
 +++ b/servo-net/certificates.rs
@@ -142,7 +466,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/connector.rs b/servo-net/connector.rs
 --- a/servo-net/connector.rs
 +++ b/servo-net/connector.rs
-@@ -42,16 +42,17 @@
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use std::cell::RefCell;
++use std::collections::HashSet;
+ use std::collections::hash_map::HashMap;
+ use std::convert::TryFrom;
+ use std::error::Error;
+@@ -14,7 +15,7 @@
+ use futures::{Future, TryFutureExt};
+ use http::uri::{Authority, Uri as Destination};
+ use http_body_util::combinators::BoxBody;
+-use hyper::body::Bytes;
++use hyper::body::{Bytes, Incoming};
+ use hyper::rt::Executor;
+ use hyper_rustls::{HttpsConnector as HyperRustlsHttpsConnector, MaybeHttpsStream};
+ use hyper_util::client::legacy::Client;
+@@ -36,22 +37,24 @@
+ 
+ use crate::async_runtime::spawn_task;
+ use crate::hosts::replace_host;
++use crate::places::{Open, Party, Place, Places, server_of};
+ 
+ pub const BUF_SIZE: usize = 32768;
+ 
  /// ALPN identifier for HTTP/2 (RFC 7540 §3.1).
  pub const ALPN_H2: &str = "h2";
  
@@ -163,7 +511,209 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          inner.enforce_http(false);
          inner.set_happy_eyeballs_timeout(None);
          inner.set_connect_timeout(Some(Duration::from_secs(pref!(network_connection_timeout))));
-@@ -368,18 +369,157 @@
+@@ -105,23 +108,113 @@
+ #[derive(Clone)]
+ pub struct InstrumentedConnector<T> {
+     inner: HyperRustlsHttpsConnector<T>,
++    /// (kweb) How many connections each server has.
++    places: Arc<Places>,
++    /// (kweb) For servers that pick a cipher suite nobody here has.
++    known_suites: Option<KnownSuites<T>>,
+ }
+ 
+ impl<T> InstrumentedConnector<T> {
+-    fn new(inner: HyperRustlsHttpsConnector<T>) -> Self {
+-        Self { inner }
++    fn new(
++        inner: HyperRustlsHttpsConnector<T>,
++        places: Arc<Places>,
++        known_suites: Option<HyperRustlsHttpsConnector<T>>,
++    ) -> Self {
++        Self {
++            inner,
++            places,
++            known_suites: known_suites.map(|connector| KnownSuites {
++                connector,
++                servers: Default::default(),
++            }),
++        }
+     }
+ }
+ 
+-impl<T> From<HyperRustlsHttpsConnector<T>> for InstrumentedConnector<T> {
+-    fn from(inner: HyperRustlsHttpsConnector<T>) -> Self {
+-        Self::new(inner)
++/// (kweb) The hello that is Firefox's names four cipher suites nobody here has: those with RSA
++/// key exchange (`rustls::client::hs`, KWEB_FIREFOX_MORE_SUITES). A server that prefers one of
++/// them although it has better ones picks it, and the connection is over. It is asked a second
++/// time, with a hello that names only what there is, and picks one of its better ones.
++///
++/// That takes nothing away from anyone's safety: whoever sits in between and answers with such
++/// a suite brings about a hello with fewer and better ones. A server that has nothing else stays
++/// closed. These suites encrypt the connection's secret with the server's lasting key: who
++/// records the traffic and gets that key years later reads all of it. RFC 9325 (4.1) advises
++/// against them, and they have been a hole in servers time and again (Bleichenbacher, ROBOT).
++#[derive(Clone)]
++struct KnownSuites<T> {
++    connector: HyperRustlsHttpsConnector<T>,
++    /// The servers that are asked like this from the start.
++    servers: Arc<Mutex<HashSet<String>>>,
++}
++
++impl<T> KnownSuites<T> {
++    /// How many servers are remembered.
++    const REMEMBERED: usize = 500;
++
++    fn remember(&self, server: String) {
++        let mut servers = self.servers.lock();
++        if servers.len() >= Self::REMEMBERED {
++            servers.clear();
++        }
++        servers.insert(server);
++    }
++}
++
++/// (kweb) What rustls has to say about an error of a connection, if it is one of its.
++fn tls_error<'a>(error: &'a (dyn Error + 'static)) -> Option<&'a rustls::Error> {
++    let mut at = Some(error);
++    while let Some(error) = at {
++        if let Some(tls) = error.downcast_ref::<rustls::Error>() {
++            return Some(tls);
++        }
++        // (An `io::Error` names as its source that of what it holds, not what it holds.)
++        at = match error.downcast_ref::<io::Error>().and_then(io::Error::get_ref) {
++            Some(held) => Some(held),
++            None => error.source(),
++        };
++    }
++    None
++}
++
++/// (kweb) Whether the server picked a cipher suite that nobody here has (see [`KnownSuites`]).
++pub(crate) fn picked_an_unknown_suite(error: &(dyn Error + 'static)) -> bool {
++    matches!(
++        tls_error(error),
++        Some(rustls::Error::PeerMisbehaved(
++            rustls::PeerMisbehaved::SelectedUnofferedCipherSuite
++        ))
++    )
++}
++
++/// (kweb) For a second attempt with such a server.
++pub(crate) fn with_known_suites_only(tls_config: &TlsConfig) -> TlsConfig {
++    let mut tls_config = tls_config.clone();
++    tls_config.kweb_known_suites_only = true;
++    tls_config
++}
++
++/// (kweb) The error of that attempt, in words for whoever wanted to see the page.
++fn without_known_suites(error: BoxError) -> BoxError {
++    let refused = matches!(
++        tls_error(&*error),
++        Some(rustls::Error::AlertReceived(
++            rustls::AlertDescription::HandshakeFailure |
++                rustls::AlertDescription::InsufficientSecurity
++        ))
++    );
++    if refused {
++        "the server has only outdated encryption (its secrets are exchanged with RSA)".into()
++    } else {
++        error
+     }
+ }
+ 
+ pub struct InstrumentedStream<T> {
+     inner: MaybeHttpsStream<T>,
+     tls_info: RefCell<Option<TlsHandshakeInfo>>,
++    /// (kweb) Counted until it is closed.
++    _open: Open,
+ }
+ 
+ impl<T: Unpin> Unpin for InstrumentedStream<T> {}
+@@ -177,19 +270,25 @@
+ where
+     T: Connection + hyper::rt::Read + hyper::rt::Write + Unpin,
+ {
+-    fn from_maybe_https_stream(stream: MaybeHttpsStream<T>) -> Self {
++    fn from_maybe_https_stream(stream: MaybeHttpsStream<T>, mut open: Open) -> Self {
+         match stream {
+-            MaybeHttpsStream::Http(inner) => Self {
+-                inner: MaybeHttpsStream::Http(inner),
+-                tls_info: RefCell::new(None),
++            MaybeHttpsStream::Http(inner) => {
++                open.is_made(false);
++                Self {
++                    inner: MaybeHttpsStream::Http(inner),
++                    tls_info: RefCell::new(None),
++                    _open: open,
++                }
+             },
+             MaybeHttpsStream::Https(tls_stream) => {
+                 let (_tcp, tls) = tls_stream.inner().get_ref();
+                 let tls_info = TlsHandshakeInfo::from_connection(tls);
++                open.is_made(tls.alpn_protocol() == Some(ALPN_H2.as_bytes()));
+ 
+                 Self {
+                     inner: MaybeHttpsStream::Https(tls_stream),
+                     tls_info: RefCell::new(Some(tls_info)),
++                    _open: open,
+                 }
+             },
+         }
+@@ -274,7 +373,7 @@
+ 
+ impl<T> Service<Destination> for InstrumentedConnector<T>
+ where
+-    T: Service<Destination>,
++    T: Service<Destination> + Clone + Send + 'static,
+     T::Response: Connection + hyper::rt::Read + hyper::rt::Write + Send + Unpin + 'static,
+     T::Future: Send + 'static,
+     T::Error: Into<BoxError>,
+@@ -290,10 +389,40 @@
+     }
+ 
+     fn call(&mut self, dst: Destination) -> Self::Future {
+-        let future = self.inner.call(dst);
++        // (kweb) Once there may be one more; the request may have got another by then.
++        let may_open = self.places.clone().may_open(server_of(&dst));
++        let mut connector = self.inner.clone();
++        let known_suites = self.known_suites.clone();
+         Box::pin(async move {
+-            let stream = future.await.map_err(|error| -> BoxError { error })?;
+-            Ok(InstrumentedStream::from_maybe_https_stream(stream))
++            let Some(open) = may_open.await else {
++                return Err("no longer needed".into());
++            };
++            let server = server_of(&dst);
++            let known = known_suites
++                .as_ref()
++                .is_some_and(|known| known.servers.lock().contains(&server));
++            let first = if known {
++                None
++            } else {
++                match connector.call(dst.clone()).await {
++                    Err(error) if known_suites.is_some() && picked_an_unknown_suite(&*error) => None,
++                    other => Some(other?),
++                }
++            };
++            let stream = match (first, known_suites) {
++                (Some(stream), _) => stream,
++                (None, Some(mut known_suites)) => {
++                    let stream = known_suites
++                        .connector
++                        .call(dst)
++                        .await
++                        .map_err(without_known_suites)?;
++                    known_suites.remember(server);
++                    stream
++                },
++                (None, None) => return Err("no longer needed".into()),
++            };
++            Ok(InstrumentedStream::from_maybe_https_stream(stream, open))
+         })
+     }
+ }
+@@ -368,18 +497,167 @@
      ca_certificates: CACertificates<'static>,
      ignore_certificate_errors: bool,
      override_manager: CertificateErrorOverrideManager,
@@ -186,7 +736,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    if !firefox {
 +        // TODO: After <https://github.com/rustls/rustls-platform-verifier/pull/204> is merged,
 +        // `dangerous` can be removed.
-+        return rustls::ClientConfig::builder()
++        // (kweb: with the two of `crate::cbc`, after all others.)
++        let mut provider = (*crypto_provider()).clone();
++        provider.cipher_suites.extend([
++            crate::cbc::TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
++            crate::cbc::TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
++        ]);
++        return rustls::ClientConfig::builder_with_provider(Arc::new(provider))
++            .with_safe_default_protocol_versions()
++            .expect("rustls's own suites with two more make a usable provider")
 +            .dangerous()
 +            .with_custom_certificate_verifier(Arc::new(verifier))
 +            .with_no_client_auth();
@@ -212,8 +770,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +}
 +
 +/// (kweb) Firefox 161's cipher suites and key exchange groups, in its order (recorded
-+/// locally 2026-12-08). Those it offers that rustls has not are added by rustls under
-+/// `kweb_firefox`: CBC and RSA-key-exchange suites, and P-521.
++/// locally 2026-12-08). Two that rustls has not are in `crate::cbc`; those with RSA key
++/// exchange, and P-521, are named by rustls under `kweb_firefox` (see [`KnownSuites`]).
 +static FIREFOX_PROVIDER: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
 +    use rustls::crypto::aws_lc_rs;
 +    use rustls::crypto::aws_lc_rs::cipher_suite::*;
@@ -229,6 +787,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
 +        TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
 +        TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
++        crate::cbc::TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
++        crate::cbc::TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA,
 +    ];
 +    provider.kx_groups = vec![
 +        kx_group::X25519MLKEM768,
@@ -325,7 +885,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  #[derive(Clone)]
-@@ -394,6 +534,11 @@
+@@ -394,6 +672,11 @@
      }
  }
  
@@ -337,7 +897,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  static CRYPTO_PROVIDER_CACHE: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
      CryptoProvider::get_default()
          .cloned()
-@@ -454,6 +599,8 @@
+@@ -454,6 +737,8 @@
      main_verifier: Arc<dyn ServerCertVerifier>,
      ignore_certificate_errors: bool,
      override_manager: CertificateErrorOverrideManager,
@@ -346,7 +906,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  impl CertificateVerificationOverrideVerifier {
-@@ -461,6 +608,7 @@
+@@ -461,6 +746,7 @@
          ca_certficates: CACertificates<'static>,
          ignore_certificate_errors: bool,
          override_manager: CertificateErrorOverrideManager,
@@ -354,7 +914,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      ) -> Self {
          // From <https://github.com/rustls/rustls-platform-verifier/blob/main/README.md>:
          // > Some manual setup is required, outside of cargo, to use this crate on
-@@ -514,6 +662,7 @@
+@@ -514,6 +800,7 @@
              main_verifier,
              ignore_certificate_errors,
              override_manager,
@@ -362,7 +922,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
      }
  }
-@@ -540,6 +689,9 @@
+@@ -540,6 +827,9 @@
      }
  
      fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
@@ -372,7 +932,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          self.main_verifier.supported_verify_schemes()
      }
  
-@@ -558,7 +710,10 @@
+@@ -558,7 +848,10 @@
              ocsp_response,
              now,
          ) {
@@ -384,7 +944,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Err(error) => error,
          };
  
-@@ -567,6 +722,16 @@
+@@ -567,6 +860,16 @@
              return Ok(rustls::client::danger::ServerCertVerified::assertion());
          }
  
@@ -401,7 +961,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // If there's an override for this certificate, just accept it.
          for cert_with_exception in &*self.override_manager.0.lock().overrides {
              if *end_entity == *cert_with_exception {
-@@ -594,7 +759,22 @@
+@@ -594,7 +897,22 @@
  
  impl std::fmt::Display for ConnectionError {
      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -425,7 +985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  }
  
-@@ -645,6 +825,20 @@
+@@ -645,6 +963,20 @@
  
      fn call(&mut self, req: Destination) -> Self::Future {
          match self.matcher.intercept(&req) {
@@ -446,24 +1006,66 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Some(intercept) => {
                  let mut tunnel = Tunnel::new(intercept.uri().clone(), self.client.clone());
                  let final_tunnel = if let Some(auth) = intercept.basic_auth() {
-@@ -667,7 +861,11 @@
+@@ -665,17 +997,62 @@
+     }
+ }
  
- pub type ServoClient = Client<InstrumentedConnector<ProxyConnector>, BoxedBody>;
+-pub type ServoClient = Client<InstrumentedConnector<ProxyConnector>, BoxedBody>;
++/// (kweb) hyper's client, and who may send with it (`crate::places`).
++#[derive(Clone)]
++pub struct ServoClient {
++    client: Client<InstrumentedConnector<ProxyConnector>, BoxedBody>,
++    places: Arc<Places>,
++}
++
++impl ServoClient {
++    /// Sends a request that has a place.
++    pub(crate) fn request(
++        &self,
++        request: hyper::Request<BoxedBody>,
++    ) -> impl Future<Output = Result<hyper::Response<Incoming>, hyper_util::client::legacy::Error>>
++    {
++        Places::asking(self.client.request(request))
++    }
  
 -pub fn create_http_client(tls_config: TlsConfig) -> ServoClient {
+-    let connector = hyper_rustls::HttpsConnectorBuilder::new()
+-        .with_tls_config(tls_config)
+-        .https_or_http()
+-        .enable_http1()
+-        .enable_http2()
+-        .wrap_connector(ProxyConnector::new());
++    /// Waits until a request to this address may go.
++    pub(crate) async fn place(
++        &self,
++        address: &Destination,
++        party: Party,
++        urgent: bool,
++        urgency: u8,
++    ) -> Place {
++        self.places
++            .place(server_of(address), party, urgent, urgency)
++            .await
++    }
++}
+ 
+-    Client::builder(TokioExecutor {})
 +pub fn create_http_client(tls_config: TlsConfig, firefox: bool) -> ServoClient {
 +    // (kweb) `firefox`: HTTP/2 written as Firefox's too (see `create_tls_config`): its
 +    // windows here, the rest in h2 (`h2::kweb_firefox_scope`, by the request). h2's
 +    // default, for a connection finished away from its request: the preference's.
 +    h2::kweb_set_firefox(net_traits::user_agents::names_firefox(&pref!(user_agent)));
-     let connector = hyper_rustls::HttpsConnectorBuilder::new()
-         .with_tls_config(tls_config)
-         .https_or_http()
-@@ -675,7 +873,15 @@
-         .enable_http2()
-         .wrap_connector(ProxyConnector::new());
- 
--    Client::builder(TokioExecutor {})
++    let connector = |tls_config| {
++        hyper_rustls::HttpsConnectorBuilder::new()
++            .with_tls_config(tls_config)
++            .https_or_http()
++            .enable_http1()
++            .enable_http2()
++            .wrap_connector(ProxyConnector::new())
++    };
++    let known_suites = firefox.then(|| connector(with_known_suites_only(&tls_config)));
++    let connector = connector(tls_config);
++
 +    let mut builder = Client::builder(TokioExecutor {});
 +    // (kweb) Firefox 161's windows: 128 KiB a stream, 12 MiB for the connection (else
 +    // hyper's own defaults stay)
@@ -476,10 +1078,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          .http1_title_case_headers(true)
          // The default 16 KiB size is insufficient for certain sites like YouTube
          .http2_max_header_list_size(HTTP2_MAX_HEADER_LIST_SIZE)
+@@ -683,10 +1060,13 @@
+         .timer(TokioTimer::new())
+         // This is necessary for hyper to reap unused idle keep-alive connections.
+         .pool_timer(TokioTimer::new())
+-        // Other browsers control the maximum connections per host, tyipcally set to 6, but hyper
+-        // does not allow controlling this directly. Until we have code to manually do that, this
+-        // limit controls the maximum idle connections per host, which we still don't want to grow
+-        // without bound.
+-        .pool_max_idle_per_host(6)
+-        .build(InstrumentedConnector::from(connector))
++        // (kweb: how many are open in all is up to `crate::places`.)
++        .pool_max_idle_per_host(6);
++    let places = Arc::new(Places::default());
++    let client = builder.build(InstrumentedConnector::new(
++        connector,
++        places.clone(),
++        known_suites,
++    ));
++    ServoClient { client, places }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/cookie.rs b/servo-net/cookie.rs
 --- a/servo-net/cookie.rs
 +++ b/servo-net/cookie.rs
-@@ -68,9 +68,19 @@
+@@ -47,6 +47,8 @@
+         request: &ServoUrl,
+         source: CookieSource,
+     ) -> Option<ServoCookie> {
++        // (kweb: attributes that are too long are ignored.)
++        let cookie_str = &*net_traits::without_long_cookie_attributes(cookie_str);
+         let mut cookie = Cookie::parse(cookie_str.to_owned()).ok()?;
+ 
+         // Cookie::parse uses RFC 2616 <http://tools.ietf.org/html/rfc2616#section-3.3.1> to parse
+@@ -68,15 +70,34 @@
              }
          }
  
@@ -499,7 +1130,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Steps 6-22 from <https://www.ietf.org/archive/id/draft-ietf-httpbis-rfc6265bis-15.html#name-storage-model>
      pub fn new_wrapped(
          mut cookie: Cookie<'static>,
-@@ -214,13 +224,16 @@
+         request: &ServoUrl,
+         source: CookieSource,
+     ) -> Option<ServoCookie> {
++        // (kweb) <https://www.ietf.org/archive/id/draft-ietf-httpbis-rfc6265bis-22.html#section-5.7>,
++        // step 5: a cookie of more than 4096 bytes is ignored. A consent script on flickr.com
++        // sets one of 14 885, which other browsers drop; sent back with every request, the
++        // server answered "400 Bad request" from the second page on.
++        const MOST_BYTES: usize = 4096;
++        if cookie.name().len() + cookie.value().len() > MOST_BYTES {
++            return None;
++        }
++
+         let persistent;
+         let expiry_time;
+ 
+@@ -214,13 +235,16 @@
  
          // Step 15. If the cookie was received from a "non-HTTP" API and the cookie's
          // http-only-flag is true, abort these steps and ignore the cookie entirely.
@@ -518,7 +1164,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          // Step 20. If the cookie-name begins with a case-insensitive match for the string "__Secure-",
          // abort these steps and ignore the cookie entirely unless the cookie's secure-only-flag is true.
-@@ -373,10 +386,13 @@
+@@ -373,10 +397,13 @@
          }
  
          // If the cookie's http-only-flag is true, then exclude the cookie if the retrieval's type is "non-HTTP"
@@ -716,7 +1362,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Constructs a Decoder from a hyper response.
      ///
      /// A decoder is just a wrapper around the hyper response that knows
-@@ -291,6 +305,7 @@
+@@ -277,11 +291,20 @@
+                 BytesCodec::new(),
+                 DECODER_BUFFER_SIZE,
+             )))),
+-            DecoderType::Zstd => Poll::Ready(Ok(Inner::Zstd(FramedRead::with_capacity(
+-                ZstdDecoder::new(StreamReader::new(body)),
+-                BytesCodec::new(),
+-                DECODER_BUFFER_SIZE,
+-            )))),
++            DecoderType::Zstd => {
++                let mut decoder = ZstdDecoder::new(StreamReader::new(body));
++                // (kweb) Zstandard's content is one frame or several, one after the other
++                // (RFC 8878, 3), and some servers begin a new one every 64 KiB: with the first
++                // alone, Spotify's lists of songs broke off in the middle of their JSON and the
++                // page said that there is no such playlist. (Of gzip's members Firefox and
++                // Chromium take the first alone, as we do.)
++                decoder.multiple_members(true);
++                Poll::Ready(Ok(Inner::Zstd(FramedRead::with_capacity(
++                    decoder,
++                    BytesCodec::new(),
++                    DECODER_BUFFER_SIZE,
++                ))))
++            },
+         }
+     }
+ }
+@@ -291,6 +314,7 @@
      is_secure_scheme: bool,
      content_length: Option<ContentLength>,
      total_read: u64,
@@ -724,7 +1396,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  impl BodyStream {
-@@ -302,15 +317,22 @@
+@@ -302,15 +326,22 @@
              is_secure_scheme: false,
              content_length: None,
              total_read: 0,
@@ -748,7 +1420,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
      }
  }
-@@ -325,6 +347,7 @@
+@@ -325,6 +356,7 @@
                      return Poll::Ready(None);
                  };
                  self.total_read += bytes.len() as u64;
@@ -1200,10 +1872,75 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          TokioOneshotSender<Option<AuthenticationResponse>>,
      ),
      /// Response to an asynchronous request from SiteDataManager with cookies result.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/fetch/fetch_params.rs b/servo-net/fetch/fetch_params.rs
+--- a/servo-net/fetch/fetch_params.rs
++++ b/servo-net/fetch/fetch_params.rs
+@@ -48,6 +48,8 @@
+     pub controller: FetchController,
+     /// <https://fetch.spec.whatwg.org/#fetch-params-timing-info>
+     pub timing_info: ResourceFetchTimingContainer,
++    /// (kweb) A service worker is being installed with what comes of it.
++    pub is_script_to_keep: bool,
+ }
+ 
+ impl FetchParams {
+@@ -57,6 +59,7 @@
+             timing_info,
+             preload_response_candidate: PreloadResponseCandidate::None,
+             controller: Default::default(),
++            is_script_to_keep: false,
+         }
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/fetch/methods.rs b/servo-net/fetch/methods.rs
 --- a/servo-net/fetch/methods.rs
 +++ b/servo-net/fetch/methods.rs
-@@ -551,12 +551,18 @@
+@@ -117,6 +117,8 @@
+ #[derive(Default)]
+ pub struct CancellationListener {
+     cancelled: AtomicBool,
++    /// (kweb) For those that wait for something else meanwhile.
++    news: tokio::sync::Notify,
+ }
+ 
+ impl CancellationListener {
+@@ -125,7 +127,21 @@
+     }
+ 
+     pub(crate) fn cancel(&self) {
+-        self.cancelled.store(true, Ordering::Relaxed)
++        self.cancelled.store(true, Ordering::Relaxed);
++        self.news.notify_waiters();
++    }
++
++    /// (kweb) Ends when it is called off. A request nobody wants any more was gone on with
++    /// until the server said something: one that a server never answers (a long poll) kept
++    /// its connection when its page was long gone.
++    pub(crate) async fn until_cancelled(&self) {
++        loop {
++            let news = self.news.notified();
++            if self.cancelled() {
++                return;
++            }
++            news.await;
++        }
+     }
+ }
+ 
+@@ -230,9 +246,9 @@
+         && (!request.unsafe_request || request.headers.is_empty())
+     {
+         // - request’s client is not null, and request’s client’s global object is a Window object
+-        if let Some(client) = request.client.as_ref() {
+-            // Step 10.1. Assert: request’s origin is same origin with request’s client’s origin.
+-            assert!(request.origin == client.origin);
++        // Step 10.1. Assert: request’s origin is same origin with request’s client’s origin.
++        // (kweb) Both are what a page process says: if they are not, there is nothing to share.
++        if let Some(client) = request.client.as_ref().filter(|client| request.origin == client.origin) {
+             // Step 10.2. Let onPreloadedResponseAvailable be an algorithm that runs the
+             // following step given a response response: set fetchParams’s preloaded response candidate to response.
+             // Step 10.3. Let foundPreloadedResource be the result of invoking consume a preloaded resource
+@@ -551,12 +567,18 @@
      let current_scheme = current_url.scheme();
  
      // Intercept the request and maybe override the response.
@@ -1226,7 +1963,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      let mut response = match response {
          Some(response) => response,
-@@ -827,6 +833,17 @@
+@@ -573,12 +595,14 @@
+             if let Some((response, preload_id)) =
+                 fetch_params.preload_response_candidate.response().await
+             {
+-                response.get_resource_timing().inner().preloaded = true;
+-                context
++                let entry = context
+                     .preloaded_resources
+                     .lock()
+                     .unwrap()
+                     .remove(&preload_id);
++                // (kweb: what the scanner fetched has no entry in the page's timeline yet.)
++                response.get_resource_timing().inner().preloaded =
++                    !entry.is_some_and(|entry| entry.read_ahead);
+                 response
+             }
+             // request's current URL's origin is same origin with request's origin, and request's
+@@ -827,6 +851,17 @@
          response = Response::network_error(error);
      }
  
@@ -1244,7 +1998,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 19. If response is not a network error and any of the following returns blocked
      let mut response_loaded = false;
      let mut response = if !response.is_network_error() && !request.integrity_metadata.is_empty() {
-@@ -928,6 +945,10 @@
+@@ -855,6 +890,9 @@
+         if !response_loaded {
+             wait_for_response(request, &mut response, target, done_chan, context).await;
+         }
++        if fetch_params.is_script_to_keep {
++            crate::service_workers::keep(request, &response);
++        }
+         // overloaded similarly to process_response
+         target.process_response_eof(request, &response);
+         return response;
+@@ -880,6 +918,10 @@
+         wait_for_response(request, &mut response, target, done_chan, context).await;
+     }
+ 
++    if fetch_params.is_script_to_keep {
++        crate::service_workers::keep(request, &response);
++    }
++
+     // Step 24.
+     target.process_response_eof(request, &response);
+     // Send Response to Devtools
+@@ -928,6 +970,10 @@
                          response.termination_reason = Some(TerminationReason::Fatal);
                      }
                      response.set_network_error(network_error);
@@ -1255,7 +2030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
                      break;
                  },
-@@ -1264,7 +1285,13 @@
+@@ -1264,7 +1310,13 @@
      }
  
      // 1.2. request’s URL is a potentially trustworthy URL.
@@ -1270,7 +2045,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          return false;
      }
  
-@@ -1296,11 +1323,10 @@
+@@ -1296,11 +1348,10 @@
      }
  
      // 1.2. response’s url is a potentially trustworthy URL.
@@ -1286,7 +2061,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          return false;
      }
  
-@@ -1389,7 +1415,11 @@
+@@ -1389,7 +1440,11 @@
          // request’s header list if any of the following criteria are met:
          // * request’s URL is not a potentially trustworthy URL
          // * request’s URL's host is not a preloadable HSTS host
@@ -1299,7 +2074,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              request
                  .current_url()
                  .host_str()
-@@ -1434,7 +1464,11 @@
+@@ -1406,6 +1461,13 @@
+         }
+     }
+ 
++    // (kweb) What is on this computer (`localhost`, 127.0.0.1) needs no TLS and hardly ever has it:
++    // left alone, as in Firefox and Chromium. A page under development whose policy says
++    // `upgrade-insecure-requests` had neither sheets nor pictures.
++    if is_url_potentially_trustworthy(&context.protocols, &request.current_url()) {
++        return false;
++    }
++
+     // Step 3. Let upgrade state be the result of executing
+     // §4.2 Should insecure requests be upgraded for client? upon request's client.
+     // Step 4. If upgrade state is "Do Not Upgrade", return without modifying request.
+@@ -1434,7 +1496,11 @@
      // Step 1. If settings’ origin is a potentially trustworthy origin,
      // then return "Prohibits Mixed Security Contexts".
      // NOTE: Workers created from a data: url are secure if they were created from secure contexts
@@ -1408,17 +2197,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/http_loader.rs b/servo-net/http_loader.rs
 --- a/servo-net/http_loader.rs
 +++ b/servo-net/http_loader.rs
-@@ -102,7 +102,8 @@
+@@ -13,7 +13,7 @@
+ #[cfg(feature = "devtools")]
+ use devtools_traits::HttpResponseBody as DevtoolsHttpResponseBody;
+ use embedder_traits::{AuthenticationResponse, GenericEmbedderProxy};
+-use futures::{TryFutureExt, TryStreamExt, future};
++use futures::{StreamExt, TryFutureExt, TryStreamExt, future};
+ use headers::authorization::Basic;
+ use headers::{
+     AccessControlAllowCredentials, AccessControlAllowHeaders, AccessControlAllowMethods,
+@@ -98,11 +98,14 @@
+ use crate::fetch::headers::{SecFetchDest, SecFetchMode, SecFetchSite, SecFetchUser};
+ use crate::fetch::methods::{Data, DoneChannel, FetchContext, Target, fetch, main_fetch};
+ use crate::hsts::HstsList;
++use crate::places::{Held, Party};
+ use crate::http_cache::{
      CacheKey, CachedResourcesOrGuard, HttpCache, ValidationStatus, construct_response,
      invalidate_cached_resources, refresh,
  };
 -use crate::resource_thread::{AuthCache, AuthCacheEntry};
 +use crate::resource_thread::AuthCache;
++use crate::service_workers::OfWorker;
 +use crate::signin::{self, SignedIn};
  use crate::websocket_loader::start_websocket;
  
  #[cfg(feature = "devtools")]
-@@ -129,7 +130,11 @@
+@@ -129,7 +132,11 @@
      pub auth_cache: RwLock<AuthCache>,
      pub cors_cache: RwLock<CorsCache>,
      pub history_states: RwLock<FxHashMap<HistoryStateId, Vec<u8>>>,
@@ -1430,7 +2234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      pub override_manager: CertificateErrorOverrideManager,
      pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
  }
-@@ -163,11 +168,12 @@
+@@ -163,11 +170,12 @@
      async fn request_authentication(
          &self,
          request: &Request,
@@ -1445,7 +2249,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          // If this is not actually a navigation request return None.
          if request.mode != RequestMode::Navigate {
-@@ -178,8 +184,11 @@
+@@ -178,8 +186,11 @@
          self.embedder_proxy
              .send(NetToEmbedderMsg::RequestAuthentication(
                  webview_id,
@@ -1458,7 +2262,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  sender,
              ));
          receiver.await.ok()?
-@@ -203,9 +212,20 @@
+@@ -203,9 +214,20 @@
              Destination::Document | Destination::Frame | Destination::IFrame => {
                  DOCUMENT_ACCEPT_HEADER_VALUE
              },
@@ -1482,7 +2286,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Destination::Json => HeaderValue::from_static("application/json,*/*;q=0.5"),
              Destination::Style => HeaderValue::from_static("text/css,*/*;q=0.1"),
              Destination::Text => HeaderValue::from_static("text/plain,*/*;q=0.5"),
-@@ -362,19 +382,220 @@
+@@ -362,19 +384,266 @@
      url: &ServoUrl,
      headers: &mut HeaderMap,
      cookie_jar: &RwLock<CookieStorage>,
@@ -1515,6 +2319,67 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +pub fn set_privacy_headers(do_not_track: bool, global_privacy_control: bool) {
 +    DO_NOT_TRACK.store(do_not_track, std::sync::atomic::Ordering::Relaxed);
 +    GLOBAL_PRIVACY_CONTROL.store(global_privacy_control, std::sync::atomic::Ordering::Relaxed);
++}
++
++/// (kweb) What Firefox says of a request's urgency (its `Priority` header), None: nothing.
++/// `late`: a CORS preflight or an event stream.
++fn priority_firefox_gives(
++    asker: net_traits::request::Asker,
++    destination: &str,
++    late: bool,
++) -> Option<&'static str> {
++    use net_traits::request::Asker;
++    match (asker, destination) {
++        (Asker::Beacon, _) => Some("u=6"),
++        _ if late => Some("u=4"),
++        (Asker::Xhr | Asker::Fetch | Asker::WorkerFetch, _) => None,
++        (Asker::HeadScript, _) => Some("u=2"),
++        (Asker::Preload, "script") => Some("u=1"),
++        (Asker::Preload, "font") => Some("u=2"),
++        (_, "document") => Some("u=0, i"),
++        (_, "iframe" | "frame" | "worker" | "sharedworker" | "embed" | "object" | "audio" | "video") => {
++            Some("u=4")
++        },
++        (_, "style") => Some("u=2"),
++        (_, "image") => Some("u=5, i"),
++        _ => None,
++    }
++}
++
++/// (kweb) Which of the requests that wait for the same server goes first (`crate::places`):
++/// 0 to 7, the least first. As Firefox's `Priority` has it, whose usual one is 3.
++fn urgency(request: &Request) -> u8 {
++    let is_event_stream = request
++        .headers
++        .get(header::ACCEPT)
++        .is_some_and(|value| value.as_bytes() == b"text/event-stream");
++    let preflight = request.headers.contains_key("access-control-request-method");
++    let destination: &str = request.destination.as_str();
++    priority_firefox_gives(request.asker, destination, preflight || is_event_stream)
++        .and_then(|priority| priority.as_bytes().get(2))
++        .map_or(3, |digit| digit.saturating_sub(b'0'))
++}
++
++/// (kweb) Among whose requests this one counts (`crate::places`): those of the site at the top
++/// of its tab, in the same container; of a worker that is no tab's, those of its own site.
++fn party_of(request: &Request, url: &ServoUrl, with_credentials: bool) -> Party {
++    let view = request.target_webview_id;
++    let host = match (view, &request.origin) {
++        _ if request.destination == Destination::Document => url.host_str().map(str::to_owned),
++        (Some(view), _) => net_traits::site_rules::top_level_host(view),
++        (None, Origin::Origin(origin)) => origin.host().map(|host| host.to_string()),
++        (None, Origin::Client) => None,
++    }
++    .unwrap_or_default();
++    let site = match reg_suffix(&host) {
++        "" => &host,
++        site => site,
++    };
++    let container = view.and_then(net_traits::site_rules::container_of_webview);
++    Party {
++        site: format!("{site} {}", container.unwrap_or_default()),
++        anonymous: !with_credentials,
++    }
 +}
 +
 +fn headers_as_firefox_sends_them(
@@ -1563,22 +2428,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    let is_event_stream = headers
 +        .get(header::ACCEPT)
 +        .is_some_and(|value| value.as_bytes() == b"text/event-stream");
-+    let priority = match (asker, destination.as_str()) {
-+        (Asker::Beacon, _) => Some("u=6"),
-+        _ if preflight || is_event_stream => Some("u=4"),
-+        (Asker::Xhr | Asker::Fetch | Asker::WorkerFetch, _) => None,
-+        (Asker::HeadScript, _) => Some("u=2"),
-+        (Asker::Preload, "script") => Some("u=1"),
-+        (Asker::Preload, "font") => Some("u=2"),
-+        (_, "document") => Some("u=0, i"),
-+        (_, "iframe" | "frame" | "worker" | "sharedworker" | "embed" | "object" | "audio" | "video") => {
-+            Some("u=4")
-+        },
-+        (_, "style") => Some("u=2"),
-+        (_, "image") => Some("u=5, i"),
-+        _ => None,
-+    };
-+    if let Some(priority) = priority {
++    if let Some(priority) = priority_firefox_gives(asker, &destination, preflight || is_event_stream) {
 +        headers
 +            .entry("priority")
 +            .or_insert(HeaderValue::from_static(priority));
@@ -1706,7 +2556,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      if let Some(cookie) = ServoCookie::from_cookie_string(cookie_val, request, source) {
          cookie_jar.push(cookie, request, source);
-@@ -385,6 +606,7 @@
+@@ -385,6 +654,7 @@
      url: &ServoUrl,
      headers: &HeaderMap,
      cookie_jar: &RwLock<CookieStorage>,
@@ -1714,7 +2564,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  ) {
      for cookie in headers.get_all(header::SET_COOKIE) {
          let cookie_bytes = cookie.as_bytes();
-@@ -392,7 +614,7 @@
+@@ -392,7 +662,7 @@
              continue;
          }
          if let Ok(cookie_str) = std::str::from_utf8(cookie_bytes) {
@@ -1723,7 +2573,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
      }
  }
-@@ -432,21 +654,32 @@
+@@ -432,21 +702,32 @@
      }
  }
  
@@ -1769,7 +2619,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  /// Messages from the IPC route to the fetch worker,
-@@ -456,6 +689,8 @@
+@@ -456,6 +737,8 @@
      Chunk(GenericSharedMemory),
      /// Body is done.
      Done,
@@ -1778,7 +2628,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  /// The stream side of the body passed to hyper.
-@@ -504,6 +739,19 @@
+@@ -504,6 +787,19 @@
              },
          }
      }
@@ -1798,10 +2648,86 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  fn request_body_stream_closed_error(action: &str) -> NetworkError {
-@@ -551,6 +799,11 @@
+@@ -529,12 +825,69 @@
+ 
+ const FRAGMENT: &AsciiSet = &CONTROLS.add(b'|').add(b'{').add(b'}');
+ 
++/// (kweb) Whether the server says that it has done nothing about a request: an HTTP/2 stream
++/// refused, or a connection that ends before it
++/// (<https://www.rfc-editor.org/rfc/rfc9113.html#section-8.7>).
++fn was_not_processed(error: &(dyn std::error::Error + 'static)) -> bool {
++    let mut next = Some(error);
++    while let Some(error) = next {
++        if let Some(error) = error.downcast_ref::<h2::Error>() {
++            return error.is_remote() &&
++                ((error.is_reset() && error.reason() == Some(h2::Reason::REFUSED_STREAM)) ||
++                    (error.is_go_away() && error.reason() == Some(h2::Reason::NO_ERROR)));
++        }
++        next = error.source();
++    }
++    false
++}
++
++/// (kweb) Sends a request, and again if the server refused it unread, as any browser does: a
++/// server that takes fewer requests at once than a new connection starts with refuses the
++/// rest, and the page went without its script. `body`: the request's, if it can be sent twice.
++async fn request_until_read(
++    client: &ServoClient,
++    request: HyperRequest<BoxBody<Bytes, hyper::Error>>,
++    body: Option<Bytes>,
++) -> Result<HyperResponse<hyper::body::Incoming>, hyper_util::client::legacy::Error> {
++    const WAITS: [u64; 4] = [0, 50, 200, 500];
++    let Some(body) = body else {
++        return client.request(request).await;
++    };
++    let (method, uri, headers) = (
++        request.method().clone(),
++        request.uri().clone(),
++        request.headers().clone(),
++    );
++    let mut answer = client.request(request).await;
++    for wait in WAITS {
++        match &answer {
++            Err(error) if was_not_processed(error) => debug!("{uri} refused unread, once more"),
++            _ => break,
++        }
++        if wait > 0 {
++            tokio::time::sleep(Duration::from_millis(wait)).await;
++        }
++        let body = if body.is_empty() {
++            http_body_util::Empty::new().map_err(|_| unreachable!()).boxed()
++        } else {
++            Full::new(body.clone()).map_err(|_| unreachable!()).boxed()
++        };
++        let mut request = HyperRequest::new(body);
++        *request.method_mut() = method.clone();
++        *request.uri_mut() = uri.clone();
++        *request.headers_mut() = headers.clone();
++        answer = client.request(request).await;
++    }
++    answer
++}
++
+ #[servo_tracing::instrument(skip_all, fields(url=url.as_str()))]
+ /// This sets up the callback infrastructure to send body frames to `body_sender` and fires the client request.
+ async fn obtain_response(
+     fetch_params: &mut FetchParams,
+     client: &ServoClient,
+     url: &ServoUrl,
++    credentials_flag: bool,
+     body_sender: Option<StdArc<Mutex<Option<IpcSender<BodyChunkRequest>>>>>,
+     request_id: Option<&Uuid>,
+     context: &FetchContext,
+@@ -551,6 +904,17 @@
          )
      };
  
++    // (kweb) When its turn comes: see `crate::places`. A page the user goes to, and a request
++    // a script stands still for, don't wait for answers that may never end.
++    let party = party_of(&fetch_params.request, url, credentials_flag);
++    let urgency = urgency(&fetch_params.request);
++    let urgent = fetch_params.request.synchronous ||
++        fetch_params.request.destination == Destination::Document;
 +    // (kweb) For the order of the headers: see `headers_as_firefox_sends_them`.
 +    let asker = fetch_params.request.asker;
 +    let with_credentials = fetch_params.request.credentials_mode == CredentialsMode::Include;
@@ -1810,7 +2736,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let method = &fetch_params.request.method;
      let source_is_null = fetch_params
          .request
-@@ -609,7 +862,12 @@
+@@ -565,6 +929,10 @@
+     // https://url.spec.whatwg.org/#percent-encoded-bytes
+     let encoded_url = utf8_percent_encode(url.as_str(), FRAGMENT).to_string();
+ 
++    // (kweb) The body once more, should the server refuse the request unread (below); none
++    // for one that is sent as it is made.
++    let mut body_again = Some(Bytes::new());
++
+     let request = if let Some(chunk_requester) = body_sender {
+         let (sink, stream) = if source_is_null {
+             // Step 4.2 of https://fetch.spec.whatwg.org/#concept-http-network-fetch
+@@ -597,6 +965,7 @@
+ 
+         let body = match stream {
+             BodyStream::Chunked(receiver) => {
++                body_again = None;
+                 let stream = ReceiverStream::new(receiver);
+                 BoxBody::new(http_body_util::StreamBody::new(stream))
+             },
+@@ -609,10 +978,17 @@
                              body.extend_from_slice(&bytes);
                          },
                          Some(BodyChunk::Done) => break,
@@ -1823,25 +2768,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +                        },
                      }
                  }
-                 Full::new(body.into()).map_err(|_| unreachable!()).boxed()
-@@ -651,7 +909,7 @@
-         Ok(request) => request,
-         Err(error) => return Err(NetworkError::HttpError(error.to_string())),
+-                Full::new(body.into()).map_err(|_| unreachable!()).boxed()
++                let body = Bytes::from(body);
++                body_again = Some(body.clone());
++                Full::new(body).map_err(|_| unreachable!()).boxed()
+             },
+         };
+         HyperRequest::builder()
+@@ -630,6 +1006,24 @@
+             )
      };
--    *request.headers_mut() = headers.clone();
+ 
++    let mut request = match request {
++        Ok(request) => request,
++        Err(error) => return Err(NetworkError::HttpError(error.to_string())),
++    };
 +    *request.headers_mut() = headers_as_firefox_sends_them(headers, asker, third_party, with_credentials);
- 
-     let connect_end = CrossProcessInstant::now();
-     fetch_params
-@@ -677,11 +935,22 @@
-     fetch_params
-         .timing_info
-         .set_attribute(ResourceAttribute::RequestStart);
-+    // (kweb) For `responseStart`, which was never set.
-+    let response_start_timing = fetch_params.timing_info.clone();
- 
--    let client_future = client
--        .request(request)
++
 +    // (kweb) The client whose TLS and HTTP/2 agree with the user agent the request goes
 +    // with (Firefox's, or kweb's plain one), its connections made for it as well.
 +    let firefox = request
@@ -1850,7 +2793,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        .and_then(|value| value.to_str().ok())
 +        .is_some_and(net_traits::user_agents::names_firefox);
 +    let client = if firefox { &context.state.firefox_client } else { client };
-+    let client_future = h2::kweb_firefox_scope(firefox, client.request(request))
++
++    // (kweb) Its turn, where the server gets no more than so many at once (`crate::places`).
++    let place = client.place(request.uri(), party, urgent, urgency).await;
++
+     // TODO(#21261) connect_start: set if a persistent connection is *not* used and the last non-redirected
+     // fetch passes the timing allow check
+     let connect_start = CrossProcessInstant::now();
+@@ -647,12 +1041,6 @@
+             .set_attribute(ResourceAttribute::SecureConnectionStart);
+     }
+ 
+-    let mut request = match request {
+-        Ok(request) => request,
+-        Err(error) => return Err(NetworkError::HttpError(error.to_string())),
+-    };
+-    *request.headers_mut() = headers.clone();
+-
+     let connect_end = CrossProcessInstant::now();
+     fetch_params
+         .timing_info
+@@ -677,11 +1065,14 @@
+     fetch_params
+         .timing_info
+         .set_attribute(ResourceAttribute::RequestStart);
++    // (kweb) For `responseStart`, which was never set.
++    let response_start_timing = fetch_params.timing_info.clone();
+ 
+-    let client_future = client
+-        .request(request)
++    let client_future = h2::kweb_firefox_scope(firefox, request_until_read(client, request, body_again))
          .and_then(move |res| {
 -            // TODO(#21271) response_start: immediately after receiving first byte of response
 +            // (kweb) The response's head has come: the time of its first byte, as near
@@ -1859,7 +2831,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              #[cfg(feature = "devtools")]
              let msg = if let Some(request_id) = request_id {
                  let send_end = CrossProcessInstant::now();
-@@ -822,7 +1091,7 @@
+@@ -724,7 +1115,11 @@
+             };
+ 
+             future::ready(Ok((
+-                Decoder::detect(res.map(|r| r.boxed()), is_secure_scheme),
++                {
++                    // (kweb: its place is free again at the end of the body.)
++                    let place = place.answered(res.version());
++                    Decoder::detect(res.map(|r| Held::new(r, place).boxed()), is_secure_scheme)
++                },
+                 #[cfg(feature = "devtools")]
+                 msg,
+                 #[cfg(not(feature = "devtools"))]
+@@ -794,7 +1189,8 @@
+         body_port,
+         Box::new(move |message| {
+             info!("Received message");
+-            let bytes = match message.unwrap() {
++            // (kweb) What a page process sends may be nothing that can be read.
++            let bytes = match message.unwrap_or(BodyChunkResponse::Error) {
+                 BodyChunkResponse::Chunk(bytes) => bytes,
+                 BodyChunkResponse::Done => {
+                     // Step 2.2.2. If fetchParams’s process request end-of-body is non-null,
+@@ -822,7 +1218,7 @@
                          );
                      }
                      if let Some(sink) = sink.take() {
@@ -1868,7 +2863,97 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      }
  
                      return;
-@@ -1007,7 +1276,15 @@
+@@ -896,56 +1292,26 @@
+     // Step 1. Let request be fetchParams’s request.
+     let request = &mut fetch_params.request;
+ 
++    // (kweb) A service worker's own scripts.
++    match crate::service_workers::script(request).await {
++        OfWorker::Not => {},
++        OfWorker::Answer(response) => return *response,
++        OfWorker::Fetch => fetch_params.is_script_to_keep = true,
++    }
++    let request = &mut fetch_params.request;
++
+     // Step 2. Let response and internalResponse be null.
+     let mut response: Option<Response> = None;
+ 
+     // Step 3. If request’s service-workers mode is "all", then
+     if request.service_workers_mode == ServiceWorkersMode::All {
+-        // Note: Most of these steps can't be implemented and don't make sense to
+-        // implement until we have and implementation of "handle fetch" that is called
+-        // below.
+-        //
+-        // Step 3.1. Let requestForServiceWorker be a clone of request.
+-        // Step 3.2. If requestForServiceWorker’s body is non-null, then:
+-        // Step 3.2.1. Let transformStream be a new TransformStream.
+-        // Step 3.2.2. Let transformAlgorithm given chunk be these steps:
+-        // Step 3.2.2.1. If fetchParams is canceled, then abort these steps.
+-        // Step 3.2.2.2. If chunk is not a Uint8Array object, then terminate fetchParams’s
+-        // controller.
+-        // Step 3.2.2.3. Otherwise, enqueue chunk in transformStream. The user agent may
+-        // split the chunk into implementation-defined practical sizes and enqueue each of
+-        // them. The user agent also may concatenate the chunks into an
+-        // implementation-defined practical size and enqueue it.
+-        // Step 3.2.3. Set up transformStream with transformAlgorithm set to transformAlgorithm.
+-        // Step 3.2.4. Set requestForServiceWorker’s body’s stream to the result of
+-        // requestForServiceWorker’s body’s stream piped through transformStream.
+-        // Step 3.3. Let serviceWorkerStartTime be the coarsened shared current time given
+-        // fetchParams’s cross-origin isolated capability.
+-        // Step 3.4. Let fetchResponse be the result of invoking handle fetch for
+-        // requestForServiceWorker, with fetchParams’s controller and fetchParams’s
+-        // cross-origin isolated capability. [HTML] [SW]
+-        // Step 3.5. If fetchResponse is a response:
+-        // Step 3.5.1. Set response to fetchResponse.
+-        // Step 3.5.2. Set fetchParams’s timing info’s final service worker start time
+-        // to serviceWorkerStartTime.
+-        // Step 3.5.3. Set fetchParams’s timing info’s service worker timing info to
+-        // response’s service worker timing info.
+-        // Step 3.5.4. If request’s body is non-null, then cancel request’s body with undefined.
+-        // Step 3.5.5. Set internalResponse to response, if response is not a filtered
+-        // response; otherwise to response’s internal response.
+-        // Step 3.5.6. Run the WebDriver BiDi response started steps with request and
+-        // response.
+-        // Step 3.5.7. If one of the following is true
+-        //  - response’s type is "error"
+-        //  - request’s mode is "same-origin" and response’s type is "cors"
+-        //  - request’s mode is not "no-cors" and response’s type is "opaque"
+-        //  - request’s redirect mode is not "manual" and response’s type is "opaqueredirect"
+-        //  - request’s redirect mode is not "follow" and response’s URL list has more than one item
+-        // then return a network error.
+-        // Step 3.6. Otherwise, if fetchResponse is a service worker timing info, then
+-        // set fetchParams’s timing info’s service worker timing info to
+-        // fetchResponse.
++        // Steps 3.1 to 3.7 (kweb)
++        response = crate::service_workers::handle_fetch(fetch_params, done_chan, context).await;
++        if let Some(response) = response.take_if(|response| response.is_network_error()) {
++            return response;
++        }
+     }
++    let request = &mut fetch_params.request;
+ 
+     // Step 4. If response is null, then:
+     if response.is_none() {
+@@ -999,6 +1365,18 @@
+         )
+         .await;
+ 
++        // (kweb) A service worker answers for its site long after it was fetched. One from a
++        // server whose certificate the user has only passed over would do so also when the
++        // connection is in order again, and with nothing to tell the page from the site's own;
++        // so there is none, as in Chromium.
++        let is_of_worker = fetch_params.is_script_to_keep ||
++            fetch_params.request.destination == Destination::ServiceWorker;
++        if is_of_worker && crate::service_workers::nobody_vouches_for(&fetch_params.request) {
++            return Response::network_error(NetworkError::ResourceLoadError(
++                "A service worker's script from a server whose certificate is not in order".into(),
++            ));
++        }
++
+         // Step 4.4. If request’s response tainting is "cors" and a CORS check for request
+         // and response returns failure, then return a network error.
+         if cors_flag && cors_check(&fetch_params.request, &fetch_result).is_err() {
+@@ -1007,7 +1385,15 @@
  
          // Step 4.5. If the TAO check for request and response returns failure,
          // then set request’s timing allow failed flag.
@@ -1885,7 +2970,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              fetch_params.timing_info.inner().mark_timing_check_failed();
          }
          fetch_result.return_internal = false;
-@@ -1424,6 +1701,9 @@
+@@ -1060,7 +1446,10 @@
+             RedirectMode::Manual => {
+                 // Step 6.3."manual".1. If request’s mode is "navigate", then set fetchParams’s controller’s
+                 // next manual redirect steps to run HTTP-redirect fetch given fetchParams and response.
+-                if request.mode == RequestMode::Navigate {
++                // (kweb: a service worker that asks for a page is given what `fetch()` gives)
++                if request.mode == RequestMode::Navigate &&
++                    !crate::service_workers::is_of_worker(request)
++                {
+                     // TODO: We don't implement Fetch controller. Instead, we update the location url
+                     // of the response here and don't call `http_redirect_fetch`. That's get called later.
+                     // Once we have a fetch controller here, we should update the code as specced.
+@@ -1419,11 +1808,15 @@
+                 fetch_params.timing_info.clone(),
+             ),
+         );
++        fetch_params.is_script_to_keep = fetch_params_copy.is_script_to_keep;
+         http_fetch_params = &mut fetch_params_copy;
+ 
          &mut http_fetch_params.request
      };
  
@@ -1895,7 +2998,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 8.3: Let includeCredentials be true if one of:
      let include_credentials = match http_request.credentials_mode {
          // request’s credentials mode is "include"
-@@ -1518,7 +1798,9 @@
+@@ -1518,7 +1911,9 @@
          Referrer::Client(ref http_request_referrer) => {
              // Step 8.11.1: Let referrerValue be httpRequest’s referrer, serialized and isomorphic
              // encoded.
@@ -1906,7 +3009,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  // Step 8.11.2: Append (`Referer`, referrerValue) to httpRequest’s header list.
                  http_request.headers.typed_insert(referer);
              } else {
-@@ -1548,9 +1830,52 @@
+@@ -1548,9 +1943,52 @@
      // Step 8.15: If httpRequest’s header list does not contain `User-Agent`, then user agents
      // should append (`User-Agent`, default `User-Agent` value) to httpRequest’s header list.
      if !http_request.headers.contains_key(header::USER_AGENT) {
@@ -1962,7 +3065,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  
      // Steps 8.16 to 8.18
-@@ -1579,37 +1904,29 @@
+@@ -1579,37 +2017,29 @@
          // Substep 1
          // TODO http://mxr.mozilla.org/servo/source/components/net/http_loader.rs#504
          // XXXManishearth http_loader has block_cookies: support content blocking here too
@@ -2020,7 +3123,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              }
          }
      }
-@@ -1639,7 +1956,7 @@
+@@ -1639,7 +2069,7 @@
              // Step 10.2 Let forwardResponse be the result of running HTTP-network fetch given httpFetchParams,
              // includeCredentials, and isNewConnectionFetch.
              drop(cache_guard);
@@ -2029,7 +3132,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  http_network_fetch(http_fetch_params, include_credentials, done_chan, context)
                      .await;
  
-@@ -1678,14 +1995,29 @@
+@@ -1678,14 +2108,29 @@
                          response.cache_state = CacheState::Validated;
                      },
                      // The validated entry was no longer in the cache when we expected it to be.
@@ -2060,7 +3163,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              if response.is_none() {
                  // Step 10.5.1 Set response to forwardResponse.
                  let forward_response = response.insert(forward_response);
-@@ -1698,7 +2030,12 @@
+@@ -1698,7 +2143,12 @@
                      cache_guard.insert(http_request, forward_response);
                  }
              }
@@ -2074,7 +3177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          } else {
              true
          }
-@@ -1709,12 +2046,37 @@
+@@ -1709,12 +2159,38 @@
          // we must wait for it to finish in case it is still receiving from the network.
          // Note: this means only the fetch from which the original network response originated
          // will be able to stream it; all others receive a cached response in one chunk.
@@ -2100,8 +3203,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let http_request = &mut http_fetch_params.request;
      let mut response = response.unwrap();
  
-+    // (kweb) An answer that the cache gave, for the embedder's developer tools.
++    // (kweb) An answer that the cache gave, for resource timing and the embedder's developer tools.
 +    if matches!(response.cache_state, CacheState::Local | CacheState::Validated) {
++        time_a_cached_answer(http_request, &response, &http_fetch_params.timing_info);
 +        crate::kweb_observer::cached(
 +            http_request,
 +            &response,
@@ -2113,7 +3217,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 11. Set response’s URL list to a clone of httpRequest’s URL list.
      response.url_list = http_request
          .url_list
-@@ -1735,14 +2097,70 @@
+@@ -1735,14 +2211,70 @@
      // TODO(#33616): Figure out what to do with request window objects
      // NOTE: Requiring a WWW-Authenticate header here is ad-hoc, but seems to match what other browsers are
      // doing. See Step 14.1.
@@ -2189,7 +3293,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          // Step 14.2 If request’s body is non-null, then:
          // “If request’s body’s source is null, then return a network error.”
-@@ -1753,33 +2171,7 @@
+@@ -1753,33 +2285,7 @@
          {
              return Response::network_error(NetworkError::ConnectionFailure);
          }
@@ -2224,7 +3328,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          // Make sure this is set to None,
          // since we're about to start a new `http_network_or_cache_fetch`.
-@@ -1797,60 +2189,9 @@
+@@ -1797,60 +2303,9 @@
      }
  
      // Step 15. If response’s status is 407, then:
@@ -2288,7 +3392,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // TODO(#33616): Step 16. If all of the following are true:
      // * response’s status is 421
-@@ -2006,7 +2347,13 @@
+@@ -1968,6 +2423,44 @@
+     guard_result
+ }
+ 
++/// (kweb) What resource timing says of an answer that came from the cache, or that the server
++/// confirmed: the time it was asked for and had, the kept answer's status, type and sizes. All of
++/// it was missing: `responseEnd` and `responseStatus` 0, and a `duration` below 0 (half of the
++/// scripts of a page of Bing's).
++fn time_a_cached_answer(
++    request: &Request,
++    response: &Response,
++    timing_info: &ResourceFetchTimingContainer,
++) {
++    let mut timing = timing_info.inner();
++    if timing.request_start.is_none() {
++        timing.set_attribute(ResourceAttribute::RequestStart);
++    }
++    if timing.response_start.is_none() {
++        timing.set_attribute(ResourceAttribute::ResponseStart);
++    }
++    timing.set_attribute(ResourceAttribute::ResponseEnd);
++    // An opaque answer says nothing of itself.
++    if request.response_tainting == ResponseTainting::Opaque {
++        return;
++    }
++    let header = |name: header::HeaderName| {
++        response.headers.get(name).and_then(|value| value.to_str().ok())
++    };
++    timing.response_status = response.status.raw_code();
++    timing.content_type = header(header::CONTENT_TYPE)
++        .map(|value| value.split(';').next().unwrap_or("").trim().to_ascii_lowercase())
++        .unwrap_or_default();
++    if let ResponseBody::Done(ref body) = *response.body.lock() {
++        timing.decoded_body_size = body.len() as u64;
++        // What is kept is the body decoded. Its size as it came is what the server said it was.
++        timing.encoded_body_size = header(header::CONTENT_ENCODING)
++            .and_then(|_| header(header::CONTENT_LENGTH))
++            .and_then(|length| length.trim().parse().ok())
++            .unwrap_or(body.len() as u64);
++    }
++}
++
+ /// The cached (stale) response has already been returned to the caller; here we
+ /// fire off an independent fetch whose only purpose is to refresh the stored response.
+ fn spawn_stale_while_revalidate(
+@@ -2006,7 +2499,13 @@
  
  /// Wait for a cached response from channel.
  /// Happens when a fetch gets a cache hit, and the resource is pending completion from the network.
@@ -2303,7 +3452,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      if let Some(ref mut ch) = *done_chan {
          // The cache constructed a response with a body of ResponseBody::Receiving.
          // We wait for the response in the cache to "finish",
-@@ -2027,6 +2374,9 @@
+@@ -2027,6 +2526,9 @@
      }
      // Set done_chan back to None, it's cache-related usefulness ends here.
      *done_chan = None;
@@ -2313,7 +3462,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  /// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check>
-@@ -2193,6 +2543,10 @@
+@@ -2193,6 +2695,10 @@
  
      // Step 1: Let request be fetchParams’s request.
      let request = &mut fetch_params.request;
@@ -2324,7 +3473,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // TODO Step 2. If request’s client is offline, then return a network error.
  
-@@ -2244,10 +2598,20 @@
+@@ -2244,10 +2750,20 @@
                  )
              };
  
@@ -2345,9 +3494,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              );
              tls_config.alpn_protocols = vec!["http/1.1".into()];
  
-@@ -2293,7 +2657,23 @@
+@@ -2284,16 +2800,42 @@
+                 fetch_params,
+                 &context.state.client,
+                 &url,
++                credentials_flag,
+                 body,
+                 Some(&request_id),
+                 context,
+                 fetch_terminated_sender,
+             );
+ 
++            // (kweb) A request that is given up ends at once, whether it still waits for its
++            // turn or the server has not said anything yet.
++            let cancelled = context.cancellation_listener.clone();
++            let answer = tokio::select! {
++                biased;
++                () = cancelled.until_cancelled() => Err(NetworkError::LoadCancelled),
++                answer = response_future => answer,
++            };
++
              // This will only get the headers, the body is read later
-             let (response_stream, msg) = match response_future.await {
+-            let (response_stream, msg) = match response_future.await {
++            let (response_stream, msg) = match answer {
                  Ok(wrapped_response) => wrapped_response,
 -                Err(error) => return Response::network_error(error),
 +                Err(error) => {
@@ -2370,7 +3539,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              };
              (response_stream, msg)
          },
-@@ -2358,6 +2738,48 @@
+@@ -2358,6 +2900,48 @@
      response.referrer = request.referrer.to_url().cloned();
      response.referrer_policy = request.referrer_policy;
  
@@ -2419,7 +3588,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let response_body = response.body.clone();
  
      // We're about to spawn a future to be waited on here
-@@ -2414,12 +2836,30 @@
+@@ -2414,12 +2998,43 @@
      let _ = done_sender.send(Data::ContentLength(prealloc_size));
      *response_body.lock() = ResponseBody::Receiving(Vec::with_capacity(prealloc_size));
      let response_body2 = response_body.clone();
@@ -2440,17 +3609,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            .iter()
 +            .filter_map(|value| value.to_str().ok())
 +            .any(|value| value.to_ascii_lowercase().contains("chunked"));
++
++    // (kweb) A piece of nothing when the fetch is called off, for what reads the body to see
++    // it: it saw it with the next piece only, and an event stream may have none for hours.
++    let called_off = context.cancellation_listener.clone();
++    let mut called_off = Box::pin(async move { called_off.until_cancelled().await });
++    let mut is_called_off = false;
++    let mut body_as_it_comes = response_stream.into_body();
++    let body_as_it_comes = futures::stream::poll_fn(move |cx| {
++        if !is_called_off && called_off.as_mut().poll(cx).is_ready() {
++            is_called_off = true;
++            return std::task::Poll::Ready(Some(Ok(Bytes::new())));
++        }
++        body_as_it_comes.poll_next_unpin(cx)
++    });
  
      spawn_task(
-         response_stream
-             .into_body()
+-        response_stream
+-            .into_body()
++        body_as_it_comes
              .try_fold(response_body, move |response_body_accumulator, chunk| {
                  if cancellation_listener.cancelled() {
 +                    aborted.store(true, std::sync::atomic::Ordering::Release);
                      *response_body_accumulator.lock() = ResponseBody::Done(vec![]);
                      let _ = done_sender.send(Data::Cancelled);
                      return future::ready(Err(std::io::Error::new(
-@@ -2442,6 +2882,7 @@
+@@ -2442,6 +3057,7 @@
                  };
                  // This allocation may be retained by the http-cache.
                  completed_body.shrink_to_fit();
@@ -2458,7 +3642,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  // If devtools is disabled avoid cloning, since the result would
                  // be unused anyway.
                  #[cfg(feature = "devtools")]
-@@ -2455,6 +2896,8 @@
+@@ -2455,6 +3071,8 @@
                  } else {
                      None
                  };
@@ -2467,13 +3651,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  *body = ResponseBody::Done(completed_body);
                  #[cfg(feature = "devtools")]
                  send_response_values_to_devtools(
-@@ -2466,16 +2909,38 @@
+@@ -2466,16 +3084,39 @@
                      devtools_chan,
                  );
                  timing_ptr2.set_attribute(ResourceAttribute::ResponseEnd);
 +                {
 +                    let mut timing = timing_ptr2.inner();
-+                    if !opaque {
++                    // (A 304 has no body: the sizes are the kept answer's, `time_a_cached_answer`.)
++                    if !opaque && timing.response_status != StatusCode::NOT_MODIFIED.as_u16() {
 +                        timing.encoded_body_size = raw_count.load(std::sync::atomic::Ordering::Relaxed);
 +                        timing.decoded_body_size = decoded_size as u64;
 +                    }
@@ -2506,7 +3691,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  }
                  debug!("finished response for {:?}", url2);
                  let mut body = response_body2.lock();
-@@ -2485,6 +2950,9 @@
+@@ -2485,6 +3126,9 @@
                  };
                  *body = ResponseBody::Done(completed_body);
                  timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
@@ -2516,7 +3701,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender3.send(Data::Done);
              }),
      );
-@@ -2506,8 +2974,13 @@
+@@ -2506,8 +3150,13 @@
  
      // TODO this step isn't possible yet
      // Step 15
@@ -2532,7 +3717,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
      context
          .state
-@@ -2569,6 +3042,9 @@
+@@ -2569,6 +3218,9 @@
      preflight
          .headers
          .insert(ACCEPT, HeaderValue::from_static("*/*"));
@@ -2542,7 +3727,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 3. Append (`Access-Control-Request-Method`, request’s method) to preflight’s header list.
      preflight
-@@ -2919,8 +3395,24 @@
+@@ -2919,8 +3571,24 @@
      set_the_sec_fetch_user_header(r);
  }
  
@@ -2567,7 +3752,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      match http_request.cache_mode {
          // Step 8.16: If httpRequest’s cache mode is "default" and httpRequest’s header list
          // contains `If-Modified-Since`, `If-None-Match`, `If-Unmodified-Since`, `If-Match`, or
-@@ -2938,7 +3430,12 @@
+@@ -2938,7 +3606,12 @@
          // header list.
          // TODO: Implement request's prevent no-cache cache-control header modification flag
          // https://fetch.spec.whatwg.org/#no-cache-prevent-cache-control
@@ -2581,7 +3766,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              http_request
                  .headers
                  .typed_insert(CacheControl::new().with_max_age(Duration::from_secs(0)));
-@@ -2996,9 +3493,12 @@
+@@ -2996,9 +3669,12 @@
  fn set_the_sec_fetch_site_header(r: &mut Request) {
      // The webappsec spec seems to have a similar issue as
      // https://github.com/whatwg/fetch/issues/1773
@@ -2596,7 +3781,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 1. Assert: r’s current url is a potentially trustworthy URL.
      debug_assert!(r.current_url().is_potentially_trustworthy());
-@@ -3007,8 +3507,19 @@
+@@ -3007,8 +3683,19 @@
      // Step 3. Set header’s value to same-origin.
      let mut header = SecFetchSite::SameOrigin;
  
@@ -2617,7 +3802,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 5. If header’s value is not none, then for each url in r’s url list:
      if header != SecFetchSite::None {
-@@ -3041,7 +3552,23 @@
+@@ -3041,7 +3728,26 @@
      debug_assert!(r.current_url().is_potentially_trustworthy());
  
      // Step 2. If r is not a navigation request, or if r’s user-activation is false, return.
@@ -2637,8 +3822,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        return;
 +    }
 +    // (kweb) And not of what a page loads into a frame: Firefox, whose name kweb goes
-+    // by, says it of none that a page put there.
-+    if r.destination != Destination::Document {
++    // by, says it of none that a page put there. (Of one that goes elsewhere at the user's
++    // click it does.)
++    if r.destination != Destination::Document &&
++        r.user_navigation != net_traits::request::UserNavigation::Activated
++    {
          return;
      }
  
@@ -2653,7 +3841,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  use std::cell::{Cell, OnceCell};
  use std::cmp::min;
  use std::collections::hash_map::Entry::{Occupied, Vacant};
-@@ -20,6 +21,7 @@
+@@ -20,12 +21,13 @@
      FontResolver, Image, ImageCache, ImageCacheFactory, ImageCacheResponseCallback,
      ImageCacheResponseMessage, ImageCacheResult, ImageLoadListener, ImageOrMetadataAvailable,
      ImageResponse, PendingImageId, RasterizationCompleteResponse, RasterizationResult, VectorImage,
@@ -2661,18 +3849,91 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  };
  use net_traits::request::CorsSettings;
  use net_traits::{FetchResponseMsg, Metadata, NetworkError};
-@@ -89,13 +91,311 @@
+ use paint_api::{CrossProcessPaintApi, ImageUpdate, SerializableImageData};
+ use parking_lot::Mutex;
+-use pixels::{CorsStatus, ImageFrame, ImageMetadata, PixelFormat, RasterImage, load_from_memory};
++use pixels::{CorsStatus, ImageFrame, ImageMetadata, OwnSize, PixelFormat, RasterImage, load_from_memory};
+ use profile_traits::mem::{Report, ReportKind};
+ use profile_traits::path;
+ use resvg::tiny_skia;
+@@ -71,6 +73,20 @@
+ /// width/height of the pixmap allocated for rasterization.
+ const MAX_SVG_PIXMAP_DIMENSION: u32 = 5000;
+ 
++/// (kweb) How large the picture of a drawing is made. One that is long and thin may be longer than
++/// `MAX_SVG_PIXMAP_DIMENSION`, if it has no more pixels than a square of that: Bing's weather
++/// chart, ten days in a strip 5700 wide, was made too small and stretched.
++fn svg_pixmap_size(width: u32, height: u32) -> (u32, u32) {
++    const LONGEST: u32 = 16384;
++    let pixels = u64::from(width) * u64::from(height);
++    let most = if pixels <= u64::from(MAX_SVG_PIXMAP_DIMENSION).pow(2) {
++        LONGEST
++    } else {
++        MAX_SVG_PIXMAP_DIMENSION
++    };
++    (width.min(most), height.min(most))
++}
++
+ //
+ // TODO(gw): Remaining work on image cache:
+ //     * Make use of the prefetch support in various parts of the code.
+@@ -89,16 +105,408 @@
      bytes: &[u8],
      usvg_options: Arc<usvg::Options>,
  ) -> Result<usvg::Tree, &'static str> {
 -    usvg::Tree::from_data(bytes, &usvg_options)
-+    usvg::Tree::from_data(&with_colors_in_srgb(bytes), &usvg_options)
++    usvg::Tree::from_data(&with_colors_in_srgb(&with_current_color(bytes)), &usvg_options)
          .inspect_err(|error| {
              warn!("Error when parsing SVG data: {error}");
          })
          .map_err(|_| "Not a valid SVG document")
  }
  
++/// (kweb) An SVG file in UTF-16, or in Latin-1 as it says itself, as UTF-8, which is all
++/// that what follows reads. (Drawing programs write such: the American Express logo of
++/// lidl.de's payment methods was its alternative text.)
++fn in_utf_8(bytes: &[u8]) -> Cow<'_, [u8]> {
++    let from_utf_16 = |unit: fn([u8; 2]) -> u16| {
++        let (pairs, _) = bytes[2..].as_chunks::<2>();
++        let units = pairs.iter().map(|pair| unit(*pair));
++        let text: String = char::decode_utf16(units)
++            .map(|character| character.unwrap_or(char::REPLACEMENT_CHARACTER))
++            .collect();
++        Cow::Owned(text.into_bytes())
++    };
++    if bytes.starts_with(&[0xff, 0xfe]) {
++        return from_utf_16(u16::from_le_bytes);
++    }
++    if bytes.starts_with(&[0xfe, 0xff]) {
++        return from_utf_16(u16::from_be_bytes);
++    }
++    let head = bytes[..bytes.len().min(100)].to_ascii_lowercase();
++    let says = |name: &[u8]| head.windows(name.len()).any(|part| part == name);
++    if head.starts_with(b"<?xml") &&
++        (says(b"iso-8859-1") || says(b"windows-1252")) &&
++        std::str::from_utf8(bytes).is_err()
++    {
++        let text: String = bytes.iter().map(|byte| char::from(*byte)).collect();
++        return Cow::Owned(text.into_bytes());
++    }
++    Cow::Borrowed(bytes)
++}
++
++/// (kweb) The document with each `currentcolor` written `currentColor`: names in CSS are
++/// the same in capitals and small letters, but the SVG renderer knows only this one and
++/// paints black for all others (thomann.de's sprite: white arrows on black buttons, grey
++/// stars).
++fn with_current_color(bytes: &[u8]) -> Cow<'_, [u8]> {
++    const NAME: &[u8] = b"currentColor";
++    let mut changed = Cow::Borrowed(bytes);
++    for (at, found) in bytes.windows(NAME.len()).enumerate() {
++        if matches!(found[0], b'c' | b'C') && found != NAME && found.eq_ignore_ascii_case(NAME) {
++            changed.to_mut()[at..at + NAME.len()].copy_from_slice(NAME);
++        }
++    }
++    changed
++}
++
 +/// (kweb) The document with each `color(display-p3 …)`, `color(srgb …)` and
 +/// `color(srgb-linear …)` in it as an `rgb(…)`, for the SVG renderer, which knows no
 +/// `color()` and paints such things black. (Drawing programs write colours so: `style=
@@ -2771,6 +4032,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    })
 +}
 +
++/// (kweb) The size of an SVG picture that doesn't say one and has no `viewBox`, in CSS pixels, as
++/// of all that has none in CSS. (It was as large as what is drawn in it.)
++const DEFAULT_SVG_SIZE: (f32, f32) = (300., 150.);
++
 +/// (kweb) How the root of an SVG document says its drawing is fitted into the space it
 +/// is given: its `viewBox`, and its `preserveAspectRatio` as where the drawing is put
 +/// (0, a half or 1 of the room left, across and down) and whether it is cut (`slice`)
@@ -2788,9 +4053,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    overflow_visible: bool,
 +    /// Whether the root says a width and a height that are lengths (not a percentage of
 +    /// what it is shown in): a document that says neither and has a `viewBox` has a shape
-+    /// and no size (`ImageMetadata::sizeless`).
++    /// and no size (`OwnSize::ShapeOnly`).
 +    has_width: bool,
 +    has_height: bool,
++    /// The percentages it says, or those that count where it says nothing.
++    percentages: (f32, f32),
++    /// The copy of an `<svg>` in a page, which layout knows the size of.
++    in_a_page: bool,
 +}
 +
 +impl Default for SvgFit {
@@ -2801,13 +4070,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            overflow_visible: false,
 +            has_width: false,
 +            has_height: false,
++            percentages: (100., 100.),
++            in_a_page: false,
 +        }
 +    }
 +}
 +
 +impl SvgFit {
 +    fn of_document(bytes: &[u8]) -> SvgFit {
-+        let mut fit = SvgFit::default();
++        let mut fit = SvgFit {
++            in_a_page: bytes.starts_with(crate::svg_foreign::INLINE_MARK),
++            ..Default::default()
++        };
 +        let Ok(text) = std::str::from_utf8(bytes) else {
 +            return fit;
 +        };
@@ -2863,10 +4137,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +                "width" | "height" => {
 +                    let length = value.trim();
 +                    let said = !length.is_empty() && !length.ends_with('%') && length != "auto";
++                    let percentage = length
++                        .strip_suffix('%')
++                        .and_then(|number| number.trim().parse::<f32>().ok())
++                        .filter(|number| *number > 0. && number.is_finite());
 +                    if name == "width" {
 +                        fit.has_width = said;
++                        fit.percentages.0 = percentage.unwrap_or(100.);
 +                    } else {
 +                        fit.has_height = said;
++                        fit.percentages.1 = percentage.unwrap_or(100.);
 +                    }
 +                },
 +                "preserveAspectRatio" => {
@@ -2899,6 +4179,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        fit
 +    }
 +
++    fn own_size(&self) -> OwnSize {
++        match (self.view_box, self.has_width, self.has_height) {
++            _ if self.in_a_page => OwnSize::Whole,
++            (Some(_), false, false) => OwnSize::ShapeOnly,
++            (Some(_), _, _) | (None, true, true) => OwnSize::Whole,
++            (None, width, height) => OwnSize::Sides { width, height },
++        }
++    }
++
 +    /// What takes a box of user units (x, y, width, height) into a space of `width` by
 +    /// `height`: the scale across and down, and where the origin lands.
 +    fn into_space(&self, user: (f32, f32, f32, f32), width: f32, height: f32) -> (f32, f32, f32, f32) {
@@ -2927,11 +4216,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    /// not square was an ellipse. (An `<svg>` in a page without a `viewBox` is left
 +    /// as it was: its drawing is not to be scaled at all, and how many pixels a unit
 +    /// of it is cannot be told here.)
-+    fn transform(&self, natural: (f32, f32), requested: (f32, f32), in_a_page: bool) -> tiny_skia::Transform {
-+        let stretched = tiny_skia::Transform::from_scale(requested.0 / natural.0, requested.1 / natural.1);
-+        if self.view_box.is_none() && in_a_page {
-+            return stretched;
++    ///
++    /// `pixel`: how wide a CSS pixel is, if the picture is not made for a canvas.
++    fn transform(
++        &self,
++        natural: (f32, f32),
++        requested: (f32, f32),
++        in_a_page: bool,
++        pixel: Option<f32>,
++    ) -> tiny_skia::Transform {
++        let (mut across, mut down) = (requested.0 / natural.0, requested.1 / natural.1);
++        // A picture that says its size and has no `viewBox` is stretched too: the other
++        // browsers make one up for it, with `preserveAspectRatio="none"`. Along a side it
++        // doesn't say, there is nothing to stretch: a unit is a pixel there.
++        if self.view_box.is_none() {
++            if let Some(pixel) = pixel.filter(|_| !in_a_page) {
++                if !self.has_width {
++                    across = pixel * 100. / self.percentages.0;
++                }
++                if !self.has_height {
++                    down = pixel * 100. / self.percentages.1;
++                }
++            }
++            return tiny_skia::Transform::from_scale(across, down);
 +        }
++        let stretched = tiny_skia::Transform::from_scale(across, down);
 +        let user = self.view_box.unwrap_or((0., 0., natural.0, natural.1));
 +        // What the renderer has done already, and what is wanted.
 +        let (done_x, done_y, done_tx, done_ty) = self.into_space(user, natural.0, natural.1);
@@ -2974,7 +4283,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  fn decode_bytes_sync(
      key: LoadKey,
      bytes: &[u8],
-@@ -115,9 +415,19 @@
++    fragment: Option<&str>,
+     cors: CorsStatus,
+     content_type: Option<Mime>,
+     usvg_options: Arc<usvg::Options>,
+@@ -112,12 +520,25 @@
+     });
+ 
+     let image = if is_svg_document {
++        let bytes = &*in_utf_8(bytes);
++        // (kweb) `icons.svg#arrow`: one part of the picture.
++        let bytes = &*crate::svg_view::document_at(bytes, fragment);
          parse_svg_document_in_memory(bytes, usvg_options)
              .ok()
              .map(|svg_tree| {
@@ -2994,7 +4313,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  })
              })
      } else {
-@@ -253,6 +563,11 @@
+@@ -253,6 +674,32 @@
      #[conditional_malloc_size_of]
      svg_tree: Arc<usvg::Tree>,
      cors_status: CorsStatus,
@@ -3003,10 +4322,62 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    /// (kweb) Its `<foreignObject>`s, painted: see `svg_foreign`.
 +    #[ignore_malloc_size_of = "a few pictures, not measured"]
 +    foreign: Arc<Vec<crate::svg_foreign::Layer>>,
++}
++
++impl VectorImageData {
++    /// (kweb) Makes strokes that keep their width (`vector-effect: non-scaling-stroke`) into
++    /// shapes for the size it is drawn at by `transform`, where a CSS pixel is `pixel` wide:
++    /// see `usvg::Tree::with_strokes_as_drawn`.
++    fn set_strokes_for(&mut self, transform: tiny_skia::Transform, pixel: f32, for_pixels: bool) {
++        if !self.svg_tree.has_non_scaling_strokes() {
++            return;
++        }
++        // (A strange path may be too much for the stroker, as when it is drawn.)
++        SUPPRESS_ABORT_IN_PANIC_HOOK.set(true);
++        let tree = std::panic::catch_unwind(AssertUnwindSafe(|| {
++            self.svg_tree
++                .with_strokes_as_drawn(transform, pixel, for_pixels)
++        }));
++        SUPPRESS_ABORT_IN_PANIC_HOOK.set(false);
++        if let Ok(Some(tree)) = tree {
++            self.svg_tree = Arc::new(tree);
++        }
++    }
  }
  
  impl std::fmt::Debug for VectorImageData {
-@@ -674,6 +989,57 @@
+@@ -411,6 +858,11 @@
+     #[ignore_malloc_size_of = "Fn is difficult to measure"]
+     listeners: Vec<(PipelineId, ImageCacheResponseCallback)>,
+     result: Option<RasterImage>,
++    /// (kweb) How wide a CSS pixel is in it: matters to strokes that do not scale.
++    pixel: f32,
++    /// (kweb) The one made for a CSS pixel of another size, while this one is made: the page
++    /// may still show it.
++    before: Option<RasterImage>,
+ }
+ 
+ /// Used for storing images that do not have a `WebRenderImageKey` yet.
+@@ -653,15 +1105,16 @@
+         pending_image_id: PendingImageId,
+         requested_size: DeviceIntSize,
+     ) {
+-        let listeners = {
++        let (listeners, before) = {
+             self.rasterized_vector_images
+                 .get_mut(&(pending_image_id, requested_size))
+                 .map(|task| {
+                     task.result = Some(rasterized_image);
+-                    std::mem::take(&mut task.listeners)
++                    (std::mem::take(&mut task.listeners), task.before.take())
+                 })
+                 .unwrap_or_default()
+         };
++        self.delete_picture(before);
+ 
+         for (pipeline_id, callback) in listeners {
+             callback(ImageCacheResponseMessage::VectorImageRasterizationComplete(
+@@ -674,6 +1127,57 @@
          }
      }
  
@@ -3064,7 +4435,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// The rest of complete load. This requires that images have a valid `WebRenderImageKey`.
      fn complete_load(&mut self, key: LoadKey, load_result: LoadResult) {
          debug!("Completed decoding for {:?}", load_result);
-@@ -686,14 +1052,19 @@
+@@ -686,15 +1190,27 @@
              LoadResult::LoadedRasterImage(mut raster_image) => {
                  assert!(raster_image.id.is_some());
                  raster_image.load_time = pending_load.response_end;
@@ -3076,16 +4447,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              LoadResult::LoadedVectorImage(vector_image) => {
                  self.vector_images.insert(key, vector_image.clone());
                  let natural_dimensions = vector_image.svg_tree.size().to_int_size();
-+                let fit = &vector_image.fit;
-                 let metadata = ImageMetadata {
+-                let metadata = ImageMetadata {
++                let mut metadata = ImageMetadata {
                      width: natural_dimensions.width(),
                      height: natural_dimensions.height(),
-+                    // (kweb) A shape and no size: see `ImageMetadata::sizeless`.
-+                    sizeless: fit.view_box.is_some() && !fit.has_width && !fit.has_height,
++                    own_size: vector_image.fit.own_size(),
                  };
++                // (kweb) Not the part of it that a percentage says.
++                if let OwnSize::Sides { width, height } = metadata.own_size {
++                    if !width {
++                        metadata.width = DEFAULT_SVG_SIZE.0 as u32;
++                    }
++                    if !height {
++                        metadata.height = DEFAULT_SVG_SIZE.1 as u32;
++                    }
++                }
  
                  let vector_image = VectorImage {
-@@ -735,6 +1106,7 @@
+                     id: key,
+@@ -735,6 +1251,7 @@
              let ImageResponse::Loaded(Image::Raster(image), _) = loaded_image.image_response &&
              let Some(id) = image.id
          {
@@ -3093,7 +4473,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              self.paint_api.update_images(
                  self.webview_id.into(),
                  vec![ImageUpdate::DeleteImage(id)].into(),
-@@ -742,6 +1114,23 @@
+@@ -742,6 +1259,33 @@
          }
      }
  
@@ -3114,10 +4494,61 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        self.svg_rasterization_task_store.remove_all_for_id(image_id);
 +    }
 +
++    /// (kweb) Lets go of a rasterization that is no longer shown.
++    fn delete_picture(&self, image: Option<RasterImage>) {
++        if let Some(key) = image.and_then(|image| image.id) {
++            self.paint_api.update_images(
++                self.webview_id.into(),
++                vec![ImageUpdate::DeleteImage(key)].into(),
++            );
++        }
++    }
++
      fn remove_rasterized_vector_image(
          &mut self,
          image_id: &PendingImageId,
-@@ -871,6 +1260,7 @@
+@@ -751,6 +1295,7 @@
+             .rasterized_vector_images
+             .remove(&(*image_id, *device_size))
+         {
++            self.delete_picture(entry.before);
+             if let Some(result) = entry.result {
+                 if let Some(image_id) = result.id {
+                     self.paint_api.update_images(
+@@ -846,14 +1391,31 @@
+             }),
+         };
+ 
++        // (kweb) What kind of picture a `data:` address in an <image> holds is found out by
++        // looking at it, as browsers do: some drawing programs write `data:img/png`
++        // (dwd.de's Mastodon and Bluesky icons were empty). `text/plain` has usvg look.
++        let resolver = usvg::ImageHrefResolver::default_data_resolver();
++        let resolve_data = Box::new(
++            move |mime: &str, data: Arc<Vec<u8>>, options: &usvg::Options| {
++                let mime = match mime {
++                    "image/svg+xml" => mime,
++                    _ => "text/plain",
++                };
++                resolver(mime, data, options)
++            },
++        );
++
+         let opt = usvg::Options {
+             image_href_resolver: usvg::ImageHrefResolver {
+-                resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
++                resolve_data,
+                 resolve_string: image_string_href_resolver,
+             },
+             font_resolver: usvg_font_resolver,
+             fontdb: Arc::new(fontdb::Database::new()),
+             max_depth: MAX_SVG_DEPTH,
++            // (kweb) As in the other browsers.
++            font_size: 16.,
++            default_size: usvg::Size::from_wh(DEFAULT_SVG_SIZE.0, DEFAULT_SVG_SIZE.1).unwrap(),
+             ..usvg::Options::default()
+         };
+ 
+@@ -871,6 +1433,7 @@
                  svg_rasterization_task_store: SvgRasterizationTaskStore::default(),
              })),
              svg_id_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
@@ -3125,7 +4556,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              broken_image_icon_data: self.broken_image_icon_data.clone(),
              thread_pool: self.thread_pool.clone(),
              usvg_options: Arc::new(opt),
-@@ -884,6 +1274,10 @@
+@@ -884,6 +1447,10 @@
      store: Arc<Mutex<ImageCacheStore>>,
      /// Maps an SVGElement uuid to a pending image id in the store
      svg_id_image_id_map: Arc<Mutex<FxHashMap<Uuid, PendingImageId>>>,
@@ -3136,7 +4567,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// The data to use for the broken image icon used when images cannot load.
      broken_image_icon_data: Arc<ResourceBytes>,
      /// Thread pool for image decoding. This is shared with other [`ImageCache`]s in the
-@@ -897,7 +1291,135 @@
+@@ -897,7 +1464,142 @@
      usvg_font_resolver: Arc<dyn FontResolver>,
  }
  
@@ -3160,8 +4591,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        image_id: PendingImageId,
 +        size: DeviceIntSize,
 +        in_a_page: bool,
++        pixel: f32,
 +    ) -> Option<VectorPicture> {
-+        let vector_image = self.store.lock().vector_images.get(&image_id).cloned()?;
++        let mut vector_image = self.store.lock().vector_images.get(&image_id).cloned()?;
 +        let natural = vector_image.svg_tree.size().to_int_size();
 +        let width = size.width.max(1) as u32;
 +        let height = size.height.max(1) as u32;
@@ -3169,7 +4601,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            (natural.width() as f32, natural.height() as f32),
 +            (width as f32, height as f32),
 +            in_a_page,
++            Some(pixel),
 +        );
++        vector_image.set_strokes_for(transform, pixel, false);
 +        let margins = if in_a_page && vector_image.fit.overflow_visible {
 +            ink_margins(&vector_image.svg_tree, transform, width, height)
 +        } else {
@@ -3220,15 +4654,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        if known.is_some() {
 +            return known;
 +        }
-+        let vector_image = self.store.lock().vector_images.get(&image_id).cloned()?;
++        let mut vector_image = self.store.lock().vector_images.get(&image_id).cloned()?;
 +        let natural = vector_image.svg_tree.size().to_int_size();
-+        let width = (size.width.max(1) as u32).min(MAX_SVG_PIXMAP_DIMENSION);
-+        let height = (size.height.max(1) as u32).min(MAX_SVG_PIXMAP_DIMENSION);
++        let (width, height) = svg_pixmap_size(size.width.max(1) as u32, size.height.max(1) as u32);
 +        let transform = vector_image.fit.transform(
 +            (natural.width() as f32, natural.height() as f32),
 +            (width as f32, height as f32),
 +            false,
++            None,
 +        );
++        // (A canvas has no CSS pixels: as if the picture were drawn at its own size and
++        // enlarged, as Firefox does it.)
++        let pixel = width as f32 / natural.width().max(1) as f32;
++        vector_image.set_strokes_for(transform, pixel, true);
 +        let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
 +        // (As for a rasterization on the thread pool: resvg may panic on a strange file.)
 +        SUPPRESS_ABORT_IN_PANIC_HOOK.set(true);
@@ -3243,7 +4681,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            metadata: ImageMetadata {
 +                width,
 +                height,
-+                sizeless: false,
++                own_size: OwnSize::Whole,
 +            },
 +            format: PixelFormat::RGBA8,
 +            frames: vec![ImageFrame {
@@ -3272,7 +4710,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      fn memory_reports(&self, prefix: &str, ops: &mut MallocSizeOfOps) -> Vec<Report> {
          let store_size = self.store.lock().size_of(ops);
          let fontdb_size = self.usvg_options.conditional_size_of(ops);
-@@ -1020,6 +1542,23 @@
+@@ -1020,6 +1722,23 @@
          }
      }
  
@@ -3296,7 +4734,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      fn add_rasterization_complete_listener(
          &self,
          pipeline_id: PipelineId,
-@@ -1079,18 +1618,28 @@
+@@ -1061,9 +1780,10 @@
+         image_id: PendingImageId,
+         requested_size: DeviceIntSize,
+         svg_id: Option<Uuid>,
++        pixel: f32,
+     ) -> RasterizationResult {
+         let mut store = self.store.lock();
+-        let Some(vector_image) = store.vector_images.get(&image_id).cloned() else {
++        let Some(mut vector_image) = store.vector_images.get(&image_id).cloned() else {
+             warn!("Unknown image id {image_id:?} requested for rasterization");
+             return RasterizationResult::InvalidSvgParameters;
+         };
+@@ -1075,41 +1795,52 @@
+             .rasterized_vector_images
+             .entry((image_id, requested_size))
+             .or_default();
++        // (kweb) The page was zoomed, and this picture is as large as before (its size goes by
++        // the window's): its strokes are not.
++        if vector_image.svg_tree.has_non_scaling_strokes() &&
++            entry.pixel != pixel &&
++            entry.result.is_some()
++        {
++            entry.before = entry.result.take();
++        }
+         if let Some(result) = entry.result.as_ref() {
              return RasterizationResult::Image(result.clone());
          }
  
@@ -3337,7 +4799,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
  
          let natural_size = vector_image.svg_tree.size().to_int_size();
-@@ -1134,10 +1683,31 @@
+         let natural_tinyskia_size = {
+-            let width = natural_size.width().min(MAX_SVG_PIXMAP_DIMENSION);
+-            let height = natural_size.height().min(MAX_SVG_PIXMAP_DIMENSION);
++            let (width, height) = svg_pixmap_size(natural_size.width(), natural_size.height());
+             tiny_skia::IntSize::from_wh(width, height)
+         };
+         let tinyskia_requested_size = {
+-            let width = requested_size
+-                .width
+-                .try_into()
+-                .unwrap_or(0)
+-                .min(MAX_SVG_PIXMAP_DIMENSION);
+-            let height = requested_size
+-                .height
+-                .try_into()
+-                .unwrap_or(0)
+-                .min(MAX_SVG_PIXMAP_DIMENSION);
++            let (width, height) = svg_pixmap_size(
++                requested_size.width.try_into().unwrap_or(0),
++                requested_size.height.try_into().unwrap_or(0),
++            );
+             tiny_skia::IntSize::from_wh(width, height).or(natural_tinyskia_size)
+         };
+         let Some(tinyskia_requested_size) = tinyskia_requested_size else {
+@@ -1131,13 +1862,42 @@
+         {
+             return RasterizationResult::PendingRasterization;
+         }
++        if let Some(task) = store
++            .rasterized_vector_images
++            .get_mut(&(image_id, requested_size))
++        {
++            task.pixel = pixel;
++        }
  
          let store = self.store.clone();
          self.thread_pool.spawn(move || {
@@ -3351,7 +4846,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +                    tinyskia_requested_size.height() as f32,
 +                ),
 +                svg_id.is_some(),
++                Some(pixel),
              );
++            vector_image.set_strokes_for(transform, pixel, true);
 +            // (kweb) `overflow: visible` on an `<svg>` of a page: see `ink_margins`.
 +            let (margin_x, margin_y) = if svg_id.is_some() && vector_image.fit.overflow_visible {
 +                ink_margins(
@@ -3372,7 +4869,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              let mut pixmap = tiny_skia::Pixmap::new(
                  tinyskia_requested_size.width(),
                  tinyskia_requested_size.height(),
-@@ -1159,6 +1729,7 @@
+@@ -1159,6 +1919,7 @@
              SUPPRESS_ABORT_IN_PANIC_HOOK.set(true);
              let resvg_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                  resvg::render(&vector_image.svg_tree, transform, &mut pixmap.as_mut());
@@ -3380,11 +4877,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
                  let bytes = pixmap.take();
                  let frame = ImageFrame {
-@@ -1172,10 +1743,11 @@
+@@ -1172,10 +1933,11 @@
                      metadata: ImageMetadata {
                          width: tinyskia_requested_size.width(),
                          height: tinyskia_requested_size.height(),
-+                        sizeless: false,
++                        own_size: OwnSize::Whole,
                      },
                      format: PixelFormat::RGBA8,
                      frames: vec![frame],
@@ -3393,7 +4890,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      id: None,
                      cors_status: vector_image.cors_status,
                      load_time: None,
-@@ -1231,22 +1803,34 @@
+@@ -1219,6 +1981,18 @@
+ 
+     /// Add a new listener for the given pending image id. If the image is already present,
+     /// the responder will still receive the expected response.
++    fn give_up_load(&self, id: PendingImageId) -> bool {
++        let mut store = self.store.lock();
++        let given_up = store
++            .pending_loads
++            .get_by_key_mut(&id)
++            .is_some_and(|load| load.result.is_none() && load.listeners.len() <= 1);
++        if given_up {
++            store.pending_loads.remove(&id);
++        }
++        given_up
++    }
++
+     fn add_listener(&self, listener: ImageLoadListener) {
+         let mut store = self.store.lock();
+         self.add_listener_with_store(&mut store, listener);
+@@ -1231,22 +2005,34 @@
          cors_setting: &Option<CorsSettings>,
      ) {
          let mut store = self.store.lock();
@@ -3439,15 +4955,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              }
          }
      }
-@@ -1294,6 +1878,7 @@
+@@ -1294,6 +2080,7 @@
                              let img_metadata = ImageMetadata {
                                  width: info.width as u32,
                                  height: info.height as u32,
-+                                sizeless: false,
++                                own_size: OwnSize::Whole,
                              };
                              for listener in &pending_load.listeners {
                                  listener.respond(ImageResponse::MetadataLoaded(img_metadata));
-@@ -1338,6 +1923,23 @@
+@@ -1309,7 +2096,7 @@
+                 debug!("Received EOF for {:?}", key);
+                 match result {
+                     Ok(_) => {
+-                        let (bytes, cors_status, content_type) = {
++                        let (bytes, fragment, cors_status, content_type) = {
+                             let mut store = self.store.lock();
+                             if let Some(pending_load) = store.pending_loads.get_by_key_mut(&id) {
+                                 pending_load.result = Some(Ok(()));
+@@ -1319,6 +2106,7 @@
+                                 debug!("Async decoding {} ({:?})", pending_load.url, key);
+                                 (
+                                     pending_load.bytes.mark_complete(),
++                                    pending_load.url.fragment().map(str::to_owned),
+                                     pending_load.cors_status,
+                                     pending_load.content_type.clone(),
+                                 )
+@@ -1334,10 +2122,28 @@
+                             let msg = decode_bytes_sync(
+                                 key,
+                                 &bytes,
++                                fragment.as_deref(),
+                                 cors_status,
                                  content_type,
                                  usvg_options,
                              );
@@ -3471,7 +5009,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                              local_store.lock().handle_decoder(msg);
                          });
                      },
-@@ -1375,6 +1977,7 @@
+@@ -1375,6 +2181,7 @@
      fn clear(&self) {
          self.store.lock().clear();
          *self.svg_id_image_id_map.lock() = Default::default();
@@ -3737,10 +5275,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/lib.rs b/servo-net/lib.rs
 --- a/servo-net/lib.rs
 +++ b/servo-net/lib.rs
-@@ -5,10 +5,12 @@
+@@ -5,10 +5,13 @@
  #![deny(unsafe_code)]
  
  pub mod async_runtime;
++mod cbc;
 +pub mod certificates;
  pub mod connector;
  pub mod cookie;
@@ -3750,35 +5289,458 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  mod devtools;
  mod disk_cache;
  pub mod embedder;
-@@ -18,11 +20,15 @@
+@@ -18,11 +21,18 @@
  pub mod http_cache;
  pub mod http_loader;
  pub mod image_cache;
 +pub mod kweb_observer;
  pub mod local_directory_listing;
++mod places;
  pub mod protocols;
  pub mod request_interceptor;
  pub mod resource_thread;
 +pub mod sealed;
 +pub mod signin;
  pub mod subresource_integrity;
++mod service_workers;
 +mod svg_foreign;
++mod svg_view;
  #[cfg(feature = "test-util")]
  pub mod test_util;
  mod websocket_loader;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/places.rs b/servo-net/places.rs
+--- a/servo-net/places.rs
++++ b/servo-net/places.rs
+@@ -0,0 +1,399 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) How many requests go to one HTTP/1.1 server at once, and which goes first.
++//!
++//! hyper opens a connection for every request that finds none idle: a page with 140 pictures
++//! had 140 at once, and servers that take fewer from one visitor refused some. As in
++//! Firefox 162 and Chromium 6 go at once and the others wait, the more urgent before the less
++//! (`urgency` in `http_loader`), else in the order they were asked for.
++//!
++//! - It holds for the browser, not for a tab, but each site at the top has a count of its own,
++//!   and so do requests without cookies: as in Firefox (`kwebt/hostlimit.py` asks it).
++//! - A page the user goes to, and a request a script stands still for, do not wait behind six
++//!   answers that never end (long polls, event streams): three more go for those.
++//! - HTTP/2 has one connection for all, and no such limit. What a server speaks is known once
++//!   the first connection is made; until then only six go. WebSockets do not come by here.
++//!
++//! A request has a [`Place`] from when it may go to the end of its answer. The connections are
++//! counted too ([`Open`]): a request that goes takes the connection of one that has ended, not a
++//! new one because hyper has not put it back yet.
++
++use std::collections::{BTreeMap, HashMap};
++use std::future::poll_fn;
++use std::pin::{Pin, pin};
++use std::sync::Arc;
++use std::task::{Context, Poll};
++use std::time::{Duration, Instant};
++
++use http::Uri;
++use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
++use parking_lot::Mutex;
++use tokio::sync::{Notify, oneshot};
++
++use crate::async_runtime::spawn_task;
++
++/// How many requests go to one server at once.
++const AT_ONCE: usize = 6;
++/// How many more, if they are urgent.
++const URGENT_MORE: usize = 3;
++/// How long a connection that has just been used, or just been made, may take to be ready for
++/// the next request before another is opened.
++const SOON: Duration = Duration::from_millis(250);
++/// After this long, a connection that is not used and not ready either is given up on.
++const LATE: Duration = Duration::from_secs(2);
++/// How long the place of a request that was given up stays empty: whoever gives up one may be
++/// about to give up those that wait as well, and they need not be sent for that.
++const GIVEN_UP: Duration = Duration::from_millis(10);
++/// Servers remembered while nothing goes on with them (whether they speak HTTP/2).
++const REMEMBERED: usize = 500;
++
++tokio::task_local! {
++    /// Set while a request is polled: a connection hyper finishes "in the background", as its
++    /// request has got another meanwhile, is polled without.
++    static ASKED_FOR: ();
++}
++
++/// Whose request it is: each has a count of its own.
++#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
++pub(crate) struct Party {
++    /// The site at the top, and the container the tab is in.
++    pub site: String,
++    /// Without cookies.
++    pub anonymous: bool,
++}
++
++/// The order of those that wait: not urgent, how little it matters, when it came.
++type Rank = (bool, u8, u64);
++
++#[derive(Default)]
++struct Group {
++    going: usize,
++    /// How many of those are urgent.
++    urgent: usize,
++    waiting: BTreeMap<Rank, oneshot::Sender<()>>,
++}
++
++#[derive(Default)]
++struct Host {
++    /// Connections that are open or being opened, and those of them that are being opened.
++    open: usize,
++    opening: usize,
++    /// It speaks HTTP/2, and when the last such connection was made.
++    multiplexed: bool,
++    made: Option<Instant>,
++    groups: HashMap<Party, Group>,
++    /// Told when a connection might be opened now.
++    changed: Arc<Notify>,
++}
++
++impl Host {
++    fn going(&self) -> usize {
++        self.groups.values().map(|group| group.going).sum()
++    }
++
++    /// Lets go who may go now, the most urgent first.
++    fn let_go(&mut self) {
++        let mut going = self.going();
++        loop {
++            // (A connection that nobody uses is there for whoever comes, also beyond the six.)
++            let one_is_idle = self.open > going;
++            let next = self
++                .groups
++                .iter()
++                .filter_map(|(party, group)| {
++                    let rank = *group.waiting.keys().next()?;
++                    let most = if rank.0 { AT_ONCE } else { AT_ONCE + URGENT_MORE };
++                    (self.multiplexed || one_is_idle || group.going < most).then_some((rank, party))
++                })
++                .min();
++            let Some((rank, party)) = next else {
++                break;
++            };
++            let party = party.clone();
++            let Some(group) = self.groups.get_mut(&party) else {
++                break;
++            };
++            if let Some(go) = group.waiting.remove(&rank) {
++                // (Should nobody listen any more, its `Place` is about to be given back.)
++                let _ = go.send(());
++                group.going += 1;
++                group.urgent += usize::from(!rank.0);
++                going += 1;
++            }
++        }
++    }
++
++    /// Whether a request that goes and has waited this long for a connection may open one.
++    fn may_open(&self, waited: Duration) -> bool {
++        if self.multiplexed {
++            // One is enough: once it is made hyper gives it to all.
++            return self.opening == 0 &&
++                (waited >= SOON || self.made.is_none_or(|made| made.elapsed() >= SOON));
++        }
++        let going = self.going();
++        let groups = self.groups.values().filter(|group| group.going > 0);
++        let (six, more) = groups.fold((0, 0), |(six, more), group| {
++            (six + AT_ONCE, more + group.urgent.min(URGENT_MORE))
++        });
++        if self.open < going {
++            return self.open < six + more;
++        }
++        (waited >= SOON && self.open < six) || (waited >= LATE && going <= six + more)
++    }
++
++    fn is_unused(&self) -> bool {
++        self.open == 0 && self.groups.is_empty()
++    }
++}
++
++/// The counts of one HTTP client (which has connections of its own).
++#[derive(Default)]
++pub(crate) struct Places(Mutex<All>);
++
++#[derive(Default)]
++struct All {
++    hosts: HashMap<String, Host>,
++    asked: u64,
++}
++
++impl All {
++    /// Lets go who may, tells those that wait for a connection, forgets what is not needed.
++    fn changed(&mut self, name: &str) {
++        let Some(host) = self.hosts.get_mut(name) else {
++            return;
++        };
++        host.let_go();
++        host.changed.notify_waiters();
++        if host.is_unused() && (!host.multiplexed || self.hosts.len() > REMEMBERED) {
++            self.hosts.remove(name);
++        }
++    }
++}
++
++/// The name a server has here.
++pub(crate) fn server_of(uri: &Uri) -> String {
++    let secure = uri.scheme_str() == Some("https");
++    format!(
++        "{}://{}:{}",
++        if secure { "https" } else { "http" },
++        uri.host().unwrap_or("").to_ascii_lowercase(),
++        uri.port_u16().unwrap_or(if secure { 443 } else { 80 }),
++    )
++}
++
++impl Places {
++    /// Waits until a request may go. (Whoever stops waiting gives its place back.)
++    pub(crate) async fn place(
++        self: &Arc<Self>,
++        server: String,
++        party: Party,
++        urgent: bool,
++        urgency: u8,
++    ) -> Place {
++        let (go, may_go) = oneshot::channel();
++        let place = {
++            let mut all = self.0.lock();
++            all.asked += 1;
++            let rank = (!urgent, urgency, all.asked);
++            let host = all.hosts.entry(server.clone()).or_default();
++            host.groups
++                .entry(party.clone())
++                .or_default()
++                .waiting
++                .insert(rank, go);
++            host.let_go();
++            Place {
++                places: self.clone(),
++                server,
++                party,
++                rank,
++                ended: false,
++            }
++        };
++        // (An error: never, the sender is kept as long as the place is.)
++        let _ = may_go.await;
++        place
++    }
++
++    /// Waits until the request that is being polled may open a connection. None: it has got
++    /// another meanwhile.
++    pub(crate) async fn may_open(self: Arc<Self>, server: String) -> Option<Open> {
++        let mut allowed = pin!(self.allowed_to_open(server));
++        poll_fn(|cx| match ASKED_FOR.try_with(|_| ()) {
++            Ok(()) => allowed.as_mut().poll(cx).map(Some),
++            Err(_) => Poll::Ready(None),
++        })
++        .await
++    }
++
++    async fn allowed_to_open(self: Arc<Self>, server: String) -> Open {
++        let began = Instant::now();
++        loop {
++            let changed;
++            let news = {
++                let mut all = self.0.lock();
++                let host = all.hosts.entry(server.clone()).or_default();
++                if host.may_open(began.elapsed()) {
++                    host.open += 1;
++                    host.opening += 1;
++                    return Open {
++                        places: self.clone(),
++                        server,
++                        opening: true,
++                    };
++                }
++                changed = host.changed.clone();
++                changed.notified()
++            };
++            let _ = tokio::time::timeout(SOON, news).await;
++        }
++    }
++
++    /// Polls a request: connections are opened for it (see [`Self::may_open`]).
++    pub(crate) fn asking<F: Future>(request: F) -> impl Future<Output = F::Output> {
++        ASKED_FOR.scope((), request)
++    }
++}
++
++/// A request that may go, or waits for it.
++pub(crate) struct Place {
++    places: Arc<Places>,
++    server: String,
++    party: Party,
++    rank: Rank,
++    /// Its answer was read to the end.
++    ended: bool,
++}
++
++impl Place {
++    /// Its answer has begun. The place is kept to the end of it, but for HTTP/2.
++    pub(crate) fn answered(mut self, version: http::Version) -> Option<Place> {
++        if version != http::Version::HTTP_2 {
++            return Some(self);
++        }
++        if let Some(host) = self.places.0.lock().hosts.get_mut(&self.server) {
++            host.multiplexed = true;
++        }
++        self.ended = true;
++        None
++    }
++}
++
++impl Drop for Place {
++    fn drop(&mut self) {
++        let mut all = self.places.0.lock();
++        let mut others_wait = false;
++        if let Some(host) = all.hosts.get_mut(&self.server) &&
++            let Some(group) = host.groups.get_mut(&self.party)
++        {
++            if group.waiting.remove(&self.rank).is_none() {
++                group.going -= 1;
++                group.urgent -= usize::from(!self.rank.0);
++            }
++            if group.going == 0 && group.waiting.is_empty() {
++                host.groups.remove(&self.party);
++            }
++            others_wait = host.groups.values().any(|group| !group.waiting.is_empty());
++        }
++        if self.ended || !others_wait {
++            all.changed(&self.server);
++            return;
++        }
++        let (places, server) = (self.places.clone(), std::mem::take(&mut self.server));
++        spawn_task(async move {
++            tokio::time::sleep(GIVEN_UP).await;
++            places.0.lock().changed(&server);
++        });
++    }
++}
++
++/// A connection, from when it begins to be opened until it is closed.
++pub(crate) struct Open {
++    places: Arc<Places>,
++    server: String,
++    opening: bool,
++}
++
++impl Open {
++    /// It is made.
++    pub(crate) fn is_made(&mut self, multiplexed: bool) {
++        let mut all = self.places.0.lock();
++        if let Some(host) = all.hosts.get_mut(&self.server) {
++            host.opening -= 1;
++            if multiplexed {
++                host.multiplexed = true;
++                host.made = Some(Instant::now());
++            } else if host.open == 1 {
++                host.multiplexed = false;
++            }
++        }
++        self.opening = false;
++        all.changed(&self.server);
++    }
++}
++
++impl Drop for Open {
++    fn drop(&mut self) {
++        let mut all = self.places.0.lock();
++        if let Some(host) = all.hosts.get_mut(&self.server) {
++            host.open -= 1;
++            if self.opening {
++                host.opening -= 1;
++                // It could not be made: what is known of the server may be out of date, and the
++                // others are not to try it one after the other.
++                if host.open == 0 {
++                    host.multiplexed = false;
++                }
++            }
++        }
++        all.changed(&self.server);
++    }
++}
++
++/// An answer's body, which gives the place back at its end.
++pub(crate) struct Held {
++    body: Incoming,
++    place: Option<Place>,
++}
++
++impl Held {
++    pub(crate) fn new(body: Incoming, place: Option<Place>) -> Self {
++        let mut held = Self { body, place };
++        if held.body.is_end_stream() {
++            held.ended();
++        }
++        held
++    }
++
++    fn ended(&mut self) {
++        if let Some(mut place) = self.place.take() {
++            place.ended = true;
++        }
++    }
++}
++
++impl Body for Held {
++    type Data = Bytes;
++    type Error = hyper::Error;
++
++    fn poll_frame(
++        mut self: Pin<&mut Self>,
++        cx: &mut Context<'_>,
++    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
++        let frame = std::task::ready!(Pin::new(&mut self.body).poll_frame(cx));
++        if !matches!(frame, Some(Ok(_))) || self.body.is_end_stream() {
++            self.ended();
++        }
++        Poll::Ready(frame)
++    }
++
++    fn is_end_stream(&self) -> bool {
++        self.body.is_end_stream()
++    }
++
++    fn size_hint(&self) -> SizeHint {
++        self.body.size_hint()
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/protocols/mod.rs b/servo-net/protocols/mod.rs
+--- a/servo-net/protocols/mod.rs
++++ b/servo-net/protocols/mod.rs
+@@ -234,7 +234,10 @@
+     protocol_registry: &ProtocolRegistry,
+     url: &ServoUrl,
+ ) -> bool {
+-    url.is_potentially_trustworthy() || protocol_registry.is_secure(url.scheme())
++    url.is_potentially_trustworthy() ||
++        protocol_registry.is_secure(url.scheme()) ||
++        // (kweb) `[::1]`, this computer: `is_potentially_trustworthy()` trips over its brackets.
++        url.host_str().is_some_and(|host| host == "[::1]")
+ }
+ 
+ pub fn range_not_satisfiable_error(response: &mut Response) {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/request_interceptor.rs b/servo-net/request_interceptor.rs
 --- a/servo-net/request_interceptor.rs
 +++ b/servo-net/request_interceptor.rs
-@@ -6,7 +6,7 @@
+@@ -6,8 +6,9 @@
  use embedder_traits::{GenericEmbedderProxy, WebResourceRequest, WebResourceResponseMsg};
  use log::error;
  use net_traits::http_status::HttpStatus;
 -use net_traits::request::Request;
 +use net_traits::request::{Asker, Origin, Referrer, Request, RequestMode};
  use net_traits::response::{Response, ResponseBody};
++use net_traits::service_workers::keeper;
  use net_traits::{NetworkError, ResourceFetchTimingContainer};
  
-@@ -28,16 +28,51 @@
+ use crate::embedder::NetToEmbedderMsg;
+@@ -28,16 +29,52 @@
          response: &mut Option<Response>,
          timing_info: &ResourceFetchTimingContainer,
      ) {
@@ -3828,10 +5790,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            is_websocket: matches!(request.mode, RequestMode::WebSocket { .. }),
 +            is_beacon: request.asker == Asker::Beacon,
 +            is_refused,
++            of_service_worker: request.pipeline_id.and_then(keeper::asks_as),
          };
  
          self.embedder_proxy
-@@ -47,6 +82,10 @@
+@@ -47,6 +84,10 @@
                  sender,
              ));
  
@@ -3842,7 +5805,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // TODO: use done_chan and run in CoreResourceThreadPool.
          let mut accumulated_body = Vec::new();
          while let Some(message) = receiver.recv().await {
-@@ -84,5 +123,47 @@
+@@ -84,5 +125,47 @@
                  WebResourceResponseMsg::DoNotIntercept => break,
              }
          }
@@ -3893,7 +5856,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/resource_thread.rs b/servo-net/resource_thread.rs
 --- a/servo-net/resource_thread.rs
 +++ b/servo-net/resource_thread.rs
-@@ -22,6 +22,7 @@
+@@ -11,6 +11,7 @@
+ use std::path::{Path, PathBuf};
+ use std::sync::{Arc, Weak};
+ use std::thread;
++use std::time::Duration;
+ 
+ use cookie::Cookie;
+ use embedder_traits::GenericEmbedderProxy;
+@@ -22,6 +23,7 @@
  use net_traits::pub_domains::public_suffix_list_size_of;
  use net_traits::request::{Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId};
  use net_traits::response::{Response, ResponseInit};
@@ -3901,7 +5872,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  use net_traits::{
      AsyncRuntime, CookieData, CookieSource, CoreResourceMsg, CoreResourceThread,
      CustomResponseMediator, DiscardFetch, FetchChannels, FetchTaskTarget, NetworkError,
-@@ -164,6 +165,7 @@
+@@ -164,6 +166,7 @@
                  cancellation_listeners: Default::default(),
              };
  
@@ -3909,7 +5880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              mem_profiler_chan.run_with_memory_reporting(
                  || {
                      channel_manager.start(
-@@ -176,7 +178,12 @@
+@@ -176,7 +179,12 @@
                          embedder_proxy,
                      )
                  },
@@ -3923,7 +5894,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  report_chan,
                  CoreResourceMsg::CollectMemoryReport,
              );
-@@ -200,29 +207,38 @@
+@@ -200,29 +208,38 @@
      ignore_certificate_errors: bool,
      embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
  ) -> (Arc<HttpState>, Arc<HttpState>) {
@@ -3978,7 +5949,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          override_manager,
          embedder_proxy: embedder_proxy.clone(),
      };
-@@ -235,16 +251,68 @@
+@@ -235,16 +252,68 @@
          cors_cache: RwLock::new(CorsCache::default()),
          history_states: RwLock::new(FxHashMap::default()),
          http_cache: HttpCache::new(HttpCacheAssignment::Private),
@@ -4053,7 +6024,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  impl ResourceChannelManager {
-@@ -398,6 +466,18 @@
+@@ -398,6 +467,18 @@
                  FetchChannels::ResponseMsg(sender) => {
                      let cancellation_listener =
                          self.get_or_create_cancellation_listener(request_builder.id);
@@ -4072,7 +6043,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      self.resource_manager.fetch(
                          request_builder,
                          None,
-@@ -456,6 +536,10 @@
+@@ -423,14 +504,26 @@
+                         protocols,
+                     )
+                 },
+-                FetchChannels::Prefetch => self.resource_manager.fetch(
+-                    request_builder,
+-                    None,
+-                    DiscardFetch,
+-                    http_state,
+-                    Arc::new(Default::default()),
+-                    protocols,
+-                ),
++                FetchChannels::Prefetch => {
++                    // (kweb) Kept for the element the parser makes of it.
++                    if let Some(preload_id) = &request_builder.preload_id {
++                        let mut entry = PreloadEntry::new(request_builder.integrity_metadata.clone());
++                        entry.read_ahead = true;
++                        self.resource_manager
++                            .preloaded_resources
++                            .lock()
++                            .unwrap()
++                            .insert(preload_id.clone(), entry);
++                    }
++                    self.resource_manager.fetch(
++                        request_builder,
++                        None,
++                        DiscardFetch,
++                        http_state,
++                        Arc::new(Default::default()),
++                        protocols,
++                    )
++                },
+             },
+             CoreResourceMsg::Cancel(request_ids) => {
+                 for cancellation_listener in request_ids
+@@ -456,6 +549,10 @@
                      .cookie_jar
                      .write()
                      .clear_storage(request.as_ref());
@@ -4083,7 +6089,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  if let Some(sender) = sender {
                      let _ = sender.send(());
                  }
-@@ -471,6 +555,17 @@
+@@ -471,6 +568,17 @@
              CoreResourceMsg::FetchRedirect(request_builder, res_init, sender) => {
                  let cancellation_listener =
                      self.get_or_create_cancellation_listener(request_builder.id);
@@ -4101,7 +6107,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  self.resource_manager.fetch(
                      request_builder,
                      Some(res_init),
-@@ -493,9 +588,13 @@
+@@ -493,9 +601,13 @@
              },
              CoreResourceMsg::SetCookiesForUrl(request, cookies, source) => {
                  for cookie in cookies {
@@ -4116,7 +6122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                          source,
                          http_state,
                      );
-@@ -527,21 +626,21 @@
+@@ -527,21 +639,21 @@
                      .collect();
                  consumer.send_or_ignore(cookies);
              },
@@ -4142,7 +6148,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      .into_iter()
                      .map(Serde)
                      .collect();
-@@ -610,6 +709,18 @@
+@@ -610,6 +722,18 @@
                  cookie_jar.remove_all_expired_cookies();
                  sender.send_or_ignore(cookie_jar.cookie_site_descriptors());
              },
@@ -4161,7 +6167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              CoreResourceMsg::GetHistoryState(history_state_id, consumer) => {
                  let history_states = http_state.history_states.read();
                  consumer.send_or_ignore(history_states.get(&history_state_id).cloned());
-@@ -651,10 +762,15 @@
+@@ -651,10 +775,15 @@
              },
              CoreResourceMsg::Exit(sender) => {
                  if let Some(ref config_dir) = self.config_dir {
@@ -4181,7 +6187,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      let hsts = http_state.hsts_list.read();
                      servo_base::write_json_to_file(&*hsts, config_dir, "hsts_list.json");
                  }
-@@ -679,25 +795,11 @@
+@@ -679,25 +808,11 @@
      }
  }
  
@@ -4211,10 +6217,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  #[cfg(feature = "devtools")]
+@@ -706,6 +821,9 @@
+ #[cfg(not(feature = "devtools"))]
+ type DevtoolsMessage = ();
+ 
++/// (kweb) How long an answer that was fetched ahead of the parser waits for its element.
++const READ_AHEAD_KEPT_FOR: Duration = Duration::from_secs(60);
++
+ pub struct CoreResourceManager {
+     devtools_sender: Option<crossbeam_channel::Sender<DevtoolsMessage>>,
+     sw_managers: HashMap<ImmutableOrigin, GenericSender<CustomResponseMediator>>,
+@@ -744,6 +862,25 @@
+         preload_id: PreloadId,
+         response: Response,
+     ) {
++        // (kweb) What the scanner fetched ahead of the parser: a failure is nobody's (the
++        // element asks for itself, as it would have), and what no element came for (the
++        // page wrote something else there) is not kept for good.
++        let read_ahead = preloaded_resources
++            .lock()
++            .unwrap()
++            .get(&preload_id)
++            .is_some_and(|entry| entry.read_ahead);
++        if read_ahead {
++            if response.is_network_error() {
++                preloaded_resources.lock().unwrap().remove(&preload_id);
++                return;
++            }
++            let (resources, preload_id) = (preloaded_resources.clone(), preload_id.clone());
++            spawn_task(async move {
++                tokio::time::sleep(READ_AHEAD_KEPT_FOR).await;
++                resources.lock().unwrap().remove(&preload_id);
++            });
++        }
+         // https://html.spec.whatwg.org/multipage/#preload
+         // Step 11.1. If bodyBytes is a byte sequence, then set response's body to bodyBytes as a body.
+         // Step 11.2. Otherwise, set response to a network error.
+@@ -830,8 +967,9 @@
+         let preloaded_resources = self.preloaded_resources.clone();
+         if let Some(ref preload_id) = request.preload_id {
+             let mut preloaded_resources = self.preloaded_resources.lock().unwrap();
+-            let entry = PreloadEntry::new(request.integrity_metadata.clone());
+-            preloaded_resources.insert(preload_id.clone(), entry);
++            preloaded_resources
++                .entry(preload_id.clone())
++                .or_insert_with(|| PreloadEntry::new(request.integrity_metadata.clone()));
+         }
+ 
+         spawn_task(async move {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/sealed.rs b/servo-net/sealed.rs
 --- a/servo-net/sealed.rs
 +++ b/servo-net/sealed.rs
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,137 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -4247,6 +6301,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +/// The key, and whether to seal what is written. Set before the resource threads start.
 +pub fn set(key: Option<[u8; 32]>, seal: bool) {
 +    *KEY.write().unwrap_or_else(|e| e.into_inner()) = key.map(|k| (k, seal));
++}
++
++/// Whether what is written is sealed; None: there is no key.
++pub fn seals() -> Option<bool> {
++    key().map(|(_, seal)| seal)
 +}
 +
 +fn key() -> Option<([u8; 32], bool)> {
@@ -4346,6 +6405,508 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        },
 +        None => servo_base::write_json_to_file(data, dir, name),
 +    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/service_workers.rs b/servo-net/service_workers.rs
+--- a/servo-net/service_workers.rs
++++ b/servo-net/service_workers.rs
+@@ -0,0 +1,498 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Where requests and service workers meet: the scripts of a worker, which are kept
++//! with it and answered from there, and the requests of its pages, which it is asked to answer
++//! before the network is. (Who has which worker is known to `net_traits::service_workers`.)
++
++use std::pin::Pin;
++use std::sync::Arc;
++use std::sync::atomic::Ordering;
++use std::time::Duration;
++
++use bytes::Bytes;
++use content_security_policy as csp;
++use http::{HeaderMap, HeaderName, HeaderValue, header};
++use net_traits::http_status::HttpStatus;
++use net_traits::request::{
++    CacheMode, Destination, Origin, RedirectMode, Request, RequestId, RequestMode, ServiceWorkersMode,
++};
++use net_traits::response::{Response, ResponseBody, ResponseType};
++use net_traits::service_workers::keeper::{self, FetchAsked, ForFetch, ForScript, Script};
++use net_traits::service_workers::{
++    self, ClientKey, FetchHead, Header, Part, ResponseHead, ResponseKind,
++};
++use net_traits::{FetchTaskTarget, NetworkError, ResourceAttribute, ResourceFetchTiming};
++use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
++
++use crate::async_runtime::spawn_task;
++use crate::fetch::fetch_params::FetchParams;
++use crate::fetch::methods::{CancellationListener, Data, DoneChannel, FetchContext, fetch};
++
++/// What a service worker's request for a script of its own comes to.
++pub(crate) enum OfWorker {
++    /// It is none.
++    Not,
++    Answer(Box<Response>),
++    /// It is fetched, and [`keep`] is told of it.
++    Fetch,
++}
++
++/// <https://w3c.github.io/ServiceWorker/#importscripts>, and
++/// <https://w3c.github.io/ServiceWorker/#run-service-worker-algorithm>: once it is installed, a
++/// worker runs with the scripts it was installed with, whatever the server has by now.
++pub(crate) async fn script(request: &mut Request) -> OfWorker {
++    let Some(page) = request.pipeline_id.filter(|page| keeper::is_worker(*page)) else {
++        return OfWorker::Not;
++    };
++    if request.redirect_count > 0 ||
++        !matches!(
++            request.destination,
++            Destination::ServiceWorker | Destination::Script | Destination::Json
++        )
++    {
++        return OfWorker::Not;
++    }
++    let url = request.current_url();
++    if !matches!(url.scheme(), "http" | "https") {
++        return OfWorker::Not;
++    }
++    let known = keeper::script(page, &url).await;
++    log::debug!("A service worker's script {url}: {known:?}");
++    match known {
++        ForScript::Have(script) => OfWorker::Answer(Box::new(answer(request, script))),
++        ForScript::Fetch { past_cache } => {
++            if past_cache {
++                request.cache_mode = CacheMode::Reload;
++            }
++            OfWorker::Fetch
++        },
++        ForScript::No => OfWorker::Answer(Box::new(Response::network_error(
++            NetworkError::ConnectionFailure,
++        ))),
++    }
++}
++
++fn answer(request: &Request, script: Script) -> Response {
++    let Some(body) = script.read() else {
++        return Response::network_error(NetworkError::ConnectionFailure);
++    };
++    let mut response = Response::new(
++        script.url.clone(),
++        ResourceFetchTiming::new(request.timing_type()),
++    );
++    response.url_list = request.url_list.iter().map(|url| url.url()).collect();
++    if response.url_list.last() != Some(&script.url) {
++        response.url_list.push(script.url.clone());
++    }
++    if (200..=599).contains(&script.status) {
++        response.status = HttpStatus::new_raw(script.status, Vec::new());
++    }
++    response.headers = headers_of(&script.headers);
++    *response.body.lock() = ResponseBody::Done(body.to_vec());
++    response
++}
++
++/// A script that was fetched is here in full.
++pub(crate) fn keep(request: &Request, response: &Response) {
++    let response = response.actual_response();
++    log::debug!(
++        "To be kept with a service worker: {}, {}, {:?}, whole: {}",
++        request.url(),
++        response.status.raw_code(),
++        response.response_type,
++        response.body.lock().is_done()
++    );
++    if response.is_network_error() || response.aborted.load(Ordering::Acquire) {
++        return;
++    }
++    let (Some(page), Some(status)) = (request.pipeline_id, response.status.try_code()) else {
++        return;
++    };
++    let ResponseBody::Done(body) = &*response.body.lock() else {
++        return;
++    };
++    let url = response.url().cloned().unwrap_or_else(|| request.current_url());
++    keeper::script_is(
++        page,
++        &request.url(),
++        Script::new(url, status.as_u16(), &response.headers, body.clone()),
++    );
++}
++
++/// Whether what was just asked of a server came with a certificate that is not in order.
++pub(crate) fn nobody_vouches_for(request: &Request) -> bool {
++    let url = request.current_url();
++    let host = url.host_str().map(|host| host.trim_matches(['[', ']']));
++    url.scheme() == "https" && host.is_some_and(crate::certificates::was_passed_over)
++}
++
++fn headers_of(list: &[Header]) -> HeaderMap {
++    let mut headers = HeaderMap::new();
++    for (name, value) in list {
++        if let (Ok(name), Ok(value)) = (
++            HeaderName::try_from(name.as_str()),
++            HeaderValue::from_bytes(&value.0),
++        ) {
++            headers.append(name, value);
++        }
++    }
++    headers
++}
++
++fn list_of(headers: &HeaderMap) -> Vec<Header> {
++    headers
++        .iter()
++        .map(|(name, value)| {
++            (
++                name.as_str().to_owned(),
++                service_workers::Bytes(value.as_bytes().to_vec()),
++            )
++        })
++        .collect()
++}
++
++/// Whether a service worker asks for it.
++pub(crate) fn is_of_worker(request: &Request) -> bool {
++    request.pipeline_id.is_some_and(keeper::is_worker)
++}
++
++/// How often it is looked whether the answer is still wanted.
++const LOOKED: Duration = Duration::from_millis(250);
++
++/// <https://w3c.github.io/ServiceWorker/#handle-fetch>, and what
++/// <https://fetch.spec.whatwg.org/#concept-http-fetch>, step 3, makes of it. None: the network
++/// is to be asked.
++pub(crate) async fn handle_fetch(
++    fetch_params: &mut FetchParams,
++    done_chan: &mut DoneChannel,
++    context: &FetchContext,
++) -> Option<Response> {
++    let request = &mut fetch_params.request;
++    if !service_workers::is_on() || is_of_worker(request) {
++        return None;
++    }
++    let url = request.current_url();
++    if !matches!(url.scheme(), "http" | "https") {
++        return None;
++    }
++    let navigates = request.mode == RequestMode::Navigate && request.is_navigation_request();
++    let worker = request.client.as_ref().and_then(|client| client.worker);
++    let (client, by_address) = match (navigates, worker) {
++        // (Loaded again past the caches, a page is past its worker too, and has none then.)
++        (true, _) if request.cache_mode == CacheMode::Reload => return None,
++        // (What an element shows, as in the browsers.)
++        (true, _) if matches!(request.destination, Destination::Object | Destination::Embed) => return None,
++        (true, _) => (ClientKey::Page(request.pipeline_id?), true),
++        (false, Some(worker)) => (
++            ClientKey::Worker(worker),
++            // (What a module worker imports has the same destination.)
++            matches!(
++                request.destination,
++                Destination::Worker | Destination::SharedWorker
++            ) && request.mode == RequestMode::SameOrigin,
++        ),
++        (false, None) => (ClientKey::Page(request.pipeline_id?), false),
++    };
++    if matches!(request.mode, RequestMode::WebSocket { .. }) ||
++        request.destination == Destination::ServiceWorker ||
++        !keeper::may_answer(client, by_address, &url)
++    {
++        return None;
++    }
++    let body = match &request.body {
++        None => None,
++        // (One that is read from a file or made as it is sent can be had only once, and goes
++        // to the server.)
++        Some(body) => {
++            let copy = body.copy()?;
++            let read = tokio::task::spawn_blocking(move || copy.read()).await;
++            Some(service_workers::Bytes(read.ok().flatten()?))
++        },
++    };
++    let mut headers = list_of(&request.headers);
++    // (Put on as it is sent.)
++    if navigates {
++        headers.push(("upgrade-insecure-requests".into(), service_workers::Bytes(b"1".to_vec())));
++    }
++    let head = FetchHead {
++        url,
++        method: request.method.as_str().to_owned(),
++        headers,
++        mode: request.mode.clone(),
++        destination: request.destination,
++        credentials: request.credentials_mode,
++        cache: match request.cache_mode {
++            CacheMode::Default if request.reload_navigation && navigates => CacheMode::NoCache,
++            mode => mode,
++        },
++        redirect: request.redirect_mode,
++        referrer: request.referrer.clone(),
++        referrer_policy: request.referrer_policy,
++        integrity: request.integrity_metadata.clone(),
++        keep_alive: request.keep_alive,
++        body,
++        reload: request.reload_navigation,
++        history: request.history_navigation,
++    };
++    let (tell, mut heard) = unbounded_channel();
++    let origin = match (&request.origin, navigates) {
++        (_, true) => None,
++        (Origin::Origin(origin), _) => Some(origin.clone()),
++        (Origin::Client, _) => return None,
++    };
++    keeper::fetch(FetchAsked {
++        client,
++        origin,
++        by_address,
++        navigates,
++        head,
++        tell,
++    });
++    let mut number = 0;
++    loop {
++        let said = match tokio::time::timeout(LOOKED, heard.recv()).await {
++            Ok(said) => said?,
++            Err(_) if context.cancellation_listener.cancelled() => {
++                keeper::fetch_gone(number);
++                return Some(Response::network_error(NetworkError::LoadCancelled));
++            },
++            Err(_) => continue,
++        };
++        match said {
++            ForFetch::Asked { fetch, preload } => {
++                number = fetch;
++                fetch_params
++                    .timing_info
++                    .set_attribute(ResourceAttribute::FinalServiceWorkerStartTime);
++                if let Some(value) = preload {
++                    preload_page(&fetch_params.request, fetch, &value, context);
++                }
++            },
++            ForFetch::No => return None,
++            ForFetch::Error(why) => {
++                log::debug!("No answer of a service worker's: {why}");
++                // (A page is then asked of the server, as in Firefox: a worker that fails does
++                // not keep the user out of the site. It is the page's worker all the same.)
++                if navigates {
++                    return None;
++                }
++                return Some(Response::network_error(NetworkError::ResourceLoadError(why)));
++            },
++            ForFetch::Response(head) => {
++                // (An opaque one's is for nobody to know.)
++                if !matches!(head.kind, ResponseKind::Opaque | ResponseKind::OpaqueRedirect) {
++                    fetch_params.timing_info.inner().response_status = head.status;
++                }
++                return Some(answered(&fetch_params.request, head, number, heard, done_chan, context));
++            },
++            // (Nothing before the response.)
++            ForFetch::Part(_) => {},
++        }
++    }
++}
++
++/// A worker's response as one of the network's.
++fn answered(
++    request: &Request,
++    head: ResponseHead,
++    number: u64,
++    heard: UnboundedReceiver<ForFetch>,
++    done_chan: &mut DoneChannel,
++    context: &FetchContext,
++) -> Response {
++    let navigates = request.mode == RequestMode::Navigate;
++    // <https://fetch.spec.whatwg.org/#concept-http-fetch>, step 3.7
++    let refused = match head.kind {
++        ResponseKind::Cors => request.mode == RequestMode::SameOrigin,
++        ResponseKind::Opaque => request.mode != RequestMode::NoCors,
++        ResponseKind::OpaqueRedirect => request.redirect_mode != RedirectMode::Manual,
++        ResponseKind::Basic | ResponseKind::Default => false,
++    } || (request.redirect_mode != RedirectMode::Follow && head.url_list.len() > 1);
++    if refused || !(200..=599).contains(&head.status) {
++        keeper::fetch_gone(number);
++        return Response::network_error(NetworkError::ResourceLoadError(
++            "A service worker's response is of a kind that the request can't have".into(),
++        ));
++    }
++    let asked = || request.url_list.iter().map(|url| url.url()).collect::<Vec<_>>();
++    // (A page is at the address it was asked for at, wherever what it shows is from.)
++    let url_list = match navigates || head.url_list.is_empty() {
++        true => asked(),
++        false => head.url_list,
++    };
++    let url = url_list.last().cloned().unwrap_or_else(|| request.current_url());
++    let mut response = Response::new(url, ResourceFetchTiming::new(request.timing_type()));
++    response.url_list = url_list;
++    response.status = HttpStatus::new_raw(head.status, head.message.0);
++    response.referrer = request.referrer.to_url().cloned();
++    response.referrer_policy = request.referrer_policy;
++    response.headers = headers_of(&head.headers);
++    response.range_requested = head.range_requested;
++    if head.has_body {
++        *response.body.lock() = ResponseBody::Receiving(Vec::new());
++        *done_chan = Some(body_of(request, &response, number, heard, context));
++    } else {
++        *response.body.lock() = ResponseBody::Done(Vec::new());
++    }
++    match head.kind {
++        // (What a page is made of is filtered as ever, and a redirect of a page's is one.)
++        _ if navigates => response,
++        // (One that the worker has made up is the origin's own, wherever it was asked for.)
++        ResponseKind::Default | ResponseKind::Basic => response.to_filtered(ResponseType::Basic),
++        ResponseKind::Cors => {
++            // (The worker was given no other headers.)
++            let names = response.headers.keys().map(|name| name.as_str().to_owned());
++            response.cors_exposed_header_name_list = names.collect();
++            response.to_filtered(ResponseType::Cors)
++        },
++        ResponseKind::Opaque => response.to_filtered(ResponseType::Opaque),
++        ResponseKind::OpaqueRedirect => response.to_filtered(ResponseType::OpaqueRedirect),
++    }
++}
++
++/// The body of a worker's response, as it comes.
++fn body_of(
++    request: &Request,
++    response: &Response,
++    number: u64,
++    mut heard: UnboundedReceiver<ForFetch>,
++    context: &FetchContext,
++) -> (
++    tokio::sync::mpsc::UnboundedSender<Data>,
++    UnboundedReceiver<Data>,
++) {
++    let (sender, receiver) = unbounded_channel();
++    let length = response
++        .headers
++        .get(header::CONTENT_LENGTH)
++        .and_then(|length| length.to_str().ok()?.parse().ok());
++    if let Some(length) = length {
++        let _ = sender.send(Data::ContentLength(length));
++    }
++    // (Its integrity can be told only from all of it, and what is asked for ahead of the element
++    // that wants it (by the scanner, or `<link rel=preload>`) is handed to that one's request from
++    // here. Without it, the scripts and sheets of a page with a worker came out empty.)
++    let is_kept = !request.integrity_metadata.is_empty() || request.preload_id.is_some();
++    let (body, aborted) = (response.body.clone(), response.aborted.clone());
++    let cancelled = context.cancellation_listener.clone();
++    let told = sender.clone();
++    spawn_task(async move {
++        let mut whole = Vec::new();
++        let last = loop {
++            let said = match tokio::time::timeout(LOOKED, heard.recv()).await {
++                Ok(said) => said,
++                Err(_) if cancelled.cancelled() => break Data::Cancelled,
++                Err(_) => continue,
++            };
++            match said {
++                Some(ForFetch::Part(Part::Bytes(_))) if cancelled.cancelled() => {
++                    break Data::Cancelled;
++                },
++                Some(ForFetch::Part(Part::Bytes(bytes))) => {
++                    let bytes = Bytes::from(bytes.0);
++                    if is_kept {
++                        whole.extend_from_slice(&bytes);
++                    }
++                    if told.send(Data::Payload(bytes)).is_err() {
++                        break Data::Cancelled;
++                    }
++                },
++                Some(ForFetch::Part(Part::End)) => break Data::Done,
++                _ => {
++                    break Data::Error(NetworkError::ResourceLoadError(
++                        "A service worker's response broke off".into(),
++                    ));
++                },
++            }
++        };
++        if !matches!(last, Data::Done) {
++            aborted.store(true, Ordering::Release);
++            keeper::fetch_gone(number);
++        }
++        *body.lock() = ResponseBody::Done(whole);
++        let _ = told.send(last);
++    });
++    (sender, receiver)
++}
++
++/// <https://w3c.github.io/ServiceWorker/#handle-fetch>, the network being asked for the page
++/// while the worker is.
++fn preload_page(request: &Request, number: u64, value: &str, context: &FetchContext) {
++    let mut request = request.clone();
++    request.id = RequestId::default();
++    request.service_workers_mode = ServiceWorkersMode::None;
++    if let Ok(value) = HeaderValue::from_bytes(value.as_bytes()) {
++        let name = HeaderName::from_static("service-worker-navigation-preload");
++        request.headers.insert(name, value);
++    }
++    let mut context = context.clone();
++    let cancelled = Arc::new(CancellationListener::default());
++    context.cancellation_listener = cancelled.clone();
++    // (Boxed: this is within what it calls.)
++    let load: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
++        let mut tell = Preload(number);
++        let mut load = std::pin::pin!(fetch(request, &mut tell, &context));
++        // (It ends with the page's own, unless the worker does something with it yet.)
++        while tokio::time::timeout(LOOKED, &mut load).await.is_err() {
++            if !keeper::preload_is_wanted(number) {
++                cancelled.cancel();
++            }
++        }
++    });
++    spawn_task(load);
++}
++
++/// Tells a worker what comes of [`preload_page`].
++struct Preload(u64);
++
++impl FetchTaskTarget for Preload {
++    fn process_request_body(&mut self, _: &Request) {}
++
++    fn process_response(&mut self, _: &Request, response: &Response) {
++        keeper::preloaded(self.0, head_of(response));
++    }
++
++    fn process_response_chunk(&mut self, _: &Request, chunk: Bytes) {
++        let bytes = service_workers::Bytes(chunk.to_vec());
++        keeper::preloaded_part(self.0, Part::Bytes(bytes));
++    }
++
++    fn process_response_eof(&mut self, _: &Request, response: &Response) {
++        let broken = response.is_network_error() || response.aborted.load(Ordering::Acquire);
++        keeper::preloaded_part(
++            self.0,
++            match broken {
++                true => Part::Broken,
++                false => Part::End,
++            },
++        );
++    }
++
++    fn process_csp_violations(&mut self, _: &Request, _: Vec<csp::Violation>) {}
++
++    fn process_response_length_hint(&mut self, _: &Request, _: usize) {}
++}
++
++fn head_of(response: &Response) -> Option<ResponseHead> {
++    let actual = response.actual_response();
++    let status = actual.status.try_code()?;
++    // (Where it leads is the page's to know, once it is there.)
++    let kind = match status.is_redirection() && actual.headers.contains_key(header::LOCATION) {
++        true => ResponseKind::OpaqueRedirect,
++        false => ResponseKind::Basic,
++    };
++    let mut headers = actual.headers.clone();
++    headers.remove(header::SET_COOKIE);
++    headers.remove("set-cookie2");
++    Some(ResponseHead {
++        kind,
++        status: status.as_u16(),
++        message: service_workers::Bytes(actual.status.message().to_vec()),
++        headers: list_of(&headers),
++        url_list: actual.url_list.clone(),
++        has_body: true,
++        range_requested: actual.range_requested,
++    })
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/signin.rs b/servo-net/signin.rs
 --- a/servo-net/signin.rs
@@ -4655,6 +7216,66 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    }
 +    out
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/subresource_integrity.rs b/servo-net/subresource_integrity.rs
+--- a/servo-net/subresource_integrity.rs
++++ b/servo-net/subresource_integrity.rs
+@@ -140,28 +140,25 @@
+ }
+ 
+ /// <https://w3c.github.io/webappsec-subresource-integrity/#apply-algorithm-to-response>
+-fn apply_algorithm_to_response(body: MutexGuard<ResponseBody>, algorithm: Algorithm) -> String {
+-    if let ResponseBody::Done(ref vec) = *body {
+-        match algorithm {
+-            Algorithm::Sha256 => {
+-                let mut hasher = Sha256::default();
+-                hasher.update(vec);
+-                base64::engine::general_purpose::STANDARD.encode(hasher.finalize())
+-            },
+-            Algorithm::Sha384 => {
+-                let mut hasher = Sha384::default();
+-                hasher.update(vec);
+-                base64::engine::general_purpose::STANDARD.encode(hasher.finalize())
+-            },
+-            Algorithm::Sha512 => {
+-                let mut hasher = Sha512::default();
+-                hasher.update(vec);
+-                base64::engine::general_purpose::STANDARD.encode(hasher.finalize())
+-            },
+-        }
+-    } else {
+-        unreachable!("Tried to calculate digest of incomplete response body")
+-    }
++///
++/// (kweb) `None` for a body that isn't whole. One without anything in it is as good as any other: a
++/// 204 has none, nor has an answer to `HEAD`. Servo took that for impossible: a panic in the middle
++/// of the request, of whose end the page never heard (four times on welt.de, 2026-12-26).
++fn apply_algorithm_to_response(
++    body: MutexGuard<ResponseBody>,
++    algorithm: Algorithm,
++) -> Option<String> {
++    let bytes: &[u8] = match *body {
++        ResponseBody::Done(ref bytes) => bytes,
++        ResponseBody::Empty => &[],
++        ResponseBody::Receiving(_) => return None,
++    };
++    let engine = base64::engine::general_purpose::STANDARD;
++    Some(match algorithm {
++        Algorithm::Sha256 => engine.encode(Sha256::digest(bytes)),
++        Algorithm::Sha384 => engine.encode(Sha384::digest(bytes)),
++        Algorithm::Sha512 => engine.encode(Sha512::digest(bytes)),
++    })
+ }
+ 
+ /// <https://w3c.github.io/webappsec-subresource-integrity/#is-response-eligible>
+@@ -194,7 +191,7 @@
+ 
+         let hashed = apply_algorithm_to_response(body, item.algorithm);
+ 
+-        if hashed == digest {
++        if hashed.as_deref() == Some(digest) {
+             return true;
+         }
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/svg_foreign.rs b/servo-net/svg_foreign.rs
 --- a/servo-net/svg_foreign.rs
 +++ b/servo-net/svg_foreign.rs
@@ -4942,6 +7563,231 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        }
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/svg_view.rs b/servo-net/svg_view.rs
+--- a/servo-net/svg_view.rs
++++ b/servo-net/svg_view.rs
+@@ -0,0 +1,159 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The part of an SVG picture that its address names after the `#`:
++//! `background: url("icons.svg#arrow-red")`, `<img src="icons.svg#arrow-red">`.
++//!
++//! One file with many icons has a `<view id="arrow-red" viewBox="0 216 24 24"/>` for each;
++//! or it shows only the one that is the target, with a rule for `:target`. resvg is given a
++//! document and no address, so the document is changed for it: the root gets the view's
++//! `viewBox`, and `:target` in its style sheets is written as `#name`. (dhl.de had a black
++//! cross, all of its icons on top of each other, for each of its arrows.)
++
++use std::borrow::Cow;
++use std::ops::Range;
++
++use content_security_policy::percent_encoding;
++
++/// The document as it is to be drawn for the address' fragment (without the `#`).
++pub(crate) fn document_at<'a>(bytes: &'a [u8], fragment: Option<&str>) -> Cow<'a, [u8]> {
++    let changed = fragment
++        .filter(|fragment| !fragment.is_empty())
++        .zip(std::str::from_utf8(bytes).ok())
++        .and_then(|(fragment, text)| changed_for(text, fragment));
++    match changed {
++        Some(changed) => Cow::Owned(changed.into_bytes()),
++        None => Cow::Borrowed(bytes),
++    }
++}
++
++fn changed_for(text: &str, fragment: &str) -> Option<String> {
++    let fragment = percent_encoding::percent_decode_str(fragment).decode_utf8().ok()?;
++    let has_targets = text.contains(":target");
++    let is_view = text.contains("view") && text.contains(&*fragment);
++    let is_svg_view = fragment.starts_with("svgView(");
++    if !(has_targets || is_view || is_svg_view) {
++        return None;
++    }
++    let options = roxmltree::ParsingOptions {
++        allow_dtd: true,
++        ..Default::default()
++    };
++    let document = roxmltree::Document::parse_with_options(text, options).ok()?;
++    let root = document.root_element();
++
++    // What is put in place of what, in the order of the text.
++    let mut changes: Vec<(Range<usize>, String)> = Vec::new();
++
++    let (view_box, aspect_ratio) = if is_svg_view {
++        (part_of(&fragment, "viewBox("), part_of(&fragment, "preserveAspectRatio("))
++    } else {
++        document
++            .descendants()
++            .find(|node| node.attribute("id") == Some(&*fragment))
++            .filter(|node| node.tag_name().name() == "view")
++            .map_or((None, None), |view| {
++                (view.attribute("viewBox"), view.attribute("preserveAspectRatio"))
++            })
++    };
++    // (The start of the root's tag, after `<svg`.)
++    let after_name = root.range().start +
++        text.get(root.range())?
++            .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')?;
++    let mut set = |name: &str, value: String| {
++        match root.attribute_node(name) {
++            Some(attribute) => changes.push((attribute.range(), format!("{name}=\"{value}\""))),
++            None => changes.push((after_name..after_name, format!(" {name}=\"{value}\""))),
++        }
++    };
++    if let Some([x, y, width, height]) = view_box.and_then(four_numbers) {
++        set("viewBox", format!("{x} {y} {width} {height}"));
++    }
++    if let Some(aspect_ratio) = aspect_ratio
++        .filter(|value| value.chars().all(|c| c.is_ascii_alphabetic() || c == ' '))
++    {
++        set("preserveAspectRatio", aspect_ratio.to_owned());
++    }
++
++    // (A name that can stand in a style sheet as it is.)
++    if has_targets &&
++        fragment.starts_with(|c: char| c.is_alphabetic() || c == '_') &&
++        fragment.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')
++    {
++        for sheet in document
++            .descendants()
++            .filter(|node| node.is_text() && node.parent().is_some_and(|parent| parent.tag_name().name() == "style"))
++        {
++            let range = sheet.range();
++            let Some(rules) = text.get(range.clone()) else {
++                continue;
++            };
++            for (at, target) in rules.match_indices(":target") {
++                // (Not `:target-within`.)
++                if rules[at + target.len()..].starts_with('-') {
++                    continue;
++                }
++                let start = range.start + at;
++                changes.push((start..start + target.len(), format!("#{fragment}")));
++            }
++        }
++    }
++
++    if changes.is_empty() {
++        return None;
++    }
++    changes.sort_by_key(|(range, _)| range.start);
++    let mut changed = String::with_capacity(text.len() + 64);
++    let mut copied = 0;
++    for (range, instead) in changes {
++        changed.push_str(text.get(copied..range.start)?);
++        changed.push_str(&instead);
++        copied = range.end;
++    }
++    changed.push_str(text.get(copied..)?);
++    Some(changed)
++}
++
++/// What is in the brackets of `name` in a `svgView(viewBox(…);preserveAspectRatio(…))`.
++fn part_of<'a>(view: &'a str, name: &str) -> Option<&'a str> {
++    let (_, after) = view.split_once(name)?;
++    Some(after.split_once(')')?.0.trim())
++}
++
++fn four_numbers(value: &str) -> Option<[f32; 4]> {
++    let numbers = value
++        .split(|c: char| c.is_ascii_whitespace() || c == ',')
++        .filter(|part| !part.is_empty())
++        .map(|part| part.parse::<f32>().ok().filter(|number| number.is_finite()))
++        .collect::<Option<Vec<_>>>()?;
++    let numbers: [f32; 4] = numbers.try_into().ok()?;
++    (numbers[2] > 0. && numbers[3] > 0.).then_some(numbers)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn at(document: &str, fragment: &str) -> String {
++        String::from_utf8(document_at(document.as_bytes(), Some(fragment)).into_owned()).unwrap()
++    }
++
++    #[test]
++    fn views_and_targets() {
++        let views = r#"<svg xmlns="http://www.w3.org/2000/svg"><view id="a" viewBox="0 24 24 24"/><g id="b"/></svg>"#;
++        assert!(at(views, "a").starts_with(r#"<svg viewBox="0 24 24 24" xmlns"#));
++        assert_eq!(at(views, "b"), views);
++        assert_eq!(at(views, "c"), views);
++        assert!(at(views, "svgView(viewBox(1,2,3,4))").starts_with(r#"<svg viewBox="1 2 3 4" "#));
++        assert_eq!(at(views, "svgView(viewBox(1,2,3))"), views);
++        let own = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox='0 0 9 9' width="3"><view id="a" viewBox="0 24 24 24" preserveAspectRatio="none"/></svg>"#;
++        let changed = at(own, "a");
++        assert!(changed.contains(r#"viewBox="0 24 24 24" width="3">"#) && !changed.contains("0 0 9 9"));
++        assert!(changed.starts_with(r#"<svg preserveAspectRatio="none" xmlns"#));
++        let targets = r#"<svg xmlns="http://www.w3.org/2000/svg"><style>g{display:none}g:target{display:inline}</style><g id="a"/></svg>"#;
++        assert!(at(targets, "a").contains("g#a{display:inline}"));
++        assert_eq!(at(targets, "a}b"), targets);
++        assert_eq!(at("<svg", "a"), "<svg");
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/tests/image_cache.rs b/servo-net/tests/image_cache.rs
+--- a/servo-net/tests/image_cache.rs
++++ b/servo-net/tests/image_cache.rs
+@@ -588,7 +588,7 @@
+     };
+ 
+     let size = webrender_api::units::DeviceIntSize::new(100, 100);
+-    cache.rasterize_vector_image(vec_img.id, size, None);
++    cache.rasterize_vector_image(vec_img.id, size, None, 1.0);
+ }
+ 
+ #[test]
+@@ -649,7 +649,7 @@
+         }
+     });
+ 
+-    cache.rasterize_vector_image(vec_img.id, size, None);
++    cache.rasterize_vector_image(vec_img.id, size, None, 1.0);
+ 
+     cache.add_rasterization_complete_listener(TEST_PIPELINE_ID, vec_img.id, size, callback);
+ 
+@@ -711,11 +711,11 @@
+     let size = webrender_api::units::DeviceIntSize::new(100, 100);
+     // Because we do not set image keys yet, the rasterization task will never finish, so we know the added tasks will stay in the queue.
+     assert!(matches!(
+-        cache.rasterize_vector_image(vec_img.id, size, None),
++        cache.rasterize_vector_image(vec_img.id, size, None, 1.0),
+         RasterizationResult::PendingRasterization
+     ));
+     assert!(matches!(
+-        cache.rasterize_vector_image(vec_img.id, size, None),
++        cache.rasterize_vector_image(vec_img.id, size, None, 1.0),
+         RasterizationResult::PendingRasterization
+     ));
+     assert_eq!(cache.number_of_rasterize_tasks(), 1);
+@@ -769,22 +769,22 @@
+ 
+     let size = webrender_api::units::DeviceIntSize::new(0, 100);
+     assert!(matches!(
+-        cache.rasterize_vector_image(vec_img.id, size, None),
++        cache.rasterize_vector_image(vec_img.id, size, None, 1.0),
+         RasterizationResult::PendingRasterization
+     ));
+     let size = webrender_api::units::DeviceIntSize::new(100, 0);
+     assert!(matches!(
+-        cache.rasterize_vector_image(vec_img.id, size, None),
++        cache.rasterize_vector_image(vec_img.id, size, None, 1.0),
+         RasterizationResult::PendingRasterization
+     ));
+     let size = webrender_api::units::DeviceIntSize::new(0, 0);
+     assert!(matches!(
+-        cache.rasterize_vector_image(vec_img.id, size, None),
++        cache.rasterize_vector_image(vec_img.id, size, None, 1.0),
+         RasterizationResult::PendingRasterization
+     ));
+ 
+     assert!(matches!(
+-        cache.rasterize_vector_image(net_traits::image_cache::PendingImageId(99999), size, None),
++        cache.rasterize_vector_image(net_traits::image_cache::PendingImageId(99999), size, None, 1.0),
+         RasterizationResult::InvalidSvgParameters
+     ));
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/tests/main.rs b/servo-net/tests/main.rs
 --- a/servo-net/tests/main.rs
 +++ b/servo-net/tests/main.rs
@@ -4978,6 +7824,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/websocket_loader.rs b/servo-net/websocket_loader.rs
 --- a/servo-net/websocket_loader.rs
 +++ b/servo-net/websocket_loader.rs
+@@ -38,7 +38,7 @@
+ use tungstenite::{ClientRequestBuilder, Message};
+ 
+ use crate::async_runtime::spawn_task;
+-use crate::connector::TlsConfig;
++use crate::connector::{TlsConfig, picked_an_unknown_suite, with_known_suites_only};
+ use crate::cookie::ServoCookie;
+ use crate::hosts::replace_host;
+ use crate::http_loader::HttpState;
 @@ -103,7 +103,10 @@
  
      let mut cookie_jar = http_state.cookie_jar.write();
@@ -5018,11 +7873,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let host = replace_host(url.host_str().expect("URL has no host"));
      let mut net_url = client.url().into_url();
      net_url
-@@ -338,7 +343,15 @@
+@@ -337,8 +342,16 @@
+ 
      // Race the entire connection attempt (including DNS, TCP and TLS) against
      // cancellation, so a stalled handshake cannot retain the DOM callback.
-     let connection = async {
+-    let connection = async {
 -        let try_socket = TcpStream::connect((&*domain.to_string(), port)).await;
++    let connection_with = |tls_config: TlsConfig| async {
 +        // (kweb) The name looked up as the settings say (DNS over HTTPS, `crate::dns`).
 +        let try_socket = match crate::dns::lookup(&domain.to_string()).await {
 +            Ok(addresses) => {
@@ -5035,7 +7892,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          let socket = try_socket.map_err(Error::Io)?;
          let connector = TlsConnector::from(Arc::new(tls_config));
  
-@@ -368,7 +381,7 @@
+@@ -360,6 +373,16 @@
+ 
+         client_async_tls_with_connector_and_config(builder, socket, Some(connector), None).await
+     };
++    // (kweb) A server that picks a cipher suite nobody here has is asked again, as for
++    // documents (`connector::KnownSuites`).
++    let connection = async {
++        match connection_with(tls_config.clone()).await {
++            Err(error) if picked_an_unknown_suite(&error) => {
++                connection_with(with_known_suites_only(&tls_config)).await
++            },
++            other => other,
++        }
++    };
+     let (stream, response) = select! {
+         biased;
+         // No messages can be sent while CONNECTING, so the first DOM action
+@@ -368,7 +391,7 @@
          result = connection => result?,
      };
  

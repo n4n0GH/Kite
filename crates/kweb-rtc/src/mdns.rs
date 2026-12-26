@@ -48,7 +48,12 @@ static OVER: Word<String> = Word::with("a name for this computer is over", |name
 });
 static RESOLVE: kweb_bridge::Question<String, Option<IpAddr>> = kweb_bridge::Question::with_slow("who has a name", |name| {
     let (tell, told) = std::sync::mpsc::channel();
-    resolve_here(&name, Box::new(move |address| drop(tell.send(address))));
+    resolve_here(
+        &name,
+        Box::new(move |address| {
+            let _ = tell.send(address);
+        }),
+    );
     told.recv_timeout(PATIENCE * 2).ok().flatten()
 });
 

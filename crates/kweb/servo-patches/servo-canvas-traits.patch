@@ -1,19 +1,43 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-canvas-traits/canvas.rs b/servo-canvas-traits/canvas.rs
 --- a/servo-canvas-traits/canvas.rs
 +++ b/servo-canvas-traits/canvas.rs
-@@ -702,6 +702,11 @@
+@@ -615,6 +615,15 @@
+ 
+ pub type CanvasMsg = (CanvasId, CanvasCommand);
+ 
++/// Message delivered to a worker event loop to run animation frame callbacks.
++#[derive(Clone, Copy, Debug, Deserialize, MallocSizeOf, Serialize)]
++pub enum WorkerAnimationFrameTick {
++    /// It is time for the next rendering step.
++    RenderingOpportunity,
++    /// (kweb) A frame that the worker made of a canvas is painted.
++    FramePainted,
++}
++
+ #[derive(Debug, Deserialize, Serialize, Display, MallocSizeOf)]
+ pub enum CanvasCommand {
+     /// This is used for resizing (when size is provided) or just clearing the canvas (when size is `None`).
+@@ -702,6 +711,19 @@
          Transform2D<f64>,
      ),
      UpdateImage(Option<Epoch>),
 +    /// (kweb) The bitmap as it is now is the next frame of a canvas element that shows an
-+    /// offscreen canvas's, with the canvas's size and whether its origin is clean.
-+    CommitFrame(pixels::placeholder::PlaceholderId, Size2D<u32>, bool),
++    /// offscreen canvas's, with the canvas's size and whether its origin is clean. Told to the
++    /// worker that drew it, if one did, when it is painted.
++    CommitFrame(
++        pixels::placeholder::PlaceholderId,
++        Size2D<u32>,
++        bool,
++        Option<GenericSender<WorkerAnimationFrameTick>>,
++    ),
++    /// (kweb) Says when everything before this is painted.
++    Reached(GenericSender<()>),
 +    /// (kweb) The canvas is of a context with `alpha: false`.
 +    SetOpaque,
      ProcessBatchMessages(Vec<CanvasCommand>),
  }
  
-@@ -962,6 +967,12 @@
+@@ -962,6 +984,12 @@
      /// If this font is a web font, this field contains the data for the font. If
      /// the font is a local font, it will be `None`.
      pub data: Option<FontDataAndIndex>,
@@ -106,7 +130,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
  }
  
  #[derive(Deserialize, Serialize)]
-@@ -448,6 +485,85 @@
+@@ -279,8 +316,10 @@
+     AttachShader(WebGLProgramId, WebGLShaderId),
+     DetachShader(WebGLProgramId, WebGLShaderId),
+     BindAttribLocation(WebGLProgramId, u32, String),
+-    BufferData(u32, GenericReceiver<GenericSharedMemory>, u32),
+-    BufferSubData(u32, isize, GenericReceiver<GenericSharedMemory>),
++    // (kweb) With what is in it. It came through a channel of its own, and a process that never
++    // sent it kept the thread waiting that draws the WebGL of all pages.
++    BufferData(u32, TruncatedDebug<GenericSharedMemory>, u32),
++    BufferSubData(u32, isize, TruncatedDebug<GenericSharedMemory>),
+     GetBufferSubData(u32, usize, usize, GenericSender<GenericSharedMemory>),
+     CopyBufferSubData(u32, u32, i64, i64, i64),
+     Clear(u32),
+@@ -448,6 +487,85 @@
          unpacking_alignment: u32,
          offset: i64,
      },
@@ -192,7 +229,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
      TexSubImage2D {
          target: u32,
          level: u32,
-@@ -595,6 +711,18 @@
+@@ -595,6 +713,18 @@
      FramebufferTextureLayer(u32, u32, Option<WebGLTextureId>, i32, i32),
      ReadBuffer(u32),
      DrawBuffers(Vec<u32>),
@@ -211,7 +248,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
  }
  
  /// WebXR layer management
-@@ -922,6 +1050,9 @@
+@@ -922,6 +1052,9 @@
              UnpackSkipImages = gl::UNPACK_SKIP_IMAGES,
              UnpackSkipPixels = gl::UNPACK_SKIP_PIXELS,
              UnpackSkipRows = gl::UNPACK_SKIP_ROWS,
@@ -221,7 +258,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          }),
          UInt(ParameterUInt {
              StencilBackValueMask = gl::STENCIL_BACK_VALUE_MASK,
-@@ -942,6 +1073,8 @@
+@@ -942,6 +1075,8 @@
              MaxTextureMaxAnisotropyExt = gl::MAX_TEXTURE_MAX_ANISOTROPY_EXT,
              PolygonOffsetFactor = gl::POLYGON_OFFSET_FACTOR,
              PolygonOffsetUnits = gl::POLYGON_OFFSET_UNITS,
@@ -230,7 +267,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              SampleCoverageValue = gl::SAMPLE_COVERAGE_VALUE,
          }),
          Float2(ParameterFloat2 {
-@@ -1036,6 +1169,71 @@
+@@ -1036,6 +1171,71 @@
  mod gl_ext_constants {
      pub const COMPRESSED_RGB_ETC1_WEBGL: u32 = 0x8D64;
  
@@ -302,7 +339,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
      pub const ALPHA16F_ARB: u32 = 0x881C;
      pub const ALPHA32F_ARB: u32 = 0x8816;
      pub const LUMINANCE16F_ARB: u32 = 0x881E;
-@@ -1070,6 +1268,67 @@
+@@ -1070,6 +1270,67 @@
          CompressedRgbaS3tcDxt3 = gl::COMPRESSED_RGBA_S3TC_DXT3_EXT,
          CompressedRgbaS3tcDxt5 = gl::COMPRESSED_RGBA_S3TC_DXT5_EXT,
          CompressedRgbEtc1 = gl_ext_constants::COMPRESSED_RGB_ETC1_WEBGL,
@@ -370,7 +407,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          R8 = gl::R8,
          R8SNorm = gl::R8_SNORM,
          R16f = gl::R16F,
-@@ -1156,6 +1415,8 @@
+@@ -1156,6 +1417,8 @@
              TexFormat::RG | TexFormat::RGInteger => 2,
              TexFormat::RGB | TexFormat::RGBInteger => 3,
              TexFormat::RGBA | TexFormat::RGBAInteger => 4,
@@ -379,7 +416,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              _ => 1,
          }
      }
-@@ -1170,6 +1431,10 @@
+@@ -1170,6 +1433,10 @@
                  gl::COMPRESSED_RGBA_S3TC_DXT3_EXT |
                  gl::COMPRESSED_RGBA_S3TC_DXT5_EXT |
                  gl_ext_constants::COMPRESSED_RGB_ETC1_WEBGL
@@ -390,7 +427,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          )
      }
  
-@@ -1185,7 +1450,16 @@
+@@ -1185,7 +1452,16 @@
                  TexFormat::RGB |
                  TexFormat::RGBA |
                  TexFormat::Luminance |
@@ -408,7 +445,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          )
      }
  
-@@ -1251,6 +1525,11 @@
+@@ -1251,6 +1527,11 @@
              TexFormat::Luminance16f => TexFormat::Luminance,
              TexFormat::LuminanceAlpha32f => TexFormat::LuminanceAlpha,
              TexFormat::LuminanceAlpha16f => TexFormat::LuminanceAlpha,
@@ -420,7 +457,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              _ => self,
          }
      }
-@@ -1363,6 +1642,69 @@
+@@ -1363,6 +1644,69 @@
              TexFormat::CompressedRgbaS3tcDxt1 |
              TexFormat::CompressedRgbaS3tcDxt3 |
              TexFormat::CompressedRgbaS3tcDxt5 => &[TexDataType::UnsignedByte][..],
@@ -490,7 +527,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              _ => &[][..],
          }
      }
-@@ -1370,6 +1712,10 @@
+@@ -1370,6 +1714,10 @@
      pub fn required_webgl_version(self) -> WebGLVersion {
          match self {
              TexFormat::DepthComponent |
@@ -501,7 +538,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              TexFormat::Alpha |
              TexFormat::RGB |
              TexFormat::RGBA |
-@@ -1379,6 +1725,57 @@
+@@ -1379,6 +1727,57 @@
              TexFormat::CompressedRgbaS3tcDxt1 |
              TexFormat::CompressedRgbaS3tcDxt3 |
              TexFormat::CompressedRgbaS3tcDxt5 => WebGLVersion::WebGL1,
@@ -559,7 +596,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              _ => WebGLVersion::WebGL2,
          }
      }
-@@ -1413,11 +1810,19 @@
+@@ -1413,11 +1812,19 @@
              TexFormat::SRGB8Alpha8 |
              TexFormat::RGB5A1 |
              TexFormat::RGBA4 |
@@ -581,7 +618,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              TexFormat::R16f |
              TexFormat::R32f |
              TexFormat::RG16f |
-@@ -1474,6 +1879,11 @@
+@@ -1474,6 +1881,11 @@
              TexFormat::R32f | TexFormat::R32i | TexFormat::R32ui | TexFormat::Luminance32f => {
                  [32, 0, 0, 0]
              },
@@ -593,7 +630,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
              TexFormat::Alpha16f => [0, 0, 0, 16],
              TexFormat::Alpha32f => [0, 0, 0, 32],
              TexFormat::LuminanceAlpha16f => [16, 0, 0, 16],
-@@ -1508,7 +1918,11 @@
+@@ -1508,7 +1920,11 @@
      }
  
      pub fn is_srgb(self) -> bool {
@@ -606,7 +643,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
      }
  
      /// Returns the sized format corresponding to this unsized format and `data_type`
-@@ -1524,6 +1938,9 @@
+@@ -1524,6 +1940,9 @@
              (TexFormat::RGB, TexDataType::UnsignedShort565) => TexFormat::RGB565,
              (TexFormat::RGB, TexDataType::HalfFloat) => TexFormat::RGB16f,
              (TexFormat::RGB, TexDataType::Float) => TexFormat::RGB32f,

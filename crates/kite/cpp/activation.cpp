@@ -76,3 +76,12 @@ QString WindowActivation::token()
     wl_event_queue_destroy(queue);
     return request.token;
 }
+
+void WindowActivation::bringToFront(QWindow *window)
+{
+    if (!window) return;
+    const Qt::WindowStates states = window->windowStates();
+    if (states & Qt::WindowMinimized) window->setWindowStates(states & ~Qt::WindowMinimized);
+    window->raise();
+    window->requestActivate();
+}

@@ -37,6 +37,28 @@ impl kweb::Clipboard for FolderClipboard {
     }
 }
 
+/// What push messages need to know of the browser (KWEB_PUSH).
+struct PushBrowser;
+
+impl kweb_push::Browser for PushBrowser {
+    fn may_notify(&self, _: &kweb_push::Who) -> bool {
+        std::env::var("KWEB_ANSWERS").as_deref() == Ok("yes")
+    }
+    fn shows_notification(&self, who: &kweb_push::Who) -> bool {
+        kweb::push::shows_notification(who)
+    }
+    fn is_open(&self, who: &kweb_push::Who) -> bool {
+        kweb::push::is_open(who)
+    }
+    fn is_there(&self, who: &kweb_push::Who) -> bool {
+        kweb::push::is_there(who)
+    }
+    fn tell(&self, word: kweb_push::Word) {
+        println!("push: {word:?}");
+        kweb::push::tell(word);
+    }
+}
+
 fn main() {
     // (Without the hook, the pages of a thread that panicked would stand still unheard of.)
     kweb::page_process::be_one_if_asked(|_| {
@@ -97,6 +119,19 @@ fn main() {
         words: list("KWEB_SPELLING_WORDS"),
     }));
     kweb::set_small_window(std::env::var("KWEB_PERMIT").as_deref() != Ok("no"));
+    // (KWEB_PUSH=<folder>: push messages, from a distributor on the session bus: one of a
+    // test's own. The subscriptions are kept in <folder>/profiles/shot/push. Without it pages
+    // see the names, and can't subscribe; "off": they don't see them.)
+    let push = std::env::var_os("KWEB_PUSH");
+    kweb::set_push(push.as_deref() != Some(std::ffi::OsStr::new("off")));
+    let push = push.filter(|base| base != "off").and_then(|base| {
+        let base = std::path::PathBuf::from(base);
+        kweb_push::Service::open(&base, &base.join("profiles/shot"), std::path::Path::new("/nonexistent"), Box::new(PushBrowser))
+    });
+    // The notifications of service workers are printed: "siteclick 0" clicks the last,
+    // "sitepress <n>" its button, "siteaway 0" puts it away.
+    let last_notice = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let notice_shown = last_notice.clone();
     let engine = kweb::Engine::start(kweb::Config {
         acid3_rules: std::env::var_os("KWEB_ACID3_RULES").is_some(),
         // (KWEB_GPU=1: painted on the graphics card, read back; else in software.)
@@ -110,8 +145,33 @@ fn main() {
         // (KWEB_CLIPBOARD=<folder>: a clipboard of files there, one a kind, named as the kind
         // with "_" for "/": text_plain, text_html, image_png.)
         clipboard: std::env::var("KWEB_CLIPBOARD").ok().map(|dir| std::sync::Arc::new(FolderClipboard(dir.into())) as std::sync::Arc<dyn kweb::Clipboard>),
+        // (KWEB_ENABLE: engine features by their names in Servo's preferences, with commas.)
+        enable: list("KWEB_ENABLE").into_iter().filter(|name| !name.is_empty()).collect(),
+        // (KWEB_ANSWERS=yes or no: what sites have been answered about all they ask for.
+        // KWEB_ANSWERS_TO=<part of an address>: yes only to those.)
+        permissions: std::env::var("KWEB_ANSWERS").ok().map(|answer| {
+            let to = std::env::var("KWEB_ANSWERS_TO").unwrap_or_default();
+            std::sync::Arc::new(move |question: &kweb::PermissionQuestion| Some(answer == "yes" && question.page.contains(&to)))
+                as std::sync::Arc<dyn Fn(&kweb::PermissionQuestion) -> Option<bool> + Send + Sync>
+        }),
+        push,
+        // (What a service worker opens is only told.)
+        open_tab: Some(std::sync::Arc::new(|url: &str, container: &str, private: bool| println!("           opens {url} in {container:?}, private {private}"))),
+        site_notices: Some(std::sync::Arc::new(move |notice| match notice {
+            kweb::SiteNotice::Show { notice, private } => {
+                notice_shown.store(notice.id, std::sync::atomic::Ordering::Relaxed);
+                let icon = notice.icon.as_ref().map(|icon| (icon.width, icon.height));
+                println!(
+                    "site notice: {:?} {:?} of {}, icon {icon:?}, buttons {:?}, stays {}, silent {}, private {private}",
+                    notice.title, notice.body, notice.origin, notice.buttons, notice.stays, notice.silent
+                );
+            }
+            kweb::SiteNotice::Close(_) => println!("site notice: one is taken away"),
+        })),
         // (As Kite has it; KWEB_PROCESSES=0: all pages in this process.)
         page_processes: true,
+        // (KWEB_WEBGPU=1: pages have WebGPU.)
+        webgpu: std::env::var_os("KWEB_WEBGPU").is_some(),
         ..Default::default()
     });
     kweb::set_certificate_exceptions(Box::new(|_, _| false));
@@ -205,6 +265,8 @@ fn main() {
     // (KWEB_DARK=1: the page is told that the user prefers a dark look.)
     let dark = std::env::var_os("KWEB_DARK").map(|_| true);
     let view = engine.new_view(width, height, scale, &url, dark, std::env::var_os("KWEB_PRIVATE").is_some(), container.as_deref());
+    // (KWEB_BESIDE=<address>: an ordinary view with that, in the same engine.)
+    let _beside = std::env::var("KWEB_BESIDE").ok().map(|url| engine.new_view(width, height, scale, &url, dark, false, None));
     // (KWEB_FORCED_DARK=1: forced dark mode.)
     if std::env::var_os("KWEB_FORCED_DARK").is_some() {
         view.set_forced_dark(true);
@@ -229,7 +291,8 @@ fn main() {
     // view's pixels: "9000 move 300,540; 9500 click 300,540; 9800 wheel 640,400,0,300";
     // "press x,y" and "release x,y" are the left button going down and up;
     // "back x,y" and "forward x,y" press the mouse's side buttons; "goback" and "goforward"
-    // are the browser's Back and Forward; "reload" reloads, "stop" stops;
+    // are the browser's Back and Forward; "reload" reloads, "reloadanew" too, past
+    // the caches; "stop" stops;
     // "out": the pointer leaves the view.)
     let mut input: Vec<(u128, String, Vec<f32>, String)> = std::env::var("KWEB_INPUT")
         .unwrap_or_default()
@@ -404,6 +467,33 @@ fn main() {
                     view.small_window_closed(what == "videoclose");
                 }
                 "reload" => view.reload(),
+                "reloadanew" => view.reload_anew(),
+                // ("swlist"; "swfire 0 <event>": at each service worker there is, "swuser": as the
+                // user's doing; "swoff", "swon"; "forget 0 <host>": a site's data; "forgetall".)
+                "swlist" => {
+                    for (about, size) in net_traits::service_workers::keeper::all() {
+                        println!(
+                            "{at:>6} ms  worker   {} in {:?}, {:?}, private {}, active {}, {size} bytes",
+                            about.scope, about.within, about.container, about.private, about.active
+                        );
+                    }
+                }
+                "swfire" | "swuser" => {
+                    for (about, _) in net_traits::service_workers::keeper::all() {
+                        let scope = about.scope.to_string();
+                        net_traits::service_workers::keeper::fire(about.id, &words, Vec::new(), what == "swuser", move |came| {
+                            println!("fired at {scope}: {came:?}")
+                        });
+                    }
+                }
+                "siteclick" | "sitepress" => {
+                    let button = (what == "sitepress").then_some(point.0 as usize);
+                    kweb::site_notice_clicked(last_notice.load(std::sync::atomic::Ordering::Relaxed), button);
+                }
+                "siteaway" => kweb::site_notice_gone(last_notice.load(std::sync::atomic::Ordering::Relaxed)),
+                "swoff" | "swon" => kweb::set_service_workers(what == "swon"),
+                "forget" => engine.clear_sites(vec![words.clone()]),
+                "forgetall" => engine.clear(true, false),
                 "goback" => view.go_back(),
                 "goforward" => view.go_forward(),
                 "stop" => view.stop(),
@@ -541,6 +631,7 @@ fn main() {
                 }
                 kweb::Event::Capturing { camera, microphone } => println!("{at:>6} ms  has      camera {camera}, microphone {microphone}"),
                 kweb::Event::Crashed(reason) => println!("{at:>6} ms  crashed  {reason}"),
+                kweb::Event::NoPageLeft => println!("{at:>6} ms  no page left"),
                 kweb::Event::PaintingLost(reason) => println!("{at:>6} ms  painting lost  {reason}"),
                 kweb::Event::EngineEnded(reason) => println!("{at:>6} ms  engine ended  {reason}"),
                 kweb::Event::Tooltip(text) => println!("{at:>6} ms  tooltip  {text:?}"),
@@ -612,6 +703,9 @@ fn main() {
                 }
                 kweb::Event::SmallWindow(kweb::SmallWindow::State(state)) => println!("{at:>6} ms  small window {state:?}"),
                 kweb::Event::SmallWindow(kweb::SmallWindow::Close) => println!("{at:>6} ms  small window closed after {video_pictures} pictures"),
+                kweb::Event::Notice(notice) => println!("{at:>6} ms  notice   {:?} {:?} of {}", notice.title, notice.body, notice.origin),
+                kweb::Event::NoticeClosed(_) => println!("{at:>6} ms  a notice is taken away"),
+                kweb::Event::BringUp => println!("{at:>6} ms  comes to the front"),
                 kweb::Event::FreePointer => println!("{at:>6} ms  lets go of the pointer"),
                 kweb::Event::AsksToLeave(asks) => println!("{at:>6} ms  asks to leave: {asks}"),
                 kweb::Event::Evaluated { result, .. } => {

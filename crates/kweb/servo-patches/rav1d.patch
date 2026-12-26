@@ -1,0 +1,49 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rav1d/src/decode.rs b/rav1d/src/decode.rs
+--- a/rav1d/src/decode.rs
++++ b/rav1d/src/decode.rs
+@@ -4994,7 +4994,9 @@
+     ) {
+         fc.task_thread.error.store(1, Ordering::Relaxed);
+         let _ = mem::take(&mut *fc.in_cdf.try_write().unwrap());
+-        if f.frame_hdr.as_ref().unwrap().refresh_context != 0 {
++        // (kweb) `rav1d_decode_frame_exit` has taken it already if the frame's own data was
++        // at fault: every damaged picture ended the program here.
++        if f.frame_hdr.as_ref().is_some_and(|frame_hdr| frame_hdr.refresh_context != 0) {
+             let _ = mem::take(&mut f.out_cdf);
+         }
+         for i in 0..7 {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/rav1d/src/lib.rs b/rav1d/src/lib.rs
+--- a/rav1d/src/lib.rs
++++ b/rav1d/src/lib.rs
+@@ -539,8 +539,12 @@
+ ///
+ /// * `c`, if [`NonNull`], must be from [`dav1d_open`] and not be passed to [`dav1d_close`] yet.
+ /// * `r#in`, if [`NonNull`], must be valid to [`ptr::read`] from and [`ptr::write`] to.
++///
++/// (kweb) "C-unwind", here and for `dav1d_get_picture` and `dav1d_close`: a panic can be
++/// caught by the caller, instead of ending the program. After one, `c` and `r#in` must not be
++/// used any more, not even to be closed.
+ #[no_mangle]
+-pub unsafe extern "C" fn dav1d_send_data(
++pub unsafe extern "C-unwind" fn dav1d_send_data(
+     c: Option<Dav1dContext>,
+     r#in: Option<NonNull<Dav1dData>>,
+ ) -> Dav1dResult {
+@@ -581,7 +585,7 @@
+ /// * `c`, if [`NonNull`], must be from [`dav1d_open`] and not be passed to [`dav1d_close`] yet.
+ /// * `out`, if [`NonNull`], must be valid to [`ptr::write`] to.
+ #[no_mangle]
+-pub unsafe extern "C" fn dav1d_get_picture(
++pub unsafe extern "C-unwind" fn dav1d_get_picture(
+     c: Option<Dav1dContext>,
+     out: Option<NonNull<Dav1dPicture>>,
+ ) -> Dav1dResult {
+@@ -739,7 +743,7 @@
+ ///   The `Dav1dContext` pointed to by `c_out` must be from [`dav1d_open`].
+ #[no_mangle]
+ #[cold]
+-pub unsafe extern "C" fn dav1d_close(c_out: Option<NonNull<Option<Dav1dContext>>>) {
++pub unsafe extern "C-unwind" fn dav1d_close(c_out: Option<NonNull<Option<Dav1dContext>>>) {
+     let Ok(mut c_out) = validate_input!(c_out.ok_or(())) else {
+         return;
+     };

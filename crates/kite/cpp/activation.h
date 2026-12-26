@@ -9,6 +9,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QWindow>
 #include <QtQml/qqmlregistration.h>
 
 class WindowActivation : public QObject
@@ -25,4 +26,8 @@ public:
     // Wayland, or the compositor has none to give): the window may then open
     // behind Kite's.
     Q_INVOKABLE QString token();
+
+    // Brings a window of Kite's to the front, also a minimised one, and as large as it was
+    // (showNormal() would make a maximised one small).
+    Q_INVOKABLE void bringToFront(QWindow *window);
 };

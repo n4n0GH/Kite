@@ -11,6 +11,7 @@ description = "Calls and data between browsers (WebRTC) for kweb's pages"
 [dependencies]
 kweb-bridge = { path = "../kweb-bridge" }
 kweb-capture = { path = "../kweb-capture" }
+kweb-mse = { path = "../kweb-mse" }
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-audio = "0.25"

@@ -1,0 +1,859 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgpu-traits/Cargo.toml b/servo-webgpu-traits/Cargo.toml
+--- a/servo-webgpu-traits/Cargo.toml
++++ b/servo-webgpu-traits/Cargo.toml
+@@ -32,8 +32,8 @@
+ name = "webgpu_traits"
+ path = "lib.rs"
+ 
+-[dependencies.arrayvec]
+-version = "0.7"
++[dependencies.kweb-bridge]
++path = "../../../crates/kweb-bridge"
+ 
+ [dependencies.malloc_size_of]
+ version = "=0.9.0"
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgpu-traits/identityhub.rs b/servo-webgpu-traits/identityhub.rs
+--- a/servo-webgpu-traits/identityhub.rs
++++ b/servo-webgpu-traits/identityhub.rs
+@@ -0,0 +1,214 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! The names a page gives to what is in its graphics process: it knows them before the thing
++//! is there, and needs no answer.
++//!
++//! (kweb) Each graphics process has its own (Servo had one set for each script thread, and
++//! wgpu's allocator for them). None of them is a name in another one: a texture of a device
++//! that was lost with its process is no other texture in the next.
++
++use std::sync::{Mutex, PoisonError};
++
++use wgpu_core::id::{Id, Marker};
++
++use crate::id::*;
++use crate::{RESERVED_IDS, WebGPUMsg};
++
++/// The numbers of one kind that are free: with a part that goes up each time one is given
++/// again.
++#[derive(Debug)]
++struct Names(Mutex<(Vec<(u32, u32)>, u32)>);
++
++impl Names {
++    fn new() -> Self {
++        Self(Mutex::new((Vec::new(), RESERVED_IDS)))
++    }
++
++    fn create<T: Marker>(&self, first: u32) -> Id<T> {
++        let mut names = self.0.lock().unwrap_or_else(PoisonError::into_inner);
++        let (index, epoch) = match names.0.pop() {
++            Some((index, epoch)) => (index, epoch.wrapping_add(1)),
++            None => {
++                names.1 += 1;
++                (names.1 - 1, first)
++            },
++        };
++        Id::zip(index, epoch)
++    }
++
++    fn free<T: Marker>(&self, id: Id<T>) {
++        let mut names = self.0.lock().unwrap_or_else(PoisonError::into_inner);
++        names.0.push(id.unzip());
++    }
++}
++
++#[derive(Debug)]
++pub struct IdentityHub {
++    /// What the second part of its names begins with.
++    first: u32,
++    adapters: Names,
++    devices: Names,
++    queues: Names,
++    buffers: Names,
++    bind_groups: Names,
++    bind_group_layouts: Names,
++    compute_pipelines: Names,
++    pipeline_layouts: Names,
++    shader_modules: Names,
++    command_encoders: Names,
++    command_buffers: Names,
++    textures: Names,
++    texture_views: Names,
++    samplers: Names,
++    render_pipelines: Names,
++    render_bundles: Names,
++    compute_passs: Names,
++    render_passs: Names,
++    query_sets: Names,
++    external_textures: Names,
++    render_bundle_encoders: Names,
++}
++
++impl IdentityHub {
++    /// For the graphics process of this number.
++    pub(crate) fn new(process: u64) -> Self {
++        Self {
++            first: ((process % 0x1000) as u32) << 20 | 1,
++            adapters: Names::new(),
++            devices: Names::new(),
++            queues: Names::new(),
++            buffers: Names::new(),
++            bind_groups: Names::new(),
++            bind_group_layouts: Names::new(),
++            compute_pipelines: Names::new(),
++            pipeline_layouts: Names::new(),
++            shader_modules: Names::new(),
++            command_encoders: Names::new(),
++            command_buffers: Names::new(),
++            textures: Names::new(),
++            texture_views: Names::new(),
++            samplers: Names::new(),
++            render_pipelines: Names::new(),
++            render_bundles: Names::new(),
++            compute_passs: Names::new(),
++            render_passs: Names::new(),
++            query_sets: Names::new(),
++            external_textures: Names::new(),
++            render_bundle_encoders: Names::new(),
++        }
++    }
++
++    pub fn create_adapter_id(&self) -> AdapterId {
++        self.adapters.create(self.first)
++    }
++
++    pub fn create_device_id(&self) -> DeviceId {
++        self.devices.create(self.first)
++    }
++
++    pub fn create_queue_id(&self) -> QueueId {
++        self.queues.create(self.first)
++    }
++
++    pub fn create_buffer_id(&self) -> BufferId {
++        self.buffers.create(self.first)
++    }
++
++    pub fn create_bind_group_id(&self) -> BindGroupId {
++        self.bind_groups.create(self.first)
++    }
++
++    pub fn create_bind_group_layout_id(&self) -> BindGroupLayoutId {
++        self.bind_group_layouts.create(self.first)
++    }
++
++    pub fn create_compute_pipeline_id(&self) -> ComputePipelineId {
++        self.compute_pipelines.create(self.first)
++    }
++
++    pub fn create_pipeline_layout_id(&self) -> PipelineLayoutId {
++        self.pipeline_layouts.create(self.first)
++    }
++
++    pub fn create_shader_module_id(&self) -> ShaderModuleId {
++        self.shader_modules.create(self.first)
++    }
++
++    pub fn create_command_encoder_id(&self) -> CommandEncoderId {
++        self.command_encoders.create(self.first)
++    }
++
++    pub fn create_command_buffer_id(&self) -> CommandBufferId {
++        self.command_buffers.create(self.first)
++    }
++
++    pub fn create_texture_id(&self) -> TextureId {
++        self.textures.create(self.first)
++    }
++
++    pub fn create_texture_view_id(&self) -> TextureViewId {
++        self.texture_views.create(self.first)
++    }
++
++    pub fn create_sampler_id(&self) -> SamplerId {
++        self.samplers.create(self.first)
++    }
++
++    pub fn create_render_pipeline_id(&self) -> RenderPipelineId {
++        self.render_pipelines.create(self.first)
++    }
++
++    pub fn create_render_bundle_id(&self) -> RenderBundleId {
++        self.render_bundles.create(self.first)
++    }
++
++    pub fn create_compute_pass_id(&self) -> ComputePassEncoderId {
++        self.compute_passs.create(self.first)
++    }
++
++    pub fn create_render_pass_id(&self) -> RenderPassEncoderId {
++        self.render_passs.create(self.first)
++    }
++
++    pub fn create_query_set_id(&self) -> QuerySetId {
++        self.query_sets.create(self.first)
++    }
++
++    pub fn create_external_texture_id(&self) -> ExternalTextureId {
++        self.external_textures.create(self.first)
++    }
++
++    pub fn create_render_bundle_encoder_id(&self) -> RenderBundleEncoderId {
++        self.render_bundle_encoders.create(self.first)
++    }
++
++    /// The graphics process has nothing of this name any more.
++    pub fn freed(&self, what: &WebGPUMsg) {
++        match what {
++            WebGPUMsg::FreeAdapter(id) => self.adapters.free(*id),
++            WebGPUMsg::FreeDevice(id) => self.devices.free(*id),
++            WebGPUMsg::FreeQueue(id) => self.queues.free(*id),
++            WebGPUMsg::FreeBuffer(id) => self.buffers.free(*id),
++            WebGPUMsg::FreePipelineLayout(id) => self.pipeline_layouts.free(*id),
++            WebGPUMsg::FreeComputePipeline(id) => self.compute_pipelines.free(*id),
++            WebGPUMsg::FreeRenderPipeline(id) => self.render_pipelines.free(*id),
++            WebGPUMsg::FreeBindGroup(id) => self.bind_groups.free(*id),
++            WebGPUMsg::FreeBindGroupLayout(id) => self.bind_group_layouts.free(*id),
++            WebGPUMsg::FreeCommandEncoder(id) => self.command_encoders.free(*id),
++            WebGPUMsg::FreeCommandBuffer(id) => self.command_buffers.free(*id),
++            WebGPUMsg::FreeTexture(id) => self.textures.free(*id),
++            WebGPUMsg::FreeTextureView(id) => self.texture_views.free(*id),
++            WebGPUMsg::FreeSampler(id) => self.samplers.free(*id),
++            WebGPUMsg::FreeShaderModule(id) => self.shader_modules.free(*id),
++            WebGPUMsg::FreeRenderBundle(id) => self.render_bundles.free(*id),
++            WebGPUMsg::FreeQuerySet(id) => self.query_sets.free(*id),
++            WebGPUMsg::FreeComputePass(id) => self.compute_passs.free(*id),
++            WebGPUMsg::FreeRenderPass(id) => self.render_passs.free(*id),
++            WebGPUMsg::FreeExternalTexture(id) => self.external_textures.free(*id),
++            WebGPUMsg::FreeRenderBundleEncoder(id) => self.render_bundle_encoders.free(*id),
++            WebGPUMsg::Idle => {},
++        }
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgpu-traits/lib.rs b/servo-webgpu-traits/lib.rs
+--- a/servo-webgpu-traits/lib.rs
++++ b/servo-webgpu-traits/lib.rs
+@@ -4,16 +4,19 @@
+ 
+ pub mod encoders;
+ pub mod error;
++pub mod identityhub;
+ pub mod ids;
+ pub mod messages;
++pub mod requests;
+ 
+ use std::ops::Range;
++use std::sync::Arc;
+ 
+ use malloc_size_of_derive::MallocSizeOf;
+ use serde::{Deserialize, Serialize};
+-use servo_base::generic_channel::{GenericOneshotSender, GenericSender, GenericSharedMemory};
++use kweb_bridge::Bytes;
++use servo_base::generic_channel::{GenericSender, GenericSharedMemory};
+ use webrender_api::euclid::default::Size2D;
+-use webrender_api::{ImageDescriptor, ImageDescriptorFlags, ImageFormat};
+ pub mod markers {
+     pub use wgpu_core::id::markers::{
+         Adapter, BindGroup, BindGroupLayout, Buffer, CommandBuffer, CommandEncoder,
+@@ -42,7 +45,6 @@
+ };
+ pub use wgpu_core::device::HostMap;
+ use wgpu_core::id::{ComputePipelineId, DeviceId, QueueId, RenderPipelineId};
+-pub use wgpu_core::identity::IdentityManager;
+ pub use wgpu_core::instance::RequestAdapterOptions;
+ use wgpu_core::limits::FailedLimit;
+ pub use wgpu_core::naga::front::wgsl::ImplementedLanguageExtension;
+@@ -55,7 +57,6 @@
+     BufferAccessError, BufferDescriptor, QuerySetDescriptor, SamplerDescriptor, TextureDescriptor,
+     TextureViewDescriptor,
+ };
+-use wgpu_types::COPY_BYTES_PER_ROW_ALIGNMENT;
+ pub use wgpu_types::{
+     AdapterInfo, AddressMode, AstcBlock, AstcChannel, BindGroupLayoutEntry, BindingType,
+     BlendComponent, BlendFactor, BlendOperation, BlendState, BufferAddress, BufferBindingType,
+@@ -73,24 +74,69 @@
+ 
+ pub use crate::encoders::*;
+ pub use crate::error::*;
++pub use crate::identityhub::IdentityHub;
+ pub use crate::ids::*;
+ pub use crate::messages::*;
++pub use crate::requests::{Requests, send_gathered};
+ 
+-pub const PRESENTATION_BUFFER_COUNT: usize = 10;
++/// (kweb) So many names of each kind the graphics process has for what it makes itself: those
++/// a page gives begin after them.
++pub const RESERVED_IDS: u32 = 512;
+ 
+ pub type WebGPUAdapterResponse = Option<Result<Adapter, String>>;
+ pub type WebGPUComputePipelineResponse = Result<Pipeline<ComputePipelineId>, Error>;
+ pub type WebGPUPoppedErrorScopeResponse = Result<Option<Error>, PopError>;
+ pub type WebGPURenderPipelineResponse = Result<Pipeline<RenderPipelineId>, Error>;
+ 
+-#[derive(Clone, Debug, Deserialize, Serialize, MallocSizeOf)]
+-pub struct WebGPU(pub GenericSender<WebGPURequest>);
++/// A page's graphics process, for the page.
++#[derive(Clone, Debug, MallocSizeOf)]
++pub struct WebGPU(
++    pub Requests,
++    #[ignore_malloc_size_of = "shared by all that is WebGPU"] Arc<IdentityHub>,
++);
+ 
+ impl WebGPU {
+-    pub fn exit(&self, sender: GenericOneshotSender<()>) -> Result<(), &'static str> {
+-        self.0
+-            .send(WebGPURequest::Exit(sender))
+-            .map_err(|_| "Failed to send Exit message")
++    pub fn new(sender: GenericSender<WebGPURequest>) -> Self {
++        let requests = Requests::new(sender);
++        let ids = Arc::new(IdentityHub::new(requests.number()));
++        Self(requests, ids)
++    }
++
++    /// (kweb) The names of what is in it.
++    pub fn ids(&self) -> &Arc<IdentityHub> {
++        &self.1
++    }
++}
++
++/// (kweb) Data for a buffer or a texture. Servo made memory to share of each, however few
++/// bytes: a file, two mappings and a copy, for the 64 bytes of a matrix.
++#[derive(Clone, Debug, Deserialize, Serialize)]
++pub enum Data {
++    /// Little, in the message.
++    Here(Bytes),
++    Shared(GenericSharedMemory),
++}
++
++impl Data {
++    const MOST_HERE: usize = 32 * 1024;
++
++    pub fn of(bytes: &[u8]) -> Self {
++        if bytes.len() <= Self::MOST_HERE {
++            Self::Here(Bytes(bytes.to_vec()))
++        } else {
++            Self::Shared(GenericSharedMemory::from_bytes(bytes))
++        }
++    }
++}
++
++impl std::ops::Deref for Data {
++    type Target = [u8];
++
++    fn deref(&self) -> &[u8] {
++        match self {
++            Self::Here(bytes) => &bytes.0,
++            Self::Shared(memory) => memory,
++        }
+     }
+ }
+ 
+@@ -100,45 +146,18 @@
+     pub adapter_id: WebGPUAdapter,
+     pub features: Features,
+     pub limits: Limits,
+-    pub channel: WebGPU,
+ }
+ 
++/// What a canvas's texture is, for its picture to be taken from it.
+ #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+ pub struct ContextConfiguration {
+     pub device_id: DeviceId,
+     pub queue_id: QueueId,
+-    pub format: ImageFormat,
++    pub format: TextureFormat,
+     pub is_opaque: bool,
+     pub size: Size2D<u32>,
+ }
+ 
+-impl ContextConfiguration {
+-    pub fn stride(&self) -> u32 {
+-        (self.size.width * self.format.bytes_per_pixel() as u32)
+-            .next_multiple_of(COPY_BYTES_PER_ROW_ALIGNMENT)
+-    }
+-
+-    pub fn buffer_size(&self) -> u64 {
+-        self.stride() as u64 * self.size.height as u64
+-    }
+-}
+-
+-impl From<ContextConfiguration> for ImageDescriptor {
+-    fn from(config: ContextConfiguration) -> Self {
+-        ImageDescriptor {
+-            format: config.format,
+-            size: config.size.cast().cast_unit(),
+-            stride: Some(config.stride() as i32),
+-            offset: 0,
+-            flags: if config.is_opaque {
+-                ImageDescriptorFlags::IS_OPAQUE
+-            } else {
+-                ImageDescriptorFlags::empty()
+-            },
+-        }
+-    }
+-}
+-
+ /// <https://gpuweb.github.io/gpuweb/#enumdef-gpudevicelostreason>
+ #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+ pub enum DeviceLostReason {
+@@ -158,7 +177,13 @@
+ impl ShaderCompilationInfo {
+     pub fn from(error: &CreateShaderModuleError, source: &str) -> Self {
+         let location = match error {
+-            CreateShaderModuleError::Parsing(e) => e.inner.location(source),
++            // (kweb) The first place there is: naga gives the first label's even where that
++            // is none, and all such errors were at the shader's beginning.
++            CreateShaderModuleError::Parsing(e) => e
++                .inner
++                .labels()
++                .find(|(span, _)| span.is_defined())
++                .map(|(span, _)| span.location(source)),
+             CreateShaderModuleError::Validation(e) => e.inner.location(source),
+             _ => None,
+         };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgpu-traits/messages/recv.rs b/servo-webgpu-traits/messages/recv.rs
+--- a/servo-webgpu-traits/messages/recv.rs
++++ b/servo-webgpu-traits/messages/recv.rs
+@@ -5,47 +5,52 @@
+ //! IPC messages that are received in the WebGPU thread
+ //! (usually from the ScriptThread, and more specifically from DOM objects)
+ 
+-use arrayvec::ArrayVec;
++use pixels::placeholder::PlaceholderId;
+ use pixels::{SharedSnapshot, SnapshotPixelFormat};
+ use serde::{Deserialize, Serialize};
+ use servo_base::Epoch;
+-use servo_base::generic_channel::{
+-    GenericCallback, GenericOneshotSender, GenericSender, GenericSharedMemory,
+-};
+-use servo_base::id::PipelineId;
+-use webrender_api::ImageKey;
++use servo_base::generic_channel::{GenericCallback, GenericSender};
+ use webrender_api::euclid::default::Size2D;
+-use webrender_api::units::DeviceIntSize;
+ 
+ use crate::id::*;
+ use crate::{
+     BindGroupDescriptor, BindGroupLayoutDescriptor, BufferAccessError, BufferDescriptor,
+     BufferUpdate, CommandBufferDescriptor, CommandEncoderCommand, CommandEncoderDescriptor,
+-    ComputePassEncoderCommand, ComputePipelineDescriptor, ContextConfiguration, DeviceDescriptor,
+-    Error, ErrorFilter, Extent3d, HostMap, Label, Mapping, PRESENTATION_BUFFER_COUNT,
+-    PassTimestampWrites, PipelineLayoutDescriptor, QuerySetDescriptor, RenderBundleDescriptor,
++    ComputePassEncoderCommand, ComputePipelineDescriptor, ContextConfiguration, Data,
++    DeviceDescriptor, DeviceMsg, Error, ErrorFilter, Extent3d, HostMap, Label, Mapping, PassTimestampWrites, PipelineLayoutDescriptor, QuerySetDescriptor, RenderBundleDescriptor,
+     RenderBundleEncoderCommand, RenderBundleEncoderDescriptor, RenderPassColorAttachment,
+     RenderPassDepthStencilAttachment, RenderPassEncoderCommand, RenderPipelineDescriptor,
+     RequestAdapterOptions, SamplerDescriptor, ShaderCompilationInfo, TexelCopyBufferLayout,
+     TexelCopyTextureInfo, TextureDescriptor, TextureViewDescriptor, WebGPUAdapter,
+-    WebGPUAdapterResponse, WebGPUComputePipelineResponse, WebGPUContextId, WebGPUDeviceResponse,
++    WebGPUAdapterResponse, WebGPUComputePipelineResponse, WebGPUContextId,
+     WebGPUPoppedErrorScopeResponse, WebGPURenderPipelineResponse,
+ };
+ 
+-#[derive(Debug, Deserialize, Serialize)]
++#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+ pub struct PendingTexture {
+     pub texture_id: TextureId,
+-    pub encoder_id: CommandEncoderId,
+-    pub command_buffer_id: CommandBufferId,
+     pub configuration: ContextConfiguration,
+ }
+ 
++/// (kweb) Where a canvas's frame is to show, and which that is.
++#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
++pub struct Presented {
++    /// The canvas element, by what Kite's process knows it by.
++    pub shown_by: PlaceholderId,
++    /// What the painter waits for, where it does.
++    pub epoch: Option<Epoch>,
++    pub origin_clean: bool,
++    /// Whether it is black where nothing is drawn, not transparent.
++    pub opaque: bool,
++}
++
+ #[derive(Debug, Deserialize, Serialize)]
+ pub enum WebGPURequest {
+-    SetImageKey {
+-        context_id: WebGPUContextId,
+-        image_key: ImageKey,
+-    },
++    /// (kweb) These, in their order.
++    Many(Vec<WebGPURequest>),
++    /// (kweb) The page asks for no more adapters here: the process ends once nothing of
++    /// the page's is left in it.
++    Goodbye,
+     BufferMapAsync {
+         callback: GenericCallback<Result<Mapping, BufferAccessError>>,
+         buffer_id: BufferId,
+@@ -53,7 +58,6 @@
+         host_map: HostMap,
+         offset: u64,
+         size: Option<u64>,
+-        buffer_size: u64,
+     },
+     CommandEncoderFinish {
+         command_encoder_id: CommandEncoderId,
+@@ -66,14 +70,6 @@
+         command: CommandEncoderCommand,
+         device_id: DeviceId,
+     },
+-    CopyExternalImageToTexture {
+-        device_id: DeviceId,
+-        queue_id: QueueId,
+-        usable_source: Option<SharedSnapshot>,
+-        destination: TexelCopyTextureInfo,
+-        dest_tex_descriptor: TextureDescriptor<'static>,
+-        copy_size: Extent3d,
+-    },
+     CreateBindGroup {
+         device_id: DeviceId,
+         bind_group_id: BindGroupId,
+@@ -125,21 +121,14 @@
+         label: Option<String>,
+         callback: GenericCallback<Option<ShaderCompilationInfo>>,
+     },
+-    /// Creates context
+-    CreateContext {
+-        buffer_ids: ArrayVec<BufferId, PRESENTATION_BUFFER_COUNT>,
+-        size: DeviceIntSize,
+-        sender: GenericSender<WebGPUContextId>,
+-    },
+-    /// Present texture to WebRender
++    /// The texture is the canvas's next frame; without one the canvas shows nothing.
+     Present {
+         context_id: WebGPUContextId,
+         pending_texture: Option<PendingTexture>,
+         size: Size2D<u32>,
+-        canvas_epoch: Epoch,
++        presented: Presented,
+     },
+-    /// Create [`pixels::Snapshot`] with contents of the last present operation
+-    /// or provided pending texture and send it over provided [`IpcSender`].
++    /// What is in the texture; without one, what the canvas's last frame was.
+     GetImage {
+         context_id: WebGPUContextId,
+         pending_texture: Option<PendingTexture>,
+@@ -185,7 +174,6 @@
+     DropQuerySet(QuerySetId),
+     DropComputePass(ComputePassEncoderId),
+     DropRenderPass(RenderPassEncoderId),
+-    Exit(GenericOneshotSender<()>),
+     RenderBundleEncoderFinish {
+         render_bundle_encoder_id: RenderBundleEncoderId,
+         descriptor: RenderBundleDescriptor<'static>,
+@@ -198,12 +186,12 @@
+         adapter_id: AdapterId,
+     },
+     RequestDevice {
+-        sender: GenericCallback<WebGPUDeviceResponse>,
++        /// (kweb) Hears of the device as long as there is one.
++        sender: GenericCallback<DeviceMsg>,
+         adapter_id: WebGPUAdapter,
+         descriptor: DeviceDescriptor<Option<String>>,
+         device_id: DeviceId,
+         queue_id: QueueId,
+-        pipeline_id: PipelineId,
+     },
+     // Compute Pass
+     BeginComputePass {
+@@ -230,6 +218,7 @@
+         color_attachments: Vec<Option<RenderPassColorAttachment>>,
+         depth_stencil_attachment: Option<RenderPassDepthStencilAttachment<TextureViewId>>,
+         timestamp_writes: Option<PassTimestampWrites>,
++        occlusion_query_set: Option<QuerySetId>,
+         device_id: DeviceId,
+     },
+     RenderPassCommand {
+@@ -255,7 +244,7 @@
+         queue_id: QueueId,
+         buffer_id: BufferId,
+         buffer_offset: u64,
+-        data: GenericSharedMemory,
++        data: Data,
+     },
+     WriteTexture {
+         device_id: DeviceId,
+@@ -263,7 +252,7 @@
+         texture_cv: TexelCopyTextureInfo,
+         data_layout: TexelCopyBufferLayout,
+         size: Extent3d,
+-        data: GenericSharedMemory,
++        data: Data,
+     },
+     QueueOnSubmittedWorkDone {
+         sender: GenericCallback<()>,
+@@ -303,6 +292,8 @@
+         device_id: DeviceId,
+         size: Size2D<u32>,
+         format: SnapshotPixelFormat,
++        /// (kweb) What is taken from it is to be linear: it is what sRGB's curve says.
++        linear: bool,
+         texture_id: TextureId,
+         /// aka plane
+         texture_view_id: TextureViewId,
+@@ -318,11 +309,14 @@
+     ImportExternalTexture {
+         device_id: DeviceId,
+         external_texture_id: ExternalTextureId,
+-        label: String,
+-        size: Size2D<u32>,
+         plane0: Option<TextureViewId>,
+     },
+-    DestroyExternalTexture(ExternalTextureId),
++    /// (kweb) Nothing can be made with it from now on (Servo's `DestroyExternalTexture`), until:
++    ExpireExternalTexture(ExternalTextureId),
++    RenewExternalTexture {
++        external_texture_id: ExternalTextureId,
++        plane0: TextureViewId,
++    },
+     DropExternalTexture(ExternalTextureId),
+     DestroyQuerySet(QuerySetId),
+     CreateRenderBundleEncoder {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgpu-traits/messages/to_dom.rs b/servo-webgpu-traits/messages/to_dom.rs
+--- a/servo-webgpu-traits/messages/to_dom.rs
++++ b/servo-webgpu-traits/messages/to_dom.rs
+@@ -4,10 +4,23 @@
+ 
+ //! IPC messages that are sent to WebGPU DOM objects.
+ 
+-use crate::{DeviceDescriptor, RequestDeviceError, WebGPUDevice, WebGPUQueue};
++use serde::{Deserialize, Serialize};
++
++use crate::{
++    DeviceDescriptor, DeviceLostReason, Error, RequestDeviceError, WebGPUDevice, WebGPUQueue,
++};
+ 
+ pub type WebGPUDeviceResponse = (
+     WebGPUDevice,
+     WebGPUQueue,
+     Result<DeviceDescriptor<Option<String>>, RequestDeviceError>,
+ );
++
++/// (kweb) What becomes of a device, to whoever asked for it. (Servo told the script thread of
++/// all but the first, which knows no device of a worker.)
++#[derive(Debug, Deserialize, Serialize)]
++pub enum DeviceMsg {
++    Response(WebGPUDeviceResponse),
++    Lost(DeviceLostReason, String),
++    UncapturedError(Error),
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgpu-traits/messages/to_script.rs b/servo-webgpu-traits/messages/to_script.rs
+--- a/servo-webgpu-traits/messages/to_script.rs
++++ b/servo-webgpu-traits/messages/to_script.rs
+@@ -2,26 +2,22 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-//! IPC messages that are sent to the ScriptThread.
++//! IPC messages that are sent to a page's process: names it can give again.
+ 
+ use serde::{Deserialize, Serialize};
+-use servo_base::id::PipelineId;
+ 
+ use crate::id::{
+     AdapterId, BindGroupId, BindGroupLayoutId, BufferId, CommandBufferId, CommandEncoderId,
+     ComputePassEncoderId, ComputePipelineId, DeviceId, ExternalTextureId, PipelineLayoutId,
+-    QuerySetId, RenderBundleEncoderId, RenderBundleId, RenderPassEncoderId, RenderPipelineId,
++    QuerySetId, QueueId, RenderBundleEncoderId, RenderBundleId, RenderPassEncoderId, RenderPipelineId,
+     SamplerId, ShaderModuleId, TextureId, TextureViewId,
+ };
+-use crate::{DeviceLostReason, Error, WebGPUDevice};
+ 
+ #[derive(Clone, Debug, Deserialize, Serialize)]
+ pub enum WebGPUMsg {
+     FreeAdapter(AdapterId),
+-    FreeDevice {
+-        device_id: DeviceId,
+-        pipeline_id: PipelineId,
+-    },
++    FreeDevice(DeviceId),
++    FreeQueue(QueueId),
+     FreeBuffer(BufferId),
+     FreePipelineLayout(PipelineLayoutId),
+     FreeComputePipeline(ComputePipelineId),
+@@ -40,16 +36,6 @@
+     FreeRenderPass(RenderPassEncoderId),
+     FreeExternalTexture(ExternalTextureId),
+     FreeRenderBundleEncoder(RenderBundleEncoderId),
+-    UncapturedError {
+-        device: WebGPUDevice,
+-        pipeline_id: PipelineId,
+-        error: Error,
+-    },
+-    DeviceLost {
+-        device: WebGPUDevice,
+-        pipeline_id: PipelineId,
+-        reason: DeviceLostReason,
+-        msg: String,
+-    },
+-    Exit,
++    /// (kweb) Nothing of the page's is there any more: it may say goodbye.
++    Idle,
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-webgpu-traits/requests.rs b/servo-webgpu-traits/requests.rs
+--- a/servo-webgpu-traits/requests.rs
++++ b/servo-webgpu-traits/requests.rs
+@@ -0,0 +1,163 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) A page's way to its graphics process. Servo sent each request as a message of
++//! its own, and a page makes thousands for a frame: each draw call is some. They are
++//! gathered here, on the thread that makes them, and go together.
++
++use std::cell::RefCell;
++use std::sync::Arc;
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++
++use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
++use servo_base::generic_channel::{GenericSender, SendResult};
++
++use crate::{Data, WebGPURequest};
++
++/// So many are gathered at most, and so many bytes of data with them.
++const MOST: usize = 512;
++const MOST_BYTES: usize = 256 * 1024;
++
++#[derive(Clone, Debug)]
++pub struct Requests {
++    sender: GenericSender<WebGPURequest>,
++    /// Which graphics process: another one begins where the first has ended.
++    number: u64,
++    gone: Arc<AtomicBool>,
++}
++
++impl MallocSizeOf for Requests {
++    fn size_of(&self, _: &mut MallocSizeOfOps) -> usize {
++        0
++    }
++}
++
++#[derive(Default)]
++struct Gathered {
++    whose: Option<Requests>,
++    requests: Vec<WebGPURequest>,
++    bytes: usize,
++}
++
++impl Gathered {
++    fn go(&mut self) {
++        self.bytes = 0;
++        let Some(whose) = self.whose.take() else { return };
++        let mut requests = std::mem::take(&mut self.requests);
++        let request = match requests.len() {
++            0 => return,
++            1 => requests.remove(0),
++            _ => WebGPURequest::Many(requests),
++        };
++        // (With its graphics process gone a device is lost, which the page hears of
++        // elsewhere: `script_webgpu::graphics`.)
++        let _ = whose.sender.send(request);
++    }
++}
++
++impl Drop for Gathered {
++    /// At the end of the thread: what it had to say last is mostly that things are not needed
++    /// any more. (Nothing is logged here: what that needs of the thread may be gone already.)
++    fn drop(&mut self) {
++        self.go();
++    }
++}
++
++thread_local! {
++    static GATHERED: RefCell<Gathered> = RefCell::default();
++}
++
++impl Requests {
++    pub fn new(sender: GenericSender<WebGPURequest>) -> Self {
++        static NEXT: AtomicU64 = AtomicU64::new(1);
++        Self {
++            sender,
++            number: NEXT.fetch_add(1, Ordering::Relaxed),
++            gone: Arc::default(),
++        }
++    }
++
++    /// The graphics process has ended: nobody hears any of this.
++    pub fn is_gone(&self) -> bool {
++        self.gone.load(Ordering::Relaxed)
++    }
++
++    pub fn set_gone(&self) {
++        self.gone.store(true, Ordering::Relaxed);
++    }
++
++    pub fn number(&self) -> u64 {
++        self.number
++    }
++
++    /// Never fails: a graphics process that is gone takes its devices with it, and the page
++    /// is told of that.
++    pub fn send(&self, request: WebGPURequest) -> SendResult {
++        let mut request = Some(request);
++        let _ = GATHERED.try_with(|gathered| {
++            let Ok(mut gathered) = gathered.try_borrow_mut() else { return };
++            if gathered.whose.as_ref().is_some_and(|whose| whose.number != self.number) {
++                gathered.go();
++            }
++            let Some(request) = request.take() else { return };
++            let waits = request.waits();
++            gathered.whose.get_or_insert_with(|| self.clone());
++            gathered.bytes += request.bytes();
++            gathered.requests.push(request);
++            if !waits || gathered.requests.len() >= MOST || gathered.bytes >= MOST_BYTES {
++                gathered.go();
++            }
++        });
++        // (At the end of the thread, when it gathers no more.)
++        if let Some(request) = request {
++            let _ = self.sender.send(request);
++        }
++        Ok(())
++    }
++}
++
++/// What this thread has gathered goes: at the end of each of its turns.
++pub fn send_gathered() {
++    let _ = GATHERED.try_with(|gathered| {
++        if let Ok(mut gathered) = gathered.try_borrow_mut() {
++            gathered.go();
++        }
++    });
++}
++
++impl WebGPURequest {
++    /// Whether it can be gathered: nobody waits for what it does.
++    fn waits(&self) -> bool {
++        match self {
++            Self::BufferMapAsync { .. } |
++            Self::CreateShaderModule { .. } |
++            Self::Present { .. } |
++            Self::GetImage { .. } |
++            Self::RequestAdapter { .. } |
++            Self::RequestDevice { .. } |
++            Self::Submit { .. } |
++            Self::QueueOnSubmittedWorkDone { .. } |
++            Self::PopErrorScope { .. } |
++            Self::DestroyDevice(_) |
++            Self::Goodbye |
++            Self::Many(_) => false,
++            Self::CreateComputePipeline { async_sender, .. } => async_sender.is_none(),
++            Self::CreateRenderPipeline { async_sender, .. } => async_sender.is_none(),
++            // (What is in memory of its own is large, and has a file descriptor each.)
++            Self::WriteBuffer { data, .. } | Self::WriteTexture { data, .. } => {
++                matches!(data, Data::Here(_))
++            },
++            Self::UpdatePlanarTexture { .. } |
++            Self::UnmapBuffer { .. } => false,
++            _ => true,
++        }
++    }
++
++    fn bytes(&self) -> usize {
++        match self {
++            Self::WriteBuffer { data, .. } | Self::WriteTexture { data, .. } => data.len(),
++            _ => 0,
++        }
++    }
++}

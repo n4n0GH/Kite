@@ -1,7 +1,7 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/avif.rs b/servo-pixels/avif.rs
 --- a/servo-pixels/avif.rs
 +++ b/servo-pixels/avif.rs
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,352 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -111,6 +111,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    }
 +}
 +
++/// Calls rav1d. None if it panicked, which damaged data may bring it to: its objects must be
++/// left alone then (they are lost, with their memory).
++fn guarded<T>(call: impl FnOnce() -> T) -> Option<T> {
++    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).ok()
++}
++
 +/// Decodes one AV1 picture (an AVIF item's coded data).
 +fn decode_av1(coded: &[u8]) -> ImageResult<Picture> {
 +    if coded.is_empty() {
@@ -142,13 +148,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        let mut result = Err(error("no picture"));
 +        for _ in 0..10_000 {
 +            if data.sz > 0 {
-+                let sent = dav1d_send_data(context, NonNull::new(&mut data)).0;
++                let Some(sent) = guarded(|| dav1d_send_data(context, NonNull::new(&mut data)).0) else {
++                    return Err(error("the AV1 decoder failed"));
++                };
 +                if sent != 0 && sent != EAGAIN {
 +                    result = Err(error("the AV1 data could not be decoded"));
 +                    break;
 +                }
 +            }
-+            match dav1d_get_picture(context, NonNull::new(&mut picture)).0 {
++            let Some(got) = guarded(|| dav1d_get_picture(context, NonNull::new(&mut picture)).0) else {
++                return Err(error("the AV1 decoder failed"));
++            };
++            match got {
 +                0 => {
 +                    result = Ok(Picture(picture));
 +                    break;
@@ -163,7 +174,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        if data.sz > 0 {
 +            dav1d_data_unref(NonNull::new(&mut data));
 +        }
-+        dav1d_close(NonNull::new(&mut context));
++        guarded(|| dav1d_close(NonNull::new(&mut context)));
 +        result
 +    }
 +}
@@ -380,6 +391,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/decoding.rs b/servo-pixels/decoding.rs
 --- a/servo-pixels/decoding.rs
 +++ b/servo-pixels/decoding.rs
+@@ -2,13 +2,13 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-use std::io::Cursor;
++use std::io::{BufRead, Cursor, Seek};
+ use std::sync::Arc;
+ use std::time::Duration;
+ use std::{cmp, fmt, vec};
+ 
+ use image::codecs::{bmp, gif, ico, jpeg, png, webp};
+-use image::error::ImageFormatHint;
++use image::error::{ImageFormatHint, LimitError, LimitErrorKind};
+ use image::metadata::LoopCount;
+ use image::{
+     AnimationDecoder, DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageResult, Limits,
+@@ -16,7 +16,7 @@
+ use log::debug;
+ 
+ use crate::{
+-    CorsStatus, ImageFrame, ImageMetadata, PixelFormat, RasterImage, Repeat,
++    CorsStatus, ImageFrame, ImageMetadata, OwnSize, PixelFormat, RasterImage, Repeat,
+     rgba8_premultiply_inplace,
+ };
+ 
 @@ -28,6 +28,8 @@
      Jpeg(Box<jpeg::JpegDecoder<Cursor<&'a [u8]>>>),
      Bmp(Box<bmp::BmpDecoder<Cursor<&'a [u8]>>>),
@@ -461,17 +497,108 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          }
      }
  }
-@@ -224,6 +235,9 @@
+@@ -184,12 +195,55 @@
+     }
+ }
+ 
++/// (kweb) Whether a picture is no larger than may be. The decoders get the memory for all of it
++/// before they look at its data, and a program that is refused memory ends: a file of some dozen
++/// bytes, which says that it is a million pixels wide and high, ended a page's process, or Kite
++/// when the user copied the picture.
++pub(crate) fn check_size(decoder: &impl ImageDecoder) -> ImageResult<()> {
++    let (width, height) = decoder.dimensions();
++    if crate::compute_rgba8_byte_length_if_within_limit(width as usize, height as usize).is_some() {
++        return Ok(());
++    }
++    Err(ImageError::Limits(LimitError::from_kind(LimitErrorKind::DimensionError)))
++}
++
++/// (kweb) As above. (The frames of a GIF have sizes of their own, which its decoder compares with
++/// the limits, if it is given some.)
++pub(crate) fn gif_decoder<R: BufRead + Seek>(reader: R) -> ImageResult<gif::GifDecoder<R>> {
++    let mut decoder = gif::GifDecoder::new(reader)?;
++    decoder.set_limits(Limits::default())?;
++    Ok(decoder)
++}
++
+ #[derive(Debug)]
+ /// Servo Default Image decoder using image-rs for decoding.
+ pub(crate) struct DefaultImageDecoder<'a> {
+     decoder: GenericImageDecoder<'a>,
+ }
+ 
++/// (kweb) The best picture of an ICO file (the one `IcoDecoder` takes), if it is a PNG. Such a PNG was
++/// refused unless it had an alpha channel; other browsers take any, and many icons are saved
++/// without one, or with a palette.
++fn png_in_ico(ico: &[u8]) -> Option<&[u8]> {
++    let little = |at: usize, bytes: usize| -> Option<usize> {
++        let bytes = ico.get(at..at + bytes)?;
++        Some(bytes.iter().rev().fold(0, |sum, byte| sum << 8 | *byte as usize))
++    };
++    let side = |at: usize| Some(little(at, 1)?.wrapping_sub(1) % 256 + 1);
++    let (mut best, mut best_score) = (None, None);
++    for index in (0..little(4, 2)?).rev() {
++        let entry = 6 + index * 16;
++        let score = (little(entry + 6, 2)?, side(entry)? * side(entry + 1)?);
++        if best_score.is_none_or(|best| score > best) {
++            best_score = Some(score);
++            best = Some((little(entry + 12, 4)?, little(entry + 8, 4)?));
++        }
++    }
++    let (place, length) = best?;
++    let picture = ico.get(place..place.checked_add(length)?)?;
++    picture.starts_with(b"\x89PNG\r\n\x1a\n").then_some(picture)
++}
++
+ /// Main Image decoder trait.
+ pub(crate) trait ServoImageDecoder<'a>: Sized + std::fmt::Debug {
+     /// Create a decoder for a `format` from a `buffer`.
+@@ -208,6 +262,7 @@
+             ImageFormat::Png => {
+                 let limits = Limits::default();
+                 let png_decoder = png::PngDecoder::with_limits(reader, limits)?;
++                check_size(&png_decoder)?;
+                 if png_decoder.is_apng().unwrap_or_default() {
+                     let decoder = png_decoder.apng()?;
+                     GenericImageDecoder::Apng(Box::new(decoder))
+@@ -215,7 +270,7 @@
+                     GenericImageDecoder::Png(Box::new(png_decoder))
+                 }
+             },
+-            ImageFormat::Gif => GenericImageDecoder::Gif(Box::new(gif::GifDecoder::new(reader)?)),
++            ImageFormat::Gif => GenericImageDecoder::Gif(Box::new(gif_decoder(reader)?)),
+             ImageFormat::WebP => {
+                 GenericImageDecoder::Webp(Box::new(webp::WebPDecoder::new(reader)?))
+             },
+@@ -223,13 +278,26 @@
+                 GenericImageDecoder::Jpeg(Box::new(jpeg::JpegDecoder::new(reader)?))
              },
              ImageFormat::Bmp => GenericImageDecoder::Bmp(Box::new(bmp::BmpDecoder::new(reader)?)),
-             ImageFormat::Ico => GenericImageDecoder::Ico(Box::new(ico::IcoDecoder::new(reader)?)),
+-            ImageFormat::Ico => GenericImageDecoder::Ico(Box::new(ico::IcoDecoder::new(reader)?)),
++            ImageFormat::Ico => match png_in_ico(buffer) {
++                Some(png) => GenericImageDecoder::Png(Box::new(png::PngDecoder::with_limits(
++                    Cursor::new(png),
++                    Limits::default(),
++                )?)),
++                None => GenericImageDecoder::Ico(Box::new(ico::IcoDecoder::new(reader)?)),
++            },
 +            ImageFormat::Avif => {
 +                GenericImageDecoder::Avif(Box::new(crate::avif::AvifDecoder::new(buffer)?))
 +            },
              _ => {
                  return Err(ImageError::Unsupported(
                      ImageFormatHint::Exact(format).into(),
-@@ -240,7 +254,8 @@
+                 ));
+             },
+         };
++        // (An animated PNG has been looked at, and has no size to tell.)
++        if !matches!(decoder, GenericImageDecoder::Apng(_)) {
++            check_size(&decoder)?;
++        }
+         Ok(DefaultImageDecoder { decoder })
+     }
+ 
+@@ -240,7 +308,8 @@
              GenericImageDecoder::Png(_) |
              GenericImageDecoder::Jpeg(_) |
              GenericImageDecoder::Bmp(_) |
@@ -481,7 +608,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          }
      }
  
-@@ -253,15 +268,101 @@
+@@ -253,15 +322,101 @@
      }
  }
  
@@ -504,7 +631,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +/// Cloudflare's: its "Verify you are human" check sends a PNG whose data lacks the
 +/// wrapping every PNG has, draws it and reads the pixels, and a visitor whose browser
 +/// calls the picture broken does not pass (the check came back again and again).
-+fn damaged_png(cors_status: CorsStatus, buffer: &[u8]) -> Option<RasterImage> {
++pub(crate) fn damaged_png(cors_status: CorsStatus, buffer: &[u8]) -> Option<RasterImage> {
 +    let mut decoder = ::png::Decoder::new(std::io::Cursor::new(buffer));
 +    decoder.set_transformations(::png::Transformations::EXPAND | ::png::Transformations::STRIP_16);
 +    // The head has to be whole: without a size there is no picture.
@@ -557,7 +684,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        height,
 +    };
 +    Some(RasterImage {
-+        metadata: ImageMetadata { width, height, sizeless: false },
++        metadata: ImageMetadata { width, height, own_size: OwnSize::Whole },
 +        format: PixelFormat::RGBA8,
 +        frames: vec![frame],
 +        bytes: crate::ImagePixels::new(Arc::new(rgba)),
@@ -584,11 +711,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      };
  
      if let Ok(orientation) = orientation {
-@@ -287,10 +388,11 @@
+@@ -287,10 +442,11 @@
          metadata: ImageMetadata {
              width: rgba.width(),
              height: rgba.height(),
-+            sizeless: false,
++            own_size: OwnSize::Whole,
          },
          format: PixelFormat::RGBA8,
          frames: vec![frame],
@@ -597,7 +724,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          id: None,
          cors_status,
          load_time: None,
-@@ -319,7 +421,11 @@
+@@ -319,7 +475,11 @@
          LoopCount::Finite(repeat_time) => Repeat::Finite(repeat_time),
          LoopCount::Infinite => Repeat::Infinite,
      };
@@ -610,7 +737,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          .into_frames()
          .map_while(|decoded_frame| {
              let mut animated_frame = match decoded_frame {
-@@ -330,6 +436,22 @@
+@@ -330,6 +490,22 @@
                  },
              };
  
@@ -633,7 +760,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              // Store pre-multiplied data as that prevents having to do conversions of the data at later
              // times. This does cause an issue with some canvas APIs. See:
              // https://github.com/servo/servo/issues/40257
-@@ -362,6 +484,12 @@
+@@ -362,6 +538,12 @@
          return None;
      }
  
@@ -646,12 +773,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      // Coalesce the frame data into one single shared memory region.
      let mut bytes = Vec::with_capacity(total_number_of_bytes);
      for frame in frame_data {
-@@ -369,14 +497,94 @@
+@@ -369,14 +551,94 @@
      }
  
      Some(RasterImage {
 -        metadata: ImageMetadata { width, height },
-+        metadata: ImageMetadata { width, height, sizeless: false },
++        metadata: ImageMetadata { width, height, own_size: OwnSize::Whole },
          cors_status,
          load_time: None,
          frames,
@@ -683,7 +810,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    }
 +    let stream = crate::stream::FrameStream::new(first.len(), frames.len());
 +    RasterImage {
-+        metadata: ImageMetadata { width, height, sizeless: false },
++        metadata: ImageMetadata { width, height, own_size: OwnSize::Whole },
 +        cors_status,
 +        load_time: None,
 +        frames: std::mem::take(frames),
@@ -706,7 +833,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    if delays.len() < 2 || frame_len.checked_mul(delays.len())? <= crate::stream::KEPT_WHOLE {
 +        return None;
 +    }
-+    let decoder = gif::GifDecoder::new(Cursor::new(buffer)).ok()?;
++    let decoder = gif_decoder(Cursor::new(buffer)).ok()?;
 +    let loop_count = match decoder.loop_count() {
 +        LoopCount::Finite(repeat_time) => Repeat::Finite(repeat_time),
 +        LoopCount::Infinite => Repeat::Infinite,
@@ -735,7 +862,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    let format = crate::detect_image_format(&encoded).ok()?;
 +    let reader = Cursor::new(File(encoded));
 +    match format {
-+        ImageFormat::Gif => Some(gif::GifDecoder::new(reader).ok()?.into_frames()),
++        ImageFormat::Gif => Some(gif_decoder(reader).ok()?.into_frames()),
 +        ImageFormat::WebP => Some(webp::WebPDecoder::new(reader).ok()?.into_frames()),
 +        ImageFormat::Png => {
 +            Some(png::PngDecoder::with_limits(reader, Limits::default()).ok()?.apng().ok()?.into_frames())
@@ -1300,10 +1427,612 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    let painter = PAINTER.read().unwrap_or_else(|e| e.into_inner()).clone()?;
 +    painter(xhtml, width, height, scale)
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/frames.rs b/servo-pixels/frames.rs
+--- a/servo-pixels/frames.rs
++++ b/servo-pixels/frames.rs
+@@ -0,0 +1,598 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The frames of a picture file one by one, for WebCodecs' `ImageDecoder`: also of a
++//! file that is still coming, of which only the beginning is there.
++//!
++//! What a file holds is read from its blocks, without decoding any (`look`); a frame is
++//! decoded once all of its data is there, so that the decoders below never see an end that
++//! isn't one.
++
++use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
++use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
++use std::time::Duration;
++
++use image::codecs::{png, webp};
++use image::imageops::{FilterType, resize};
++use image::{AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageFormat, Limits, RgbaImage};
++
++use crate::decoding::{DefaultImageDecoder, ServoImageDecoder, check_size, damaged_png, gif_decoder};
++use crate::{CorsStatus, rgba8_premultiply_inplace, sensible_delay};
++
++/// The kinds of picture files there are decoders for, by the names Firefox knows.
++pub fn format_of_type(mime: &str) -> Option<ImageFormat> {
++    Some(match mime {
++        "image/png" | "image/apng" => ImageFormat::Png,
++        "image/jpeg" | "image/jpg" | "image/pjpeg" => ImageFormat::Jpeg,
++        "image/gif" => ImageFormat::Gif,
++        "image/webp" => ImageFormat::WebP,
++        "image/avif" => ImageFormat::Avif,
++        "image/bmp" | "image/x-ms-bmp" => ImageFormat::Bmp,
++        "image/x-icon" | "image/vnd.microsoft.icon" | "image/icon" => ImageFormat::Ico,
++        _ => return None,
++    })
++}
++
++/// What a file says that it holds.
++#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
++pub struct Found {
++    pub animated: bool,
++    /// As far as they are known.
++    pub frames: u32,
++    /// Whether there won't be more.
++    pub counted: bool,
++    /// How often it plays again after the first time; None is for ever.
++    pub again: Option<u32>,
++}
++
++/// A decoded frame: blue, green, red and alpha, with which the colours are multiplied (as in
++/// Firefox, and as canvases have them).
++pub struct OneFrame {
++    pub width: u32,
++    pub height: u32,
++    pub bgra: Vec<u8>,
++    pub has_alpha: bool,
++    /// When it shows, from the beginning of the first one.
++    pub at: Duration,
++    /// How long, if it is one of several.
++    pub delay: Option<Duration>,
++}
++
++/// Why there is no such frame.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum NoFrame {
++    /// Its data is not all there yet.
++    NotYet,
++    /// There are not so many.
++    Beyond,
++    Damaged,
++}
++
++/// A look over a file's blocks.
++#[derive(Default)]
++struct Scan {
++    found: Found,
++    /// Whether that much is known.
++    known: bool,
++    /// How many of the frames are there with all of their data.
++    there: u32,
++    size: (u32, u32),
++    /// Where the last whole block ends.
++    end: usize,
++}
++
++/// The largest picture that is decoded, in pixels.
++const MOST: u64 = 1 << 28;
++
++pub struct FrameFile {
++    format: ImageFormat,
++    /// To be made so small, if it is larger and no animation.
++    wanted: Option<(u32, u32)>,
++    file: Growing,
++    /// Whether all of the file is there.
++    ended: bool,
++    scan: Scan,
++    /// The frames that come next, and which and when the first of them is.
++    coming: Option<(Frames<'static>, u32, Duration)>,
++    /// The first frame of an animation that couldn't be decoded: there is none after it.
++    broken: Option<u32>,
++}
++
++impl FrameFile {
++    pub fn new(format: ImageFormat, wanted: Option<(u32, u32)>) -> Self {
++        Self {
++            format,
++            wanted,
++            file: Growing::default(),
++            ended: false,
++            scan: Scan::default(),
++            coming: None,
++            broken: None,
++        }
++    }
++
++    /// Adds what came. Fails if it is no such picture. None is for too little to tell.
++    pub fn add(&mut self, bytes: &[u8], ended: bool) -> Result<Option<Found>, ()> {
++        let mut data = self.file.lock();
++        data.extend_from_slice(bytes);
++        self.ended |= ended;
++        let scan = look(self.format, &data, self.ended).ok_or(())?;
++        let (width, height) = scan.size;
++        if scan.known && u64::from(width) * u64::from(height) > MOST {
++            return Err(());
++        }
++        // (A WebP file that breaks off, as far as it goes: its decoder wants all that the
++        // head speaks of.)
++        if self.ended && self.format == ImageFormat::WebP && scan.found.animated && scan.end >= 12 {
++            data.truncate(scan.end);
++            let size = (scan.end - 8) as u32;
++            data[4..8].copy_from_slice(&size.to_le_bytes());
++        }
++        drop(data);
++        self.scan = scan;
++        match (self.scan.known, self.ended) {
++            (true, _) => Ok(Some(self.scan.found)),
++            (false, false) => Ok(None),
++            (false, true) => Err(()),
++        }
++    }
++
++    /// How large the frames are, if the file has said it.
++    pub fn size(&self) -> (u32, u32) {
++        self.scan.size
++    }
++
++    /// The frame that is the quickest to have.
++    pub fn next(&self) -> u32 {
++        self.coming.as_ref().map_or(0, |(_, next, _)| *next)
++    }
++
++    /// Whether there is such a frame, with all of its data.
++    pub fn has(&self, index: u32) -> Result<(), NoFrame> {
++        let found = self.scan.found;
++        if self.scan.known && found.counted && index >= found.frames {
++            return Err(NoFrame::Beyond);
++        }
++        if index >= self.scan.there && !self.ended {
++            return Err(NoFrame::NotYet);
++        }
++        Ok(())
++    }
++
++    pub fn frame(&mut self, index: u32) -> Result<OneFrame, NoFrame> {
++        self.has(index)?;
++        // (GIF has only animations, if of one frame. Its decoder has no other way.)
++        if self.scan.found.animated || self.format == ImageFormat::Gif {
++            self.moving(index).ok_or(NoFrame::Damaged)
++        } else {
++            self.still().ok_or(NoFrame::Damaged)
++        }
++    }
++
++    fn moving(&mut self, index: u32) -> Option<OneFrame> {
++        if self.broken.is_some_and(|broken| index >= broken) {
++            return None;
++        }
++        // (They build on one another: to go back is to begin again. And after a fault in a
++        // decoder there is nothing to go on with: it is not put back then.)
++        let (mut frames, mut next, mut at) = match self.coming.take() {
++            Some(coming) if coming.1 <= index => coming,
++            _ => (frames_from(self.format, BufReader::new(self.file.clone()))?, 0, Duration::ZERO),
++        };
++        loop {
++            // (After an error the decoders may give the same one for ever.)
++            let Some(Ok(frame)) = frames.next() else {
++                self.broken = Some(next);
++                return None;
++            };
++            let delay = sensible_delay(Duration::from(frame.delay()));
++            let (this, when) = (next, at);
++            (next, at) = (this + 1, when + delay);
++            if this < index {
++                continue;
++            }
++            self.coming = Some((frames, next, at));
++            let mut pixels = frame.into_buffer();
++            rgba8_premultiply_inplace(&mut pixels);
++            return Some(OneFrame {
++                width: pixels.width(),
++                height: pixels.height(),
++                bgra: to_bgra(pixels),
++                has_alpha: true,
++                at: when,
++                delay: self.scan.found.animated.then_some(delay),
++            });
++        }
++    }
++
++    fn still(&self) -> Option<OneFrame> {
++        let data = self.file.lock();
++        let (mut pixels, has_alpha) = still(self.format, &data)?;
++        drop(data);
++        if let Some((width, height)) = self.wanted {
++            if width == 0 || height == 0 {
++                return None;
++            }
++            // (Only ever smaller, as in Firefox.)
++            if width <= pixels.width() && height <= pixels.height() && (width, height) != pixels.dimensions() {
++                pixels = resize(&pixels, width, height, FilterType::Lanczos3);
++                // (The filter overshoots at edges.)
++                for pixel in pixels.chunks_exact_mut(4) {
++                    let alpha = pixel[3];
++                    pixel[..3].iter_mut().for_each(|colour| *colour = (*colour).min(alpha));
++                }
++            }
++        }
++        Some(OneFrame {
++            width: pixels.width(),
++            height: pixels.height(),
++            bgra: to_bgra(pixels),
++            has_alpha,
++            at: Duration::ZERO,
++            delay: None,
++        })
++    }
++}
++
++fn to_bgra(pixels: RgbaImage) -> Vec<u8> {
++    let mut bytes = pixels.into_raw();
++    crate::rgba8_byte_swap_colors_inplace(&mut bytes);
++    bytes
++}
++
++/// A picture that doesn't move, turned as its camera says, its colours multiplied with alpha,
++/// and whether it has any.
++fn still(format: ImageFormat, data: &[u8]) -> Option<(RgbaImage, bool)> {
++    let mut decoder = DefaultImageDecoder::make_decoder(format, data).ok()?.decoder();
++    let orientation = decoder.orientation();
++    if let Ok(mut picture) = DynamicImage::from_decoder(decoder) {
++        if let Ok(orientation) = orientation {
++            picture.apply_orientation(orientation);
++        }
++        let has_alpha = picture.color().has_alpha();
++        let mut pixels = picture.into_rgba8();
++        let opaque = !has_alpha || rgba8_premultiply_inplace(&mut pixels);
++        // (AVIF pictures always come with alpha from their decoder.)
++        return Some((pixels, has_alpha && !(opaque && format == ImageFormat::Avif)));
++    }
++    if format != ImageFormat::Png {
++        return None;
++    }
++    // (As far as it can be read, as it would show in a page.)
++    let picture = damaged_png(CorsStatus::Safe, data)?;
++    let bytes = picture.bytes.get().to_vec();
++    let pixels = RgbaImage::from_raw(picture.metadata.width, picture.metadata.height, bytes)?;
++    Some((pixels, !picture.is_opaque))
++}
++
++fn frames_from(format: ImageFormat, reader: impl BufRead + Seek + 'static) -> Option<Frames<'static>> {
++    Some(match format {
++        ImageFormat::Gif => gif_decoder(reader).ok()?.into_frames(),
++        ImageFormat::WebP => {
++            let decoder = webp::WebPDecoder::new(reader).ok()?;
++            check_size(&decoder).ok()?;
++            decoder.into_frames()
++        },
++        ImageFormat::Png => png::PngDecoder::with_limits(reader, Limits::default()).ok()?.apng().ok()?.into_frames(),
++        _ => return None,
++    })
++}
++
++/// A file to which more is added at its end while it is read.
++#[derive(Clone, Default)]
++struct Growing {
++    data: Arc<Mutex<Vec<u8>>>,
++    at: u64,
++}
++
++impl Growing {
++    fn lock(&self) -> MutexGuard<'_, Vec<u8>> {
++        self.data.lock().unwrap_or_else(PoisonError::into_inner)
++    }
++}
++
++impl Read for Growing {
++    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
++        let count = {
++            let data = self.lock();
++            let mut rest = Cursor::new(&data[..]);
++            rest.set_position(self.at);
++            rest.read(out)?
++        };
++        self.at += count as u64;
++        Ok(count)
++    }
++}
++
++impl Seek for Growing {
++    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
++        self.at = {
++            let data = self.lock();
++            let mut place = Cursor::new(&data[..]);
++            place.set_position(self.at);
++            place.seek(to)?
++        };
++        Ok(self.at)
++    }
++}
++
++/// None is for what is no such file. What is not there yet is not known.
++fn look(format: ImageFormat, data: &[u8], ended: bool) -> Option<Scan> {
++    let mut scan = Scan { found: Found { again: Some(0), ..Default::default() }, ..Default::default() };
++    match format {
++        ImageFormat::Png => look_at_png(data, ended, &mut scan)?,
++        ImageFormat::Gif => look_at_gif(data, ended, &mut scan)?,
++        ImageFormat::WebP => look_at_webp(data, ended, &mut scan)?,
++        _ => {
++            match format {
++                ImageFormat::Jpeg => look_at_jpeg(data, &mut scan)?,
++                ImageFormat::Bmp => {
++                    begins(data, b"BM")?;
++                    if let (Some(size), Some(head)) = (little(data, 2, 4), data.get(14..26)) {
++                        scan.known = true;
++                        // (The head was once smaller, and the sizes in it too.)
++                        scan.size = if head[0] == 12 {
++                            (little(data, 18, 2)?, little(data, 20, 2)?)
++                        } else {
++                            (little(data, 18, 4)?, (little(data, 22, 4)? as i32).unsigned_abs())
++                        };
++                        scan.there = u32::from(size > 26 && data.len() >= size as usize);
++                    }
++                },
++                ImageFormat::Ico => {
++                    begins(data, &[0, 0, 1, 0])?;
++                    if let Some(count) = little(data, 4, 2)
++                        && data.len() >= 6 + count as usize * 16
++                    {
++                        scan.known = count > 0;
++                        let ends = (0..count as usize).map(|index| {
++                            let entry = 6 + index * 16;
++                            let place = little(data, entry + 12, 4).unwrap_or(0) as usize;
++                            place.saturating_add(little(data, entry + 8, 4).unwrap_or(0) as usize)
++                        });
++                        scan.there = u32::from(ends.max().is_some_and(|end| end <= data.len()));
++                    }
++                },
++                // (AVIF, whose boxes only its reader knows.)
++                _ => {
++                    // (Its first box says what it is, and may be long.)
++                    let first = big(data, 0, 4).unwrap_or(16).max(16) as usize;
++                    if (ended || data.len() >= first) && !crate::avif::is_avif(data) {
++                        return None;
++                    }
++                    if ended {
++                        let decoder = DefaultImageDecoder::make_decoder(format, data).ok()?.decoder();
++                        scan.size = decoder.dimensions();
++                        scan.known = true;
++                    }
++                },
++            }
++            if scan.known {
++                (scan.found.frames, scan.found.counted) = (1, true);
++            }
++        },
++    }
++    // (Without a size there is no picture. A frame of which not all is there is tried when
++    // no more comes.)
++    if scan.known && format != ImageFormat::Ico && (scan.size.0 == 0 || scan.size.1 == 0) {
++        return None;
++    }
++    if ended && scan.known {
++        scan.found.counted = true;
++    }
++    Some(scan)
++}
++
++/// Fails if the data begins otherwise.
++fn begins(data: &[u8], with: &[u8]) -> Option<()> {
++    let length = data.len().min(with.len());
++    (data[..length] == with[..length]).then_some(())
++}
++
++fn little(data: &[u8], at: usize, count: usize) -> Option<u32> {
++    let bytes = data.get(at..at.checked_add(count)?)?;
++    Some(bytes.iter().rev().fold(0, |sum, byte| sum << 8 | u32::from(*byte)))
++}
++
++fn big(data: &[u8], at: usize, count: usize) -> Option<u32> {
++    let bytes = data.get(at..at.checked_add(count)?)?;
++    Some(bytes.iter().fold(0, |sum, byte| sum << 8 | u32::from(*byte)))
++}
++
++fn look_at_png(data: &[u8], ended: bool, scan: &mut Scan) -> Option<()> {
++    begins(data, b"\x89PNG\r\n\x1a\n")?;
++    let (mut at, mut animated, mut begun, mut last) = (8, false, 0u32, false);
++    while let Some(length) = big(data, at, 4)
++        && let Some(kind) = data.get(at + 4..at + 8)
++        && !last
++    {
++        let body = at + 8;
++        if at == 8 && kind != b"IHDR" {
++            return None;
++        }
++        if kind == b"IDAT" {
++            scan.known = true;
++        }
++        let end = body.checked_add(length as usize)?.checked_add(4)?;
++        if end > data.len() {
++            break;
++        }
++        match kind {
++            b"IHDR" => {
++                scan.size = (big(data, body, 4)?, big(data, body + 4, 4)?);
++            },
++            // (Before the data, or it doesn't count.)
++            b"acTL" if !scan.known => {
++                let (frames, plays) = (big(data, body, 4)?, big(data, body + 4, 4)?);
++                animated = frames > 0;
++                scan.known = animated;
++                scan.found.animated = frames > 1;
++                scan.found.frames = frames;
++                scan.found.again = plays.checked_sub(1);
++            },
++            b"fcTL" => begun += 1,
++            b"IEND" => last = true,
++            _ => {},
++        }
++        at = end;
++    }
++    if !scan.known {
++        return Some(());
++    }
++    if !animated {
++        scan.found.frames = 1;
++    }
++    scan.found.counted = true;
++    scan.there = match (animated && scan.found.animated, last || ended) {
++        (_, true) => scan.found.frames,
++        (true, false) => begun.saturating_sub(1).min(scan.found.frames),
++        (false, false) => 0,
++    };
++    Some(())
++}
++
++fn look_at_gif(data: &[u8], ended: bool, scan: &mut Scan) -> Option<()> {
++    begins(data, b"GIF8")?;
++    let Some(flags) = data.get(10) else { return Some(()) };
++    scan.size = (little(data, 6, 2)?, little(data, 8, 2)?);
++    let table = |flags: u8| if flags & 0x80 != 0 { 3 * (2usize << (flags & 7)) } else { 0 };
++    // Past blocks, each with its length before it, to the empty one.
++    let past_blocks = |mut at: usize| -> Option<usize> {
++        loop {
++            let length = usize::from(*data.get(at)?);
++            at += 1 + length;
++            if length == 0 {
++                return Some(at);
++            }
++        }
++    };
++    let (mut at, mut begun, mut last, mut repeats) = (13 + table(*flags), 0, false, false);
++    while let Some(block) = data.get(at) {
++        let next = match block {
++            0x2c => {
++                let Some(flags) = data.get(at + 9) else { break };
++                begun += 1;
++                past_blocks(at + 10 + table(*flags) + 1).inspect(|_| scan.there += 1)
++            },
++            0x21 => {
++                let next = past_blocks(at + 2);
++                let name = data.get(at + 3..at + 14);
++                if next.is_some()
++                    && data.get(at + 1) == Some(&0xff)
++                    && (name == Some(b"NETSCAPE2.0") || name == Some(b"ANIMEXTS1.0"))
++                    && data.get(at + 14..at + 16) == Some(&[3, 1])
++                {
++                    repeats = true;
++                    scan.found.again = little(data, at + 16, 2).filter(|times| *times > 0);
++                }
++                next
++            },
++            _ => {
++                last = true;
++                None
++            },
++        };
++        let Some(next) = next else { break };
++        at = next;
++    }
++    let all = last || ended;
++    // (One that has begun counts once no more comes: it is then a damaged one.)
++    scan.found.frames = if all { begun } else { scan.there };
++    scan.found.counted = all;
++    scan.found.animated = begun > 1 || (repeats && !(all && begun == 1));
++    scan.known = if all { begun > 0 } else { begun > 1 || repeats };
++    Some(())
++}
++
++fn look_at_webp(data: &[u8], ended: bool, scan: &mut Scan) -> Option<()> {
++    begins(data, b"RIFF")?;
++    begins(data.get(8..).unwrap_or_default(), b"WEBP")?;
++    let Some(length) = little(data, 4, 4) else { return Some(()) };
++    let whole = length.saturating_add(8) as usize;
++    let (mut at, mut frames, mut still) = (12, 0, false);
++    scan.end = at.min(data.len());
++    while let Some(kind) = data.get(at..at + 4)
++        && let Some(length) = little(data, at + 4, 4)
++        && at < whole
++    {
++        let body = at + 8;
++        match kind {
++            b"VP8X" => {
++                if let Some(flags) = data.get(body) {
++                    scan.found.animated = flags & 2 != 0;
++                }
++                if let (Some(width), Some(height)) = (little(data, body + 4, 3), little(data, body + 7, 3)) {
++                    scan.size = (width + 1, height + 1);
++                }
++            },
++            b"VP8 " => {
++                if let (Some(width), Some(height)) = (little(data, body + 6, 2), little(data, body + 8, 2)) {
++                    (scan.size, still) = ((width & 0x3fff, height & 0x3fff), true);
++                }
++            },
++            b"VP8L" => {
++                if let Some(bits) = little(data, body + 1, 4) {
++                    (scan.size, still) = (((bits & 0x3fff) + 1, (bits >> 14 & 0x3fff) + 1), true);
++                }
++            },
++            b"ANIM" => {
++                if let Some(plays) = little(data, body + 4, 2) {
++                    scan.found.again = plays.checked_sub(1);
++                    scan.known = scan.found.animated;
++                }
++            },
++            _ => {},
++        }
++        // (Always an even count of bytes.)
++        let end = body.checked_add(length as usize)?.checked_add(length as usize & 1)?;
++        if end > data.len() {
++            break;
++        }
++        if kind == b"ANMF" {
++            frames += 1;
++        }
++        at = end;
++        scan.end = end;
++    }
++    let all = ended || data.len() >= whole;
++    if !scan.found.animated {
++        scan.known = still;
++        (scan.found.frames, scan.found.counted) = (1, true);
++    } else {
++        (scan.found.frames, scan.found.counted) = (frames, all);
++    }
++    // (Its decoder wants all of the file before the first frame.)
++    scan.there = if all { scan.found.frames } else { 0 };
++    Some(())
++}
++
++fn look_at_jpeg(data: &[u8], scan: &mut Scan) -> Option<()> {
++    begins(data, &[0xff, 0xd8])?;
++    let mut at = 2;
++    while let Some(byte) = data.get(at) {
++        // (Before a marker there may be any number of these.)
++        if *byte != 0xff {
++            return None;
++        }
++        let Some(marker) = data.get(at + 1) else { break };
++        match marker {
++            0xff => at += 1,
++            0x01 | 0xd0..=0xd8 => at += 2,
++            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
++                if let (Some(height), Some(width)) = (big(data, at + 5, 2), big(data, at + 7, 2)) {
++                    (scan.size, scan.known) = ((width, height), true);
++                }
++                break;
++            },
++            // (Its end, or data, before anything was said about it.)
++            0xd9 | 0xda => return None,
++            _ => {
++                let Some(length) = big(data, at + 2, 2) else { break };
++                at += 2 + length as usize;
++            },
++        }
++    }
++    scan.there = u32::from(scan.known && data.ends_with(&[0xff, 0xd9]));
++    Some(())
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/lib.rs b/servo-pixels/lib.rs
 --- a/servo-pixels/lib.rs
 +++ b/servo-pixels/lib.rs
-@@ -2,7 +2,12 @@
+@@ -2,7 +2,13 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
@@ -1311,12 +2040,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  mod decoding;
 +pub mod discard;
 +pub mod foreign;
++pub mod frames;
 +pub mod placeholder;
 +pub mod stream;
  mod snapshot;
  
  use std::borrow::Cow;
-@@ -21,6 +26,8 @@
+@@ -21,6 +27,8 @@
  use servo_base::cross_process_instant::CrossProcessInstant;
  use servo_base::generic_channel::GenericSharedMemory;
  pub use snapshot::*;
@@ -1325,7 +2055,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  use webrender_api::units::DeviceIntSize;
  use webrender_api::{
      ImageDescriptor, ImageDescriptorFlags, ImageFormat as WebRenderImageFormat, ImageKey,
-@@ -341,6 +348,158 @@
+@@ -341,6 +349,158 @@
      pub is_opaque: bool,
  }
  
@@ -1484,7 +2214,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  #[derive(Clone, MallocSizeOf)]
  pub struct RasterImage {
      pub metadata: ImageMetadata,
-@@ -348,8 +507,8 @@
+@@ -348,8 +508,8 @@
      pub id: Option<ImageKey>,
      pub cors_status: CorsStatus,
      pub load_time: Option<CrossProcessInstant>,
@@ -1495,7 +2225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
      pub frames: Vec<ImageFrame>,
      /// Whether or not all of the frames of this image are opaque.
      pub is_opaque: bool,
-@@ -388,12 +547,14 @@
+@@ -388,12 +548,14 @@
      }
  }
  
@@ -1512,7 +2242,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
  }
  
  impl ImageFrameView<'_> {
-@@ -410,9 +571,13 @@
+@@ -410,9 +572,13 @@
      fn frame_view<'image>(&'image self, frame: &ImageFrame) -> ImageFrameView<'image> {
          ImageFrameView {
              delay: frame.delay,
@@ -1527,7 +2257,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
          }
      }
  
-@@ -443,7 +608,7 @@
+@@ -443,7 +609,7 @@
              size.cast(),
              format,
              alpha_mode,
@@ -1536,7 +2266,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              self.frames[0].byte_range.clone(),
          )
      }
-@@ -468,16 +633,19 @@
+@@ -468,16 +634,19 @@
          let (format, data, should_animate) = match self.format {
              PixelFormat::BGRA8 => (
                  WebRenderImageFormat::BGRA8,
@@ -1560,7 +2290,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
                  let mut bytes = Vec::with_capacity(frame_bytes.len() / 3 * 4);
                  for rgb in frame_bytes.chunks(3) {
                      bytes.extend_from_slice(&[rgb[2], rgb[1], rgb[0], 0xff]);
-@@ -547,7 +715,7 @@
+@@ -547,7 +716,7 @@
              format: self.format,
              id: self.id,
              cors_status: self.cors_status,
@@ -1569,22 +2299,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              frames: self.frames.clone(),
              is_opaque: self.is_opaque,
          })
-@@ -568,6 +736,14 @@
+@@ -568,6 +737,27 @@
  pub struct ImageMetadata {
      pub width: u32,
      pub height: u32,
-+    /// (kweb) The picture has a shape and no size of its own: an SVG document with a
-+    /// `viewBox` and neither a width nor a height (as the files of icon sets are).
-+    /// `width` and `height` then say its shape, in the units of its `viewBox`, and are
-+    /// no number of pixels: such a picture is as large as what shows it makes it (the
-+    /// box it is the background of, the width there is for an `<img>`), and was taken
-+    /// for one of 448 by 512 pixels where its `viewBox` said `0 0 448 512`.
++    /// (kweb) Whether that is the picture's own size.
 +    #[serde(default)]
-+    pub sizeless: bool,
++    pub own_size: OwnSize,
++}
++
++/// (kweb) What of an [`ImageMetadata`]'s size is the picture's own. All of it, but for some SVG
++/// documents.
++#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, MallocSizeOf, PartialEq, Serialize)]
++pub enum OwnSize {
++    #[default]
++    Whole,
++    /// The picture has a shape and no size: an SVG document with a `viewBox` and neither a
++    /// width nor a height (as the files of icon sets are). `width` and `height` then say its
++    /// shape, in the units of its `viewBox`, and are no number of pixels: such a picture is as
++    /// large as what shows it makes it (the box it is the background of, the width there is
++    /// for an `<img>`), and was taken for one of 448 by 512 pixels where its `viewBox` said
++    /// `0 0 448 512`.
++    ShapeOnly,
++    /// An SVG document without a `viewBox` that doesn't say both its width and its height: it
++    /// has the one it says, if any, and no shape. The other is that of 300 by 150.
++    Sides { width: bool, height: bool },
  }
  
  // FIXME: Images must not be copied every frame. Instead we should atomically
-@@ -590,10 +766,21 @@
+@@ -590,10 +780,21 @@
                  return None;
              };
  
@@ -1607,7 +2350,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
              }
          },
      }
-@@ -613,6 +800,9 @@
+@@ -613,6 +814,9 @@
          Ok(ImageFormat::Bmp)
      } else if is_ico(buffer) {
          Ok(ImageFormat::Ico)
@@ -1620,7 +2363,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/placeholder.rs b/servo-pixels/placeholder.rs
 --- a/servo-pixels/placeholder.rs
 +++ b/servo-pixels/placeholder.rs
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,436 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -1650,6 +2393,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +use kweb_bridge::{Bytes, Order, Question, Role, caller, is_callers, role, theirs};
 +use malloc_size_of_derive::MallocSizeOf;
 +use serde::{Deserialize, Serialize};
++use servo_base::Epoch;
 +use servo_base::generic_channel::GenericSharedMemory;
 +use webrender_api::units::DeviceIntSize;
 +use webrender_api::{ExternalImageData, ImageDescriptor, ImageDescriptorFlags, ImageFormat, ImageKey};
@@ -1664,6 +2408,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +
 +/// What the renderer is given of a frame.
 +pub enum Shown {
++    /// Nothing new, and there will be nothing: what draws the frames is gone, and nobody is to
++    /// wait for one.
++    NoMore,
 +    Raw(GenericSharedMemory),
 +    External(ExternalImageData),
 +}
@@ -1713,8 +2460,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +pub struct Element {
 +    pub image_key: ImageKey,
 +    pub size: Size2D<u32>,
-+    /// Gives the renderer a picture for the element's image key.
-+    pub show: Box<dyn Fn(ImageKey, ImageDescriptor, Shown) + Send>,
++    /// Gives the renderer a picture for the element's image key; with an epoch, the one the
++    /// page's own frame waits for.
++    pub show: Box<dyn Fn(ImageKey, ImageDescriptor, Shown, Option<Epoch>) + Send>,
 +    /// Tells the element that there is a frame it has to look at.
 +    pub tell: Box<dyn Fn(PlaceholderId) + Send>,
 +}
@@ -1733,7 +2481,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +}
 +
 +/// How Kite's process gives the renderer a picture for the key of an element elsewhere.
-+type Show = Box<dyn Fn(ImageKey, ImageDescriptor, Shown) + Send + Sync>;
++type Show = Box<dyn Fn(ImageKey, ImageDescriptor, Shown, Option<Epoch>) + Send + Sync>;
 +static RENDERER: OnceLock<Show> = OnceLock::new();
 +
 +pub fn set_renderer(show: Show) {
@@ -1779,9 +2527,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        let element = Element {
 +            image_key,
 +            size,
-+            show: Box::new(|key, descriptor, shown| {
++            show: Box::new(|key, descriptor, shown, epoch| {
 +                if let Some(show) = RENDERER.get() {
-+                    show(key, descriptor, shown);
++                    show(key, descriptor, shown, epoch);
 +                }
 +            }),
 +            tell: Box::new(|id| TOLD.give_to_owner_of(id.0, id)),
@@ -1807,11 +2555,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        let drawn = !matches!(frame.picture, Picture::Nothing);
 +        Some((frame.size, frame.origin_clean, drawn))
 +    });
-+/// The pixels of the last frame, if it is of this size still.
++/// The pixels of the last frame, at the size that the page was told of.
 +static READ: Question<(PlaceholderId, Size2D<u32>), Option<Carried>> =
 +    Question::with_slow("read placeholder canvas", |(id, size)| {
-+        let frame = frame(id).filter(|frame| frame.size == size)?;
-+        frame.read().as_ref().map(Carried::of)
++        // (A size a page can have been told: not one that takes all memory.)
++        (size.width.max(size.height) <= 65535 && size.area() <= 1 << 28).then_some(())?;
++        read_last(id, size).as_ref().map(Carried::of)
 +    });
 +static COMMIT: Question<(PlaceholderId, Size2D<u32>, bool, Option<Carried>), ()> =
 +    Question::with("offscreen canvas's frame", |(id, size, origin_clean, pixels)| {
@@ -1838,9 +2587,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +
 +/// A picture of one transparent dot, for a canvas that nothing was drawn to.
 +pub fn nothing() -> (ImageDescriptor, GenericSharedMemory) {
++    dot(false)
++}
++
++/// One dot, transparent or (`opaque`) black.
++fn dot(opaque: bool) -> (ImageDescriptor, GenericSharedMemory) {
 +    (
-+        descriptor(Size2D::new(1, 1), ImageFormat::RGBA8, false),
-+        GenericSharedMemory::from_byte(0, 4),
++        descriptor(Size2D::new(1, 1), ImageFormat::RGBA8, opaque),
++        GenericSharedMemory::from_bytes(&[0, 0, 0, if opaque { 255 } else { 0 }]),
 +    )
 +}
 +
@@ -1894,7 +2648,59 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        };
 +        return Some(Frame { size, origin_clean, picture });
 +    }
-+    entries().get(&id)?.frame.clone()
++    let mut frame = entries().get(&id)?.frame.clone()?;
++    if let Picture::Surface(_) = frame.picture {
++        let size = frame.size;
++        frame.picture = Picture::Surface(Arc::new(move || read_last(id, size)));
++    }
++    Some(frame)
++}
++
++/// The pixels of the last frame, at this size.
++///
++/// Between asking for the frame and reading it, its context can end, with the worker that drew
++/// it: the WebGL thread puts the pixels in the surface's place then, and has no surface to read
++/// from when it comes to the reading. The frame can also be followed by one of another size, by
++/// a worker that sizes its canvas at every frame; the page has asked for its size already. (The
++/// page saw an empty canvas, once.)
++fn read_last(id: PlaceholderId, size: Size2D<u32>) -> Option<Snapshot> {
++    let mut before: Option<Read> = None;
++    loop {
++        let frame = entries().get(&id)?.frame.clone()?;
++        let snapshot = match frame.picture {
++            Picture::Nothing => return None,
++            Picture::Pixels(snapshot) => snapshot.to_owned(),
++            // (The same one as before: there is no other to be had.)
++            Picture::Surface(read) if before.as_ref().is_some_and(|before| Arc::ptr_eq(before, &read)) => return None,
++            Picture::Surface(read) => match read() {
++                Some(snapshot) => snapshot,
++                None => {
++                    before = Some(read);
++                    continue;
++                },
++            },
++        };
++        return Some(fitted(snapshot, size));
++    }
++}
++
++/// A picture of this size, with what there is of another one from the corner on.
++fn fitted(snapshot: Snapshot, size: Size2D<u32>) -> Snapshot {
++    let has = snapshot.size();
++    if has == size {
++        return snapshot;
++    }
++    let mut pixels = vec![0; size.area() as usize * 4];
++    let across = has.width.min(size.width) as usize * 4;
++    let rows = snapshot.as_raw_bytes().chunks_exact((has.width as usize * 4).max(1));
++    for (to, from) in pixels.chunks_exact_mut((size.width as usize * 4).max(1)).zip(rows) {
++        to[..across].copy_from_slice(&from[..across]);
++    }
++    let alpha_mode = match snapshot.alpha_mode() {
++        SnapshotAlphaMode::Opaque => SnapshotAlphaMode::Transparent { premultiplied: true },
++        alpha_mode => alpha_mode,
++    };
++    Snapshot::from_vec(size, snapshot.format(), alpha_mode, pixels)
 +}
 +
 +/// Whether the element is to hear of every frame.
@@ -1916,8 +2722,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +        return;
 +    }
 +    let Some(mut pixels) = pixels else {
-+        let (descriptor, data) = nothing();
-+        return commit_frame(id, Frame { size, origin_clean, picture: Picture::Nothing }, descriptor, Shown::Raw(data));
++        return commit_nothing(id, size, origin_clean, false, None);
 +    };
 +    let opaque = !matches!(pixels.alpha_mode(), SnapshotAlphaMode::Transparent { .. });
 +    if !opaque {
@@ -1937,10 +2742,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    } else {
 +        GenericSharedMemory::from_bytes(pixels.data())
 +    };
-+    commit_frame(id, Frame { size, origin_clean, picture: Picture::Pixels(pixels) }, descriptor, Shown::Raw(data));
++    commit_frame(id, Frame { size, origin_clean, picture: Picture::Pixels(pixels) }, descriptor, Shown::Raw(data), None);
 +}
 +
-+/// A frame that is a surface of the graphics card, which `read` reads.
++/// Whatever drew for the page process on the graphics card (WebGPU) is gone. The renderer waits
++/// for none of its canvases any more. (The others of its canvases it waits for again with
++/// their next frame.)
++pub fn no_more_frames(process: u64) {
++    let entries = entries();
++    for (_, entry) in entries.iter().filter(|(id, _)| kweb_bridge::process_of(id.0) == process) {
++        let (descriptor, _) = nothing();
++        (entry.element.show)(entry.element.image_key, descriptor, Shown::NoMore, None);
++    }
++}
++
++/// A frame with nothing in it, which shows as black if it is of a canvas that has no
++/// transparency.
++pub fn commit_nothing(
++    id: PlaceholderId,
++    size: Size2D<u32>,
++    origin_clean: bool,
++    opaque: bool,
++    epoch: Option<Epoch>,
++) {
++    let (descriptor, data) = dot(opaque);
++    commit_frame(id, Frame { size, origin_clean, picture: Picture::Nothing }, descriptor, Shown::Raw(data), epoch);
++}
++
++/// A frame that is a surface of the graphics card, or in memory of another process (WebGPU),
++/// which `read` reads.
 +pub fn commit_surface(
 +    id: PlaceholderId,
 +    size: Size2D<u32>,
@@ -1948,19 +2778,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 +    descriptor: ImageDescriptor,
 +    image: ExternalImageData,
 +    read: Read,
++    epoch: Option<Epoch>,
 +) {
 +    let picture = if size.is_empty() { Picture::Nothing } else { Picture::Surface(read) };
-+    commit_frame(id, Frame { size, origin_clean, picture }, descriptor, Shown::External(image));
++    commit_frame(id, Frame { size, origin_clean, picture }, descriptor, Shown::External(image), epoch);
 +}
 +
-+fn commit_frame(id: PlaceholderId, frame: Frame, descriptor: ImageDescriptor, shown: Shown) {
++fn commit_frame(id: PlaceholderId, frame: Frame, descriptor: ImageDescriptor, shown: Shown, epoch: Option<Epoch>) {
 +    let mut entries = entries();
 +    let Some(entry) = entries.get_mut(&id) else {
 +        return;
 +    };
 +    // (Under the lock, so that the key is still the element's: it lets go of it only after
 +    // it has unregistered.)
-+    (entry.element.show)(entry.element.image_key, descriptor, shown);
++    (entry.element.show)(entry.element.image_key, descriptor, shown, epoch);
 +    let resized = std::mem::replace(&mut entry.element.size, frame.size) != frame.size;
 +    let last = entry.frame.replace(frame);
 +    if resized || entry.watched {
@@ -1972,10 +2803,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pix
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pixels/snapshot.rs b/servo-pixels/snapshot.rs
 --- a/servo-pixels/snapshot.rs
 +++ b/servo-pixels/snapshot.rs
-@@ -456,6 +456,15 @@
+@@ -456,6 +456,20 @@
          }
      }
  
++    /// (kweb) How many bytes it holds that nobody else does.
++    pub fn own_bytes(&self) -> usize {
++        if Arc::strong_count(&self.data) == 1 { self.data.len() } else { 0 }
++    }
++
 +    /// (kweb) Whether it has as many bytes as its size says: not known of one from a page
 +    /// process.
 +    pub fn is_whole(&self) -> bool {

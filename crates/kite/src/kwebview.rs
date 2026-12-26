@@ -8,7 +8,7 @@
 use crate::ffi::KiteBuf;
 use crate::state::app;
 use kweb::keys::{Code, Key, Location, Modifiers, NamedKey};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -195,6 +195,9 @@ pub(crate) fn clear(cookies_and_storage: bool, cache: bool) {
         engine().clear(cookies_and_storage, cache);
     } else {
         kweb::Engine::clear_stored(&app().shared.profile.root.join("kweb"), cookies_and_storage, cache);
+        if cookies_and_storage {
+            crate::push::clear(|who| who.container.is_empty());
+        }
     }
 }
 
@@ -206,6 +209,10 @@ pub(crate) fn clear_container(id: &str, cookies_and_storage: bool, cache: bool) 
     } else {
         let dir = kweb::Engine::container_dir(&app().shared.profile.root.join("kweb"), id);
         kweb::Engine::clear_stored(&dir, cookies_and_storage, cache);
+        if cookies_and_storage {
+            let id = id.to_owned();
+            crate::push::clear(move |who| who.container == id);
+        }
     }
 }
 
@@ -275,6 +282,20 @@ pub(crate) fn forget_cookie(domain: &str, path: &str, name: &str) {
     } else {
         kweb::Engine::forget_stored_cookie(&kweb_dir(), domain, path, name);
     }
+}
+
+/// The service workers sites have registered in kweb (of the profile, as `cookies`).
+pub(crate) fn service_workers() -> Vec<kweb::ServiceWorker> {
+    let dir = kweb_dir();
+    let pending = PENDING_SITES.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|h| crate::ffi::site_of(h)).filter(|s| !s.is_empty()).collect::<Vec<_>>();
+    let mut all = kweb::service_workers(STARTED.get().is_none().then_some(dir.as_path()));
+    all.retain(|worker| pending.is_empty() || !pending.contains(&crate::ffi::site_of(&worker.host)));
+    all
+}
+
+pub(crate) fn forget_service_worker(id: u64) {
+    let dir = kweb_dir();
+    kweb::forget_service_worker(STARTED.get().is_none().then_some(dir.as_path()), id);
 }
 
 /// QtWebEngine's cookies (of the profile, not of private windows or containers) into
@@ -414,6 +435,8 @@ fn engine() -> &'static kweb::Engine {
         // first to let go of the settings.)
         let pdf_viewer_off = !a.shared.settings().get_bool("web.pdfViewer");
         let page_processes = a.shared.settings().get_bool("engine.kwebProcesses");
+        let push = crate::push::for_engine();
+        let webgpu = a.shared.settings().get_bool("engine.kwebWebGpu");
         let engine = kweb::Engine::start(kweb::Config {
             profile_dir: Some(a.shared.profile.root.join("kweb")),
             user_agent,
@@ -434,6 +457,7 @@ fn engine() -> &'static kweb::Engine {
             })),
             request_filter: Some(filter),
             permissions: Some(Arc::new(|asked| site_permission(asked.page, asked.what, asked.private))),
+            push,
             clipboard: Some(Arc::new(DesktopClipboard)),
             acid3_rules,
             schemes: vec![("moz-extension".to_owned(), Arc::new(extension_file)), ("kite".to_owned(), Arc::new(kite_page))],
@@ -443,8 +467,16 @@ fn engine() -> &'static kweb::Engine {
             // (PDF documents with pdf.js, as QtWebEngine shows them with its own viewer:
             // Settings → "PDF documents: Show in the tab".)
             pdf_viewer_off,
+            // (Whoever does these two may not be there yet as the engine starts.)
+            open_tab: Some(Arc::new(|url: &str, container: &str, private: bool| {
+                if let Some(open) = TAB_OPENER.get() {
+                    open(url, container, private);
+                }
+            })),
+            site_notices: Some(Arc::new(site_notice)),
             // (`KWEB_PROCESSES=0` or `1` says otherwise, for tests.)
             page_processes,
+            webgpu,
         });
         kweb::set_site_scripts(site_scripts);
         // (Settings → Privacy → Certificate Exceptions, as QtWebEngine's pages have them.)
@@ -459,6 +491,7 @@ fn engine() -> &'static kweb::Engine {
         languages_changed();
         kweb::set_scripts_enabled(a.shared.settings().get_bool("web.javascript"));
         kweb::set_local_storage(a.shared.settings().get_bool("web.localStorage"));
+        kweb::set_service_workers(a.shared.settings().get_bool("engine.kwebServiceWorkers"));
         dns_changed(&a.shared.settings());
         kweb::set_idle_video_release(a.shared.settings().get_bool("tabs.releaseIdleVideos").then_some(15));
         kweb::set_keep_animation_frames(a.shared.settings().get_bool("tabs.keepAnimationFrames"));
@@ -644,6 +677,86 @@ pub fn engine_left_running() -> bool {
 
 static STARTED: OnceLock<()> = OnceLock::new();
 
+/// What opens a tab for a site's service worker (Main.qml, through a signal of Browser's).
+static TAB_OPENER: OnceLock<kweb::TabOpener> = OnceLock::new();
+
+pub fn set_tab_opener(open: impl Fn(&str, &str, bool) + Send + Sync + 'static) {
+    let _ = TAB_OPENER.set(Arc::new(open));
+}
+
+/// A notification of a site's service worker, for the user interface: as an object of JSON.
+/// None: the one with this number is to be taken away.
+type NoticeShower = Box<dyn Fn(u64, Option<Value>) + Send + Sync>;
+static NOTICE_SHOWER: OnceLock<NoticeShower> = OnceLock::new();
+
+pub fn set_notice_shower(show: impl Fn(u64, Option<Value>) + Send + Sync + 'static) {
+    let _ = NOTICE_SHOWER.set(Box::new(show));
+}
+
+/// Where the icon of such a notification is while it is shown: the desktop takes files.
+fn site_icon(id: u64) -> Option<std::path::PathBuf> {
+    // (Not in the Flatpak, whose files the desktop doesn't see.)
+    let there = !std::path::Path::new("/.flatpak-info").exists();
+    kite_core::util::private_temp_dir().ok().filter(|_| there).map(|folder| folder.join(format!("notice-{id}.png")))
+}
+
+fn site_notice(what: kweb::SiteNotice) {
+    // (Started by itself for a message, it can be there before the user interface is.)
+    let Some(show) = NOTICE_SHOWER.get() else { return };
+    match what {
+        kweb::SiteNotice::Close(id) => {
+            site_notice_gone(id);
+            show(id, None);
+        }
+        kweb::SiteNotice::Show { notice, private } => {
+            let icon = notice.icon.zip(site_icon(notice.id)).and_then(|(icon, file)| {
+                let name = std::ffi::CString::new(file.to_str()?).ok()?;
+                let whole = icon.pixels.len() as u128 >= icon.width as u128 * icon.height as u128 * 4;
+                // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared below;
+                // it reads the pixels, as many as it is told there are, and the name during the
+                // call.
+                let saved = whole && unsafe { kite_cpp_save_icon(icon.pixels.as_ptr(), icon.width, icon.height, name.as_ptr()) } != 0;
+                saved.then(|| file.to_string_lossy().into_owned())
+            });
+            let shown = json!({"id": notice.id.to_string(), "origin": notice.origin, "title": notice.title, "body": notice.body, "icon": icon,
+                               "stays": notice.stays, "silent": notice.silent, "buttons": notice.buttons, "private": private});
+            show(notice.id, Some(shown));
+        }
+    }
+}
+
+extern "C" {
+    fn kite_cpp_save_icon(rgba: *const u8, width: u32, height: u32, file: *const c_char) -> c_int;
+    fn kite_cpp_before_kweb();
+}
+
+fn site_notice_gone(id: u64) {
+    if let Some(icon) = site_icon(id) {
+        let _ = std::fs::remove_file(icon);
+    }
+}
+
+/// What became of one: 0 clicked (`button`: this one of its buttons, or -1), 1 gone.
+pub fn site_notice_is(id: u64, what: i32, button: i32) {
+    if what == 0 {
+        return kweb::site_notice_clicked(id, usize::try_from(button).ok());
+    }
+    site_notice_gone(id);
+    kweb::site_notice_gone(id);
+}
+
+/// Starts the engine, if it doesn't run, without a page: there is something for a site's
+/// service worker. On the user interface's thread.
+pub fn start_engine() {
+    if STARTED.get().is_none() {
+        // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above, called
+        // on the thread it is for.
+        unsafe { kite_cpp_before_kweb() };
+        engine();
+        let _ = STARTED.set(());
+    }
+}
+
 /// The tab each view is in, as Kite's user interface numbers them: extensions are told it
 /// with a request. A request can be ahead of it: a page that another opens loads before
 /// there is a tab for it.
@@ -749,7 +862,7 @@ fn device_salt(folder: &std::path::Path) -> [u8; 32] {
 }
 
 /// For kweb's pages (`kweb::Config::permissions`).
-fn site_permission(page: &str, what: kweb::Permission, private: bool) -> Option<bool> {
+pub fn site_permission(page: &str, what: kweb::Permission, private: bool) -> Option<bool> {
     // MIDI: what the user answered the site (WebTab.midiChoice; a private window's are its own,
     // kept in its QML: asked again there).
     if matches!(what, kweb::Permission::Midi | kweb::Permission::MidiSysex) {
@@ -867,14 +980,15 @@ pub unsafe extern "C" fn kweb_view_notice_icon(h: *mut KwebHandle, id: u64, widt
     })
 }
 
-/// What became of a notification: 0 clicked, 1 gone, 2 it was not shown.
+/// What became of a notification: 0 clicked (`button`: this one of its buttons, or -1), 1 gone,
+/// 2 it was not shown.
 #[no_mangle]
-pub unsafe extern "C" fn kweb_view_notice_is(h: *mut KwebHandle, id: u64, what: c_int) {
+pub unsafe extern "C" fn kweb_view_notice_is(h: *mut KwebHandle, id: u64, what: c_int, button: c_int) {
     crate::ffi::guard("kweb_view_notice_is", || {
         // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
         let view = unsafe { &(*h).view };
         match what {
-            0 => view.notice_clicked(id),
+            0 => view.notice_clicked(id, usize::try_from(button).ok()),
             what => view.notice_closed(id, what == 1),
         }
     })
@@ -1210,6 +1324,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                     },
                     kweb::Event::Crashed(reason) => json!({"t": "crashed", "reason": reason}),
                     // (`gone`: the view is of no more use, and another is to be made.)
+                    kweb::Event::NoPageLeft => json!({"t": "gone"}),
                     kweb::Event::PaintingLost(reason) => json!({"t": "crashed", "reason": reason, "gone": true}),
                     kweb::Event::EngineEnded(reason) => json!({"t": "engineEnded", "reason": reason}),
                 });
@@ -1325,7 +1440,8 @@ pub unsafe extern "C" fn kweb_view_load(h: *mut KwebHandle, url: *const c_char) 
     })
 }
 
-/// 0 reload, 1 back, 2 forward, 3 leave full screen, 4 copy, 5 cut, 6 paste.
+/// 0 reload, 1 back, 2 forward, 3 leave full screen, 4 copy, 5 cut, 6 paste, 11 reload past
+/// the caches; the rest below.
 #[no_mangle]
 pub unsafe extern "C" fn kweb_view_do(h: *mut KwebHandle, what: c_int) {
     crate::ffi::guard("kweb_view_do", || {
@@ -1344,6 +1460,7 @@ pub unsafe extern "C" fn kweb_view_do(h: *mut KwebHandle, what: c_int) {
                 8 => view.edit(kweb::Edit::PasteAsText),
                 9 => view.edit(kweb::Edit::Undo),
                 10 => view.edit(kweb::Edit::Redo),
+                11 => view.reload_anew(),
                 _ => {}
             }
         }
@@ -1746,6 +1863,18 @@ pub unsafe extern "C" fn kweb_view_answer_pick(h: *mut KwebHandle, id: u64, valu
     })
 }
 
+/// The font family that the desktop writes its windows in: `system-ui` in kweb's pages.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_set_interface_font(family: *const c_char) {
+    crate::ffi::guard("kweb_set_interface_font", || {
+        if !family.is_null() {
+            // SAFETY: `family` is a NUL-terminated string C++ keeps for the call.
+            let family = unsafe { std::ffi::CStr::from_ptr(family) };
+            kweb::set_interface_font(family.to_string_lossy().into_owned());
+        }
+    })
+}
+
 /// How dates and times are written here, for what date and time inputs show: Qt's
 /// formats (`QLocale::dateFormat(ShortFormat)`, `timeFormat(ShortFormat)`), the months'
 /// names separated by line feeds, and the words for before and after noon.
@@ -1829,6 +1958,16 @@ pub unsafe extern "C" fn kweb_view_evaluate_in_document(h: *mut KwebHandle, scri
         // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`); `script` and `document`
         // are null or NUL-terminated strings C++ keeps for the call.
         unsafe { (*h).view.evaluate_in_document(world, text(&document), text(&script)) }
+    })
+}
+
+/// Which documents the view shows (see [`kweb::View::list_frames`]); the answer is the
+/// "evaluated" event with the returned id.
+#[no_mangle]
+pub unsafe extern "C" fn kweb_view_list_frames(h: *mut KwebHandle) -> u64 {
+    crate::ffi::guard("kweb_view_list_frames", || {
+        // SAFETY: `h` is a live handle of C++'s (see `KwebHandle`).
+        unsafe { (*h).view.list_frames() }
     })
 }
 

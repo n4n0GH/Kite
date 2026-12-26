@@ -375,7 +375,12 @@ kweb_source_buffer_list_remove (KwebSourceBufferList * self,
     KwebSourceBuffer * buf)
 {
   g_return_val_if_fail (KWEB_IS_SOURCE_BUFFER_LIST (self), FALSE);
+  /* kweb: under the list's lock too (see kweb_source_buffer_list_remove_all). */
+  gst_object_ref (buf);
+  GST_OBJECT_LOCK (self);
   gboolean removed = g_ptr_array_remove (self->buffers, buf);
+  GST_OBJECT_UNLOCK (self);
+  gst_object_unref (buf);
   if (removed) {
     call_source_buffer_removed (self);
     return TRUE;
@@ -388,11 +393,18 @@ void
 kweb_source_buffer_list_remove_all (KwebSourceBufferList * self)
 {
   g_return_if_fail (KWEB_IS_SOURCE_BUFFER_LIST (self));
-  if (self->buffers->len < 1) {
-    return;
+  /* kweb: emptied under its lock, as everything else here is (others look into it
+   * meanwhile), and let go of without: that may be the end of a source buffer. */
+  GPtrArray *none = g_ptr_array_new_with_free_func (gst_object_unref);
+  GST_OBJECT_LOCK (self);
+  GPtrArray *before = self->buffers;
+  self->buffers = none;
+  GST_OBJECT_UNLOCK (self);
+  gboolean any = before->len > 0;
+  g_ptr_array_unref (before);
+  if (any) {
+    call_source_buffer_removed (self);
   }
-  g_ptr_array_set_size (self->buffers, 0);
-  call_source_buffer_removed (self);
 }
 
 /**

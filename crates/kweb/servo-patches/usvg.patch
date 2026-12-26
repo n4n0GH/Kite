@@ -1,0 +1,1308 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/usvg/src/parser/converter.rs b/usvg/src/parser/converter.rs
+--- a/usvg/src/parser/converter.rs
++++ b/usvg/src/parser/converter.rs
+@@ -57,6 +57,9 @@
+     mask_index: usize,
+     filter_index: usize,
+     image_index: usize,
++
++    /// (kweb) Whether a stroke with `vector-effect: non-scaling-stroke` was met.
++    pub(crate) has_non_scaling_strokes: bool,
+ }
+ 
+ impl<'a> Cache<'a> {
+@@ -82,6 +85,7 @@
+             mask_index: 0,
+             filter_index: 0,
+             image_index: 0,
++            has_non_scaling_strokes: false,
+         }
+     }
+ 
+@@ -287,8 +291,7 @@
+ /// - If `Document` doesn't have a valid size - returns `Error::InvalidSize`.
+ pub(crate) fn convert_doc(svg_doc: &svgtree::Document, opt: &Options) -> Result<Tree, Error> {
+     let svg = svg_doc.root_element();
+-    let (size, restore_viewbox) = resolve_svg_size(&svg, opt);
+-    let size = size?;
++    let size = resolve_svg_size(&svg, opt)?;
+     let view_box = ViewBox {
+         rect: svg
+             .parse_viewbox()
+@@ -313,6 +316,7 @@
+         clip_paths: Vec::new(),
+         masks: Vec::new(),
+         filters: Vec::new(),
++        has_non_scaling_strokes: false,
+         #[cfg(feature = "text")]
+         fontdb: opt.fontdb.clone(),
+     };
+@@ -363,6 +367,8 @@
+         tree.root.children.push(Node::Group(Box::new(g)));
+     }
+ 
++    tree.has_non_scaling_strokes = cache.has_non_scaling_strokes;
++
+     // Clear cache to make sure that all `Arc<T>` objects have a single strong reference.
+     cache.clip_paths.clear();
+     cache.masks.clear();
+@@ -388,10 +394,6 @@
+         tree.fontdb = cache.fonts.fontdb;
+     }
+ 
+-    if restore_viewbox {
+-        calculate_svg_bbox(&mut tree);
+-    }
+-
+     Ok(tree)
+ }
+ 
+@@ -414,92 +416,41 @@
+     Some(path)
+ }
+ 
+-fn resolve_svg_size(svg: &SvgNode, opt: &Options) -> (Result<Size, Error>, bool) {
+-    let mut state = State {
++fn resolve_svg_size(svg: &SvgNode, opt: &Options) -> Result<Size, Error> {
++    let view_box = svg.parse_viewbox();
++    // (kweb) A document that says no size, or a part of what there is, and has no `viewBox`: of
++    // the size that there is by default, as in browsers. It was made as large as what is drawn
++    // in it.
++    let around = view_box.or_else(|| opt.default_size.to_non_zero_rect(0.0, 0.0).into());
++    let around = around.ok_or(Error::InvalidSize)?;
++    let state = State {
+         parent_clip_path: None,
+         context_element: None,
+         context_path: None,
+         inside_marker: false,
+         fe_image_link: false,
+-        view_box: NonZeroRect::from_xywh(0.0, 0.0, 100.0, 100.0).unwrap(),
++        view_box: around,
+         use_size: (None, None),
+         opt,
+     };
+ 
+     let def = Length::new(100.0, Unit::Percent);
+-    let mut width: Length = svg.attribute(AId::Width).unwrap_or(def);
+-    let mut height: Length = svg.attribute(AId::Height).unwrap_or(def);
+-
+-    let view_box = svg.parse_viewbox();
++    let width = svg.convert_user_length(AId::Width, &state, def);
++    let height = svg.convert_user_length(AId::Height, &state, def);
+ 
+-    let restore_viewbox =
+-        if (width.unit == Unit::Percent || height.unit == Unit::Percent) && view_box.is_none() {
+-            // Apply the percentages to the fallback size.
+-            if width.unit == Unit::Percent {
+-                width = Length::new(
+-                    (width.number / 100.0) * state.opt.default_size.width() as f64,
+-                    Unit::None,
+-                );
+-            }
+-
+-            if height.unit == Unit::Percent {
+-                height = Length::new(
+-                    (height.number / 100.0) * state.opt.default_size.height() as f64,
+-                    Unit::None,
+-                );
+-            }
+-
+-            true
+-        } else {
+-            false
+-        };
+-
+-    let size = if let Some(vbox) = view_box {
+-        state.view_box = vbox;
+-
+-        let w = if width.unit == Unit::Percent {
+-            vbox.width() * (width.number as f32 / 100.0)
+-        } else {
+-            svg.convert_user_length(AId::Width, &state, def)
+-        };
+-
+-        let h = if height.unit == Unit::Percent {
+-            vbox.height() * (height.number as f32 / 100.0)
+-        } else {
+-            svg.convert_user_length(AId::Height, &state, def)
+-        };
+-
+-        // If exactly one of width and height is specified, compute the missing
+-        // dimension from the specified one and the viewBox aspect ratio.
+-        match (
+-            svg.attribute::<Length>(AId::Width),
+-            svg.attribute::<Length>(AId::Height),
+-        ) {
+-            (Some(_), None) => Size::from_wh(w, vbox.height() * w / vbox.width()),
+-            (None, Some(_)) => Size::from_wh(vbox.width() * h / vbox.height(), h),
+-            (_, _) => Size::from_wh(w, h),
+-        }
+-    } else {
+-        Size::from_wh(
+-            svg.convert_user_length(AId::Width, &state, def),
+-            svg.convert_user_length(AId::Height, &state, def),
+-        )
++    // If exactly one of width and height is specified, compute the missing
++    // dimension from the specified one and the viewBox aspect ratio.
++    let size = match (
++        view_box,
++        svg.attribute::<Length>(AId::Width),
++        svg.attribute::<Length>(AId::Height),
++    ) {
++        (Some(vbox), Some(_), None) => Size::from_wh(width, vbox.height() * width / vbox.width()),
++        (Some(vbox), None, Some(_)) => Size::from_wh(vbox.width() * height / vbox.height(), height),
++        (_, _, _) => Size::from_wh(width, height),
+     };
+ 
+-    (size.ok_or(Error::InvalidSize), restore_viewbox)
+-}
+-
+-/// Calculates SVG's size and viewBox in case there were not set.
+-///
+-/// Simply iterates over all nodes and calculates a bounding box.
+-fn calculate_svg_bbox(tree: &mut Tree) {
+-    let size = tree
+-        .root
+-        .abs_bounding_box()
+-        .and_then(|bbox| Size::from_wh(bbox.right(), bbox.bottom()));
+-    if let Some(size) = size {
+-        tree.size = size;
+-    }
++    size.ok_or(Error::InvalidSize)
+ }
+ 
+ #[inline(never)]
+@@ -767,7 +718,13 @@
+             if node.attribute(AId::Filter) == Some("none") {
+                 // Do nothing.
+             } else if node.has_attribute(AId::Filter) {
+-                if let Ok(f) = super::filter::convert(node, state, object_bbox(), cache) {
++                if let Ok(f) = super::filter::convert(
++                    node,
++                    state,
++                    object_bbox(),
++                    g.calculate_layer_bounding_box(),
++                    cache,
++                ) {
+                     filters = f;
+                 } else {
+                     // A filter that not a link or a filter with a link to a non existing element.
+@@ -827,6 +784,9 @@
+     let has_bbox = tiny_skia_path.bounds().width() > 0.0 && tiny_skia_path.bounds().height() > 0.0;
+     let mut fill = super::style::resolve_fill(node, has_bbox, state, cache);
+     let mut stroke = super::style::resolve_stroke(node, has_bbox, state, cache);
++    if let Some(stroke) = stroke.as_mut() {
++        dashes_by_path_length(node, stroke, &tiny_skia_path);
++    }
+     let visibility: Visibility = node.find_attribute(AId::Visibility).unwrap_or_default();
+     let mut visible = visibility == Visibility::Visible;
+     let rendering_mode: ShapeRendering = node
+@@ -951,6 +911,24 @@
+     }
+ }
+ 
++/// (kweb) `pathLength`: the dashes are for a path of that length (`pathLength="1"` with dashes
++/// of 1, moved along, is how lines are made to draw themselves).
++fn dashes_by_path_length(node: SvgNode, stroke: &mut Stroke, path: &tiny_skia_path::Path) {
++    let Some(list) = stroke.dasharray.as_mut() else {
++        return;
++    };
++    let Some(said) = node.attribute::<f32>(AId::PathLength).filter(|said| *said > 0.0) else {
++        return;
++    };
++    let by = (crate::tree::length_of(path) / said as f64) as f32;
++    if by.is_finite() && by > 0.0 {
++        for length in list {
++            *length *= by;
++        }
++        stroke.dashoffset *= by;
++    }
++}
++
+ fn append_single_paint_path(paint_order_kind: PaintOrderKind, path: &Path, parent: &mut Group) {
+     match paint_order_kind {
+         PaintOrderKind::Fill => {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/usvg/src/parser/filter.rs b/usvg/src/parser/filter.rs
+--- a/usvg/src/parser/filter.rs
++++ b/usvg/src/parser/filter.rs
+@@ -8,6 +8,7 @@
+ 
+ use strict_num::PositiveF32;
+ use svgtypes::{AspectRatio, Length, LengthUnit as Unit};
++use tiny_skia_path::Rect;
+ 
+ use crate::{
+     ApproxZeroUlps, Color, Group, Node, NonEmptyString, NonZeroF32, NonZeroRect, Opacity, Size,
+@@ -22,9 +23,10 @@
+ 
+ impl<'a, 'input: 'a> FromValue<'a, 'input> for filter::ColorInterpolation {
+     fn parse(_: SvgNode, _: AId, value: &str) -> Option<Self> {
+-        match value {
+-            "sRGB" => Some(filter::ColorInterpolation::SRGB),
+-            "linearRGB" => Some(filter::ColorInterpolation::LinearRGB),
++        // (kweb: `srgb` in computed values.)
++        match value.to_ascii_lowercase().as_str() {
++            "srgb" => Some(filter::ColorInterpolation::SRGB),
++            "linearrgb" => Some(filter::ColorInterpolation::LinearRGB),
+             _ => None,
+         }
+     }
+@@ -34,6 +36,7 @@
+     node: SvgNode,
+     state: &converter::State,
+     object_bbox: Option<NonZeroRect>,
++    drawn: Option<NonZeroRect>,
+     cache: &mut converter::Cache,
+ ) -> Result<Vec<Arc<Filter>>, ()> {
+     let value = match node.attribute::<&str>(AId::Filter) {
+@@ -44,31 +47,46 @@
+     let mut has_invalid_urls = false;
+     let mut filters = Vec::new();
+ 
++    // (kweb) How far the functions so far have painted: what is drawn (`drawn`, with its strokes),
++    // the shadows and what is blurred. The region was the shape's box and half of it around, and a
++    // shadow further away than that was cut off, as was one of a thin line.
++    let painted = std::cell::Cell::new(drawn.or(object_bbox).map(|rect| rect.to_rect()));
++
+     let create_base_filter_func =
+-        |kind, filters: &mut Vec<Arc<Filter>>, cache: &mut converter::Cache| {
++        |kind: Kind, filters: &mut Vec<Arc<Filter>>, cache: &mut converter::Cache| {
+             // Filter functions, unlike `filter` elements, do not have a filter region.
+-            // We're currently do not support an unlimited region, so we simply use a fairly large one.
+-            // This if far from ideal, but good for now.
+-            // TODO: Should be fixed eventually.
+-            let mut rect = match kind {
+-                Kind::DropShadow(_) | Kind::GaussianBlur(_) => {
+-                    NonZeroRect::from_xywh(-0.5, -0.5, 2.0, 2.0).unwrap()
+-                }
+-                _ => NonZeroRect::from_xywh(-0.1, -0.1, 1.2, 1.2).unwrap(),
++            // We're currently do not support an unlimited region, so we simply use one that has
++            // room for what the function paints.
++            let Some(before) = painted.get() else {
++                log::warn!(
++                    "Filter '{}' has an invalid region. Skipped.",
++                    node.element_id()
++                );
++                return;
+             };
+-
+-            let object_bbox = match object_bbox {
+-                Some(v) => v,
+-                None => {
+-                    log::warn!(
+-                        "Filter '{}' has an invalid region. Skipped.",
+-                        node.element_id()
+-                    );
+-                    return;
+-                }
++            let (dx, dy, blur) = match kind {
++                Kind::DropShadow(ref shadow) => (shadow.dx, shadow.dy, shadow.std_dev_x.get()),
++                Kind::GaussianBlur(ref blur) => (0.0, 0.0, blur.std_dev_x.get()),
++                _ => (0.0, 0.0, 0.0),
++            };
++            let after = Rect::from_ltrb(
++                before.left() + (dx - 3.0 * blur).min(0.0),
++                before.top() + (dy - 3.0 * blur).min(0.0),
++                before.right() + (dx + 3.0 * blur).max(0.0),
++                before.bottom() + (dy + 3.0 * blur).max(0.0),
++            )
++            .unwrap_or(before);
++            painted.set(Some(after));
++            // (A tenth more, for the edges.)
++            let (more_x, more_y) = (after.width() * 0.1, after.height() * 0.1);
++            let Some(rect) = NonZeroRect::from_ltrb(
++                after.left() - more_x,
++                after.top() - more_y,
++                after.right() + more_x,
++                after.bottom() + more_y,
++            ) else {
++                return;
+             };
+-
+-            rect = rect.bbox_transform(object_bbox);
+ 
+             filters.push(Arc::new(Filter {
+                 id: cache.gen_filter_id(),
+@@ -137,6 +155,16 @@
+                 if let Some(link) = node.document().element_by_id(url) {
+                     if let Ok(res) = convert_url(link, state, object_bbox, cache) {
+                         if let Some(f) = res {
++                            let around = painted.get().map_or(f.rect.to_rect(), |before| {
++                                Rect::from_ltrb(
++                                    before.left().min(f.rect.left()),
++                                    before.top().min(f.rect.top()),
++                                    before.right().max(f.rect.right()),
++                                    before.bottom().max(f.rect.bottom()),
++                                )
++                                .unwrap_or(before)
++                            });
++                            painted.set(Some(around));
+                             filters.push(f);
+                         }
+                     } else {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/usvg/src/parser/marker.rs b/usvg/src/parser/marker.rs
+--- a/usvg/src/parser/marker.rs
++++ b/usvg/src/parser/marker.rs
+@@ -10,19 +10,10 @@
+ use super::converter;
+ use super::svgtree::{AId, EId, SvgNode};
+ use crate::{
+-    ApproxEqUlps, ApproxZeroUlps, ClipPath, Fill, Group, Node, NonZeroRect, Path, Transform,
++    ApproxZeroUlps, ClipPath, Fill, Group, Node, NonZeroRect, Path, Transform,
+     ViewBox,
+ };
+ 
+-// Similar to `tiny_skia_path::PathSegment`, but without the `QuadTo`.
+-#[derive(Copy, Clone, Debug)]
+-enum Segment {
+-    MoveTo(Point),
+-    LineTo(Point),
+-    CubicTo(Point, Point, Point),
+-    Close,
+-}
+-
+ pub(crate) fn is_valid(node: SvgNode) -> bool {
+     // `marker-*` attributes cannot be set on shapes inside a `clipPath`.
+     if node
+@@ -130,46 +121,21 @@
+         None
+     };
+ 
+-    // TODO: avoid allocation
+-    let mut segments: Vec<Segment> = Vec::with_capacity(path.len());
+-    let mut prev = Point::zero();
+-    let mut prev_move = Point::zero();
+-    for seg in path.segments() {
+-        match seg {
+-            tiny_skia_path::PathSegment::MoveTo(p) => {
+-                segments.push(Segment::MoveTo(p));
+-                prev = p;
+-                prev_move = p;
+-            }
+-            tiny_skia_path::PathSegment::LineTo(p) => {
+-                segments.push(Segment::LineTo(p));
+-                prev = p;
+-            }
+-            tiny_skia_path::PathSegment::QuadTo(p1, p) => {
+-                let (p1, p2, p) = quad_to_curve(prev, p1, p);
+-                segments.push(Segment::CubicTo(p1, p2, p));
+-                prev = p;
+-            }
+-            tiny_skia_path::PathSegment::CubicTo(p1, p2, p) => {
+-                segments.push(Segment::CubicTo(p1, p2, p));
+-                prev = p;
+-            }
+-            tiny_skia_path::PathSegment::Close => {
+-                segments.push(Segment::Close);
+-                prev = prev_move;
+-            }
+-        }
+-    }
++    let marks = marks_of(path);
+ 
+-    let draw_marker = |p: tiny_skia_path::Point, idx: usize| {
++    // (kweb) See `tree/non_scaling.rs`.
++    let goes_by_fixed_stroke = marker_node.attribute(AId::MarkerUnits) != Some("userSpaceOnUse")
++        && super::style::is_non_scaling(shape_node, state);
++    cache.has_non_scaling_strokes |= goes_by_fixed_stroke;
++
++    let mut draw_marker = |mark: &Mark, is_first: bool| {
++        let p = mark.at;
+         let mut ts = Transform::from_translate(p.x, p.y);
+ 
+         let angle = match convert_orientation(marker_node) {
+-            MarkerOrientation::AutoStartReverse if idx == 0 => {
+-                (calc_vertex_angle(&segments, idx) + 180.0) % 360.0
+-            }
++            MarkerOrientation::AutoStartReverse if is_first => mark.angle.to_degrees() + 180.0,
+             MarkerOrientation::Auto | MarkerOrientation::AutoStartReverse => {
+-                calc_vertex_angle(&segments, idx)
++                mark.angle.to_degrees()
+             }
+             MarkerOrientation::Angle(angle) => angle,
+         };
+@@ -187,6 +153,7 @@
+             transform: ts,
+             abs_transform: parent.abs_transform.pre_concat(ts),
+             clip_path: clip_path.clone(),
++            marker_on_fixed_stroke: goes_by_fixed_stroke.then_some(p),
+             ..Group::empty()
+         };
+ 
+@@ -199,7 +166,14 @@
+         }
+     };
+ 
+-    draw_markers(&segments, marker_kind, draw_marker);
++    match (marker_kind, marks.as_slice()) {
++        (MarkerKind::Start, [first, ..]) => draw_marker(first, true),
++        (MarkerKind::Middle, [_, middle @ .., _]) => {
++            middle.iter().for_each(|mark| draw_marker(mark, false));
++        }
++        (MarkerKind::End, [.., last]) => draw_marker(last, false),
++        _ => {}
++    }
+ 
+     Some(())
+ }
+@@ -215,234 +189,107 @@
+     }
+ }
+ 
+-fn draw_markers<P>(path: &[Segment], kind: MarkerKind, mut draw_marker: P)
+-where
+-    P: FnMut(tiny_skia_path::Point, usize),
+-{
+-    match kind {
+-        MarkerKind::Start => {
+-            if let Some(Segment::MoveTo(p)) = path.first().cloned() {
+-                draw_marker(p, 0);
++/// (kweb) A vertex of a path, and which way a marker with `orient="auto"` points there (in
++/// radians).
++#[derive(Clone, Copy, Debug)]
++struct Mark {
++    at: Point,
++    angle: f32,
++}
++
++/// (kweb) The vertices of a path. At one between two segments a marker points halfway between
++/// their directions, and where a subpath is closed halfway between that of the closing line
++/// and that of its first segment, at its start as at its end. (They pointed along the
++/// closing line, or the first segment.)
++fn marks_of(path: &tiny_skia_path::Path) -> Vec<Mark> {
++    use tiny_skia_path::PathSegment;
++
++    #[derive(Clone, Copy, PartialEq)]
++    enum Kind {
++        Move,
++        Close,
++        Other,
++    }
++
++    let direction = |from: Point, to: Point| (to.y - from.y).atan2(to.x - from.x);
++    let mut marks: Vec<Mark> = Vec::with_capacity(path.len());
++    let mut before = None;
++    let mut last = Point::zero();
++    let mut last_angle = 0.0;
++    // The subpath: where its first vertex is among the marks, and its first direction.
++    let (mut first_mark, mut first_angle) = (0, 0.0);
++    for segment in path.segments() {
++        // Where it ends, and its directions at both ends.
++        let (kind, end, from_start, to_end) = match segment {
++            PathSegment::MoveTo(to) => {
++                let angle = direction(last, to);
++                (Kind::Move, to, angle, angle)
++            }
++            PathSegment::LineTo(to) => {
++                let angle = direction(last, to);
++                (Kind::Other, to, angle, angle)
++            }
++            PathSegment::QuadTo(p, to) => {
++                let control = |other: Point| if p == other { None } else { Some(p) };
++                (
++                    Kind::Other,
++                    to,
++                    direction(last, control(last).unwrap_or(to)),
++                    direction(control(to).unwrap_or(last), to),
++                )
+             }
+-        }
+-        MarkerKind::Middle => {
+-            let total = path.len() - 1;
+-            let mut i = 1;
+-            while i < total {
+-                let p = match path[i] {
+-                    Segment::MoveTo(p) => p,
+-                    Segment::LineTo(p) => p,
+-                    Segment::CubicTo(_, _, p) => p,
+-                    _ => {
+-                        i += 1;
+-                        continue;
+-                    }
+-                };
+-
+-                draw_marker(p, i);
+-
+-                i += 1;
++            PathSegment::CubicTo(p1, p2, to) => {
++                let after = [p1, p2].into_iter().find(|p| *p != last).unwrap_or(to);
++                let ahead = [p2, p1].into_iter().find(|p| *p != to).unwrap_or(last);
++                (Kind::Other, to, direction(last, after), direction(ahead, to))
++            }
++            PathSegment::Close => {
++                let to = marks.get(first_mark).map_or(last, |mark| mark.at);
++                let angle = direction(last, to);
++                (Kind::Close, to, angle, angle)
+             }
+-        }
+-        MarkerKind::End => {
+-            let idx = path.len() - 1;
+-            match path.last().cloned() {
+-                Some(Segment::LineTo(p)) => {
+-                    draw_marker(p, idx);
+-                }
+-                Some(Segment::CubicTo(_, _, p)) => {
+-                    draw_marker(p, idx);
+-                }
+-                Some(Segment::Close) => {
+-                    let p = get_subpath_start(path, idx);
+-                    draw_marker(p, idx);
+-                }
+-                _ => {}
+-            }
+-        }
+-    }
+-}
++        };
+ 
+-fn calc_vertex_angle(path: &[Segment], idx: usize) -> f32 {
+-    if idx == 0 {
+-        // First segment.
+-
+-        debug_assert!(path.len() > 1);
+-
+-        let seg1 = path[0];
+-        let seg2 = path[1];
+-
+-        match (seg1, seg2) {
+-            (Segment::MoveTo(pm), Segment::LineTo(p)) => calc_line_angle(pm.x, pm.y, p.x, p.y),
+-            (Segment::MoveTo(pm), Segment::CubicTo(p1, _, p)) => {
+-                if pm.x.approx_eq_ulps(&p1.x, 4) && pm.y.approx_eq_ulps(&p1.y, 4) {
+-                    calc_line_angle(pm.x, pm.y, p.x, p.y)
+-                } else {
+-                    calc_line_angle(pm.x, pm.y, p1.x, p1.y)
++        // The vertex it starts from.
++        if let Some(mark) = marks.last_mut() {
++            match (before, kind) {
++                (Some(Kind::Move), Kind::Close | Kind::Other) => {
++                    first_angle = from_start;
++                    mark.angle = from_start;
+                 }
++                (Some(Kind::Close), Kind::Move | Kind::Close) => {}
++                (_, Kind::Move) => mark.angle = last_angle,
++                _ => mark.angle = halfway(last_angle, from_start),
+             }
+-            _ => 0.0,
+         }
+-    } else if idx == path.len() - 1 {
+-        // Last segment.
+-
+-        let seg1 = path[idx - 1];
+-        let seg2 = path[idx];
+-
+-        match (seg1, seg2) {
+-            (_, Segment::MoveTo(_)) => 0.0, // unreachable
+-            (_, Segment::LineTo(p)) => {
+-                let prev = get_prev_vertex(path, idx);
+-                calc_line_angle(prev.x, prev.y, p.x, p.y)
+-            }
+-            (_, Segment::CubicTo(p1, p2, p)) => {
+-                if p2.x.approx_eq_ulps(&p.x, 4) && p2.y.approx_eq_ulps(&p.y, 4) {
+-                    calc_line_angle(p1.x, p1.y, p.x, p.y)
+-                } else {
+-                    calc_line_angle(p2.x, p2.y, p.x, p.y)
+-                }
+-            }
+-            (Segment::LineTo(p), Segment::Close) => {
+-                let next = get_subpath_start(path, idx);
+-                calc_line_angle(p.x, p.y, next.x, next.y)
+-            }
+-            (Segment::CubicTo(_, p2, p), Segment::Close) => {
+-                let prev = get_prev_vertex(path, idx);
+-                let next = get_subpath_start(path, idx);
+-                calc_curves_angle(
+-                    prev.x, prev.y, p2.x, p2.y, p.x, p.y, next.x, next.y, next.x, next.y,
+-                )
+-            }
+-            (_, Segment::Close) => 0.0,
++        if kind == Kind::Move {
++            first_mark = marks.len();
+         }
+-    } else {
+-        // Middle segments.
+-
+-        let seg1 = path[idx];
+-        let seg2 = path[idx + 1];
+-
+-        // TODO: Not sure if there is a better way.
+-        match (seg1, seg2) {
+-            (Segment::MoveTo(pm), Segment::LineTo(p)) => calc_line_angle(pm.x, pm.y, p.x, p.y),
+-            (Segment::MoveTo(pm), Segment::CubicTo(p1, _, _)) => {
+-                calc_line_angle(pm.x, pm.y, p1.x, p1.y)
+-            }
+-            (Segment::LineTo(p1), Segment::LineTo(p2)) => {
+-                let prev = get_prev_vertex(path, idx);
+-                calc_angle(prev.x, prev.y, p1.x, p1.y, p1.x, p1.y, p2.x, p2.y)
+-            }
+-            (Segment::CubicTo(_, c1_p2, c1_p), Segment::CubicTo(c2_p1, _, c2_p)) => {
+-                let prev = get_prev_vertex(path, idx);
+-                calc_curves_angle(
+-                    prev.x, prev.y, c1_p2.x, c1_p2.y, c1_p.x, c1_p.y, c2_p1.x, c2_p1.y, c2_p.x,
+-                    c2_p.y,
+-                )
+-            }
+-            (Segment::LineTo(pl), Segment::CubicTo(p1, _, p)) => {
+-                let prev = get_prev_vertex(path, idx);
+-                calc_curves_angle(
+-                    prev.x, prev.y, prev.x, prev.y, pl.x, pl.y, p1.x, p1.y, p.x, p.y,
+-                )
+-            }
+-            (Segment::CubicTo(_, p2, p), Segment::LineTo(pl)) => {
+-                let prev = get_prev_vertex(path, idx);
+-                calc_curves_angle(prev.x, prev.y, p2.x, p2.y, p.x, p.y, pl.x, pl.y, pl.x, pl.y)
+-            }
+-            (Segment::LineTo(p), Segment::MoveTo(_)) => {
+-                let prev = get_prev_vertex(path, idx);
+-                calc_line_angle(prev.x, prev.y, p.x, p.y)
++        marks.push(Mark { at: end, angle: 0.0 });
++        if kind == Kind::Close && before != Some(Kind::Close) {
++            let angle = halfway(to_end, first_angle);
++            marks[first_mark].angle = angle;
++            if let Some(mark) = marks.last_mut() {
++                mark.angle = angle;
+             }
+-            (Segment::CubicTo(_, p2, p), Segment::MoveTo(_)) => {
+-                if p.x.approx_eq_ulps(&p2.x, 4) && p.y.approx_eq_ulps(&p2.y, 4) {
+-                    let prev = get_prev_vertex(path, idx);
+-                    calc_line_angle(prev.x, prev.y, p.x, p.y)
+-                } else {
+-                    calc_line_angle(p2.x, p2.y, p.x, p.y)
+-                }
+-            }
+-            (Segment::LineTo(p), Segment::Close) => {
+-                let prev = get_prev_vertex(path, idx);
+-                let next = get_subpath_start(path, idx);
+-                calc_angle(prev.x, prev.y, p.x, p.y, p.x, p.y, next.x, next.y)
+-            }
+-            (_, Segment::Close) => {
+-                let prev = get_prev_vertex(path, idx);
+-                let next = get_subpath_start(path, idx);
+-                calc_line_angle(prev.x, prev.y, next.x, next.y)
+-            }
+-            (_, Segment::MoveTo(_)) | (Segment::Close, _) => 0.0,
+         }
++        before = Some(kind);
++        last = end;
++        last_angle = to_end;
+     }
+-}
+-
+-fn calc_line_angle(x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
+-    calc_angle(x1, y1, x2, y2, x1, y1, x2, y2)
+-}
+-
+-fn calc_curves_angle(
+-    px: f32,
+-    py: f32, // previous vertex
+-    cx1: f32,
+-    cy1: f32, // previous control point
+-    x: f32,
+-    y: f32, // current vertex
+-    cx2: f32,
+-    cy2: f32, // next control point
+-    nx: f32,
+-    ny: f32, // next vertex
+-) -> f32 {
+-    if cx1.approx_eq_ulps(&x, 4) && cy1.approx_eq_ulps(&y, 4) {
+-        calc_angle(px, py, x, y, x, y, cx2, cy2)
+-    } else if x.approx_eq_ulps(&cx2, 4) && y.approx_eq_ulps(&cy2, 4) {
+-        calc_angle(cx1, cy1, x, y, x, y, nx, ny)
+-    } else {
+-        calc_angle(cx1, cy1, x, y, x, y, cx2, cy2)
+-    }
+-}
+-
+-fn calc_angle(x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, x4: f32, y4: f32) -> f32 {
+-    use std::f32::consts::*;
+-
+-    fn normalize(rad: f32) -> f32 {
+-        let v = rad % (PI * 2.0);
+-        if v < 0.0 { v + PI * 2.0 } else { v }
+-    }
+-
+-    fn vector_angle(vx: f32, vy: f32) -> f32 {
+-        let rad = vy.atan2(vx);
+-        if rad.is_nan() { 0.0 } else { normalize(rad) }
+-    }
+-
+-    let in_a = vector_angle(x2 - x1, y2 - y1);
+-    let out_a = vector_angle(x4 - x3, y4 - y3);
+-    let d = (out_a - in_a) * 0.5;
+-
+-    let mut angle = in_a + d;
+-    if FRAC_PI_2 < d.abs() {
+-        angle -= PI;
+-    }
+-
+-    normalize(angle).to_degrees()
+-}
+-
+-fn get_subpath_start(segments: &[Segment], idx: usize) -> tiny_skia_path::Point {
+-    let offset = segments.len() - idx;
+-    for seg in segments.iter().rev().skip(offset) {
+-        if let Segment::MoveTo(p) = *seg {
+-            return p;
++    if before != Some(Kind::Close) {
++        if let Some(mark) = marks.last_mut() {
++            mark.angle = last_angle;
+         }
+     }
+-
+-    tiny_skia_path::Point::zero()
++    marks
+ }
+ 
+-fn get_prev_vertex(segments: &[Segment], idx: usize) -> tiny_skia_path::Point {
+-    match segments[idx - 1] {
+-        Segment::MoveTo(p) => p,
+-        Segment::LineTo(p) => p,
+-        Segment::CubicTo(_, _, p) => p,
+-        Segment::Close => get_subpath_start(segments, idx),
+-    }
++/// The direction halfway between two, on the side where they are nearer to each other.
++fn halfway(one: f32, other: f32) -> f32 {
++    use std::f32::consts::PI;
++    let turn = (other - one).rem_euclid(2.0 * PI);
++    if turn < PI { one + turn / 2.0 } else { one + turn / 2.0 + PI }
+ }
+ 
+ fn convert_rect(node: SvgNode, state: &converter::State) -> Option<NonZeroRect> {
+@@ -465,15 +312,28 @@
+     }
+ }
+ 
+-fn quad_to_curve(prev: Point, p1: Point, p: Point) -> (Point, Point, Point) {
+-    #[inline]
+-    fn calc(n1: f32, n2: f32) -> f32 {
+-        (n1 + n2 * 2.0) / 3.0
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn angles(path: &str) -> Vec<i32> {
++        let svg = format!("<svg xmlns='http://www.w3.org/2000/svg'><path d='{path}'/></svg>");
++        let tree = crate::Tree::from_str(&svg, &crate::Options::default()).unwrap();
++        let Some(Node::Path(path)) = tree.root().children().first() else {
++            panic!("no path");
++        };
++        let whole = |angle: f32| (angle.to_degrees().round() as i32).rem_euclid(360);
++        marks_of(path.data()).iter().map(|mark| whole(mark.angle)).collect()
+     }
+ 
+-    (
+-        Point::from_xy(calc(prev.x, p1.x), calc(prev.y, p1.y)),
+-        Point::from_xy(calc(p.x, p1.x), calc(p.y, p1.y)),
+-        p,
+-    )
++    // (As Firefox and Chromium draw them.)
++    #[test]
++    fn which_way_markers_point() {
++        assert_eq!(angles("M20 20H60V60"), [0, 45, 90]);
++        assert_eq!(angles("M20 20H60V60z"), [292, 45, 158, 292]);
++        assert_eq!(angles("M20 40H60H30"), [0, 270, 180]);
++        assert_eq!(angles("M20 20H40V40z M50 50H70V70"), [292, 45, 158, 292, 0, 45, 90]);
++        assert_eq!(angles("M20 20H60V60L20 20z"), [0, 45, 158, 292, 0]);
++        assert_eq!(angles("M20 40C20 40 60 40 60 60"), [0, 90]);
++    }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/usvg/src/parser/style.rs b/usvg/src/parser/style.rs
+--- a/usvg/src/parser/style.rs
++++ b/usvg/src/parser/style.rs
+@@ -121,6 +121,9 @@
+         .find_attribute::<Opacity>(AId::StrokeOpacity)
+         .unwrap_or(Opacity::ONE);
+ 
++    let non_scaling = is_non_scaling(node, state);
++    cache.has_non_scaling_strokes |= non_scaling;
++
+     let stroke = Stroke {
+         paint,
+         dasharray: conv_dasharray(node, state),
+@@ -130,12 +133,24 @@
+         width,
+         linecap: node.find_attribute(AId::StrokeLinecap).unwrap_or_default(),
+         linejoin: node.find_attribute(AId::StrokeLinejoin).unwrap_or_default(),
++        non_scaling,
+         context_element,
+     };
+ 
+     Some(stroke)
+ }
+ 
++/// (kweb) Whether an element's stroke keeps its width: see `tree/non_scaling.rs`. (Of the
++/// element's own; it is not passed down. In a marker it does nothing.)
++pub(crate) fn is_non_scaling(node: SvgNode, state: &converter::State) -> bool {
++    !state.inside_marker
++        && node.attribute::<&str>(AId::VectorEffect).is_some_and(|value| {
++            value
++                .split_ascii_whitespace()
++                .any(|effect| effect.eq_ignore_ascii_case("non-scaling-stroke"))
++        })
++}
++
+ fn convert_paint(
+     node: SvgNode,
+     value: &str,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/usvg/src/parser/svgtree/mod.rs b/usvg/src/parser/svgtree/mod.rs
+--- a/usvg/src/parser/svgtree/mod.rs
++++ b/usvg/src/parser/svgtree/mod.rs
+@@ -1075,12 +1075,14 @@
+     }
+ }
+ 
++// (kweb) These words are written in small letters where they come from computed values: a drawing in
++// a page had blurred lines for `crispEdges`, and the wrong colours in filters for `sRGB`.
+ impl<'a, 'input: 'a> FromValue<'a, 'input> for ShapeRendering {
+     fn parse(_: SvgNode, _: AId, value: &str) -> Option<Self> {
+-        match value {
+-            "optimizeSpeed" => Some(ShapeRendering::OptimizeSpeed),
+-            "crispEdges" => Some(ShapeRendering::CrispEdges),
+-            "auto" | "geometricPrecision" => Some(ShapeRendering::GeometricPrecision),
++        match value.to_ascii_lowercase().as_str() {
++            "optimizespeed" => Some(ShapeRendering::OptimizeSpeed),
++            "crispedges" => Some(ShapeRendering::CrispEdges),
++            "auto" | "geometricprecision" => Some(ShapeRendering::GeometricPrecision),
+             _ => None,
+         }
+     }
+@@ -1088,10 +1090,10 @@
+ 
+ impl<'a, 'input: 'a> FromValue<'a, 'input> for TextRendering {
+     fn parse(_: SvgNode, _: AId, value: &str) -> Option<Self> {
+-        match value {
+-            "optimizeSpeed" => Some(TextRendering::OptimizeSpeed),
+-            "auto" | "optimizeLegibility" => Some(TextRendering::OptimizeLegibility),
+-            "geometricPrecision" => Some(TextRendering::GeometricPrecision),
++        match value.to_ascii_lowercase().as_str() {
++            "optimizespeed" => Some(TextRendering::OptimizeSpeed),
++            "auto" | "optimizelegibility" => Some(TextRendering::OptimizeLegibility),
++            "geometricprecision" => Some(TextRendering::GeometricPrecision),
+             _ => None,
+         }
+     }
+@@ -1099,9 +1101,9 @@
+ 
+ impl<'a, 'input: 'a> FromValue<'a, 'input> for ImageRendering {
+     fn parse(_: SvgNode, _: AId, value: &str) -> Option<Self> {
+-        match value {
+-            "auto" | "optimizeQuality" => Some(ImageRendering::OptimizeQuality),
+-            "optimizeSpeed" => Some(ImageRendering::OptimizeSpeed),
++        match value.to_ascii_lowercase().as_str() {
++            "auto" | "optimizequality" => Some(ImageRendering::OptimizeQuality),
++            "optimizespeed" => Some(ImageRendering::OptimizeSpeed),
+             "smooth" => Some(ImageRendering::Smooth),
+             "high-quality" => Some(ImageRendering::HighQuality),
+             "crisp-edges" => Some(ImageRendering::CrispEdges),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/usvg/src/parser/use_node.rs b/usvg/src/parser/use_node.rs
+--- a/usvg/src/parser/use_node.rs
++++ b/usvg/src/parser/use_node.rs
+@@ -90,7 +90,7 @@
+             // Make group for `use`.
+             if let Some(mut g2) =
+                 converter::convert_group(node, &use_state, true, cache, &mut g, &|cache, g2| {
+-                    convert_children(child, new_ts, &use_state, cache, false, g2);
++                    convert_children(child, new_ts, &in_symbol(child, &use_state), cache, false, g2);
+                 })
+             {
+                 // We must reset transform, because it was already set
+@@ -116,7 +116,7 @@
+         // Make group for `use`.
+         if let Some(mut g) =
+             converter::convert_group(node, &use_state, false, cache, parent, &|cache, g| {
+-                convert_children(child, orig_ts, &use_state, cache, false, g);
++                convert_children(child, orig_ts, &in_symbol(child, &use_state), cache, false, g);
+             })
+         {
+             g.is_context_element = true;
+@@ -159,6 +159,16 @@
+     }
+ }
+ 
++/// (kweb) What is in a symbol goes by the symbol's `viewBox`: a percentage, and the size of a
++/// `<use>` that says none. It went by the size of the `<use>` that shows the symbol.
++fn in_symbol<'b>(symbol: SvgNode, use_state: &converter::State<'b>) -> converter::State<'b> {
++    let mut state = use_state.clone();
++    if let Some(view_box) = symbol.parse_viewbox() {
++        state.view_box = view_box;
++    }
++    state
++}
++
+ pub(crate) fn convert_svg(
+     node: SvgNode,
+     state: &converter::State,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/usvg/src/tree/mod.rs b/usvg/src/tree/mod.rs
+--- a/usvg/src/tree/mod.rs
++++ b/usvg/src/tree/mod.rs
+@@ -3,6 +3,7 @@
+ 
+ pub mod filter;
+ mod geom;
++mod non_scaling;
+ mod text;
+ 
+ use std::fmt::Display;
+@@ -13,6 +14,7 @@
+ pub use tiny_skia_path;
+ 
+ pub use self::geom::*;
++pub(crate) use self::non_scaling::length_of;
+ pub use self::text::*;
+ 
+ use crate::OptionLog;
+@@ -590,6 +592,8 @@
+     pub(crate) width: StrokeWidth,
+     pub(crate) linecap: LineCap,
+     pub(crate) linejoin: LineJoin,
++    /// (kweb) `vector-effect: non-scaling-stroke`: see `non_scaling.rs`.
++    pub(crate) non_scaling: bool,
+     // Whether the current stroke needs to be resolved relative
+     // to a context element.
+     pub(crate) context_element: Option<ContextElement>,
+@@ -636,6 +640,12 @@
+         self.linejoin
+     }
+ 
++    /// (kweb) Whether the width is one on the screen (`vector-effect: non-scaling-stroke`), for
++    /// which [`Tree::with_strokes_as_drawn`] is.
++    pub fn is_non_scaling(&self) -> bool {
++        self.non_scaling
++    }
++
+     /// Converts into a `tiny_skia_path::Stroke` type.
+     pub fn to_tiny_skia(&self) -> tiny_skia_path::Stroke {
+         let mut stroke = tiny_skia_path::Stroke {
+@@ -1052,6 +1062,8 @@
+     pub(crate) clip_path: Option<Arc<ClipPath>>,
+     /// Whether the group is a context element (i.e. a use node)
+     pub(crate) is_context_element: bool,
++    /// (kweb) Where a marker stands whose size goes by a stroke that does not scale.
++    pub(crate) marker_on_fixed_stroke: Option<tiny_skia_path::Point>,
+     pub(crate) mask: Option<Arc<Mask>>,
+     pub(crate) filters: Vec<Arc<filter::Filter>>,
+     // Calculated from `children` on first access and cached, so they must
+@@ -1084,6 +1096,7 @@
+             mask: None,
+             filters: Vec::new(),
+             is_context_element: false,
++            marker_on_fixed_stroke: None,
+             bounding_boxes: OnceLock::new(),
+             children: Vec::new(),
+         }
+@@ -1652,6 +1665,8 @@
+     pub(crate) clip_paths: Vec<Arc<ClipPath>>,
+     pub(crate) masks: Vec<Arc<Mask>>,
+     pub(crate) filters: Vec<Arc<filter::Filter>>,
++    /// (kweb)
++    pub(crate) has_non_scaling_strokes: bool,
+     #[cfg(feature = "text")]
+     pub(crate) fontdb: Arc<fontdb::Database>,
+ }
+@@ -1910,7 +1925,7 @@
+         bbox.to_rect()
+     }
+ 
+-    fn calculate_layer_bounding_box(&self) -> Option<NonZeroRect> {
++    pub(crate) fn calculate_layer_bounding_box(&self) -> Option<NonZeroRect> {
+         // Filter bbox has a higher priority than layers bbox.
+         self.filters_bounding_box().or_else(|| {
+             let layer_bbox = self.union_of_children(|child| match child {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/usvg/src/tree/non_scaling.rs b/usvg/src/tree/non_scaling.rs
+--- a/usvg/src/tree/non_scaling.rs
++++ b/usvg/src/tree/non_scaling.rs
+@@ -0,0 +1,295 @@
++// SPDX-License-Identifier: Apache-2.0 OR MIT
++
++//! (kweb) `vector-effect: non-scaling-stroke`: a stroke that is as wide as it says on the
++//! screen, however large its shape is drawn. Icons and all kinds of charts are made with it
++//! (a line in a `viewBox` that is stretched to the size of its box, with
++//! `preserveAspectRatio="none"`).
++//!
++//! Such a stroke is known only once the size is known that the picture is drawn at. So the
++//! tree says that it has some, and [`Tree::with_strokes_as_drawn`] makes of it one for a
++//! size: each of these strokes is a filled shape there, and what draws trees needs to know
++//! nothing of it. A stroke stretched by different factors across and down cannot be had
++//! otherwise: it would need a pen that is no circle.
++//!
++//! As in other browsers it does nothing in what is drawn elsewhere: in patterns, masks,
++//! clip paths and markers. The size of a marker goes by the stroke it stands on, though.
++
++use std::cell::Cell;
++use std::sync::{Arc, OnceLock};
++
++use super::{Fill, FillRule, Group, ImageKind, Node, Opacity, PaintOrder, Path, Stroke, Transform, Tree};
++
++/// How many points the outlines of a drawing may have, all in all. Drawn one after the other
++/// strokes need little memory, here all are there at once: a small file with a thousand finely
++/// dashed ones took 50 GB. Those beyond it are drawn as strokes, as wide as they should be on
++/// average of all directions.
++const MOST_POINTS: usize = 8_000_000;
++
++/// How much larger things get by a transform, on average of all directions.
++fn mean_scale(ts: Transform) -> f32 {
++    ((ts.sx * ts.sx + ts.ky * ts.ky + ts.kx * ts.kx + ts.sy * ts.sy) / 2.0).sqrt()
++}
++
++/// How long a path is.
++pub(crate) fn length_of(path: &tiny_skia_path::Path) -> f64 {
++    use kurbo::{ParamCurveArclen, Point};
++
++    let point = |p: tiny_skia_path::Point| Point::new(p.x as f64, p.y as f64);
++    let (mut start, mut last) = (Point::ZERO, Point::ZERO);
++    let mut length = 0.0;
++    for segment in path.segments() {
++        use tiny_skia_path::PathSegment;
++        match segment {
++            PathSegment::MoveTo(to) => {
++                start = point(to);
++                last = start;
++            }
++            PathSegment::LineTo(to) => {
++                length += last.distance(point(to));
++                last = point(to);
++            }
++            PathSegment::QuadTo(p1, to) => {
++                length += kurbo::QuadBez::new(last, point(p1), point(to)).arclen(0.1);
++                last = point(to);
++            }
++            PathSegment::CubicTo(p1, p2, to) => {
++                length += kurbo::CubicBez::new(last, point(p1), point(p2), point(to)).arclen(0.1);
++                last = point(to);
++            }
++            PathSegment::Close => {
++                length += last.distance(start);
++                last = start;
++            }
++        }
++    }
++    length
++}
++
++impl Tree {
++    /// Whether any stroke in here has a width that goes by the screen: whether
++    /// [`Tree::with_strokes_as_drawn`] is needed to draw it.
++    pub fn has_non_scaling_strokes(&self) -> bool {
++        self.has_non_scaling_strokes
++    }
++
++    /// The tree as it is to be drawn with `transform`, where a CSS pixel is `pixel` wide.
++    /// `None` where that makes no difference.
++    ///
++    /// `for_pixels`: whether it is drawn on pixels of that size, where a stroke thinner than
++    /// one is drawn as one, and paler.
++    pub fn with_strokes_as_drawn(&self, transform: Transform, pixel: f32, for_pixels: bool) -> Option<Tree> {
++        if !self.has_non_scaling_strokes || !(pixel > 0.0) || !pixel.is_finite() {
++            return None;
++        }
++        let mut tree = self.clone();
++        let transform = transform.pre_concat(tree.root.transform);
++        let left = Cell::new(MOST_POINTS);
++        let how = How { pixel, for_pixels, left };
++        how.group(&mut tree.root, transform);
++        tree.has_non_scaling_strokes = false;
++        Some(tree)
++    }
++}
++
++struct How {
++    pixel: f32,
++    for_pixels: bool,
++    /// How many points there may still be.
++    left: Cell<usize>,
++}
++
++impl How {
++    /// (`transform` is from what is in the group.)
++    fn group(&self, group: &mut Group, transform: Transform) {
++        // (Worked out for the strokes as they were.)
++        group.bounding_boxes = OnceLock::new();
++        let mut children = Vec::with_capacity(group.children.len());
++        for child in std::mem::take(&mut group.children) {
++            match child {
++                Node::Group(mut child) => {
++                    if let Some(at) = child.marker_on_fixed_stroke {
++                        let by = self.pixel / mean_scale(transform);
++                        if by.is_finite() && by > 0.0 {
++                            child.transform = Transform::from_translate(at.x, at.y)
++                                .pre_scale(by, by)
++                                .pre_translate(-at.x, -at.y)
++                                .pre_concat(child.transform);
++                        }
++                    }
++                    let transform = transform.pre_concat(child.transform);
++                    self.group(&mut child, transform);
++                    children.push(Node::Group(child));
++                }
++                Node::Path(path) => self.path(*path, transform, &mut children),
++                // (Its boxes are not worked out from its parts.)
++                Node::Text(text) if has_any(&text.flattened) => {
++                    let mut group = text.flattened;
++                    let transform = transform.pre_concat(group.transform);
++                    self.group(&mut group, transform);
++                    children.push(Node::Group(group));
++                }
++                Node::Image(mut image) => {
++                    if let ImageKind::SVG(tree) = &mut image.kind {
++                        if let Some(drawn) = tree.with_strokes_as_drawn(Transform::default(), 1.0, false) {
++                            *tree = drawn;
++                        }
++                    }
++                    children.push(Node::Image(image));
++                }
++                child => children.push(child),
++            }
++        }
++        group.children = children;
++    }
++
++    fn path(&self, mut path: Path, transform: Transform, to: &mut Vec<Node>) {
++        let Some(stroke) = path.stroke.take_if(|stroke| stroke.non_scaling) else {
++            to.push(Node::Path(Box::new(path)));
++            return;
++        };
++        path.bounding_boxes = OnceLock::new();
++        if self.left.get() == 0 {
++            path.stroke = self.as_stroke(stroke, transform);
++            to.push(Node::Path(Box::new(path)));
++            return;
++        }
++        let stroke = self.outline(&path, &stroke, transform);
++        let fill = path.fill.is_some().then(|| Node::Path(Box::new(path.clone())));
++        let stroke = stroke.map(|(outline, fill)| {
++            path.id = Box::default();
++            path.data = Arc::new(outline);
++            path.fill = Some(fill);
++            Node::Path(Box::new(path.clone()))
++        });
++        match path.paint_order {
++            PaintOrder::FillAndStroke => to.extend(fill.into_iter().chain(stroke)),
++            PaintOrder::StrokeAndFill => to.extend(stroke.into_iter().chain(fill)),
++        }
++    }
++
++    /// The stroke as one that scales, for a size.
++    fn as_stroke(&self, mut stroke: Stroke, transform: Transform) -> Option<Stroke> {
++        let by = self.pixel / mean_scale(transform);
++        stroke.width = super::StrokeWidth::new(stroke.width.get() * by)?;
++        stroke.dasharray.iter_mut().flatten().for_each(|length| *length *= by);
++        stroke.dashoffset *= by;
++        stroke.non_scaling = false;
++        Some(stroke)
++    }
++
++    /// What the stroke of a path covers, in the path's own space, and its paint.
++    fn outline(&self, path: &Path, stroke: &Stroke, transform: Transform) -> Option<(tiny_skia_path::Path, Fill)> {
++        let back = transform.invert()?;
++        let drawn = path.data.as_ref().clone().transform(transform)?;
++        let mut pen = stroke.to_tiny_skia();
++        pen.width *= self.pixel;
++        let mut opacity = stroke.opacity.get();
++        if self.for_pixels && pen.width < 1.0 {
++            opacity *= pen.width;
++            pen.width = 1.0;
++        }
++
++        // (Those of a `pathLength` are made to go with the length of the path in its own
++        // space, and are as long here: that is what the browsers do.)
++        pen.dash = None;
++        let dash = stroke.dasharray.as_ref().and_then(|list| {
++            let list = list.iter().map(|length| length * self.pixel).collect();
++            tiny_skia_path::StrokeDash::new(list, stroke.dashoffset * self.pixel)
++        });
++        let drawn = match dash {
++            Some(dash) => drawn.dash(&dash, 1.0)?,
++            None => drawn,
++        };
++        let outline = drawn.stroke(&pen, 1.0)?;
++        self.left.set(self.left.get().saturating_sub(outline.points().len()));
++        let outline = outline.transform(back)?;
++        let fill = Fill {
++            paint: stroke.paint.clone(),
++            opacity: Opacity::new_clamped(opacity),
++            rule: FillRule::NonZero,
++            context_element: None,
++        };
++        Some((outline, fill))
++    }
++}
++
++fn has_any(group: &Group) -> bool {
++    group.children.iter().any(|child| match child {
++        Node::Group(group) => has_any(group),
++        Node::Path(path) => path.stroke.as_ref().is_some_and(|stroke| stroke.non_scaling),
++        _ => false,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// The boxes of the strokes of a drawing of 10 units, at `size`.
++    fn boxes(inside: &str, size: f32) -> Vec<[f32; 4]> {
++        let svg = format!("<svg viewBox='0 0 10 10' xmlns='http://www.w3.org/2000/svg'><style>path{{fill:none;stroke:red}}</style>{inside}</svg>");
++        let tree = Tree::from_str(&svg, &crate::Options::default()).unwrap();
++        let transform = Transform::from_scale(size / 10.0, size / 10.0);
++        let tree = tree.with_strokes_as_drawn(transform, 1.0, true).unwrap_or(tree);
++        fn gather(group: &Group, transform: Transform, to: &mut Vec<[f32; 4]>) {
++            for child in group.children() {
++                match child {
++                    Node::Group(group) => gather(group, transform.pre_concat(group.transform()), to),
++                    Node::Path(path) => {
++                        let shape = path.data().clone().transform(transform).unwrap();
++                        let area = match path.stroke() {
++                            Some(stroke) => {
++                                let mut stroke = stroke.to_tiny_skia();
++                                stroke.width *= mean_scale(transform);
++                                shape.stroke(&stroke, 1.0).unwrap().bounds()
++                            }
++                            None => shape.bounds(),
++                        };
++                        to.push([area.left(), area.top(), area.right(), area.bottom()].map(|v| (v * 100.0).round() / 100.0));
++                    }
++                    _ => {}
++                }
++            }
++        }
++        let mut found = vec![];
++        gather(tree.root(), transform, &mut found);
++        found
++    }
++
++    #[test]
++    fn a_stroke_is_as_wide_at_any_size() {
++        let line = "<path vector-effect='non-scaling-stroke' stroke-width='2' d='M1 5H9'/>";
++        assert_eq!(boxes(line, 100.0), [[10.0, 49.0, 90.0, 51.0]]);
++        assert_eq!(boxes(line, 20.0), [[2.0, 9.0, 18.0, 11.0]]);
++        let style = "<path style='vector-effect:non-scaling-stroke' stroke-width='2' d='M1 5H9'/>";
++        assert_eq!(boxes(style, 100.0), [[10.0, 49.0, 90.0, 51.0]]);
++        let turned = "<g transform='scale(.1 1)'><path vector-effect='non-scaling-stroke' stroke-width='2' d='M50 1V9'/></g>";
++        assert_eq!(boxes(turned, 100.0), [[49.0, 10.0, 51.0, 90.0]]);
++        assert_eq!(boxes("<path stroke-width='2' d='M1 5H9'/>", 100.0), [[10.0, 40.0, 90.0, 60.0]]);
++    }
++
++    #[test]
++    fn outlines_have_an_end() {
++        let line = "<path vector-effect='non-scaling-stroke' stroke-width='2' stroke-dasharray='.0002' d='M1 5H9'/>";
++        let svg = format!("<svg viewBox='0 0 10 10' xmlns='http://www.w3.org/2000/svg' stroke='red' fill='none'>{}</svg>", line.repeat(200));
++        let tree = Tree::from_str(&svg, &crate::Options::default()).unwrap();
++        let drawn = tree.with_strokes_as_drawn(Transform::from_scale(10.0, 10.0), 1.0, true).unwrap();
++        let paths = || drawn.root().children().iter().map(|node| match node {
++            Node::Path(path) => path,
++            _ => panic!("no path"),
++        });
++        assert_eq!(paths().count(), 200);
++        assert!(paths().map(|path| path.data().points().len()).sum::<usize>() < 2 * MOST_POINTS);
++        let last = paths().last().and_then(|path| path.stroke()).unwrap();
++        assert!((last.width().get() - 0.2).abs() < 0.001 && !last.is_non_scaling());
++    }
++
++    #[test]
++    fn a_marker_goes_by_the_stroke() {
++        let marker = "<marker id='m' markerWidth='4' markerHeight='4' refX='2' refY='2' overflow='visible'><path style='fill:red;stroke:none' d='M0 0H4V4H0z'/></marker>";
++        let fixed = format!("{marker}<path vector-effect='non-scaling-stroke' stroke-width='2' marker-end='url(#m)' d='M1 5H5'/>");
++        assert_eq!(boxes(&fixed, 100.0)[1], [46.0, 46.0, 54.0, 54.0]);
++        let plain = format!("{marker}<path stroke-width='1' marker-end='url(#m)' d='M1 5H5'/>");
++        assert_eq!(boxes(&plain, 100.0)[1], [30.0, 30.0, 70.0, 70.0]);
++    }
++}

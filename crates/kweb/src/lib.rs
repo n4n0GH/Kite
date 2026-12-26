@@ -54,8 +54,13 @@ mod locating;
 pub mod page_process;
 mod page_sandbox;
 mod private_storage;
+pub mod push;
+/// The push service of a profile, for [`Config::push`].
+pub use kweb_push;
+mod site_notices;
 mod small_window;
 pub use gpu::{QtShare, SharedFrame};
+pub use site_notices::{site_notice_clicked, site_notice_gone};
 pub use small_window::{set_small_window, SmallWindow, VideoCommand, VideoPicture, VideoState};
 mod userscripts;
 
@@ -131,6 +136,14 @@ pub struct Notice {
     pub silent: bool,
     /// What stands on its buttons, two at most. Pressing one is a click ([`View::notice_clicked`]).
     pub buttons: Vec<String>,
+}
+
+/// A notification of a site's service worker, which belongs to no page.
+pub enum SiteNotice {
+    /// What becomes of it, [`site_notice_clicked`] and [`site_notice_gone`] are to be told.
+    Show { notice: Notice, private: bool },
+    /// It is to be taken away.
+    Close(u64),
 }
 
 /// What a [`RequestFilter`] answers: at once, or with the work that finds out, which is
@@ -249,6 +262,8 @@ pub struct Config {
     /// it is asked ([`Event::Permission`]), and the answer is to be kept before it is given.
     /// Called on a page's thread.
     pub permissions: Option<Arc<dyn Fn(&PermissionQuestion) -> Option<bool> + Send + Sync>>,
+    /// Push messages for sites. Without it pages get no subscription ([`set_push`]).
+    pub push: Option<kweb_push::Service>,
     /// Asked for every request, on the engine's thread.
     pub request_filter: Option<RequestFilter>,
     /// Follow the rules of the time of the Acid3 test (2008) in the four places where
@@ -276,10 +291,26 @@ pub struct Config {
     /// PDF documents are not shown with pdf.js (`pdf.rs`), as before: they show as content
     /// of an unknown type.
     pub pdf_viewer_off: bool,
+    /// Opens a page in a new tab in front: its address, its container ("": none) and whether
+    /// it is a private one's. A service worker asks for it when the user has clicked one of
+    /// its notifications. None: such a worker is told that it can't.
+    pub open_tab: Option<TabOpener>,
+    /// Has the desktop show the notifications of service workers, which there may be no page
+    /// for. None: they may show none.
+    pub site_notices: Option<SiteNoticeSink>,
     /// The pages of each site run in a process of their own. The program has to call
     /// [`page_process::be_one_if_asked`] first of all then.
     pub page_processes: bool,
+    /// Pages have WebGPU (`navigator.gpu`). Only with [`Self::page_processes`]: what
+    /// talks to the graphics card for them is a process of its own too.
+    pub webgpu: bool,
 }
+
+/// [`Config::open_tab`]. Called on a thread of the engine's.
+pub type TabOpener = Arc<dyn Fn(&str, &str, bool) + Send + Sync>;
+
+/// [`Config::site_notices`]. Called on a thread of the engine's.
+pub type SiteNoticeSink = Arc<dyn Fn(SiteNotice) + Send + Sync>;
 
 /// What pages are painted with.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -525,6 +556,9 @@ pub enum Event {
     },
     /// The page's content process failed.
     Crashed(String),
+    /// After [`Event::Crashed`]: the engine has no page to show in the crashed one's place (it was
+    /// the view's first, and still on its way). The view is to be closed, and another made.
+    NoPageLeft,
     /// The view's painting ended (a thread of it panicked): nothing is painted in this view any
     /// more, and the page in it runs on unseen. The view is to be closed, and another made.
     PaintingLost(String),
@@ -764,6 +798,12 @@ pub struct PickRequest {
 /// calls change nothing. `KWEB_CONTROLS_CSS` names a file to take instead.
 pub fn set_control_styles(css: String) {
     page_process::CONTROL_STYLES.set(css)
+}
+
+/// The font family that the desktop writes its windows in, for pages that ask for `system-ui`.
+/// To be called before the engine starts.
+pub fn set_interface_font(family: String) {
+    fonts::set_interface_font(family)
 }
 
 pub use script::pickers::DateFormats;
@@ -1018,6 +1058,7 @@ pub(crate) enum ViewCmd {
         forward: bool,
     },
     Reload,
+    ReloadAnew,
     Stop,
     GoBack,
     GoForward,
@@ -1391,6 +1432,46 @@ pub fn set_local_storage(enabled: bool) {
     net_traits::site_rules::set_local_storage(enabled);
 }
 
+/// Whether pages have service workers (they do, as it starts): scripts that answer for a site's
+/// pages, without a network too. Can be called at any time: pages loaded from then on follow
+/// it, and workers that run end.
+pub fn set_service_workers(enabled: bool) {
+    net_traits::service_workers::set_on(enabled);
+}
+
+/// A site's service worker, as it is registered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServiceWorker {
+    pub id: u64,
+    /// The pages it answers for: those whose address begins so.
+    pub scope: String,
+    pub host: String,
+    /// What its scripts and those of its origin's others take on disk.
+    pub size: u64,
+}
+
+/// The profile's service workers (not private windows', nor containers'): the engine's, if it
+/// runs; else those kept in its folder.
+pub fn service_workers(profile: Option<&std::path::Path>) -> Vec<ServiceWorker> {
+    use net_traits::service_workers::keeper;
+    let all = match profile {
+        Some(root) => keeper::kept_in(root),
+        None => keeper::all(),
+    };
+    let own = all.into_iter().filter(|(about, _)| !about.private && about.container.is_empty());
+    own.map(|(about, size)| ServiceWorker { id: about.id, host: about.scope.host_str().unwrap_or("").to_owned(), scope: about.scope.as_str().to_owned(), size })
+        .collect()
+}
+
+/// Forgets one of them.
+pub fn forget_service_worker(profile: Option<&std::path::Path>, id: u64) {
+    use net_traits::service_workers::keeper;
+    match profile {
+        Some(root) => keeper::forget_in(root, id),
+        None => keeper::forget(id),
+    }
+}
+
 /// Whether pages' own scripts run (on as it starts). Can be called at any time: pages
 /// loaded from then on follow it.
 pub fn set_scripts_enabled(enabled: bool) {
@@ -1409,6 +1490,12 @@ pub fn set_connect_names(names: Vec<(String, String)>) {
 /// starts). Can be called at any time.
 pub fn set_send_referer(send: bool) {
     net_traits::site_rules::set_send_referer(send);
+}
+
+/// Whether sites can subscribe to push messages, for the pages opened from now on: without
+/// it they find no `PushManager` and the like. (Off as it starts.)
+pub fn set_push(on: bool) {
+    script::push::set_available(on);
 }
 
 /// The key the cookie jars and HTTP-auth caches are sealed with on disk, and whether
@@ -1649,8 +1736,11 @@ impl Engine {
                 "opfs",
                 // (The Cache API's: site data, as in Firefox.)
                 "caches",
+                "serviceworkers",
             ],
-            (true, false) => &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage", "opfs", "caches"],
+            (true, false) => {
+                &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage", "opfs", "caches", "serviceworkers"]
+            }
             (false, true) => &["cachestorage", "http-cache.sqlite3", "http-cache.sqlite3-wal", "http-cache.sqlite3-shm"],
             (false, false) => &[],
         };
@@ -1740,6 +1830,10 @@ impl View {
     }
     pub fn reload(&self) {
         self.send(ViewCmd::Reload)
+    }
+    /// The same past the caches, and past the service worker that answers for the page.
+    pub fn reload_anew(&self) {
+        self.send(ViewCmd::ReloadAnew)
     }
     /// The browser's Stop: what is still loading is stopped (a navigation still waiting
     /// for its page is called off, the page shown stops loading), and a script that has
@@ -1916,6 +2010,15 @@ impl View {
         self.send(ViewCmd::Evaluate(id, format!("//kweb:{world}:d{document}\n{script}")));
         id
     }
+    /// Which documents the view shows, the page's own first and those of all its frames, also of
+    /// other sites'. The answer is a list as a script's would be, of `{frame, parent, document,
+    /// url}`: `document` as for [`Self::evaluate_in_document`], and numbers for the frame and
+    /// the one it is in, which stay when it goes elsewhere (0: the page, whose parent is -1).
+    pub fn list_frames(&self) -> u64 {
+        let id = next_id();
+        self.send(ViewCmd::Evaluate(id, servo_constellation_traits::LIST_FRAMES.into()));
+        id
+    }
     /// Puts values into the fields of one document (as [`Self::evaluate_in_document`]), as if
     /// the user had typed them: saved logins and addresses. `fields` is a JSON list of
     /// `{at, name, id, value, seen}`: which of the document's `input`, `select` and
@@ -1981,9 +2084,9 @@ impl View {
             let _ = tx.send(Cmd::View(id, ViewCmd::Located(place)));
         }
     }
-    /// A notification ([`Event::Notice`]) was clicked.
-    pub fn notice_clicked(&self, id: u64) {
-        script::notices::happened(id, script::notices::Outcome::Clicked)
+    /// A notification ([`Event::Notice`]) was clicked, or this one of its buttons.
+    pub fn notice_clicked(&self, id: u64, button: Option<usize>) {
+        script::notices::clicked(id, button)
     }
     /// It is gone, or could not be shown.
     pub fn notice_closed(&self, id: u64, shown: bool) {

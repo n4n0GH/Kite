@@ -62,10 +62,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
                          response_sender,
                          self.servo_errors.sender(),
                      );
-@@ -870,14 +883,21 @@
+@@ -870,14 +883,26 @@
      fn handle_constellation_embedder_message(&self, message: ConstellationToEmbedderMsg) {
          match message {
              ConstellationToEmbedderMsg::ShutdownComplete => self.finish_shutting_down(),
++            ConstellationToEmbedderMsg::NoPageLeft(webview_id) => {
++                if let Some(webview) = self.get_webview_handle(webview_id) {
++                    webview.delegate().notify_no_page_left(webview);
++                }
++            },
 +            ConstellationToEmbedderMsg::NavigationCalledOff(webview_id) => {
 +                if let Some(webview) = self.get_webview_handle(webview_id) {
 +                    webview.delegate().notify_navigation_called_off(webview);
@@ -84,7 +89,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
                          pipeline_id,
                          constellation_proxy: self.constellation_proxy.clone(),
                          response_sent: false,
-@@ -1080,6 +1100,46 @@
+@@ -1080,6 +1105,46 @@
          });
  
          let protocols = Arc::new(protocols);
@@ -131,7 +136,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          let (public_resource_threads, private_resource_threads, async_runtime) =
              new_resource_threads(
                  devtools_sender.clone(),
-@@ -1092,11 +1152,25 @@
+@@ -1092,11 +1157,25 @@
                  protocols.clone(),
              );
  
@@ -158,7 +163,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  
          create_constellation(
              embedder_to_constellation_receiver,
-@@ -1114,6 +1188,7 @@
+@@ -1114,6 +1193,7 @@
              async_runtime,
              public_storage_threads.clone(),
              private_storage_threads.clone(),
@@ -166,7 +171,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          );
  
          net::connector::prewarm_tls();
-@@ -1190,6 +1265,15 @@
+@@ -1190,6 +1270,15 @@
          log::set_max_level(filter);
      }
  
@@ -182,7 +187,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
      pub fn create_memory_report(&self, snd: GenericCallback<MemoryReportResult>) {
          self.0
              .constellation_proxy
-@@ -1309,8 +1393,9 @@
+@@ -1309,8 +1398,9 @@
          event_loop_waker_clone.wake();
      };
  
@@ -194,7 +199,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
      let cross_process_paint_api = CrossProcessPaintApi::new(generic_callback);
      let paint_proxy = PaintProxy {
          sender,
-@@ -1339,6 +1424,7 @@
+@@ -1339,6 +1429,7 @@
      async_runtime: Box<dyn net_traits::AsyncRuntime>,
      public_storage_threads: StorageThreads,
      private_storage_threads: StorageThreads,
@@ -202,7 +207,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  ) {
      // Global configuration options, parsed from the command line.
      let opts = opts::get();
-@@ -1367,6 +1453,7 @@
+@@ -1367,6 +1458,7 @@
          private_resource_threads,
          public_storage_threads,
          private_storage_threads,
@@ -210,7 +215,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          time_profiler_chan,
          mem_profiler_chan,
          #[cfg(feature = "webxr")]
-@@ -1419,33 +1506,61 @@
+@@ -1376,8 +1468,6 @@
+         #[cfg(feature = "webgl")]
+         webgl_threads: Some(paint.webgl_threads()),
+         webrender_external_image_id_manager: paint.webrender_external_image_id_manager(),
+-        #[cfg(feature = "webgpu")]
+-        wgpu_image_map: paint.webgpu_image_map(),
+         async_runtime,
+         privileged_urls,
+         wake_lock_provider: Box::new(DefaultWakeLockDelegate),
+@@ -1419,33 +1509,61 @@
      }
  }
  
@@ -292,7 +306,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  
      // Enter the sandbox if necessary.
      if opts::get().sandbox {
-@@ -1453,53 +1568,77 @@
+@@ -1453,53 +1571,103 @@
      }
  
      let _js_engine_setup = script::init();
@@ -304,6 +318,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
 +    // (kweb) All the event loops of the site come here, one after the other, until there will
 +    // be no more; Servo's processes had one each.
 +    let mut script_threads = Vec::new();
++    let mut service_workers = Vec::new();
 +    let mut content = Some(first);
 +    while let Some(unprivileged_content) = content {
 +        match unprivileged_content {
@@ -314,23 +329,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
 +                ));
 +            },
 +            UnprivilegedContent::ServiceWorker(content) => {
-+                content.start::<ServiceWorkerManager>();
++                let run = content.run();
++                let images = Arc::new(ImageCacheFactoryImpl::new(
++                    content.broken_image_icon_data.clone(),
++                ));
++                match content.start::<ServiceWorkerManager>(images) {
++                    Ok(thread) => service_workers.push(thread),
++                    Err(error) => {
++                        warn!("A service worker has no thread: {error}");
++                        script::service_workers::could_not_begin(run);
++                    },
++                }
 +            },
 +        }
 +        script_threads.retain(|(script, _)| !script.is_finished());
++        service_workers.retain(|thread| !thread.is_finished());
 +        content = unprivileged_content_receiver.recv().ok();
 +    }
- 
--            set_logger(
++
 +    for (script, background_hang_monitor) in script_threads {
 +        if script.join().is_err() {
 +            warn!("A script thread of a page process panicked.");
 +        }
 +        let _ = background_hang_monitor.join();
 +    }
++    // (kweb) A service worker never keeps the process: one that doesn't end when told to ends
++    // with it.
++    script::service_workers::end_all();
++    let long_enough = std::time::Instant::now() + std::time::Duration::from_secs(2);
++    for thread in service_workers {
++        while !thread.is_finished() {
++            if std::time::Instant::now() > long_enough {
++                std::mem::forget(_js_engine_setup);
++                return;
++            }
++            std::thread::sleep(std::time::Duration::from_millis(10));
++        }
++        let _ = thread.join();
++    }
 +
 +    StyleThreadPool::shutdown();
-+
+ 
+-            set_logger(
 +    // Shut down the `FetchThread` if it had been started in the course of execution.
 +    FetchThread::exit();
 +}
@@ -707,7 +747,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
      message: String,
      current_value: String,
      response_sender: GenericSender<PromptResponse>,
-@@ -996,6 +1072,10 @@
+@@ -996,6 +1072,13 @@
      /// Whether or not to allow a [`WebView`] to load a URL in its main frame or one of its
      /// nested `<iframe>`s. [`NavigationRequest`]s are accepted by default.
      fn request_navigation(&self, _webview: WebView, _navigation_request: NavigationRequest) {}
@@ -715,10 +755,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
 +    /// [`NavigationRequest`] with `main_frame`) was called off once the server had
 +    /// answered: there was nothing to show (a 204), or a file to save. The page stays.
 +    fn notify_navigation_called_off(&self, _webview: WebView) {}
++    /// (kweb) After a crash (`notify_crashed`) no page could be put in the crashed one's
++    /// place. The [`WebView`] takes no address any more: another is to be made.
++    fn notify_no_page_left(&self, _webview: WebView) {}
      /// Whether or not to allow a [`WebView`]  to unload a `Document` in its main frame or one
      /// of its nested `<iframe>`s. By default, unloads are allowed.
      fn request_unload(&self, _webview: WebView, _unload_request: AllowOrDenyRequest) {}
-@@ -1236,6 +1316,11 @@
+@@ -1236,6 +1319,12 @@
              referrer_url: None,
              is_for_main_frame: false,
              is_redirect: false,
@@ -727,6 +770,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
 +            is_websocket: false,
 +            is_beacon: false,
 +            is_refused: false,
++            of_service_worker: None,
          };
          let web_resource_response = || {
              WebResourceResponse::new(
@@ -757,7 +801,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
          // There are two possibilities here. Either the WebView is a new toplevel
          // WebView in which case `Self::create_new_webview_responder` is `None` or this
          // is the response to a `WebViewDelegate::request_create_new` method in which
-@@ -520,6 +528,15 @@
+@@ -338,7 +346,11 @@
+     }
+ 
+     pub(crate) fn set_load_status(self, new_value: LoadStatus) {
+-        if self.inner().load_status == new_value {
++        // (kweb) A page that starts is always told of. A new view and one that loads its page
++        // again count as started before there is a document: the news came only with the page's
++        // text then, after its first scripts, and Kite took what those had asked the user
++        // for as the page before's.
++        if self.inner().load_status == new_value && new_value != LoadStatus::Started {
+             return;
+         }
+         self.inner_mut().load_status = new_value;
+@@ -520,6 +532,15 @@
              .expect("BUG: invalid WebView instance");
      }
  
@@ -773,10 +830,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
      /// Notify this [`WebView`] of a change to the system theme (e.g. light or dark mode).
      pub fn notify_theme_change(&self, theme: Theme) {
          self.servo()
-@@ -557,6 +574,19 @@
+@@ -556,12 +577,45 @@
+             ))
      }
  
-     /// Reload the currently loaded page in this [`WebView`].
 +    /// (kweb) The browser's Stop: a navigation still waiting for its page is called off,
 +    /// and the page shown stops loading, as by `window.stop()`.
 +    pub fn stop(&self) {
@@ -790,10 +847,37 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
 +        );
 +    }
 +
+     /// Reload the currently loaded page in this [`WebView`].
      pub fn reload(&self) {
++        self.load_again(false);
++    }
++
++    /// (kweb) The same, past the caches and the service worker that may answer for the page.
++    pub fn reload_anew(&self) {
++        self.load_again(true);
++    }
++
++    /// (kweb) Loads this address past the caches and any service worker, in place of what is on
++    /// its way.
++    pub fn load_anew(&self, url: Url) {
++        let mut headers = http::HeaderMap::new();
++        headers.insert(
++            net_traits::request::USER_NAVIGATION_HEADER,
++            http::HeaderValue::from_static(net_traits::request::LOADED_ANEW),
++        );
++        self.load_request(UrlRequest::new(url).headers(headers));
++    }
++
++    fn load_again(&self, anew: bool) {
          self.inner_mut().load_status = LoadStatus::Started;
          self.servo()
-@@ -1141,6 +1171,10 @@
+             .constellation_proxy()
+-            .send(EmbedderToConstellationMessage::Reload(self.id()))
++            .send(EmbedderToConstellationMessage::Reload(self.id(), anew))
+     }
+ 
+     /// Whether or not this [`WebView`] can go backward in its navigation history.
+@@ -1141,6 +1195,10 @@
      #[cfg(feature = "gamepad")]
      gamepad_delegate: Option<Rc<dyn GamepadDelegate>>,
      geolocation_delegate: Option<Rc<dyn GeolocationDelegate>>,
@@ -804,7 +888,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
  }
  
  impl WebViewBuilder {
-@@ -1161,6 +1195,8 @@
+@@ -1161,6 +1219,8 @@
              #[cfg(feature = "gamepad")]
              gamepad_delegate: None,
              geolocation_delegate: None,
@@ -813,7 +897,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/web
          }
      }
  
-@@ -1229,6 +1265,22 @@
+@@ -1229,6 +1289,22 @@
          self
      }
  

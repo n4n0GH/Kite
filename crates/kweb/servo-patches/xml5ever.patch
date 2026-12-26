@@ -1,3 +1,441 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/src/serialize/mod.rs b/xml5ever/src/serialize/mod.rs
+--- a/xml5ever/src/serialize/mod.rs
++++ b/xml5ever/src/serialize/mod.rs
+@@ -78,8 +78,11 @@
+             '&' => writer.write_all(b"&amp;"),
+             '\'' if attr_mode => writer.write_all(b"&apos;"),
+             '"' if attr_mode => writer.write_all(b"&quot;"),
+-            '<' if !attr_mode => writer.write_all(b"&lt;"),
+-            '>' if !attr_mode => writer.write_all(b"&gt;"),
++            // (kweb) In attributes too, where XML allows no `<` either: the picture made of an
++            // `<svg>` with `data-name="&lt;Group&gt;"` (Apple's App Store badge) could not be
++            // read back, and nothing was drawn.
++            '<' => writer.write_all(b"&lt;"),
++            '>' => writer.write_all(b"&gt;"),
+             c => writer.write_fmt(format_args!("{c}")),
+         }?;
+     }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/src/tokenizer/char_ref/mod.rs b/xml5ever/src/tokenizer/char_ref/mod.rs
+--- a/xml5ever/src/tokenizer/char_ref/mod.rs
++++ b/xml5ever/src/tokenizer/char_ref/mod.rs
+@@ -39,6 +39,8 @@
+     Octothorpe,
+     Numeric(u32), // base
+     NumericSemicolon,
++    /// (kweb) The name of what may be an entity the document declares.
++    Entity,
+     Named,
+     BogusName,
+ }
+@@ -53,6 +55,9 @@
+     seen_digit: bool,
+     hex_marker: Option<char>,
+ 
++    /// (kweb) That it was an entity the document declares, and its name.
++    pub(super) entity: Option<StrTendril>,
++
+     name_buf_opt: Option<StrTendril>,
+     name_match: Option<(u32, u32)>,
+     name_len: usize,
+@@ -70,6 +75,7 @@
+             num_too_big: false,
+             seen_digit: false,
+             hex_marker: None,
++            entity: None,
+             name_buf_opt: None,
+             name_match: None,
+             name_len: 0,
+@@ -127,6 +133,7 @@
+             Octothorpe => self.do_octothorpe(tokenizer, input),
+             Numeric(base) => self.do_numeric(tokenizer, base, input),
+             NumericSemicolon => self.do_numeric_semicolon(tokenizer, input),
++            Entity => self.do_entity(tokenizer, input),
+             Named => self.do_named(tokenizer, input),
+             BogusName => self.do_bogus_name(tokenizer, input),
+         }
+@@ -146,7 +153,7 @@
+                 Progress
+             },
+             Some(_) => {
+-                self.state = Named;
++                self.state = if tokenizer.has_entities() { Entity } else { Named };
+                 self.name_buf_opt = Some(StrTendril::new());
+                 Progress
+             },
+@@ -272,6 +279,30 @@
+         self.finish_one(c)
+     }
+ 
++    /// (kweb) `&name;` for an entity of the document. If it is none of them, the name is read
++    /// once more, as in any other document.
++    fn do_entity<Sink: TokenSink>(
++        &mut self,
++        tokenizer: &XmlTokenizer<Sink>,
++        input: &BufferQueue,
++    ) -> Status {
++        let Some(c) = tokenizer.get_char(input) else {
++            return Stuck;
++        };
++        if c == ';' && tokenizer.is_entity(self.name_buf()) {
++            self.entity = self.name_buf_opt.take();
++            return self.finish_none();
++        }
++        self.name_buf_mut().push_char(c);
++        if c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':') {
++            return Progress;
++        }
++        self.unconsume_name(tokenizer, input);
++        self.name_buf_opt = Some(StrTendril::new());
++        self.state = Named;
++        Progress
++    }
++
+     fn do_named<Sink: TokenSink>(
+         &mut self,
+         tokenizer: &XmlTokenizer<Sink>,
+@@ -438,6 +469,11 @@
+                     self.finish_numeric(tokenizer);
+                 },
+ 
++                Entity => {
++                    self.unconsume_name(tokenizer, input);
++                    self.finish_none();
++                },
++
+                 Named => drop(self.finish_named(tokenizer, None, input)),
+ 
+                 BogusName => {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/src/tokenizer/entities.rs b/xml5ever/src/tokenizer/entities.rs
+--- a/xml5ever/src/tokenizer/entities.rs
++++ b/xml5ever/src/tokenizer/entities.rs
+@@ -0,0 +1,327 @@
++// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
++// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
++// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
++// option.
++
++//! (kweb) The entities a document declares in its own document type declaration:
++//!
++//! ```xml
++//! <!DOCTYPE svg PUBLIC "…" "…" [ <!ENTITY ns_svg "http://www.w3.org/2000/svg"> ]>
++//! <svg xmlns="&ns_svg;">
++//! ```
++//!
++//! Drawing programs write SVG files so, and the declaration used to end at the first `>` in
++//! the brackets, with the names unknown. Of the declarations in the brackets only those of
++//! general entities with their text in them are read; nothing is fetched.
++
++use std::cell::Cell;
++use std::collections::HashMap;
++
++/// How much text entities may add to a document, all in all, before none is put in any more:
++/// a few that name each other can stand for more than there is memory.
++const MOST_TEXT: usize = 8 * 1024 * 1024;
++/// What putting one in counts for beside its length.
++const EACH: usize = 64;
++const DEEPEST: usize = 32;
++
++#[derive(Clone, Copy, Default, PartialEq)]
++enum Place {
++    #[default]
++    Between,
++    Declaration,
++    Quoted(char),
++    Comment,
++    Instruction,
++}
++
++#[derive(Default)]
++pub(super) struct Entities {
++    texts: HashMap<String, String>,
++    used: Cell<usize>,
++    /// Where in the brackets the tokenizer is, and the declaration it is in.
++    place: Place,
++    declaration: String,
++}
++
++impl Entities {
++    pub(super) fn is_empty(&self) -> bool {
++        self.texts.is_empty()
++    }
++
++    pub(super) fn is_known(&self, name: &str) -> bool {
++        self.texts.contains_key(name)
++    }
++
++    /// A character in the brackets. Whether it is the one that ends them.
++    pub(super) fn read(&mut self, c: char) -> bool {
++        if self.place == Place::Between {
++            match c {
++                ']' => return true,
++                '<' => {
++                    self.place = Place::Declaration;
++                    self.declaration.clear();
++                    self.declaration.push(c);
++                },
++                _ => {},
++            }
++            return false;
++        }
++        self.declaration.push(c);
++        let is_over = match self.place {
++            Place::Between => false,
++            Place::Quoted(quote) => {
++                if c == quote {
++                    self.place = Place::Declaration;
++                }
++                false
++            },
++            Place::Comment => self.declaration.len() > 6 && self.declaration.ends_with("-->"),
++            Place::Instruction => self.declaration.ends_with("?>"),
++            Place::Declaration => match c {
++                '"' | '\'' => {
++                    self.place = Place::Quoted(c);
++                    false
++                },
++                '-' if self.declaration == "<!--" => {
++                    self.place = Place::Comment;
++                    false
++                },
++                '?' if self.declaration == "<?" => {
++                    self.place = Place::Instruction;
++                    false
++                },
++                '>' => {
++                    self.declare();
++                    true
++                },
++                _ => false,
++            },
++        };
++        if is_over {
++            self.place = Place::Between;
++        }
++        false
++    }
++
++    fn declare(&mut self) {
++        fn is_space(c: char) -> bool {
++            matches!(c, ' ' | '\t' | '\n' | '\r')
++        }
++        let Some(rest) = self.declaration.strip_prefix("<!ENTITY") else {
++            return;
++        };
++        let Some((name, rest)) = rest.trim_start_matches(is_space).split_once(is_space) else {
++            return;
++        };
++        // (One for use in the brackets, `%`, or one whose text is elsewhere, is not read.)
++        let rest = rest.trim_start_matches(is_space);
++        let Some(quote) = rest.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
++            return;
++        };
++        let Some((text, _)) = rest[1..].split_once(quote) else {
++            return;
++        };
++        if name == "%" || name.is_empty() || predefined(name).is_some() {
++            return;
++        }
++        // The first one counts.
++        if !self.texts.contains_key(name) {
++            self.texts.insert(name.to_owned(), with_characters(text));
++        }
++    }
++
++    /// What is to be read in place of `&name;` between tags.
++    pub(super) fn text(&self, name: &str) -> Option<&str> {
++        let text = self.texts.get(name)?;
++        let used = self.used.get().saturating_add(text.len() + EACH);
++        if used > MOST_TEXT {
++            return None;
++        }
++        self.used.set(used);
++        Some(text)
++    }
++
++    /// What `&name;` stands for in an attribute, where a quotation mark in it does not end the
++    /// value.
++    pub(super) fn value(&self, name: &str) -> Option<String> {
++        let mut value = String::new();
++        self.add_value(name, 0, &mut value)?;
++        Some(value)
++    }
++
++    fn add_value(&self, name: &str, depth: usize, value: &mut String) -> Option<()> {
++        if depth > DEEPEST {
++            return None;
++        }
++        let mut rest = self.text(name)?;
++        while let Some((before, after)) = rest.split_once('&') {
++            value.push_str(before);
++            rest = after;
++            // (A name has no `&` in it. Looked for as far as the last `;`, a text of nothing but
++            // `&` took hours.)
++            let end = after.find(['&', ';']).filter(|end| after.as_bytes()[*end] == b';');
++            let Some((reference, after)) = end.map(|end| (&after[..end], &after[end + 1..])) else {
++                value.push('&');
++                continue;
++            };
++            if let Some(c) = character(reference).or_else(|| predefined(reference)) {
++                value.push(c);
++            } else if self.texts.contains_key(reference) {
++                self.add_value(reference, depth + 1, value)?;
++            } else {
++                value.push('&');
++                continue;
++            }
++            rest = after;
++        }
++        value.push_str(rest);
++        Some(())
++    }
++}
++
++/// The five that need no declaration.
++fn predefined(name: &str) -> Option<char> {
++    Some(match name {
++        "lt" => '<',
++        "gt" => '>',
++        "amp" => '&',
++        "quot" => '"',
++        "apos" => '\'',
++        _ => return None,
++    })
++}
++
++/// The character of `#60` or `#x3c`.
++fn character(reference: &str) -> Option<char> {
++    let number = reference.strip_prefix('#')?;
++    let number = match number.strip_prefix('x') {
++        Some(number) => u32::from_str_radix(number, 16),
++        None => number.parse(),
++    };
++    char::from_u32(number.ok()?).filter(|c| *c != '\0')
++}
++
++/// The text of an entity as it is declared: the characters written as numbers put in.
++fn with_characters(text: &str) -> String {
++    let mut whole = String::with_capacity(text.len());
++    let mut rest = text;
++    while let Some((before, after)) = rest.split_once("&#") {
++        whole.push_str(before);
++        rest = after;
++        // (No `&#…;` that is longer has a meaning.)
++        let end = after.bytes().take(12).position(|b| b == b';');
++        let c = end.and_then(|end| {
++            let (number, after) = after.split_at(end);
++            character(&format!("#{number}")).map(|c| (c, &after[1..]))
++        });
++        match c {
++            Some((c, after)) => {
++                whole.push(c);
++                rest = after;
++            },
++            None => whole.push_str("&#"),
++        }
++    }
++    whole.push_str(rest);
++    whole
++}
++
++#[cfg(test)]
++mod tests {
++    use std::cell::RefCell;
++
++    use markup5ever::TokenizerResult;
++    use markup5ever::buffer_queue::BufferQueue;
++
++    use crate::tendril::SliceExt;
++    use crate::tokenizer::{ProcessResult, TagKind, Token, TokenSink, XmlTokenizer};
++
++    #[derive(Default)]
++    struct Sink(RefCell<String>);
++
++    impl TokenSink for Sink {
++        type Handle = ();
++
++        fn process_token(&self, token: Token) -> ProcessResult<()> {
++            let mut out = self.0.borrow_mut();
++            match token {
++                Token::Characters(text) => out.push_str(&text),
++                Token::Doctype(doctype) => {
++                    out.push_str(&format!("[{}]", doctype.name.as_deref().unwrap_or("-")));
++                },
++                Token::Tag(tag) => {
++                    let end = if tag.kind == TagKind::EndTag { "/" } else { "" };
++                    out.push_str(&format!("<{end}{}", tag.name.local));
++                    for attribute in tag.attrs {
++                        out.push_str(&format!(" {}={}", attribute.name.local, attribute.value));
++                    }
++                    out.push('>');
++                },
++                Token::Comment(text) => out.push_str(&format!("<!--{text}-->")),
++                _ => {},
++            }
++            ProcessResult::Continue
++        }
++    }
++
++    fn read_in(document: &str, size: usize) -> String {
++        let tokenizer = XmlTokenizer::new(Sink::default(), Default::default());
++        let characters: Vec<char> = document.chars().collect();
++        let input = BufferQueue::default();
++        for part in characters.chunks(size) {
++            input.push_back(part.iter().collect::<String>().to_tendril());
++            assert!(matches!(tokenizer.feed(&input), TokenizerResult::Done));
++        }
++        tokenizer.end();
++        tokenizer.sink.0.take()
++    }
++
++    fn read(document: &str) -> String {
++        let whole = read_in(document, usize::MAX);
++        assert_eq!(whole, read_in(document, 1));
++        whole
++    }
++
++    #[test]
++    fn declared_entities() {
++        let doctype = r#"<!DOCTYPE a PUBLIC "p" "s" [
++            <!-- ]> <!ENTITY e "no"> --> <?no <!ENTITY e "no"> ?>
++            <!ELEMENT a (#PCDATA)> <!ENTITY % e "no"> <!ENTITY far SYSTEM "x.ent">
++            <!ENTITY e "one &#60;b/> &f;"> <!ENTITY f 'tw"o]>'> <!ENTITY f "three">
++            <!ENTITY and "&#38;#38;"> <!ENTITY amp "x">
++        ] >"#;
++        let with = |rest: &str| read(&format!("{doctype}{rest}"));
++        assert_eq!(with("<a>&e;</a>"), r#"[a]<a>one <b> tw"o]></a>"#);
++        assert_eq!(with(r#"<a x="&f;" y='-&f;&#33;'/>"#), r#"[a]<a x=tw"o]> y=-tw"o]>!>"#);
++        assert_eq!(with("<a x='&and;&amp;'>&and;&amp;&lt;</a>"), "[a]<a x=&&>&&<</a>");
++        assert_eq!(with("<a>&far; &g; &f &nbsp;</a>"), "[a]<a>&far; &g; &f \u{a0}</a>");
++    }
++
++    #[test]
++    fn doctypes_without_entities() {
++        assert_eq!(read("<!DOCTYPE a><a>&f;</a>"), "[a]<a>&f;</a>");
++        assert_eq!(read("<!DOCTYPE a[]><a/>"), "[a]<a>");
++        assert_eq!(read("<!DOCTYPE a SYSTEM 's'[ ]><a/>"), "[a]<a>");
++        assert_eq!(read("<!DOCTYPE a [ <!ENTITY b '"), "[a]");
++    }
++
++    #[test]
++    fn entities_that_never_end() {
++        let ring = "<!DOCTYPE a [<!ENTITY a '&b;'><!ENTITY b '&a;'>]>";
++        assert!(read_in(&format!("{ring}<a>&a;</a>"), usize::MAX).starts_with("[a]<a>&"));
++        assert_eq!(read(&format!("{ring}<a b='&a;'/>")), "[a]<a b=&a;>");
++        let mut laughs = String::from("<!DOCTYPE a [<!ENTITY l0 'ha'>");
++        for n in 1..12 {
++            let one = format!("&l{};", n - 1);
++            laughs += &format!("<!ENTITY l{n} '{}'>", one.repeat(10));
++        }
++        assert!(read_in(&format!("{laughs}]><a>&l11;</a>"), usize::MAX).len() < 20_000_000);
++        assert!(read_in(&format!("{laughs}]><a b='&l11;'/>"), usize::MAX).len() < 20_000_000);
++        // Nor one that takes long to look through.
++        let many = "&".repeat(1 << 20);
++        let with = |text: &str| read_in(&format!("<!DOCTYPE a [<!ENTITY e '{text}'>]><a b='&e;'/>"), usize::MAX);
++        for (end, read) in [("", ""), (";", ";"), ("amp;", "")] {
++            assert!(with(&format!("{many}{end}")) == format!("[a]<a b={many}{read}>"));
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/src/tokenizer/interface.rs b/xml5ever/src/tokenizer/interface.rs
 --- a/xml5ever/src/tokenizer/interface.rs
 +++ b/xml5ever/src/tokenizer/interface.rs
@@ -13,7 +451,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/src/tokenizer/mod.rs b/xml5ever/src/tokenizer/mod.rs
 --- a/xml5ever/src/tokenizer/mod.rs
 +++ b/xml5ever/src/tokenizer/mod.rs
-@@ -21,7 +21,7 @@
+@@ -8,6 +8,7 @@
+ // except according to those terms.
+ 
+ mod char_ref;
++mod entities;
+ mod interface;
+ mod qname;
+ pub mod states;
+@@ -21,7 +22,7 @@
  use crate::tendril::StrTendril;
  use crate::{buffer_queue, Attribute, QualName, SmallCharSet};
  use log::debug;
@@ -22,7 +468,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/
  use std::borrow::Cow::{self, Borrowed};
  use std::cell::{Cell, RefCell, RefMut};
  use std::cmp::Reverse;
-@@ -150,6 +150,9 @@
+@@ -147,9 +148,15 @@
+ 
+     current_doctype: RefCell<Doctype>,
+ 
++    /// (kweb) What the document type declaration declares.
++    entities: RefCell<entities::Entities>,
++
      /// Current comment.
      current_comment: RefCell<StrTendril>,
  
@@ -32,7 +484,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/
      /// Current processing instruction target.
      current_pi_target: RefCell<StrTendril>,
  
-@@ -189,6 +192,7 @@
+@@ -189,9 +196,11 @@
              current_attr_name: RefCell::new(StrTendril::new()),
              current_attr_value: RefCell::new(StrTendril::new()),
              current_comment: RefCell::new(StrTendril::new()),
@@ -40,7 +492,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/
              current_pi_data: RefCell::new(StrTendril::new()),
              current_pi_target: RefCell::new(StrTendril::new()),
              current_doctype: RefCell::new(Doctype::default()),
-@@ -484,6 +488,13 @@
++            entities: Default::default(),
+             state_profile: RefCell::new(BTreeMap::new()),
+             time_in_sink: Cell::new(0),
+         }
+@@ -484,6 +493,13 @@
          self.process_token(Token::Comment(comment));
      }
  
@@ -54,7 +510,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/
      fn emit_current_doctype(&self) {
          let doctype = self.current_doctype.take();
          self.process_token(Token::Doctype(doctype));
-@@ -541,6 +552,8 @@
+@@ -541,6 +557,8 @@
      ( $me:ident : append_comment $c:expr           ) => ( $me.current_comment.borrow_mut().push_slice($c)     );
      ( $me:ident : emit_comment                     ) => ( $me.emit_current_comment()                          );
      ( $me:ident : clear_comment                    ) => ( $me.current_comment.borrow_mut().clear()            );
@@ -63,7 +519,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/
      ( $me:ident : create_doctype                   ) => ( *$me.current_doctype.borrow_mut() = Doctype::default() );
      ( $me:ident : push_doctype_name $c:expr        ) => ( option_push(&mut $me.current_doctype.borrow_mut().name, $c) );
      ( $me:ident : push_doctype_id $k:ident $c:expr ) => ( option_push(&mut $me.doctype_id($k), $c)            );
-@@ -850,22 +863,22 @@
+@@ -850,22 +868,22 @@
              XmlState::Cdata => loop {
                  match get_char!(self, input) {
                      ']' => go!(self: to XmlState::CdataBracket),
@@ -91,7 +547,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/
                  }
              },
              //§ tag-name-state
-@@ -1196,7 +1209,7 @@
+@@ -995,6 +1013,7 @@
+                 match get_char!(self, input) {
+                     '\t' | '\n' | '\x0C' | ' ' => go!(self: to XmlState::AfterDoctypeName),
+                     '>' => go!(self: emit_doctype; to XmlState::Data),
++                    '[' => go!(self: to XmlState::InternalSubset),
+                     c => go!(self: push_doctype_name (c.to_ascii_lowercase());
+                                   to XmlState::DoctypeName),
+                 }
+@@ -1009,6 +1028,7 @@
+                     match get_char!(self, input) {
+                         '\t' | '\n' | '\x0C' | ' ' => (),
+                         '>' => go!(self: emit_doctype; to XmlState::Data),
++                        '[' => go!(self: to XmlState::InternalSubset),
+                         _ => go!(self: error; to XmlState::BogusDoctype),
+                     }
+                 }
+@@ -1096,6 +1116,7 @@
+                 match get_char!(self, input) {
+                     '\t' | '\n' | '\x0C' | ' ' => (),
+                     '>' => go!(self: emit_doctype; to XmlState::Data),
++                    '[' => go!(self: to XmlState::InternalSubset),
+                     _ => go!(self: error; to XmlState::BogusDoctype),
+                 }
+             },
+@@ -1104,11 +1125,20 @@
+                 match get_char!(self, input) {
+                     '\t' | '\n' | '\x0C' | ' ' => (),
+                     '>' => go!(self: emit_doctype; to XmlState::Data),
++                    '[' => go!(self: to XmlState::InternalSubset),
+                     '\'' => go!(self: to XmlState::DoctypeIdentifierSingleQuoted(System)),
+                     '"' => go!(self: to XmlState::DoctypeIdentifierDoubleQuoted(System)),
+                     _ => go!(self: error; to XmlState::BogusDoctype),
+                 }
+             },
++            // (kweb) See `entities`. After the brackets only the `>` is left, as after the
++            // system identifier.
++            XmlState::InternalSubset => loop {
++                let c = get_char!(self, input);
++                if self.entities.borrow_mut().read(c) {
++                    go!(self: to XmlState::AfterDoctypeIdentifier(System));
++                }
++            },
+             //§ bogus_doctype_state
+             XmlState::BogusDoctype => loop {
+                 if get_char!(self, input) == '>' {
+@@ -1196,7 +1226,7 @@
              XmlState::EndTagState => go!(self: error_eof; emit '<'; emit '/'; to XmlState::Data),
              XmlState::TagEmpty => go!(self: error_eof; to XmlState::TagAttrNameBefore),
              XmlState::Cdata | XmlState::CdataBracket | XmlState::CdataEnd => {
@@ -100,7 +601,66 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/
              },
              XmlState::Pi => go!(self: error_eof; to XmlState::BogusComment),
              XmlState::PiTargetAfter => go!(self: reconsume XmlState::PiData),
-@@ -1299,17 +1312,13 @@
+@@ -1224,7 +1254,9 @@
+             | XmlState::BetweenDoctypePublicAndSystemIdentifiers => {
+                 go!(self: error_eof; emit_doctype; to XmlState::Data)
+             },
+-            XmlState::BogusDoctype => go!(self: emit_doctype; to XmlState::Data),
++            XmlState::BogusDoctype | XmlState::InternalSubset => {
++                go!(self: emit_doctype; to XmlState::Data)
++            },
+             XmlState::BogusComment => go!(self: emit_comment; to XmlState::Data),
+         }
+     }
+@@ -1255,12 +1287,47 @@
+         }
+     }
+ 
++    /// (kweb) Whether the document has declared any entities.
++    fn has_entities(&self) -> bool {
++        !self.entities.borrow().is_empty()
++    }
++
++    /// (kweb) Whether this is the name of one of them.
++    fn is_entity(&self, name: &str) -> bool {
++        self.entities.borrow().is_known(name)
++    }
++
++    /// (kweb) Puts in what a declared entity stands for. Between tags it is read as if it
++    /// stood in the document; in an attribute it is all text.
++    fn put_in_entity(&self, name: &str, input: &BufferQueue) {
++        let entities = self.entities.borrow();
++        if let XmlState::TagAttrValue(_) = self.state.get() {
++            let value = entities.value(name).unwrap_or_else(|| format!("&{name};"));
++            let mut current = self.current_attr_value.borrow_mut();
++            for c in value.chars() {
++                current.push_char(if matches!(c, '\t' | '\n' | '\r') { ' ' } else { c });
++            }
++            return;
++        }
++        match entities.text(name) {
++            Some(text) => input.push_front(StrTendril::from_slice(text)),
++            None => {
++                drop(entities);
++                self.emit_chars(format!("&{name};").into());
++            },
++        }
++    }
++
+     fn step_char_ref_tokenizer(&self, input: &BufferQueue) -> ProcessResult<Sink::Handle> {
+         let mut tok = self.char_ref_tokenizer.take().unwrap();
+         let outcome = tok.step(self, input);
+ 
+         let progress = match outcome {
+             char_ref::Done => {
++                if let Some(name) = tok.entity.take() {
++                    self.put_in_entity(&name, input);
++                    return ProcessResult::Continue;
++                }
+                 self.process_char_ref(tok.get_result());
+                 return ProcessResult::Continue;
+             },
+@@ -1299,17 +1366,13 @@
              self.current_attr_value.borrow_mut().clear();
          } else {
              let attr = Attribute {
@@ -122,6 +682,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/
          }
      }
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/src/tokenizer/states.rs b/xml5ever/src/tokenizer/states.rs
+--- a/xml5ever/src/tokenizer/states.rs
++++ b/xml5ever/src/tokenizer/states.rs
+@@ -147,6 +147,9 @@
+     /// Indicates that the parser has finished parsing a public identifier and now expects
+     /// a system identifier.
+     BetweenDoctypePublicAndSystemIdentifiers,
++    /// (kweb) Indicates that the parser is in the brackets of a document type definition, such as
++    /// `<!DOCTYPE svg [ ... ]>`.
++    InternalSubset,
+     /// Indicates that the parser is currently parsing an ill-formed document type defintion, such as
+     /// `<!DOCTYPE html what-is-this>`.
+     BogusDoctype,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/xml5ever/src/tree_builder/mod.rs b/xml5ever/src/tree_builder/mod.rs
 --- a/xml5ever/src/tree_builder/mod.rs
 +++ b/xml5ever/src/tree_builder/mod.rs

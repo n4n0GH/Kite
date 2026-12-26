@@ -2,9 +2,10 @@
 //! WebRTC standard has pages see it. No network and no clock here: what is agreed comes out as a
 //! `Plan` for `transport`.
 
-use crate::codecs::{self, Codec};
-use crate::sdp::{Attributes, Description, Format, Section};
+use crate::codecs::{self, Codec, Extension};
+use crate::sdp::{Attribute, Attributes, Description, Format, Section};
 use crate::{random_hex, random_name, Kind};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
@@ -15,7 +16,7 @@ pub enum Way {
 }
 
 impl Way {
-    pub fn new(sends: bool, receives: bool) -> Self {
+    pub const fn new(sends: bool, receives: bool) -> Self {
         match (sends, receives) {
             (true, true) => Self::Both,
             (true, false) => Self::Send,
@@ -23,18 +24,21 @@ impl Way {
             _ => Self::None,
         }
     }
-    pub fn sends(self) -> bool {
+    pub const fn sends(self) -> bool {
         matches!(self, Self::Both | Self::Send)
     }
-    pub fn receives(self) -> bool {
+    pub const fn receives(self) -> bool {
         matches!(self, Self::Both | Self::Receive)
     }
     /// The same from the other side.
-    pub fn turned(self) -> Self {
+    pub const fn turned(self) -> Self {
         Self::new(self.receives(), self.sends())
     }
-    pub fn and(self, other: Self) -> Self {
+    pub const fn and(self, other: Self) -> Self {
         Self::new(self.sends() && other.sends(), self.receives() && other.receives())
+    }
+    pub const fn or(self, other: Self) -> Self {
+        Self::new(self.sends() || other.sends(), self.receives() || other.receives())
     }
     fn name(self) -> &'static str {
         match self {
@@ -52,6 +56,17 @@ impl Way {
             _ => Self::Both,
         }
     }
+}
+
+/// Which lines of an offer have a connection of their own, should the other side not know that all
+/// can go by one (`bundlePolicy`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Bundling {
+    /// The first of each kind.
+    #[default]
+    Balanced,
+    All,
+    First,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,7 +139,14 @@ pub struct Transceiver {
     /// Made for a track (`addTrack()`): an offer's line of the same kind may take it.
     by_add_track: bool,
     by_remote: bool,
+    /// The page's choice (`setCodecPreferences()`). Without the number for what is sent again if
+    /// the page left that out.
     pub preferred: Vec<Codec>,
+    /// All this side knows for it, as they have been agreed on: those come first. (None: nothing
+    /// was agreed on yet.)
+    known: Vec<Codec>,
+    /// Whether the other side takes what is sent again.
+    sends_again: bool,
     // What it sends.
     pub streams: Vec<String>,
     pub track: String,
@@ -134,7 +156,7 @@ pub struct Transceiver {
     /// What is used, in the order of preference, with the numbers it has on the wire.
     pub send: Vec<Codec>,
     pub receive: Vec<Codec>,
-    pub extensions: Vec<(u8, String)>,
+    pub extensions: Vec<(u8, Way, String)>,
 }
 
 /// What a remote description means for the page.
@@ -172,7 +194,6 @@ pub enum Line {
         extensions: Vec<(u8, String)>,
         sends: Vec<(String, u32, u32)>,
         comes: Vec<(u32, Option<u32>)>,
-        layers: Vec<String>,
     },
     Data {
         mid: String,
@@ -220,7 +241,7 @@ struct Before {
     transceivers: Vec<Transceiver>,
     slots: Vec<Slot>,
     codecs: Vec<Codec>,
-    extensions: Vec<(Kind, u8, bool, &'static str)>,
+    extensions: Vec<Extension>,
     own: Secret,
     restart: bool,
 }
@@ -233,7 +254,10 @@ pub struct Negotiator {
     current: [Option<Given>; 2],
     pending: [Option<Given>; 2],
     codecs: Vec<Codec>,
-    extensions: Vec<(Kind, u8, bool, &'static str)>,
+    extensions: Vec<Extension>,
+    /// Numbers of header extensions that were ever used: they don't get another meaning.
+    extension_numbers: BTreeSet<u8>,
+    pub bundling: Bundling,
     own: Secret,
     restart: bool,
     fingerprint: String,
@@ -258,6 +282,60 @@ const REMOTE: usize = 1;
 pub const LARGEST_MESSAGE: u32 = 1_073_741_823;
 const DATA: &str = "application";
 
+/// Header extensions of one and of two bytes may be in the same stream.
+const MIXED: &str = "extmap-allow-mixed";
+
+/// What a line for sound or pictures is made of.
+struct Making<'a> {
+    mid: &'a str,
+    way: Way,
+    codecs: &'a [Codec],
+    extensions: &'a [(u8, Way, &'static str)],
+    feedback: &'a [(u8, Vec<String>)],
+    setup: &'a str,
+    layers: &'a [String],
+    mixed: bool,
+    sends_again: bool,
+}
+
+/// The number under which a format's packets are sent again.
+fn again_of(formats: &[Format], number: u8) -> Option<u8> {
+    let is_again = |a: &&Format| a.name.eq_ignore_ascii_case("rtx") && a.parameter("apt").and_then(|n| n.parse().ok()) == Some(number);
+    formats.iter().find(is_again).map(|a| a.number)
+}
+
+/// Those both sides know, with the other side's numbers, and in its order (`own_order`: in this
+/// side's). What others are wrapped in comes last.
+fn common(mine: &[Codec], own_order: bool, formats: &[Format]) -> Vec<Codec> {
+    let mut all: Vec<Codec> = Vec::new();
+    for f in formats {
+        let Some(c) = mine.iter().find(|c| c.is(f)) else { continue };
+        if all.iter().any(|known| known.is_same(c)) {
+            continue;
+        }
+        all.push(Codec { number: f.number, again: c.again.and_then(|_| again_of(formats, f.number)), ..*c });
+    }
+    if own_order {
+        all.sort_by_key(|c| mine.iter().position(|m| m.is_same(c)));
+    }
+    all.sort_by_key(Codec::is_wrapping);
+    // (Nothing mends without a wrapping to go in.)
+    if !all.iter().any(|c| c.name == "red") {
+        all.retain(|c| c.name != "ulpfec");
+    }
+    all
+}
+
+/// With the number the other side gives it, and the ways it is used now.
+fn common_extensions(own: &[Extension], theirs: &Section) -> Vec<(u8, Way, Extension)> {
+    let of = |(number, way, name): (u8, String, String)| {
+        let own = own.iter().find(|e| e.name == name && number > 0)?;
+        let way = Way::of(&way).turned().and(own.way);
+        (way != Way::None).then(|| (number, way, own.clone()))
+    };
+    theirs.extensions().into_iter().filter_map(of).collect()
+}
+
 impl Negotiator {
     /// `codecs` are those that this computer can use.
     pub fn new(codecs: Vec<Codec>, fingerprint: String) -> Self {
@@ -270,6 +348,8 @@ impl Negotiator {
             pending: [None, None],
             codecs,
             extensions: codecs::EXTENSIONS.to_vec(),
+            extension_numbers: codecs::EXTENSIONS.iter().map(|e| e.number).collect(),
+            bundling: Bundling::default(),
             own: Secret::new(),
             restart: false,
             fingerprint,
@@ -318,6 +398,8 @@ impl Negotiator {
             by_add_track,
             by_remote: false,
             preferred: Vec::new(),
+            known: Vec::new(),
+            sends_again: true,
             streams: Vec::new(),
             track: random_name(),
             encodings: vec![Encoding::new("")],
@@ -360,9 +442,11 @@ impl Negotiator {
 
     // ---- making descriptions ----
 
-    fn head(&self) -> Description {
+    fn head(&self, mixed: bool) -> Description {
         let mut attributes = Attributes::default();
-        attributes.push("extmap-allow-mixed", "");
+        if mixed {
+            attributes.push(MIXED, "");
+        }
         attributes.push("fingerprint", format!("sha-256 {}", self.fingerprint));
         Description { origin: format!("mozilla...THIS_IS_SDPARTA-99.0 {} {} IN IP4 0.0.0.0", self.session, self.version), attributes, sections: Vec::new() }
     }
@@ -376,7 +460,28 @@ impl Negotiator {
         }
         description.attributes.push("ice-options", "trickle");
         description.attributes.push("msid-semantic", "WMS *");
+        // (The ways to here that are known go into the next description, too.)
+        if self.current[LOCAL].as_ref().is_some_and(|given| given.secret == self.own.name) {
+            self.add_candidates(&mut description, &self.own.name);
+        }
         description.text()
+    }
+
+    /// Those lines that have no connection of their own but for one who can't have all go by one.
+    fn bundle(&self, description: &mut Description) {
+        let mut seen: Vec<String> = Vec::new();
+        for section in description.sections.iter_mut().filter(|s| !s.is_refused()) {
+            let goes_along = match self.bundling {
+                Bundling::All => false,
+                Bundling::First => !seen.is_empty(),
+                Bundling::Balanced => seen.contains(&section.kind),
+            };
+            seen.push(section.kind.clone());
+            if goes_along {
+                section.port = 0;
+                section.attributes.0.insert(0, Attribute { name: "bundle-only".into(), value: String::new() });
+            }
+        }
     }
 
     fn refused(kind: &str, mid: &str, formats: Vec<String>) -> Section {
@@ -385,16 +490,30 @@ impl Negotiator {
         if !mid.is_empty() {
             attributes.push("mid", mid);
         }
-        let protocol = if kind == DATA { "UDP/DTLS/SCTP" } else { "UDP/TLS/RTP/SAVPF" };
-        let formats = if formats.is_empty() { vec!["0".into()] } else { formats };
+        // (What it says of its codecs is always the same, as in Firefox; only of a kind that
+        // isn't known are the formats said again.)
+        let (protocol, formats) = match kind {
+            "audio" => ("UDP/TLS/RTP/SAVPF", vec!["0".into()]),
+            "video" => ("UDP/TLS/RTP/SAVPF", vec!["120".into()]),
+            DATA => ("UDP/DTLS/SCTP", vec!["webrtc-datachannel".into()]),
+            _ => ("UDP/TLS/RTP/SAVPF", if formats.is_empty() { vec!["0".into()] } else { formats }),
+        };
+        match kind {
+            "audio" => attributes.push("rtpmap", "0 PCMU/8000"),
+            "video" => attributes.push("rtpmap", "120 VP8/90000"),
+            _ => {}
+        }
         Section { kind: kind.into(), port: 0, protocol: protocol.into(), formats, attributes }
     }
 
-    fn data(&self, mid: &str, setup: &str, secret: &Secret) -> Section {
+    fn data(&self, mid: &str, setup: &str, mixed: bool) -> Section {
         let mut a = Attributes::default();
         a.push("sendrecv", "");
-        a.push("ice-pwd", &*secret.word);
-        a.push("ice-ufrag", &*secret.name);
+        if mixed {
+            a.push(MIXED, "");
+        }
+        a.push("ice-pwd", &*self.own.word);
+        a.push("ice-ufrag", &*self.own.name);
         a.push("mid", mid);
         a.push("setup", setup);
         a.push("sctp-port", "5000");
@@ -402,47 +521,41 @@ impl Negotiator {
         Section { kind: DATA.into(), port: 9, protocol: "UDP/DTLS/SCTP".into(), formats: vec!["webrtc-datachannel".into()], attributes: a }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn media(
-        &self,
-        t: &Transceiver,
-        mid: &str,
-        way: Way,
-        codecs: &[Codec],
-        extensions: &[(u8, bool, String)],
-        feedback: &[(u8, Vec<String>)],
-        setup: &str,
-        secret: &Secret,
-        layers: &[String],
-        again: bool,
-    ) -> Section {
+    fn media(&self, t: &Transceiver, making: Making) -> Section {
+        let Making { mid, way, codecs, extensions, feedback, setup, layers, mixed, sends_again } = making;
         let mut a = Attributes::default();
         let video = t.kind == Kind::Video;
         a.push(way.name(), "");
-        for (number, receives_only, name) in extensions {
-            a.push("extmap", format!("{number}{} {name}", if *receives_only { "/recvonly" } else { "" }));
+        for (number, way, name) in extensions {
+            let way = match way {
+                Way::Receive => "/recvonly",
+                Way::Send => "/sendonly",
+                _ => "",
+            };
+            a.push("extmap", format!("{number}{way} {name}"));
         }
-        let formats: Vec<String> = codecs.iter().flat_map(|c| [Some(c.number), c.again.filter(|_| again)]).flatten().map(|n| n.to_string()).collect();
-        // (In the order Firefox has them: H.264's own come first, and what is sent again for it last.)
-        let (first, rest): (Vec<&Codec>, Vec<&Codec>) = codecs.iter().partition(|c| c.name == "H264");
+        if mixed {
+            a.push(MIXED, "");
+        }
+        let formats: Vec<String> = codecs.iter().flat_map(|c| [Some(c.number), c.again]).flatten().map(|n| n.to_string()).collect();
+        // (In the order Firefox has them: H.264's and AV1's own come first.)
+        let is_first = |c: &&Codec| matches!(c.name, "H264" | "AV1");
         let own = |a: &mut Attributes, c: &Codec| {
             if !c.parameters.is_empty() {
                 a.push("fmtp", format!("{} {}", c.number, c.parameters));
             }
         };
-        let second = |a: &mut Attributes, c: &Codec| {
-            if let Some(number) = c.again.filter(|_| again) {
+        codecs.iter().filter(is_first).for_each(|c| own(&mut a, c));
+        for c in codecs {
+            if !is_first(&c) {
+                own(&mut a, c);
+            }
+            if let Some(number) = c.again {
                 a.push("fmtp", format!("{number} apt={}", c.number));
             }
-        };
-        first.iter().for_each(|c| own(&mut a, c));
-        for c in rest {
-            own(&mut a, c);
-            second(&mut a, c);
         }
-        first.iter().for_each(|c| second(&mut a, c));
-        a.push("ice-pwd", &*secret.word);
-        a.push("ice-ufrag", &*secret.name);
+        a.push("ice-pwd", &*self.own.word);
+        a.push("ice-ufrag", &*self.own.name);
         a.push("mid", mid);
         if way.sends() {
             if t.streams.is_empty() {
@@ -467,7 +580,7 @@ impl Negotiator {
         for c in codecs {
             let channels = if c.kind == Kind::Audio && !matches!(c.name, "PCMU" | "PCMA") { format!("/{}", c.channels) } else { String::new() };
             a.push("rtpmap", format!("{} {}/{}{channels}", c.number, c.name, c.clock));
-            if let Some(number) = c.again.filter(|_| again) {
+            if let Some(number) = c.again {
                 a.push("rtpmap", format!("{number} rtx/{}", c.clock));
             }
         }
@@ -475,31 +588,77 @@ impl Negotiator {
         if way.sends() && !layers.is_empty() {
             a.push("simulcast", format!("send {}", layers.join(";")));
         }
-        if way.sends() {
-            for e in &t.encodings {
-                a.push("ssrc", format!("{} cname:{}", e.ssrc, self.cname));
-                if video && again {
-                    a.push("ssrc", format!("{} cname:{}", e.again, self.cname));
-                }
+        // (Where nothing is sent there is a number all the same: what is said of what comes is said under it.)
+        let again = video && sends_again && way.sends();
+        let encodings = if way.sends() { &t.encodings[..] } else { t.encodings.get(..1).unwrap_or_default() };
+        for e in encodings {
+            for ssrc in [Some(e.ssrc), again.then_some(e.again)].into_iter().flatten() {
+                a.push("ssrc", format!("{ssrc} cname:{}", self.cname));
             }
-            for e in t.encodings.iter().filter(|_| video && again) {
-                a.push("ssrc-group", format!("FID {} {}", e.ssrc, e.again));
-            }
+        }
+        for e in encodings.iter().filter(|_| again) {
+            a.push("ssrc-group", format!("FID {} {}", e.ssrc, e.again));
         }
         Section { kind: t.kind.name().into(), port: 9, protocol: "UDP/TLS/RTP/SAVPF".into(), formats, attributes: a }
     }
 
-    fn own_codecs(&self, t: &Transceiver) -> Vec<Codec> {
-        let mine = self.codecs.iter().filter(|c| c.kind == t.kind);
-        if t.preferred.is_empty() {
-            return mine.copied().collect();
+    /// All this side knows for it, with the numbers they have by now.
+    fn known(&self, t: &Transceiver) -> Vec<Codec> {
+        if t.known.is_empty() {
+            self.codecs.iter().filter(|c| c.kind == t.kind).copied().collect()
+        } else {
+            t.known.clone()
         }
-        // (The page's choice, with the numbers they have by now.)
-        t.preferred
-            .iter()
-            .filter_map(|p| mine.clone().find(|c| c.name == p.name && c.parameters == p.parameters && c.channels == p.channels))
-            .copied()
-            .collect()
+    }
+
+    /// What may come: all, or the page's choice.
+    fn own_codecs(&self, t: &Transceiver) -> Vec<Codec> {
+        let known = self.known(t);
+        if t.preferred.is_empty() {
+            return known;
+        }
+        let chosen = |p: &Codec| known.iter().find(|c| c.is_same(p)).map(|c| Codec { again: c.again.filter(|_| p.again.is_some()), ..*c });
+        t.preferred.iter().filter_map(chosen).collect()
+    }
+
+    /// What can be sent: the page's choice comes first, but the other side may want another.
+    fn codecs_to_send(&self, t: &Transceiver) -> Vec<Codec> {
+        let mut known = self.known(t);
+        known.sort_by_key(|c| t.preferred.iter().position(|p| c.is_same(p)).unwrap_or(t.preferred.len()));
+        known
+    }
+
+    /// The header extensions for a line, in this side's order. `layers`: several sizes are sent.
+    fn own_extensions(&mut self, kind: Kind, layers: bool) -> Vec<Extension> {
+        if kind == Kind::Video {
+            self.want_extension(codecs::DEPENDENCIES, if layers { Way::Both } else { Way::Receive });
+            if layers {
+                self.want_extension(codecs::RID, Way::Send);
+                self.want_extension(codecs::RID_AGAIN, Way::Send);
+            }
+        }
+        self.extensions.iter().filter(|e| e.kind.is_none_or(|k| k == kind)).cloned().collect()
+    }
+
+    fn want_extension(&mut self, name: &'static str, way: Way) {
+        if let Some(known) = self.extensions.iter_mut().find(|e| e.name == name) {
+            known.way = known.way.or(way);
+            return;
+        }
+        let number = self.new_extension_number();
+        self.extensions.push(Extension { kind: Some(Kind::Video), number, way, name });
+    }
+
+    fn new_extension_number(&mut self) -> u8 {
+        let number = (1..=u8::MAX).find(|n| !self.extension_numbers.contains(n)).unwrap_or(u8::MAX);
+        self.extension_numbers.insert(number);
+        number
+    }
+
+    /// Whether a line of the last answer had header extensions of both lengths mixed.
+    fn was_mixed(&self, at: usize) -> bool {
+        let answer = self.current.iter().flatten().find(|given| given.kind == Type::Answer);
+        answer.is_some_and(|a| a.description.sections.get(at).is_some_and(|s| s.attribute(&a.description, MIXED).is_some()))
     }
 
     fn own_feedback(codecs: &[Codec]) -> Vec<(u8, Vec<String>)> {
@@ -521,70 +680,74 @@ impl Negotiator {
                 self.own = Secret::new();
             }
         }
-        let mut description = self.head();
+        let mut description = self.head(true);
         let mut meant: Vec<Option<u32>> = Vec::new();
         let mut mids: Vec<String> = Vec::new();
         let mut unplaced: Vec<u32> = self.transceivers.iter().filter(|t| t.line.is_none() && !t.stopping && !t.stopped).map(|t| t.id).collect();
-        for (at, slot) in self.slots.iter().enumerate() {
-            let of_line = self.transceivers.iter().find(|t| t.line == Some(at));
+        for (at, slot) in self.slots.clone().iter().enumerate() {
+            let of_line = self.transceivers.iter().find(|t| t.line == Some(at)).map(|t| (t.id, t.stopping || t.stopped));
             if slot.kind == DATA && !slot.refused {
-                description.sections.push(self.data(&slot.mid, "actpass", &self.own));
+                description.sections.push(self.data(&slot.mid, "actpass", self.was_mixed(at)));
                 meant.push(None);
                 continue;
             }
             match of_line {
-                Some(t) if !t.stopping && !t.stopped => {
-                    description.sections.push(self.offer_of(t, &slot.mid));
-                    meant.push(Some(t.id));
+                Some((id, false)) => {
+                    description.sections.extend(self.offer_of(id, &slot.mid, at));
+                    meant.push(Some(id));
                 }
                 // (A line that both sides have given up is for the next that needs one.)
                 _ if slot.refused && !unplaced.is_empty() => {
                     let id = unplaced.remove(0);
                     let mid = self.new_mid(&mids);
-                    if let Some(t) = self.transceiver(id) {
-                        description.sections.push(self.offer_of(t, &mid));
-                    }
+                    description.sections.extend(self.offer_of(id, &mid, at));
                     mids.push(mid);
                     meant.push(Some(id));
                 }
                 of_line => {
                     description.sections.push(Self::refused(&slot.kind, &slot.mid, Vec::new()));
-                    meant.push(of_line.map(|t| t.id));
+                    meant.push(of_line.map(|(id, _)| id));
                 }
             }
         }
         for id in unplaced {
             let mid = self.new_mid(&mids);
-            if let Some(t) = self.transceiver(id) {
-                description.sections.push(self.offer_of(t, &mid));
-            }
+            let at = description.sections.len();
+            description.sections.extend(self.offer_of(id, &mid, at));
             mids.push(mid);
             meant.push(Some(id));
         }
         if self.wants_data && !self.slots.iter().any(|s| s.kind == DATA && !s.refused) {
             let mid = self.new_mid(&mids);
-            description.sections.push(self.data(&mid, "actpass", &self.own));
+            description.sections.push(self.data(&mid, "actpass", self.was_mixed(description.sections.len())));
             meant.push(None);
         }
+        self.bundle(&mut description);
         self.meant = meant;
         self.last_offer = self.finish(description);
         self.last_offer.clone()
     }
 
-    fn offer_of(&self, t: &Transceiver, mid: &str) -> Section {
+    fn offer_of(&mut self, id: u32, mid: &str, at: usize) -> Option<Section> {
+        let layers = |t: &Transceiver| t.encodings.iter().map(|e| e.rid.clone()).filter(|rid| !rid.is_empty()).collect::<Vec<String>>();
+        let (kind, layers) = self.transceiver(id).map(|t| (t.kind, if t.way.sends() { layers(t) } else { Vec::new() }))?;
+        let extensions: Vec<_> = self.own_extensions(kind, layers.len() > 1).into_iter().map(|e| (e.number, e.way, e.name)).collect();
+        let t = self.transceiver(id)?;
         let codecs = self.own_codecs(t);
-        let mut extensions: Vec<(u8, bool, String)> =
-            self.extensions.iter().filter(|(kind, ..)| *kind == t.kind).map(|(_, n, receives, name)| (*n, *receives, (*name).to_owned())).collect();
-        let layers: Vec<String> = t.encodings.iter().map(|e| e.rid.clone()).filter(|rid| !rid.is_empty()).collect();
-        if !layers.is_empty() {
-            let used = |n: u8, all: &[(u8, bool, String)]| all.iter().any(|(m, ..)| *m == n) || self.extensions.iter().any(|(_, m, ..)| *m == n);
-            for name in [codecs::RID, codecs::RID_AGAIN] {
-                let known = t.extensions.iter().find(|(_, n)| n == name).map(|(n, _)| *n);
-                let number = known.or_else(|| (10..15).find(|n| !used(*n, &extensions))).unwrap_or(14);
-                extensions.push((number, false, name.to_owned()));
-            }
-        }
-        self.media(t, mid, t.way, &codecs, &extensions, &Self::own_feedback(&codecs), "actpass", &self.own, &layers, true)
+        Some(self.media(
+            t,
+            Making {
+                mid,
+                way: t.way,
+                codecs: &codecs,
+                extensions: &extensions,
+                feedback: &Self::own_feedback(&codecs),
+                setup: "actpass",
+                layers: &layers,
+                mixed: self.was_mixed(at),
+                sends_again: t.sends_again,
+            },
+        ))
     }
 
     pub fn create_answer(&mut self) -> Result<String, Trouble> {
@@ -592,8 +755,7 @@ impl Negotiator {
             (Some(offer), Signaling::RemoteOffer | Signaling::LocalProvisional) => offer.description.clone(),
             _ => return Err(Trouble::State("There is no offer to answer".into())),
         };
-        let mut description = self.head();
-        description.attributes.0.insert(0, crate::sdp::Attribute { name: "sendrecv".into(), value: String::new() });
+        let mut description = self.head(offer.attributes.has(MIXED));
         for (at, theirs) in offer.sections.iter().enumerate() {
             let mid = self.slots.get(at).map(|s| s.mid.clone()).unwrap_or_default();
             let setup = match (theirs.attribute(&offer, "setup"), self.begins) {
@@ -602,76 +764,47 @@ impl Negotiator {
                 (_, Some(false)) => "passive",
                 _ => "active",
             };
+            let mixed = theirs.attribute(&offer, MIXED).is_some();
             if theirs.kind == DATA {
                 let is_known = !theirs.is_refused() && theirs.protocol.contains("SCTP");
-                description.sections.push(if is_known { self.data(&mid, setup, &self.own) } else { Self::refused(DATA, &mid, theirs.formats.clone()) });
+                description.sections.push(if is_known { self.data(&mid, setup, mixed) } else { Self::refused(DATA, &mid, theirs.formats.clone()) });
                 continue;
             }
-            let t = self.transceivers.iter().find(|t| t.line == Some(at));
             let refuse = || Self::refused(&theirs.kind, &mid, theirs.formats.iter().take(1).cloned().collect());
-            let Some(t) = t.filter(|t| !theirs.is_refused() && !t.stopping && !t.stopped) else {
-                description.sections.push(refuse());
-                continue;
-            };
-            let formats = theirs.media_formats();
-            let codecs = self.common(t, &formats);
-            if !codecs.iter().any(|c| c.name != "telephone-event") {
-                description.sections.push(refuse());
-                continue;
-            }
-            let way = t.way.and(Way::of(theirs.direction(&offer)).turned());
-            let extensions = self.common_extensions(t.kind, theirs, true).into_iter().map(|(n, name)| (n, false, name)).collect::<Vec<_>>();
-            let mine = |c: &Codec| if c.kind == Kind::Video { &codecs::FEEDBACK[..] } else { &codecs::FEEDBACK[4..] };
-            let feedback: Vec<(u8, Vec<String>)> = codecs
-                .iter()
-                .map(|c| {
-                    let of = formats.iter().find(|f| f.number == c.number).map(|f| f.feedback.clone()).unwrap_or_default();
-                    (c.number, mine(c).iter().filter(|f| of.iter().any(|o| o == *f)).map(|f| (*f).to_owned()).collect())
-                })
-                .collect();
-            let wanted = theirs.layers("recv");
-            let layers: Vec<String> = t.encodings.iter().map(|e| e.rid.clone()).filter(|rid| !rid.is_empty() && wanted.contains(rid)).collect();
-            let mut section = self.media(t, &mid, way, &codecs, &extensions, &feedback, setup, &self.own, &layers, true);
-            if !way.sends() {
-                // (Several layers are taken one at a time: whoever sends them hears which there can be.)
-                let offered = theirs.layers("send");
-                if !offered.is_empty() {
-                    for rid in &offered {
-                        section.attributes.push("rid", format!("{rid} recv"));
-                    }
-                    section.attributes.push("simulcast", format!("recv {}", offered.join(";")));
-                }
-            }
-            description.sections.push(section);
+            let id = self.transceivers.iter().find(|t| t.line == Some(at) && !theirs.is_refused() && !t.stopping && !t.stopped).map(|t| t.id);
+            let section = id.and_then(|id| self.answer_of(id, &mid, &offer, theirs, setup, mixed));
+            description.sections.push(section.unwrap_or_else(refuse));
         }
         self.last_answer = self.finish(description);
         Ok(self.last_answer.clone())
     }
 
-    /// Those both sides know, in the other side's order, or the page's, with its numbers.
-    fn common(&self, t: &Transceiver, formats: &[Format]) -> Vec<Codec> {
-        let mine = self.own_codecs(t);
-        let mut all: Vec<Codec> = Vec::new();
-        for f in formats {
-            let Some(c) = mine.iter().find(|c| c.is(f)) else { continue };
-            if all.iter().any(|known| known.name == c.name && known.parameters == c.parameters) {
-                continue;
-            }
-            let is_again = |a: &&Format| a.name.eq_ignore_ascii_case("rtx") && a.parameter("apt").and_then(|n| n.parse().ok()) == Some(f.number);
-            all.push(Codec { number: f.number, again: formats.iter().find(is_again).map(|a| a.number), ..*c });
+    /// (None: there is nothing that both sides know.)
+    fn answer_of(&mut self, id: u32, mid: &str, offer: &Description, theirs: &Section, setup: &str, mixed: bool) -> Option<Section> {
+        let wanted = theirs.layers("recv");
+        let layers = |t: &Transceiver| t.encodings.iter().map(|e| e.rid.clone()).filter(|rid| !rid.is_empty() && wanted.contains(rid)).collect();
+        let (kind, layers): (Kind, Vec<String>) = self.transceiver(id).map(|t| (t.kind, layers(t)))?;
+        let own = self.own_extensions(kind, layers.len() > 1);
+        let extensions: Vec<_> = common_extensions(&own, theirs).into_iter().map(|(number, _, e)| (number, e.way, e.name)).collect();
+        let t = self.transceiver(id)?;
+        let formats = theirs.media_formats();
+        let codecs = common(&self.own_codecs(t), !t.preferred.is_empty(), &formats);
+        if !codecs.iter().any(Codec::is_whole) {
+            return None;
         }
-        if !t.preferred.is_empty() {
-            all.sort_by_key(|c| mine.iter().position(|m| m.name == c.name && m.parameters == c.parameters));
-        }
-        all
-    }
-
-    fn common_extensions(&self, kind: Kind, theirs: &Section, with_layers: bool) -> Vec<(u8, String)> {
-        let known = |name: &str| {
-            self.extensions.iter().any(|(k, _, _, n)| *k == kind && *n == name)
-                || with_layers && kind == Kind::Video && [codecs::RID, codecs::RID_AGAIN].contains(&name)
-        };
-        theirs.extensions().into_iter().filter(|(_, _, name)| known(name)).map(|(n, _, name)| (n, name)).collect()
+        // (The layers it sends, should it offer several, are not taken: Firefox does not say it would, and then one comes.)
+        let mine = |c: &Codec| if c.kind == Kind::Video { &codecs::FEEDBACK[..] } else { &codecs::FEEDBACK[4..] };
+        let feedback: Vec<(u8, Vec<String>)> = codecs
+            .iter()
+            .map(|c| {
+                let of = formats.iter().find(|f| f.number == c.number).map(|f| f.feedback.clone()).unwrap_or_default();
+                (c.number, mine(c).iter().filter(|f| of.iter().any(|o| o == *f)).map(|f| (*f).to_owned()).collect())
+            })
+            .collect();
+        let sends_again = common(&self.codecs_to_send(t), true, &formats).iter().any(|c| c.again.is_some());
+        let way = t.way.and(Way::of(theirs.direction(offer)).turned());
+        let making = Making { mid, way, codecs: &codecs, extensions: &extensions, feedback: &feedback, setup, layers: &layers, mixed, sends_again };
+        Some(self.media(t, making))
     }
 
     // ---- taking descriptions ----
@@ -900,45 +1033,42 @@ impl Negotiator {
             (t.mid, t.line) = (Some(mid), Some(at));
             if s.is_refused() {
                 (t.stopping, t.stopped, t.agreed) = (true, true, None);
-                continue;
             }
-            // (The number the one who offers first gives a codec is the one for all that follow.)
-            self.take_numbers(kind, s);
         }
         for t in &self.transceivers {
             debug_assert!(t.line.is_none_or(|line| line < self.slots.len()));
         }
     }
 
-    fn take_numbers(&mut self, kind: Kind, s: &Section) {
-        let formats = s.media_formats();
-        for f in &formats {
-            let Some(at) = self.codecs.iter().position(|c| c.kind == kind && c.is(f)) else { continue };
-            let is_again = |a: &&Format| a.name.eq_ignore_ascii_case("rtx") && a.parameter("apt").and_then(|n| n.parse().ok()) == Some(f.number);
-            let again = formats.iter().find(is_again).map(|a| a.number);
-            let (old, old_again) = (self.codecs[at].number, self.codecs[at].again);
-            for (new, old) in [(Some(f.number), Some(old)), (again, old_again)] {
-                let (Some(new), Some(old)) = (new, old) else { continue };
-                // (Whoever has the number now gets the one that is given up.)
-                for c in &mut self.codecs {
-                    if c.number == new {
-                        c.number = old;
-                    } else if c.again == Some(new) {
-                        c.again = Some(old);
-                    }
-                }
+    /// What was agreed on a line keeps its numbers, there and on the lines to come. Whatever had
+    /// one of them gets another.
+    fn take_numbers(&mut self, agreed: &[Codec]) {
+        let taken: Vec<u8> = agreed.iter().flat_map(|c| [Some(c.number), c.again]).flatten().collect();
+        let mut used: BTreeSet<u8> = self.codecs.iter().flat_map(|c| [Some(c.number), c.again]).flatten().chain(taken.iter().copied()).collect();
+        let mut another = |old: u8| {
+            if !taken.contains(&old) {
+                return old;
             }
-            self.codecs[at].number = f.number;
-            if again.is_some() {
-                self.codecs[at].again = again;
-            }
+            let new = (96..=127).chain(35..=63).find(|n| !used.contains(n)).unwrap_or(old);
+            used.insert(new);
+            new
+        };
+        for own in &mut self.codecs {
+            let now = agreed.iter().find(|c| c.is_same(own));
+            own.number = now.map_or_else(|| another(own.number), |c| c.number);
+            own.again = now.and_then(|c| c.again).or_else(|| own.again.map(&mut another));
         }
-        for (number, _, name) in s.extensions() {
-            let Some(at) = self.extensions.iter().position(|(k, _, _, n)| *k == kind && *n == name) else { continue };
-            let old = self.extensions[at].1;
-            if old != number {
-                self.extensions.iter_mut().filter(|e| e.1 == number && e.3 != name).for_each(|e| e.1 = old);
-                self.extensions.iter_mut().filter(|e| e.3 == name).for_each(|e| e.1 = number);
+    }
+
+    fn take_extension_numbers(&mut self, answer: &Section) {
+        for (number, _, name) in answer.extensions() {
+            for at in 0..self.extensions.len() {
+                if self.extensions[at].name == name {
+                    self.extensions[at].number = number;
+                    self.extension_numbers.insert(number);
+                } else if self.extensions[at].number == number {
+                    self.extensions[at].number = self.new_extension_number();
+                }
             }
         }
     }
@@ -966,6 +1096,7 @@ impl Negotiator {
         let answer = if offered { theirs } else { mine };
         let bundle = answer.bundle();
         let mut first: Option<(&Section, &Section)> = None;
+        let mut used: Vec<(usize, Vec<Codec>, bool)> = Vec::new();
         for (at, (own, other)) in mine.sections.iter().zip(&theirs.sections).enumerate() {
             let mid = self.slots.get(at).map(|s| s.mid.clone()).unwrap_or_default();
             let refused = own.is_refused() || other.is_refused();
@@ -1000,22 +1131,32 @@ impl Negotiator {
             let (own_way, other_way) = (Way::of(own.direction(mine)), Way::of(other.direction(theirs)));
             let way = own_way.and(other_way.turned());
             let theirs_formats = other.media_formats();
-            let mut send = self.common(&self.transceivers[index], &theirs_formats);
-            // (Only what is in both, as the page may have taken some out of this side's.)
             let own_formats = own.media_formats();
-            send.retain(|c| own_formats.iter().any(|f| c.is(f)));
-            if send.is_empty() {
+            let t = &self.transceivers[index];
+            let mut send = common(&self.codecs_to_send(t), !t.preferred.is_empty(), &theirs_formats);
+            if t.preferred.is_empty() {
+                // (Only what is in both, as the page may have taken some out of this side's.)
+                send.retain(|c| own_formats.iter().any(|f| c.is(f)));
+            }
+            if !send.iter().any(Codec::is_whole) {
                 return Err(Trouble::Invalid(format!("Nothing that both sides know for the line {mid}")));
             }
-            let mut receive: Vec<Codec> = send.clone();
-            for c in &mut receive {
-                if let Some(f) = own_formats.iter().find(|f| c.is(f)) {
-                    c.number = f.number;
-                }
+            // What comes has this side's numbers. Whoever offers has to be ready for all of it.
+            let mine = self.own_codecs(t);
+            let as_said = |c: &Codec| own_formats.iter().find(|f| c.is(f)).map(|f| Codec { number: f.number, again: again_of(&own_formats, f.number), ..*c });
+            let agreed: Vec<Codec> = common(&mine, !t.preferred.is_empty(), &theirs_formats).iter().filter_map(as_said).collect();
+            let all_come = offered && other_way.sends();
+            let mut receive = agreed.clone();
+            if all_come {
+                receive.extend(mine.iter().filter(|c| !agreed.iter().any(|a| a.is_same(c))).filter_map(as_said));
+                receive.sort_by_key(Codec::is_wrapping);
             }
+            used.push((index, agreed, all_come));
             let offered_names: Vec<String> = own.extensions().into_iter().map(|(_, _, name)| name).collect();
-            let mut extensions = self.common_extensions(self.transceivers[index].kind, other, true);
-            extensions.retain(|(_, name)| offered_names.contains(name));
+            let own_extensions = self.own_extensions(self.transceivers[index].kind, false);
+            let mut extensions: Vec<(u8, Way, String)> =
+                common_extensions(&own_extensions, other).into_iter().map(|(number, way, e)| (number, way, e.name.to_owned())).collect();
+            extensions.retain(|(_, _, name)| offered_names.contains(name));
             let wanted = other.layers("recv");
             let t = &mut self.transceivers[index];
             if t.encodings.iter().any(|e| !e.rid.is_empty()) {
@@ -1028,19 +1169,42 @@ impl Negotiator {
                 }
             }
             t.agreed = Some(way);
-            (t.send, t.receive, t.extensions) = (send.clone(), receive, extensions.clone());
+            t.sends_again = send.iter().any(|c| c.again.is_some());
+            // (For the connection: those that this side sends, and those that may come.)
+            let mut codecs = receive.clone();
+            codecs.extend(send.iter().filter(|c| !receive.iter().any(|r| r.is_same(c))));
+            (t.send, t.receive, t.extensions) = (send, receive, extensions.clone());
             let sends = if way.sends() { t.encodings.iter().map(|e| (e.rid.clone(), e.ssrc, e.again)).collect() } else { Vec::new() };
             let comes = if way.receives() { other.sources() } else { Vec::new() };
             lines.push(Line::Media {
                 mid,
                 kind: t.kind,
                 way,
-                codecs: send,
-                extensions,
+                codecs,
+                extensions: extensions.into_iter().map(|(number, _, name)| (number, name)).collect(),
                 sends,
                 comes,
-                layers: if way.receives() { other.layers("send") } else { Vec::new() },
             });
+        }
+        for (_, agreed, _) in &used {
+            self.take_numbers(agreed);
+        }
+        for section in answer.sections.iter().filter(|s| !s.is_refused()) {
+            self.take_extension_numbers(section);
+        }
+        for (index, agreed, all_come) in used {
+            let template = |c: &&Codec| c.kind == self.transceivers[index].kind && !agreed.iter().any(|a| a.is_same(c));
+            let rest: Vec<Codec> = self.codecs.iter().filter(template).copied().collect();
+            let mut known = agreed;
+            // (What the other side leaves out of its answer is offered again.)
+            for c in known.iter_mut().filter(|c| offered && c.again.is_none()) {
+                c.again = self.codecs.iter().find(|own| own.is_same(c)).and_then(|own| own.again);
+            }
+            known.extend(rest);
+            if all_come {
+                known.sort_by_key(Codec::is_wrapping);
+            }
+            self.transceivers[index].known = known;
         }
         let (own, other) =
             first.or_else(|| Some((mine.sections.first()?, theirs.sections.first()?))).ok_or_else(|| Trouble::Invalid("There is nothing in it".into()))?;
@@ -1071,7 +1235,7 @@ impl Negotiator {
             fingerprint: fingerprint.filter(|_| !nothing_used).unwrap_or_default(),
             lines,
             known: self.codecs.clone(),
-            known_extensions: self.extensions.iter().map(|(_, n, _, name)| (*n, (*name).to_owned())).collect(),
+            known_extensions: self.extensions.iter().map(|e| (e.number, e.name.to_owned())).collect(),
         })
     }
 
@@ -1145,24 +1309,26 @@ impl Negotiator {
     }
 
     fn text_of(&self, given: &Given) -> String {
-        let candidates: Vec<&String> = self.candidates.iter().filter(|(secret, _)| *secret == given.secret).map(|(_, c)| c).collect();
-        let complete = self.complete.contains(&given.secret);
-        if candidates.is_empty() && !complete {
+        let is_known = self.candidates.iter().any(|(secret, _)| *secret == given.secret) || self.complete.contains(&given.secret);
+        if !is_known {
             return given.text.clone();
         }
-        let mut d = given.description.clone();
-        if let Some(first) = d.sections.iter_mut().find(|s| !s.is_refused()) {
-            let mut lines: Vec<_> =
-                candidates.iter().map(|c| crate::sdp::Attribute { name: "candidate".into(), value: c.trim_start_matches("candidate:").into() }).collect();
-            lines.append(&mut first.attributes.0);
-            first.attributes.0 = lines;
-            if complete {
-                let at =
-                    first.attributes.0.iter().position(|a| !matches!(&*a.name, "candidate" | "sendrecv" | "sendonly" | "recvonly" | "inactive")).unwrap_or(0);
-                first.attributes.0.insert(at, crate::sdp::Attribute { name: "end-of-candidates".into(), value: String::new() });
-            }
+        let mut description = given.description.clone();
+        self.add_candidates(&mut description, &given.secret);
+        description.text()
+    }
+
+    /// The ways to here, at the first line that has a connection.
+    fn add_candidates(&self, description: &mut Description, secret: &str) {
+        let Some(first) = description.sections.iter_mut().find(|s| !s.is_refused()) else { return };
+        let lines = &mut first.attributes.0;
+        lines.retain(|a| !matches!(&*a.name, "candidate" | "end-of-candidates"));
+        if self.complete.iter().any(|s| s == secret) {
+            let at = lines.iter().position(|a| !matches!(&*a.name, "sendrecv" | "sendonly" | "recvonly" | "inactive")).unwrap_or(0);
+            lines.insert(at, Attribute { name: "end-of-candidates".into(), value: String::new() });
         }
-        d.text()
+        let of = |c: &String| Attribute { name: "candidate".into(), value: c.trim_start_matches("candidate:").into() };
+        lines.splice(..0, self.candidates.iter().filter(|(s, _)| s == secret).map(|(_, c)| of(c)));
     }
 
     pub fn local(&self, pending: bool) -> Option<(Type, String)> {

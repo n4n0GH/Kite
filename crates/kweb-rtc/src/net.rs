@@ -456,7 +456,7 @@ mod tests {
     #[test]
     fn a_connection_begins_with_a_relays_answer() {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let mut talk = |first: &[u8]| {
+        let talk = |first: &[u8]| {
             let (line, _) = open_tcp(server.local_addr().unwrap(), None).unwrap();
             let mut line = UnixStream::from(line.0);
             let (tcp, _) = server.accept().unwrap();

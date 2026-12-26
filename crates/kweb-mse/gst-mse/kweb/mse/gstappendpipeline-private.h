@@ -80,6 +80,10 @@ gboolean kweb_append_pipeline_reset (KwebAppendPipeline * self);
 KWEB_MSE_PRIVATE
 gboolean kweb_append_pipeline_restart (KwebAppendPipeline * self);
 
+/* kweb */
+KWEB_MSE_PRIVATE
+void kweb_append_pipeline_shutdown (KwebAppendPipeline * self);
+
 KWEB_MSE_PRIVATE
 gsize kweb_append_pipeline_n_tracks (KwebAppendPipeline * self);
 

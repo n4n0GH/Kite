@@ -521,9 +521,15 @@ impl RenderingContext for GpuContext {
         // (GL's rows go up.)
         let (width, height) = (source.width() as usize, source.height() as usize);
         let stride = width * 4;
+        // (Copied and not swapped: in a development build a swap goes byte by byte, and took a
+        // third of the work of a 1080p video in every test.)
+        let mut row = vec![0; stride];
         for y in 0..height / 2 {
             let (top, bottom) = pixels.split_at_mut((height - y - 1) * stride);
-            top[y * stride..(y + 1) * stride].swap_with_slice(&mut bottom[..stride]);
+            let (top, bottom) = (&mut top[y * stride..(y + 1) * stride], &mut bottom[..stride]);
+            row.copy_from_slice(top);
+            top.copy_from_slice(bottom);
+            bottom.copy_from_slice(&row);
         }
         RgbaImage::from_raw(width as u32, height as u32, pixels)
     }

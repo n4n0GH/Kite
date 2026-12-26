@@ -242,7 +242,12 @@ pub fn clean_exit() {
     let Some(path) = DIR.get().map(|d| d.join(crashlog::CRASH)) else { return };
     if path.exists() {
         if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&path) {
+            // (The file's time is the crash's in the report, not that of closing.)
+            let when = f.metadata().and_then(|m| m.modified());
             let _ = f.write_all(b"\n(Kite went on running after this and was closed normally.)\n");
+            if let Ok(when) = when {
+                let _ = f.set_modified(when);
+            }
         }
     }
 }

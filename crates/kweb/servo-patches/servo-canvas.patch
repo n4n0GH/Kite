@@ -394,22 +394,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-can
          match message {
              CanvasCommand::Recreate(size) => self.canvas(canvas_id).recreate(size),
              CanvasCommand::Destroy => {
-@@ -313,6 +352,14 @@
+@@ -313,6 +352,20 @@
              CanvasCommand::UpdateImage(canvas_epoch) => {
                  self.canvas(canvas_id).update_image_rendering(canvas_epoch);
              },
 +            // (kweb)
-+            CanvasCommand::CommitFrame(placeholder, size, origin_clean) => {
++            CanvasCommand::CommitFrame(placeholder, size, origin_clean, worker) => {
 +                if pixels::placeholder::is_there(placeholder) {
 +                    let picture = self.canvas(canvas_id).read_pixels(None);
 +                    pixels::placeholder::commit(placeholder, size, origin_clean, Some(picture));
 +                }
++                if let Some(worker) = worker {
++                    let _ = worker.send(WorkerAnimationFrameTick::FramePainted);
++                }
++            },
++            CanvasCommand::Reached(sender) => {
++                let _ = sender.send(());
 +            },
 +            CanvasCommand::SetOpaque => self.canvas(canvas_id).set_opaque(),
              CanvasCommand::PopClips(clips) => self.canvas(canvas_id).pop_clips(clips),
              CanvasCommand::ProcessBatchMessages(messages) => {
                  for message in messages {
-@@ -626,6 +673,22 @@
+@@ -626,6 +679,22 @@
          }
      }
  

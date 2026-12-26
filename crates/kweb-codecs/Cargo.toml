@@ -1,0 +1,20 @@
+[package]
+name = "kweb-codecs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+description = "Decoders and encoders for kweb's pages (WebCodecs): pictures, sounds and what turns them into streams"
+
+[dependencies]
+kweb-eme = { path = "../kweb-eme" }
+kweb-mse = { path = "../kweb-mse" }
+gstreamer = "0.25"
+gstreamer-audio = { version = "0.25", features = ["v1_18"] }
+gstreamer-video = { version = "0.25", features = ["v1_18"] }
+log = "0.4"
+
+[dev-dependencies]
+env_logger = "0.11"

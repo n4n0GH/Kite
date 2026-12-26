@@ -43,4 +43,8 @@ KWEB_MSE_PRIVATE
 gboolean kweb_mse_event_queue_push (KwebMseEventQueue * self,
     GstDataQueueItem * item);
 
+/* kweb */
+KWEB_MSE_PRIVATE
+void kweb_mse_let_go (gpointer object);
+
 G_END_DECLS

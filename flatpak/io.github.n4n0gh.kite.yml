@@ -45,6 +45,11 @@ finish-args:
   - --talk-name=org.kde.kwalletd5
   # Notifications from pages and downloads.
   - --talk-name=org.freedesktop.Notifications
+  # Push messages for sites the user allowed: the desktop's distributor (UnifiedPush,
+  # KDE's is set up in System Settings) hands them over. Kite's own name, which it calls
+  # back at, an app may have anyway; the service file installed below is for messages that
+  # come while Kite is closed.
+  - --talk-name=org.unifiedpush.Distributor.*
   # The Wake Lock API: keeping the screen on.
   - --talk-name=org.freedesktop.ScreenSaver
   # Plasma Integration plugin: downloads in the panel's progress, sending pages
@@ -182,6 +187,8 @@ modules:
       - install -Dm644 data/io.github.n4n0gh.kite.desktop -t /app/share/applications
       - install -Dm644 data/io.github.n4n0gh.kite.svg -t /app/share/icons/hicolor/scalable/apps
       - install -Dm644 data/io.github.n4n0gh.kite.metainfo.xml -t /app/share/metainfo
+      # (Keeps push messages, sealed as they come, and ends: it doesn't start a browser.)
+      - install -Dm644 data/io.github.n4n0gh.kite.service -t /app/share/dbus-1/services
     sources:
       - type: dir
         path: ..

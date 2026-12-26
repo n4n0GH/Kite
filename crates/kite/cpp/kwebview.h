@@ -144,8 +144,9 @@ public:
     Q_INVOKABLE void askToLeave(const QJSValue &then);
     Q_INVOKABLE void goBack();
     Q_INVOKABLE void goForward();
-    Q_INVOKABLE void reload();
-    Q_INVOKABLE void reloadAndBypassCache() { reload(); }
+    Q_INVOKABLE void reload() { loadAgain(false); }
+    // (Also past a service worker that answers for the page.)
+    Q_INVOKABLE void reloadAndBypassCache() { loadAgain(true); }
     // (kweb can't stop a load yet.)
     Q_INVOKABLE void stop();
     // A download of this engine's (downloadRequested): saved to `path` (false if it can't
@@ -177,9 +178,9 @@ public:
     // callback gets the page's answer; the frames' are dropped.
     // The user's answer to permissionAsked.
     Q_INVOKABLE void answerPermission(const QString &id, bool granted);
-    // What became of a notification of noticeShown: 0 it was clicked, 1 it is gone, 2 it was not
-    // shown.
-    Q_INVOKABLE void noticeIs(const QString &id, int what);
+    // What became of a notification of noticeShown: 0 it was clicked (this one of its buttons, or
+    // -1), 1 it is gone, 2 it was not shown.
+    Q_INVOKABLE void noticeIs(const QString &id, int what, int button = -1);
     // Closes the camera and the microphone.
     Q_INVOKABLE void stopCapturing();
     // For pointerWished: the pointer is held for the page now; it isn't, or no longer; how
@@ -199,6 +200,8 @@ public:
     Q_INVOKABLE void pointerMoved(double dx, double dy);
     // In one document, the page's own or a frame's, as worldMessage named it.
     Q_INVOKABLE void runInDocument(const QString &code, int world, const QString &document, const QJSValue &callback = QJSValue());
+    // The documents shown, the page's own first: [{frame, parent, document, url}] (kweb::View::list_frames).
+    Q_INVOKABLE void listFrames(const QJSValue &callback);
     Q_INVOKABLE void runInFrames(const QString &code, int world = 0, const QJSValue &callback = QJSValue());
     // Saved logins and addresses into the fields of one document, by the engine and not by a
     // script (kweb::View::fill_fields); how many were filled goes to `callback`.
@@ -262,6 +265,9 @@ Q_SIGNALS:
     void darkChanged();
     void forcedDarkChanged();
     void crashedChanged();
+    // The page's content is gone with a crash: `crashed` follows, unless the browser is on
+    // its way to another page.
+    void contentLost();
     void tabIdChanged();
     void audioMutedChanged();
     // The page asks for something that is the user's to give ("wakeLock").
@@ -415,6 +421,7 @@ private:
     QString m_fieldId;
     // The page is asked whether it may be left (kweb_view_ask_to_leave): `go` once it may. A
     // newer wish takes the place of the one that waits.
+    void loadAgain(bool anew);
     void mayLeave(int how, std::function<void()> go, std::function<void()> stay = {});
     void leaveAnswered(bool may);
     void load(const QUrl &url);
@@ -458,6 +465,11 @@ private:
     // A load the engine said has failed, to be told (loadFailed) when the load of the
     // page it shows instead has ended.
     QString m_failedUrl;
+    // The address the browser asked for last, until its page comes; and whether the engine's
+    // page for a crashed one is still to come.
+    QUrl m_wanted;
+    bool m_crashComes = false;
+    void afterCrash();
     QString m_failedReason;
     bool m_failedCertificate = false;
     QString m_failedFingerprint;

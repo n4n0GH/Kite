@@ -19,6 +19,7 @@
 #include <QRegularExpression>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontInfo>
 #include <QPixmap>
 #include <QSet>
 #include <QSettings>
@@ -82,7 +83,7 @@ void kweb_view_set(KwebHandle *view, int what, int on);
 void kweb_view_set_tab(KwebHandle *view, qint64 tab);
 void kweb_view_answer_permission(KwebHandle *view, quint64 id, int granted);
 KiteBuf kweb_view_notice_icon(KwebHandle *view, quint64 id, quint32 *width, quint32 *height);
-void kweb_view_notice_is(KwebHandle *view, quint64 id, int what);
+void kweb_view_notice_is(KwebHandle *view, quint64 id, int what, int button);
 void kweb_view_pointer_held(KwebHandle *view, const char *why);
 void kweb_view_pointer_moved(KwebHandle *view, double dx, double dy);
 void kweb_view_small_window(KwebHandle *view, int width, int height, float scale);
@@ -94,6 +95,7 @@ void kweb_view_watch_network(KwebHandle *view, int on);
 KiteBuf kweb_view_net_content(KwebHandle *view, uint64_t id);
 quint64 kweb_view_evaluate(KwebHandle *view, const char *script, quint32 world, int frames);
 quint64 kweb_view_evaluate_in_document(KwebHandle *view, const char *script, quint32 world, const char *document);
+quint64 kweb_view_list_frames(KwebHandle *view);
 quint64 kweb_view_fill_fields(KwebHandle *view, const char *document, const char *fields);
 quint64 kweb_view_evaluate_formatted(KwebHandle *view, const char *script, quint32 format);
 void kweb_view_answer_menu(KwebHandle *view, quint64 id, int action);
@@ -108,6 +110,7 @@ void kweb_view_commit_text(KwebHandle *view, const char *text);
 void kweb_view_answer_dialog(KwebHandle *view, quint64 id, int accepted, const char *text, int no_more);
 void kweb_view_print(KwebHandle *view, const char *path, const char *settings, quint64 asked);
 void kweb_set_accent(const char *color);
+void kweb_set_interface_font(const char *family);
 void kweb_set_date_formats(const char *date, const char *time, const char *months, const char *am, const char *pm, const char *week);
 void kweb_view_answer_clipboard_read(KwebHandle *view, quint64 id, int allowed);
 void kweb_view_mouse_move(KwebHandle *view, float x, float y);
@@ -156,6 +159,9 @@ void watchClipboard()
         const QColor accent = palette.color(QPalette::Active, QPalette::Accent);
         kweb_set_accent((accent.isValid() ? accent : palette.color(QPalette::Active, QPalette::Highlight)).name(QColor::HexRgb).toUtf8().constData());
     }
+    // The font that the desktop's windows are written in: `system-ui` in kweb's pages.
+    // (The one that is there for it: the setting may name an alias such as "Sans Serif".)
+    kweb_set_interface_font(QFontInfo(QGuiApplication::font()).family().toUtf8().constData());
     // How dates and times are written here (Plasma's regional settings, through
     // QLocale): what date and time inputs show their values in.
     {
@@ -582,17 +588,24 @@ static void shareGpuWithKweb()
     kweb_set_gpu_share(egl->display(), egl->nativeContext());
 }
 
+// What is done before the engine starts, whoever starts it (also a site's service worker, with
+// no page there).
+extern "C" void kite_cpp_before_kweb()
+{
+    static const bool shared = (shareGpuWithKweb(), true);
+    Q_UNUSED(shared);
+    watchClipboard();
+}
+
 static bool asksServer(const QUrl &url, const QUrl &shown);
 
 void KwebView::start()
 {
     if (m_view || !isComponentComplete() || !available()) return;
-    static const bool shared = (shareGpuWithKweb(), true);
-    Q_UNUSED(shared);
     // (Not before it has a size: the engine lays the page out for the view's width.)
     if (width() < 1 || height() < 1) return;
     if (m_adopt.isEmpty() && m_url.isEmpty()) return;
-    watchClipboard();
+    kite_cpp_before_kweb();
     const qreal s = scale();
     if (!m_adopt.isEmpty()) {
         m_view = kweb_view_adopt(m_adopt.toULongLong(), notifyView, this);
@@ -644,7 +657,7 @@ static bool asksServer(const QUrl &url, const QUrl &shown)
 // reload makes another (`reload`).
 void KwebView::letGo()
 {
-    if (!m_view) return;
+    if (!m_view || !m_gone) return;
     kweb_view_free(m_view);
     m_view = nullptr;
     setLocating(false);
@@ -659,10 +672,14 @@ void KwebView::letGo()
     if (m_canGoBack) { m_canGoBack = false; Q_EMIT canGoBackChanged(); }
     if (m_canGoForward) { m_canGoForward = false; Q_EMIT canGoForwardChanged(); }
     update();
+    // (Asked for while the page crashed: see `afterCrash`.)
+    if (!m_wanted.isEmpty()) setUrl(QUrl(m_wanted));
 }
 
 void KwebView::setUrl(const QUrl &url)
 {
+    m_wanted.clear();
+    letGo();   // (If it is gone, and still there.)
     m_gone = false;
     m_failedUrl.clear();
     m_askedAt.start();
@@ -671,6 +688,10 @@ void KwebView::setUrl(const QUrl &url)
             m_url = url;
             Q_EMIT urlChanged();
         }
+        // (The view before went with its page's crash: the next one's news are its own. They
+        // were taken for the crashed page's, and "crashed" stayed over the new page.)
+        m_crashPage = m_crashComes = false;
+        if (m_crashed) { m_crashed = false; Q_EMIT crashedChanged(); }
         start();
         return;
     }
@@ -681,9 +702,26 @@ void KwebView::setUrl(const QUrl &url)
 
 void KwebView::load(const QUrl &url)
 {
+    const bool asks = m_crashPage || asksServer(url, m_url);
+    m_wanted = asks ? url : QUrl();
+    if (asksServer(url, m_crashPage ? QUrl() : m_url)) setNavigating(url);
+    // (The engine takes nothing before its page for the crashed one is there: afterCrash.)
+    if (m_crashComes) return;
     m_crashPage = false;
     kweb_view_load(m_view, url.toString(QUrl::FullyEncoded).toUtf8().constData());
-    if (asksServer(url, m_url)) setNavigating(url);
+}
+
+// The engine has put its page in the crashed one's place. An address that was asked for before
+// the crash was told, or since, is loaded now. (Asked of the crashed page's thread it went with
+// that, and "crashed" stayed over it if it came: a crash is told only once its report is
+// written, which can take a second. Tried once: it may be the one that crashes.)
+void KwebView::afterCrash()
+{
+    if (!m_crashComes) return;
+    m_crashComes = false;
+    if (m_wanted.isEmpty() || !m_view) return;
+    load(QUrl(m_wanted));
+    m_wanted.clear();
 }
 
 // ---- leaving a page that asks first ("Leave this page?") ----
@@ -721,10 +759,10 @@ void KwebView::answerPermission(const QString &id, bool granted)
     if (m_view) kweb_view_answer_permission(m_view, id.toULongLong(), granted);
 }
 
-void KwebView::noticeIs(const QString &id, int what)
+void KwebView::noticeIs(const QString &id, int what, int button)
 {
     if (what != 0) dropNotice(id);
-    if (m_view) kweb_view_notice_is(m_view, id.toULongLong(), what);
+    if (m_view) kweb_view_notice_is(m_view, id.toULongLong(), what, button);
 }
 
 void KwebView::dropNotice(const QString &id)
@@ -752,6 +790,18 @@ void KwebView::setLocating(bool on)
     Q_EMIT locatingChanged();
 }
 
+static bool saveIcon(const QImage &icon, const QString &file)
+{
+    return (icon.width() > 128 || icon.height() > 128 ? icon.scaled(128, 128, Qt::KeepAspectRatio, Qt::SmoothTransformation) : icon).save(file, "PNG");
+}
+
+// The icon of a service worker's notification, for kwebview.rs. (On any thread.)
+extern "C" int kite_cpp_save_icon(const uchar *rgba, quint32 width, quint32 height, const char *file)
+{
+    const QImage icon(rgba, int(width), int(height), qsizetype(width) * 4, QImage::Format_RGBA8888);
+    return !icon.isNull() && saveIcon(icon, QString::fromUtf8(file));
+}
+
 // A notification's icon as a file, which is what the desktop takes ("": none). (Not in the
 // Flatpak: the desktop doesn't see its files.)
 static QString noticeIconFile(const QImage &icon, const QString &id)
@@ -759,8 +809,7 @@ static QString noticeIconFile(const QImage &icon, const QString &id)
     const QString folder = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     if (icon.isNull() || folder.isEmpty() || QFile::exists(QStringLiteral("/.flatpak-info"))) return {};
     const QString file = QStringLiteral("%1/kite-notice-%2-%3.png").arg(folder).arg(QCoreApplication::applicationPid()).arg(id);
-    const bool saved = (icon.width() > 128 || icon.height() > 128 ? icon.scaled(128, 128, Qt::KeepAspectRatio, Qt::SmoothTransformation) : icon).save(file, "PNG");
-    return saved ? file : QString();
+    return saveIcon(icon, file) ? file : QString();
 }
 
 void KwebView::pointerHeld()
@@ -866,19 +915,20 @@ QVariantMap KwebView::networkContent(const QString &id)
 // and the wait for the new one starts.)
 void KwebView::goBack()
 {
-    mayLeave(1, [this] { m_crashPage = false; m_failedUrl.clear(); m_askedAt.start(); if (m_view) kweb_view_do(m_view, 1); });
+    mayLeave(1, [this] { m_wanted.clear(); m_crashPage = false; m_failedUrl.clear(); m_askedAt.start(); if (m_view) kweb_view_do(m_view, 1); });
 }
 void KwebView::goForward()
 {
-    mayLeave(2, [this] { m_crashPage = false; m_failedUrl.clear(); m_askedAt.start(); if (m_view) kweb_view_do(m_view, 2); });
+    mayLeave(2, [this] { m_wanted.clear(); m_crashPage = false; m_failedUrl.clear(); m_askedAt.start(); if (m_view) kweb_view_do(m_view, 2); });
 }
-void KwebView::reload()
+void KwebView::loadAgain(bool anew)
 {
     // A crashed page is loaded anew by its address. The engine's reload starts from the
     // page it put in the crashed one's place, which is sandboxed: the page came back
     // with its scripts blocked.
     const bool afresh = m_crashPage && m_view && !m_url.isEmpty();
     // (Its view was let go of with the crash: another.)
+    if (m_gone) { m_wanted.clear(); letGo(); }
     if (m_gone && !m_view && !m_url.isEmpty()) {
         m_gone = m_crashPage = false;
         m_adopt.clear();
@@ -890,11 +940,18 @@ void KwebView::reload()
     m_crashPage = false;
     m_failedUrl.clear();
     m_askedAt.start();
-    if (afresh) kweb_view_load(m_view, m_url.toString(QUrl::FullyEncoded).toUtf8().constData());
-    else if (m_view) kweb_view_do(m_view, 0);
+    if (afresh) { m_crashPage = true; load(QUrl(m_url)); }
+    else if (m_view) kweb_view_do(m_view, anew ? 11 : 0);
 }
 // (The browser's Stop: what is loading stops, a script that keeps the page busy ends.)
-void KwebView::stop() { m_failedUrl.clear(); if (m_view) kweb_view_do(m_view, 7); }
+void KwebView::stop()
+{
+    m_failedUrl.clear();
+    m_wanted.clear();
+    if (m_crashComes && !m_crashed) { m_crashed = true; Q_EMIT crashedChanged(); }
+    if (m_crashComes) setNavigating(QUrl());
+    if (m_view) kweb_view_do(m_view, 7);
+}
 void KwebView::exitFullScreen() { if (m_view) kweb_view_do(m_view, 3); }
 void KwebView::copy() { if (m_view) kweb_view_do(m_view, 4); }
 void KwebView::cut() { if (m_view) kweb_view_do(m_view, 5); }
@@ -999,6 +1056,13 @@ void KwebView::runInDocument(const QString &code, int world, const QString &docu
 {
     if (!m_view) return;
     const quint64 id = kweb_view_evaluate_in_document(m_view, code.toUtf8().constData(), quint32(qMax(0, world)), document.toUtf8().constData());
+    if (callback.isCallable()) m_callbacks.insert(id, callback);
+}
+
+void KwebView::listFrames(const QJSValue &callback)
+{
+    if (!m_view) { if (callback.isCallable()) callback.call(); return; }
+    const quint64 id = kweb_view_list_frames(m_view);
     if (callback.isCallable()) m_callbacks.insert(id, callback);
 }
 
@@ -1136,6 +1200,7 @@ void KwebView::pump()
             // The page is on its way somewhere (a link, a script, a new view's first
             // page), or that was called off (an empty address).
             if (!e.value(QLatin1String("url")).toString().isEmpty()) m_askedAt.start();
+            else m_wanted.clear();
             setNavigating(QUrl(e.value(QLatin1String("url")).toString()));
         } else if (t == QLatin1String("load")) {
             const QString state = e.value(QLatin1String("state")).toString();
@@ -1143,14 +1208,15 @@ void KwebView::pump()
             const bool showing = state == QLatin1String("showing");
             // The load of the engine's page for a crashed one is no load of the tab's: it
             // would take the tab's word of the crash away the moment it was put up.
-            if (m_crashPage) continue;
             const bool busy = started || showing;
+            if (m_crashPage) { if (!busy) afterCrash(); continue; }
             const bool wasLoading = loading();
             const int wasProgress = loadProgress();
             // (The page that was on its way has come. An end, of the page before's
             // load, leaves the one on its way as it is; so does the empty page a new
             // view starts with, whose load is told after the navigation away from it.)
             const bool blank = m_url.isEmpty() || m_url == QUrl(QStringLiteral("about:blank"));
+            if (busy && !blank) m_wanted.clear();
             if (busy && !blank && !m_navigatingUrl.isEmpty()) { m_navigatingUrl = QUrl(); Q_EMIT navigatingUrlChanged(); }
             m_progress = started ? 10 : showing ? 60 : 100;
             if (loadProgress() != wasProgress) Q_EMIT loadProgressChanged();
@@ -1378,14 +1444,27 @@ void KwebView::pump()
                 if (!wrapped.isEmpty()) result = js->toScriptValue(wrapped.at(0).toVariant());
             }
             callback.call({result});
+        } else if (t == QLatin1String("gone")) {
+            // After "crashed": no page of the engine's comes, and the view takes no address.
+            m_gone = true;
+            m_crashComes = false;
+            if (!m_crashed) { m_crashed = true; Q_EMIT crashedChanged(); }
+            setNavigating(QUrl());
+            if (m_loading) { m_loading = false; Q_EMIT loadingChanged(); }
         } else if (t == QLatin1String("crashed")) {
             qWarning("kweb: a page's content failed: %s", qPrintable(e.value(QLatin1String("reason")).toString()));
             m_crashReason = e.value(QLatin1String("reason")).toString();
-            if (!m_crashed) { m_crashed = true; Q_EMIT crashedChanged(); }
             setTextField({});
-            m_crashPage = true;
             m_gone = m_gone || e.value(QLatin1String("gone")).toBool();
+            m_crashPage = true;
+            m_crashComes = !m_gone;
+            // (Should no load of the engine's page be told.)
+            if (m_crashComes) QTimer::singleShot(3000, this, &KwebView::afterCrash);
             if (m_leaveAsk) leaveAnswered(true);
+            Q_EMIT contentLost();
+            // (On the way elsewhere, by the browser's word: the tab stays that, `afterCrash`.)
+            if (!m_wanted.isEmpty() && !m_gone) continue;
+            if (!m_crashed) { m_crashed = true; Q_EMIT crashedChanged(); }
             const bool wasLoading = loading();
             m_loading = false;
             if (!m_navigatingUrl.isEmpty()) { m_navigatingUrl = QUrl(); Q_EMIT navigatingUrlChanged(); }

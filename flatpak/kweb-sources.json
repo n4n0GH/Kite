@@ -91,6 +91,12 @@
   },
   {
     "type": "file",
+    "url": "https://static.crates.io/crates/wr_glyph_rasterizer/wr_glyph_rasterizer-0.70.1.crate",
+    "sha256": "ab2dca02e2202d7472f6aa3ea67ef55bacd1aabdb71e2b0cd642b053a99545a9",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
     "url": "https://static.crates.io/crates/servo-pixels/servo-pixels-0.9.0.crate",
     "sha256": "4de373d5b338dfb3023d69f2355e80b0545e94fcc1a9ac53f5d3830a868276d5",
     "dest": "kweb-sources"
@@ -213,6 +219,54 @@
     "type": "file",
     "url": "https://static.crates.io/crates/servo-base/servo-base-0.9.0.crate",
     "sha256": "05a218b318fdaa2bcea92be637866b2fe0733400e737d6dd98ab3185e287c8a3",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/rav1d/rav1d-1.1.0.crate",
+    "sha256": "1932f060d5e7bd49dc9f8b272c1dc5e9ce0ffe141c28be900265d3989b36c9ed",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-webgpu/servo-webgpu-0.9.0.crate",
+    "sha256": "a88280aff99d5701f9438855857ea034efa9e80eb390cd66038259839dc64429",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-webgpu-traits/servo-webgpu-traits-0.9.0.crate",
+    "sha256": "b9af3d3e4780b7c6303ef12f3e6f4e63b981cccf082ae0b0bdafd61a482346ac",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/servo-script-webgpu/servo-script-webgpu-0.9.0.crate",
+    "sha256": "cfa2fc0dfc2fc44e0045c0a9626a99213b718b49a952532377e6a42fa76a3eed",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/fontsan/fontsan-0.7.0.crate",
+    "sha256": "cff76797a10ce7f8439f6e0a5ed06783e26e60d97e28c8c1c623a608ca67cff9",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/usvg/usvg-0.50.0.crate",
+    "sha256": "bdb896f04730b97805bbc3191fc57e4bf03face0f14577dd42e783c4d8c98802",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/ipc-channel/ipc-channel-0.23.1.crate",
+    "sha256": "cf1d9c442a2ec790209da8a49f99f7dae0fad31ba24c9947b01ce5e8de8bddcb",
+    "dest": "kweb-sources"
+  },
+  {
+    "type": "file",
+    "url": "https://static.crates.io/crates/content-security-policy/content-security-policy-0.9.0.crate",
+    "sha256": "9dd26eb56761db2c5288e97cfb8593fb411d3a7907ced6b6679512207ea8759c",
     "dest": "kweb-sources"
   },
   {

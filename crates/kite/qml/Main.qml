@@ -539,13 +539,20 @@ QtObject {
         const usable = activeWindow && !activeWindow.privateMode ? activeWindow : windows.find(w => !w.privateMode)
         const w = usable && !request.newWindow ? usable : newWindow({urls: request.urls})
         if (w === usable) for (const u of request.urls) w.openTab(u, {background: false})
-        if (w.visibility === Window.Minimized) w.showNormal()
-        w.raise()
-        w.requestActivate()
+        WindowActivation.bringToFront(w)
     }
     property Connections _startsConn: Connections {
         target: Browser
         function onStartedAgain(request) { app.openFromOutside(JSON.parse(request)) }
+        function onSiteNotice(id, notice) { app.siteNotice(id, notice !== "" ? JSON.parse(notice) : null) }
+        // (Its worker opens a page, or the notification says which: the user clicked it.)
+        function onServiceWorkerOpens(url, container, inPrivate) {
+            Browser.useActivationToken(app.noticeToken)
+            app.noticeToken = ""
+            const w = app.browserWindowFor({privateMode: inPrivate})
+            w.openTab(url, {container: container, background: false})
+            WindowActivation.bringToFront(w)
+        }
     }
     // A web link opened "with the system" by a part of Kite that knows of no tabs (the
     // links of the About window): a tab here (cpp/weblinks.h).
@@ -1295,10 +1302,28 @@ QtObject {
             // (Into the very page the extension's script is in, where kweb shows it: the
             // address kweb has told so far may still be the one before.)
             const known = !!a.page && t.shownByKweb && t.view.hasContext(a.page)
-            if (!known && !showsCheckedPage(t, a.checkedUrl)) throw new Error("Missing host permission for the tab")
+            if (!(a.frames && a.frames.listed) && !known && !showsCheckedPage(t, a.checkedUrl)) throw new Error("Missing host permission for the tab")
             const inPage = (code, world, then) => known ? t.view.runInContext(a.page, code, world, then) : t.view.runJavaScript(code, world, then)
             // (What is for the page's world and the extension's own: the latter's beside it.)
             const beside = then => { if (a.isolated) then(a.isolated, a.ownWorld, () => {}) }
+            // For all frames, or some that the extension has no content script in: those of the
+            // tab's that it may reach.
+            if (a.frames && a.frames.listed) {
+                t.extFrames(a.ownWorld, (list, run) => {
+                    const into = JSON.parse(Extensions.framesToInject(ext, t.tabId, JSON.stringify(list), JSON.stringify(a.frames.listed)))
+                    if (into.error) { reply(false, into.error); return }
+                    const out = []
+                    let left = into.length
+                    into.forEach((f, i) => {
+                        if (a.isolated) run(list[f.at], a.isolated, a.ownWorld, () => {})
+                        run(list[f.at], a.code, a.world, r => {
+                            out[i] = {frameId: f.frameId, result: r === undefined ? null : r}
+                            if (--left === 0) reply(true, a.scripting ? out : a.wrapResult ? out.map(o => o.result) : [])
+                        })
+                    })
+                })
+                return undefined
+            }
             // For certain frames: each by the extension's content script in it.
             if (a.frames) {
                 const out = []
@@ -1318,6 +1343,15 @@ QtObject {
             inPage(a.code, a.world, r => {
                 if (a.scripting) reply(true, [{frameId: 0, result: r === undefined ? null : r}])
                 else reply(true, a.wrapResult ? [r === undefined ? null : r] : [])
+            })
+            return undefined
+        }
+        case "tabs.frames": {
+            const t = tabOrThrow(a.tabId)
+            t.extFrames(a.ownWorld, list => {
+                const told = JSON.parse(Extensions.framesTold(ext, t.tabId, JSON.stringify(list), JSON.stringify(a.frameId)))
+                if (told.error) reply(false, told.error)
+                else reply(true, told)
             })
             return undefined
         }
@@ -1889,6 +1923,24 @@ QtObject {
         if (onClose) n.closed.connect(onClose)
         n.sendEvent()
         return n
+    }
+
+    // The notifications of sites' service workers, which belong to no page: by their number,
+    // until they are gone. (KwebPage.qml has those of pages.)
+    property var _siteNotices: ({})
+    function siteNotice(id, notice) {
+        if (!notice) {
+            const gone = _siteNotices[id]
+            delete _siteNotices[id]
+            if (gone) gone.close()
+            return
+        }
+        const clicked = (token, button) => { app.noticeToken = token; Browser.siteNoticeIs(id, 0, button) }
+        const shown = showNotification(notice.title, Browser.hostOf(notice.origin) + (notice.body !== "" ? "\n" + notice.body : ""), notice.icon || "",
+            () => clicked(shown.xdgActivationToken || "", -1),
+            () => { if (_siteNotices[id]) { delete _siteNotices[id]; Browser.siteNoticeIs(id, 1, -1) } },
+            notice.buttons.map((label, i) => ({label: label, run: token => clicked(token, i)})), notice.stays ? -1 : 0)
+        _siteNotices[id] = shown
     }
 
     function toast(message, icon) {

@@ -1,3 +1,22 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/buffer_source.rs b/servo-script-bindings/buffer_source.rs
+--- a/servo-script-bindings/buffer_source.rs
++++ b/servo-script-bindings/buffer_source.rs
+@@ -225,6 +225,15 @@
+         RootedTraceableBox::new(HeapBufferSource::<T>::new(object.handle()))
+     }
+ 
++    /// (kweb) The same for a whole buffer, to be kept in a DOM object.
++    pub fn from_buffer(
++        cx: &mut JSContext,
++        buffer: CustomAutoRooterGuard<js::typedarray::ArrayBuffer>,
++    ) -> HeapBufferSource<T> {
++        rooted!(&in(cx) let object = unsafe { *buffer.underlying_object() });
++        HeapBufferSource::<T>::new(object.handle())
++    }
++
+     #[expect(clippy::should_implement_trait)]
+     pub fn default() -> Self {
+         HeapBufferSource {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/Bindings.conf b/servo-script-bindings/codegen/Bindings.conf
 --- a/servo-script-bindings/codegen/Bindings.conf
 +++ b/servo-script-bindings/codegen/Bindings.conf
@@ -35,16 +54,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'CanvasGradient': {
-@@ -140,7 +150,7 @@
+@@ -139,8 +149,12 @@
+     'cx': ['PostMessage', 'PostMessage_'],
  },
  
++'Clients': {
++    'realm': ['Get', 'MatchAll', 'OpenWindow', 'Claim'],
++},
++
  'Clipboard': {
 -    'realm': ['ReadText', 'WriteText'],
 +    'realm': ['Read', 'ReadText', 'Write', 'WriteText'],
  },
  
  'ClipboardItem': {
-@@ -160,6 +170,10 @@
+@@ -160,6 +174,10 @@
      'cx': ['SetBuffer']
  },
  
@@ -55,7 +79,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CookieStore': {
      'cx': ['Set', 'Set_', 'Get', 'Get_', 'GetAll', 'GetAll_', 'Delete', 'Delete_'],
  },
-@@ -180,8 +194,61 @@
+@@ -180,8 +198,61 @@
      'realm': ['Get', 'Store', 'Create', 'PreventSilentAccess'],
  },
  
@@ -118,7 +142,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'CSSFontFaceDescriptors':  {
-@@ -204,8 +271,43 @@
+@@ -204,8 +275,43 @@
      'cx': ['Style'],
  },
  
@@ -163,7 +187,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['AppendRule', 'SetName'],
  },
  
-@@ -217,6 +319,15 @@
+@@ -217,6 +323,15 @@
      'cx': ['Media'],
  },
  
@@ -179,7 +203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CSSNestedDeclarations': {
      'cx': ['Style'],
  },
-@@ -226,7 +337,7 @@
+@@ -226,7 +341,7 @@
  },
  
  'CSSStyleRule': {
@@ -188,7 +212,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'no_gc': ['SetSelectorText'],
  },
  
-@@ -254,6 +365,13 @@
+@@ -254,6 +369,13 @@
      'no_gc': ['CSSFloat', 'IndexedGetter', 'Item', 'GetPropertyValue'],
  },
  
@@ -202,7 +226,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CustomElementRegistry': {
      'cx': ['Define', 'Get'],
      'realm': ['WhenDefined'],
-@@ -285,7 +403,12 @@
+@@ -285,7 +407,12 @@
  'Document': {
      'additionalTraits': ["crate::interfaces::DocumentHelpers"],
      'cx': [
@@ -215,7 +239,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'Anchors',
          'Append',
          'Applets',
-@@ -347,13 +470,16 @@
+@@ -347,13 +474,16 @@
          'SetBody',
          'SetDir',
          'SetFgColor',
@@ -233,7 +257,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'DissimilarOriginWindow': {
-@@ -423,6 +549,11 @@
+@@ -423,6 +553,11 @@
  'Element': {
      'weakReferenceable': True,
      'cx': [
@@ -245,7 +269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'After',
          'Animate',
          'Append',
-@@ -436,6 +567,13 @@
+@@ -436,6 +571,13 @@
          'ClientTop',
          'ClientWidth',
          'CurrentCSSZoom',
@@ -259,7 +283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'GetAttributeNode',
          'GetAttributeNodeNS',
          'GetBoundingClientRect',
-@@ -479,9 +617,10 @@
+@@ -479,9 +621,10 @@
          'SetHTMLUnsafe',
          'ToggleAttribute',
      ],
@@ -271,7 +295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ExitFormalActivationState',
          'GetAssignedSlot',
      ],
-@@ -492,6 +631,18 @@
+@@ -492,6 +635,18 @@
      'no_gc': ['GetWillValidate'],
  },
  
@@ -290,7 +314,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Event': {
      'cx': ['TimeStamp'],
      'additionalTraits': ["crate::traits::DomEventTrait<Self>"],
-@@ -531,12 +682,12 @@
+@@ -505,10 +660,19 @@
+     'cx': ['DispatchEvent'],
+ },
+ 
++'ExtendableEvent': {
++    'realm': ['WaitUntil'],
++},
++
+ 'ExtendableMessageEvent': {
+     'cx': ['Data', 'Ports'],
+ },
+ 
++'FetchEvent': {
++    'cx': ['PreloadResponse', 'Handled'],
++    'realm': ['RespondWith'],
++},
++
+ 'FakeXRDevice': {
+     'cx': ['SimulateInputSourceConnection'],
+     'realm': ['Disconnect'],
+@@ -531,12 +695,12 @@
  },
  
  'FontFace': {
@@ -301,11 +345,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  'FontFaceSet': {
 -    'cx': ['Add', 'Load', 'Ready', 'Clear', 'Delete', 'Size'],
-+    'cx': ['Add', 'Delete', 'Load', 'Ready', 'Clear', 'Size'],
++    'cx': ['Add', 'Check', 'Delete', 'Load', 'Ready', 'Clear', 'Size'],
  },
  
  'FontFaceSetLoadEvent': {
-@@ -548,12 +699,11 @@
+@@ -548,12 +712,11 @@
  },
  
  'Gamepad': {
@@ -320,7 +364,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'GlobalScope': {
-@@ -702,6 +852,31 @@
+@@ -581,6 +744,7 @@
+     'realm': ['MapAsync'],
+     'cx': ['Destroy', 'GetMappedRange',  'Unmap', 'PopErrorScope'],
+     'no_gc': ['SetLabel'],
++    'weakReferenceable': True, # (kweb) its device unmaps it
+ },
+ 
+ 'GPUCanvasContext': {
+@@ -623,6 +787,7 @@
+         'CreateComputePipeline', 'CreateCommandEncoder',
+         'CreateTexture', 'CreateSampler', 'CreateRenderPipeline',  'CreateRenderBundleEncoder',
+         'CreateQuerySet',
++        'Destroy',
+         'ImportExternalTexture',
+     ],
+     'cx_no_gc': ['Lost'],
+@@ -702,6 +867,31 @@
      'weakReferenceable': True,
  },
  
@@ -352,7 +412,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'HTMLBaseElement': {
      'weakReferenceable': True,
  },
-@@ -766,6 +941,7 @@
+@@ -766,6 +956,7 @@
  'HTMLElement': {
      'weakReferenceable': True,
      'cx': [
@@ -360,7 +420,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'AttachInternals',
          'Blur',
          'Click',
-@@ -847,15 +1023,15 @@
+@@ -847,15 +1038,15 @@
  
  'HTMLImageElement': {
      'weakReferenceable': True,
@@ -378,7 +438,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'GetValueAsDate',
          'Height',
          'ReportValidity',
-@@ -903,7 +1079,7 @@
+@@ -903,7 +1094,7 @@
  },
  
  'HTMLMediaElement': {
@@ -387,15 +447,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'weakReferenceable': True,
      'cx': ['AddTextTrack', 'AudioTracks', 'Buffered', 'Played', 'Seekable', 'TextTracks', 'Load', 'Pause', 'VideoTracks'],
  },
-@@ -1083,6 +1259,7 @@
+@@ -1083,6 +1274,8 @@
  
  'HTMLVideoElement': {
      'weakReferenceable': True,
 +    'realm': ['RequestPictureInPicture'],
++    'cx': ['GetVideoPlaybackQuality'],
  },
  
  'IDBCursor': {
-@@ -1127,7 +1304,29 @@
+@@ -1127,7 +1320,29 @@
  },
  
  'KeyframeEffect': {
@@ -426,7 +487,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'LargestContentfulPaint': {
-@@ -1146,11 +1345,11 @@
+@@ -1146,11 +1361,11 @@
  
  'MathMLElement': {
      'weakReferenceable': True,
@@ -440,7 +501,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['EnumerateDevices'],
  },
  
-@@ -1162,12 +1361,40 @@
+@@ -1162,12 +1377,40 @@
      'weakReferenceable': True,
  },
  
@@ -482,7 +543,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MediaStream': {
-@@ -1183,8 +1410,12 @@
+@@ -1183,8 +1426,12 @@
      'cx': ['Data', 'InitMessageEvent', 'Ports'],
  },
  
@@ -496,7 +557,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'MutationRecord': {
-@@ -1211,116 +1442,496 @@
+@@ -1211,116 +1458,547 @@
  },
  
  'Navigator': {
@@ -537,6 +598,57 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +'MediaKeys': {
 +    'realm': ['GetStatusForPolicy', 'SetServerCertificate'],
 +    'cx': ['CreateSession'],
++},
++
++'AudioData': {
++    'cx': ['Clone'],
++    'no_gc': ['CopyTo'],
++},
++
++'AudioDecoder': {
++    'cx': ['Configure', 'Decode', 'Reset', 'Close'],
++    'realm': ['Flush', 'IsConfigSupported'],
++},
++
++'AudioEncoder': {
++    'cx': ['Configure', 'Encode', 'Reset', 'Close'],
++    'realm': ['Flush', 'IsConfigSupported'],
++},
++
++'EncodedAudioChunk': {
++    'no_gc': ['CopyTo'],
++},
++
++'EncodedVideoChunk': {
++    'no_gc': ['CopyTo'],
++},
++
++'ImageDecoder': {
++    'cx': ['Completed', 'Reset', 'Close'],
++    'realm': ['Decode', 'IsTypeSupported'],
++},
++
++'ImageTrack': {
++    'cx': ['SetSelected'],
++},
++
++'ImageTrackList': {
++    'cx': ['Ready'],
++},
++
++'VideoDecoder': {
++    'cx': ['Configure', 'Decode', 'Reset', 'Close'],
++    'realm': ['Flush', 'IsConfigSupported'],
++},
++
++'VideoEncoder': {
++    'cx': ['Configure', 'Encode', 'Reset', 'Close'],
++    'realm': ['Flush', 'IsConfigSupported'],
++},
++
++'VideoFrame': {
++    'realm': ['CopyTo'],
++    'cx': ['Clone', 'ColorSpace', 'GetCodedRect', 'GetVisibleRect'],
 +},
 +
 +'MediaKeySession': {
@@ -670,7 +782,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +},
 +
 +'SVGFEFloodElement': {
-+    'weakReferenceable': True,
+     'weakReferenceable': True,
 +    'cx': ['X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
@@ -735,7 +847,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +},
 +
 +'SVGForeignObjectElement': {
-     'weakReferenceable': True,
++    'weakReferenceable': True,
 +    'cx': ['X', 'Y', 'Width', 'Height'],
  },
  
@@ -839,12 +951,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
 -'SVGLineElement': {
 +'SVGMPathElement': {
-+    'weakReferenceable': True,
+     'weakReferenceable': True,
 +    'cx': ['Href'],
 +},
 +
 +'SVGMarkerElement': {
-     'weakReferenceable': True,
++    'weakReferenceable': True,
 +    'cx': ['SetOrientToAuto', 'SetOrientToAngle', 'RefX', 'RefY', 'MarkerUnits', 'MarkerWidth', 'MarkerHeight', 'OrientType', 'OrientAngle', 'ViewBox', 'PreserveAspectRatio'],
 +},
 +
@@ -943,12 +1055,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
 -'SVGSVGElement': {
 +'SVGScriptElement': {
-     'weakReferenceable': True,
++    'weakReferenceable': True,
 +    'cx': ['Href'],
 +},
 +
 +'SVGStopElement': {
-+    'weakReferenceable': True,
+     'weakReferenceable': True,
 +    'cx': ['Offset'],
 +},
 +
@@ -1009,7 +1121,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      'cx': ['NextNode', 'PreviousNode'],
      'cx_no_gc': ['GetFilter'],
  },
-@@ -1402,6 +2013,18 @@
+@@ -1402,6 +2080,18 @@
      'cx': ['Observe', 'SupportedEntryTypes', 'Disconnect'],
  },
  
@@ -1028,7 +1140,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'PerformancePaintTiming': {
      'cx': ['PaintTime', 'GetPresentationTime'],
  },
-@@ -1413,16 +2036,30 @@
+@@ -1413,16 +2103,30 @@
          'DomainLookupEnd',
          'DomainLookupStart',
          'FetchStart',
@@ -1059,7 +1171,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'Permissions': {
      'realm': ['Query', 'Request', 'Revoke'],
  },
-@@ -1438,6 +2075,10 @@
+@@ -1438,6 +2142,26 @@
      'no_gc': ['Value', 'IndexedGetter'],
  },
  
@@ -1067,15 +1179,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    'cx': ['GetClientRect'],
 +},
 +
++'PushManager': {
++    'cx': ['GetSubscription', 'PermissionState', 'Subscribe', 'SupportedContentEncodings'],
++},
++
++'PushMessageData': {
++    'cx': ['ArrayBuffer', 'Blob', 'Bytes', 'Json'],
++},
++
++'PushSubscription': {
++    'cx': ['GetKey', 'Unsubscribe'],
++},
++
++'PushSubscriptionOptions': {
++    'cx': ['GetApplicationServerKey'],
++},
++
  'Range': {
      'weakReferenceable': True,
      'cx': ['CloneContents', 'CloneRange', 'CreateContextualFragment', 'DeleteContents', 'ExtractContents', 'GetBoundingClientRect', 'GetClientRects', 'InsertNode', 'SurroundContents'],
-@@ -1467,14 +2108,38 @@
+@@ -1467,14 +2191,50 @@
      'cx': ['CreateFromJson', 'Clone', 'Error', 'Redirect', 'Text', 'Blob', 'FormData', 'Json', 'ArrayBuffer', 'Bytes', 'Headers', 'TextStream'],
  },
  
 +'RTCDtlsTransport': {
 +    'cx': ['IceTransport'],
++},
++
++'RTCEncodedAudioFrame': {
++    'cx': ['Data', 'SetData'],
++},
++
++'RTCEncodedVideoFrame': {
++    'cx': ['Data', 'SetData'],
 +},
 +
  'RTCPeerConnection': {
@@ -1092,6 +1228,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
 +'RTCRtpReceiver': {
 +    'cx': ['GetStats', 'GetTransport'],
++},
++
++'RTCRtpScriptTransformer': {
++    'cx': ['GenerateKeyFrame', 'SendKeyFrameRequest'],
 +},
 +
  'RTCRtpSender': {
@@ -1112,7 +1252,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Sanitizer': {
-@@ -1495,6 +2160,7 @@
+@@ -1495,6 +2255,7 @@
          'GetFocusNode',
          'GetRangeAt',
          'IsCollapsed',
@@ -1120,7 +1260,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'SelectAllChildren',
          'SetBaseAndExtent',
          'SetPosition',
-@@ -1556,7 +2222,32 @@
+@@ -1514,15 +2275,19 @@
+ },
+ 
+ 'ServiceWorkerContainer': {
+-    'realm': ['GetRegistration', 'Register'],
++    'cx': ['StartMessages'],
++    'realm': ['GetRegistration', 'GetRegistrations', 'Ready', 'Register'],
+ },
+ 
+ 'ServiceWorkerGlobalScope': {
++    'cx': ['Clients', 'Registration'],
++    'realm': ['SkipWaiting'],
+     'additionalTraits': ["crate::interfaces::HasOrigin"],
+ },
+ 
+ 'ServiceWorkerRegistration': {
+-    'cx': ['Cookies', 'NavigationPreload', 'Unregister'],
++    'cx': ['Cookies', 'GetNotifications', 'NavigationPreload', 'PushManager', 'ShowNotification'],
++    'realm': ['Unregister', 'Update'],
+ },
+ 
+ 'ServoInternals': {
+@@ -1556,7 +2321,32 @@
  },
  
  'StorageManager': {
@@ -1154,7 +1316,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'StyleSheet': {
-@@ -1573,17 +2264,16 @@
+@@ -1573,17 +2363,16 @@
      'cx': ['Supports', 'Supports_'],
  },
  
@@ -1177,7 +1339,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #FIXME(jdm): This should be 'register': False, but then we don't generate enum types
  'TestBinding': {
      'additionalTraits': ['crate::interfaces::TestBindingHelpers'],
-@@ -1782,7 +2472,18 @@
+@@ -1782,7 +2571,18 @@
          'TexImage2D____',
          'TexSubImage2D',
          'TexSubImage2D_',
@@ -1196,7 +1358,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx': [
          'GetExtension',
-@@ -1801,9 +2502,7 @@
+@@ -1801,9 +2601,7 @@
          'GetSyncParameter',
          'GetSamplerParameter',
          'CreateTransformFeedback',
@@ -1206,14 +1368,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'BindBuffer',
          'BufferData_',
          'BufferData',
-@@ -1870,10 +2569,18 @@
-     'cx': ['Focus', 'Navigate'],
+@@ -1867,13 +2665,21 @@
  },
  
-+'SpeechSynthesis': {
-+    'cx': ['Speak', 'Resume', 'GetVoices'],
+ 'WindowClient': {
+-    'cx': ['Focus', 'Navigate'],
++    'realm': ['Focus', 'Navigate'],
 +},
 +
++'SpeechSynthesis': {
++    'cx': ['Speak', 'Resume', 'GetVoices'],
+ },
+ 
  'Window': {
      'additionalTraits': ['crate::interfaces::WindowHelpers', 'crate::interfaces::HasOrigin'],
      'realm': ['CreateImageBitmap', 'CreateImageBitmap_', 'WebdriverCallback', 'GetOpener', 'Fetch'],
@@ -1225,7 +1391,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1888,6 +2595,7 @@
+@@ -1888,6 +2694,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -1233,7 +1399,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1912,12 +2620,25 @@
+@@ -1912,12 +2719,25 @@
          'SetInterval',
          'SetOpener',
          'SetTimeout',
@@ -1259,16 +1425,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1941,7 +2662,7 @@
+@@ -1941,7 +2761,7 @@
  },
  
  'WorkerNavigator': {
 -    'cx': ['Gpu', 'Languages', 'Storage', 'Permissions'],
-+    'cx': ['Gpu', 'Languages', 'Storage', 'Permissions', 'Locks'],
++    'cx': ['Gpu', 'Languages', 'Storage', 'Permissions', 'Locks', 'ServiceWorker'],
  },
  
  'Worklet': {
-@@ -2027,7 +2748,11 @@
+@@ -2027,7 +2847,11 @@
  
  'ReadableStream': {
      'realm': ['PipeTo', 'PipeThrough'],
@@ -1281,7 +1447,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  "ReadableStreamDefaultController": {
-@@ -2105,6 +2830,38 @@
+@@ -2105,6 +2929,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -1320,7 +1486,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CookieListItem': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -2239,6 +2996,26 @@
+@@ -2239,6 +3095,26 @@
  }
  
  Unions = {
@@ -1456,11 +1622,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      """
      Get a template for converting a JS value to a native object based on the
      given type and descriptor.  If failureCode is given, then we're actually
-@@ -1220,7 +1253,25 @@
-             raise TypeError("We don't support nullable enumerated arguments yet")
+@@ -933,11 +966,20 @@
+     assert not (isEnforceRange and isClamp)  # These are mutually exclusive
+ 
+     if type.isSequence() or type.isRecord() or type.isObservableArray():
++        # (kweb) What may be null in it: `sequence<GPUVertexBufferLayout?>`. (Servo knew that of
++        # interfaces and numbers only; a null was a dictionary without its members, an error.)
++        inner = innerContainerType(type)
++        nullableInner = inner.nullable() and (inner.isDictionary() or inner.isEnum())
++        if nullableInner:
++            inner = inner.inner
+         innerInfo = getJSToNativeConversionInfo(
+-            innerContainerType(type), descriptorProvider, isMember=isMember, isAutoRooted=isAutoRooted
++            inner, descriptorProvider, isMember=isMember, isAutoRooted=isAutoRooted
+         )
+         assert innerInfo.declType is not None
+-        declType = wrapInNativeContainerType(type, innerInfo.declType)
++        innerDeclType = innerInfo.declType
++        if nullableInner:
++            innerDeclType = CGWrapper(innerDeclType, pre="Option<", post=">")
++        declType = wrapInNativeContainerType(type, innerDeclType)
+         config = getConversionConfigForType(type, innerContainerType(type).hasEnforceRange(), isClamp, treatNullAs)
+ 
+         if type.nullable():
+@@ -1216,23 +1258,47 @@
+     if type.isEnum():
+         assert not isEnforceRange and not isClamp
+ 
+-        if type.nullable():
+-            raise TypeError("We don't support nullable enumerated arguments yet")
          # pyrefly: ignore  # missing-attribute
-         enum = type.inner.identifier.name
+-        enum = type.inner.identifier.name
 -        if invalidEnumValueFatal:
++        enum = type.unroll().inner.identifier.name
 +        if invalidEnumValueFatal and enumErrorContext and not failureCode:
 +            # (kweb) An argument's, in Firefox's words: "ScreenOrientation.lock: 'bogus'
 +            # (value of argument 1) is not a valid value for enumeration
@@ -1483,7 +1677,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              handleInvalidEnumValueCode = failureCode or f"throw_type_error(cx, error.as_ref()); {exceptionCode}"
          else:
              handleInvalidEnumValueCode = "return true;"
-@@ -1369,6 +1420,13 @@
+ 
+         template = fromJSValTemplate("()", handleInvalidEnumValueCode, exceptionCode)
+ 
+-        if defaultValue is not None:
++        if defaultValue is not None and isinstance(defaultValue, IDLNullValue):
++            assert type.nullable()
++            default = "None"
++        elif defaultValue is not None:
+             assert defaultValue.type.tag() == IDLType.Tags.domstring
+             default = f"{enum}::{getEnumValueName(defaultValue.value)}"
+         else:
+             default = None
+ 
++        if type.nullable():
++            # (kweb) `VideoColorSpaceInit`'s members are. (Servo had it unsupported.)
++            template = f"if ${{val}}.get().is_null_or_undefined() {{ None }} else {{ Some({template}) }}"
++            return handleOptional(template, CGGeneric(f"Option<{enum}>"), default)
++
+         return handleOptional(template, CGGeneric(enum), default)
+ 
+     if type.isCallback():
+@@ -1369,6 +1435,13 @@
      if type.nullable():
          declType = CGWrapper(declType, pre="Option<", post=">")
  
@@ -1497,7 +1712,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      template = fromJSValTemplate(conversionBehavior, failOrPropagate, exceptionCode)
  
      if defaultValue is not None:
-@@ -1463,16 +1521,8 @@
+@@ -1463,16 +1536,8 @@
      """
  
      converter: CGThing
@@ -1516,7 +1731,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          CGThing.__init__(self)
          assert not argument.defaultValue or argument.optional
  
-@@ -1488,6 +1538,13 @@
+@@ -1488,6 +1553,13 @@
              isMember="Variadic" if argument.variadic else False,
              isAutoRooted=type_needs_auto_root(argument.type),
              allowTreatNonObjectAsNull=argument.allowTreatNonCallableAsNull(),
@@ -1530,7 +1745,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          )
          template = info.template
          default = info.default
-@@ -1510,8 +1567,21 @@
+@@ -1510,8 +1582,21 @@
              arg = f"arg{index}"
  
              self.converter = instantiateJSToNativeConversionTemplate(
@@ -1554,7 +1769,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          else:
              assert argument.optional
-@@ -3066,6 +3136,9 @@
+@@ -1916,8 +2001,11 @@
+ # argument lists of all its overloads.
+ def methodLength(method: IDLMethod) -> int:
+     signatures = method.signatures()
++    # (kweb) An optional argument with one after it that isn't has to be given: the constructor
++    # of a GPUPipelineError has a length of 2.
+     return min(
+-        len([arg for arg in arguments if not arg.optional and not arg.variadic]) for (_, arguments) in signatures
++        max((i + 1 for i, arg in enumerate(arguments) if not arg.optional and not arg.variadic), default=0)
++        for (_, arguments) in signatures
+     )
+ 
+ 
+@@ -3066,6 +3154,9 @@
                  valuetype = fixupInterfaceTypeReferences(
                      getRetvalDeclarationForType(iterableDecl.valueType, descriptor).define()
                  )
@@ -1564,7 +1792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  traits += [f"crate::like::Maplike<Key={keytype}, Value={valuetype}>"]
              if iterableDecl.isSetlike():
                  keytype = fixupInterfaceTypeReferences(
-@@ -3348,6 +3421,13 @@
+@@ -3348,6 +3439,13 @@
              assert isinstance(func, list) and len(func) == 1
              conditions.append(f"D::{func[0]}(cx, aObj)")
  
@@ -1578,7 +1806,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          secure = iface.getExtendedAttribute("SecureContext")
          if secure:
              conditions.append("""
-@@ -3476,6 +3556,7 @@
+@@ -3476,6 +3574,7 @@
                      class: {c},
                      proto_object_fn: {proto_object_fn},
                      has_legacy_unforgeable_members: {python_bool_to_rust(self.descriptor.hasLegacyUnforgeableMembers)},
@@ -1586,7 +1814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }};
  
                  crate::wrap::wrap::<_, D>(cx, scope, given_proto, Root::new(MaybeUnreflectedDom::from_{"rc" if self.descriptor.weakReferenceable else "box"}(object)), init)
-@@ -3857,17 +3938,34 @@
+@@ -3857,17 +3956,34 @@
                """
          interface = self.descriptor.interface
          for m in interface.members:
@@ -1623,7 +1851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                             global.handle()));
                      if is_satisfied {
                        rooted!(&in(cx) let mut temp = UndefinedValue());
-@@ -3882,6 +3980,7 @@
+@@ -3882,6 +3998,7 @@
                      name=name,
                      nameAsArray=str_to_cstr(name),
                      conditions=ret_conditions,
@@ -1631,7 +1859,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  )
          ret += "true\n"
          return CGGeneric(ret)
-@@ -3962,6 +4061,8 @@
+@@ -3962,6 +4079,8 @@
                  protoGetter = "InitType::RealmErrorPrototype"
              elif self.descriptor.interface.isIteratorInterface():
                  protoGetter = "InitType::RealmIteratorPrototype"
@@ -1640,7 +1868,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              else:
                  protoGetter = "InitType::RealmObjectPrototype"
          else:
-@@ -4012,8 +4113,19 @@
+@@ -4012,8 +4131,19 @@
                      // Safety rooting
                      rooted!(&in(cx) let mut prototype = ptr::null_mut::<JSObject>());
                      prototype.set(create_interface::<D>(cx, init, global, cache));
@@ -1662,7 +1890,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.descriptor.hasNamedPropertiesObject():
              assert not self.haveUnscopables
  
-@@ -4078,8 +4190,16 @@
+@@ -4034,11 +4164,16 @@
+                 )
+             else:
+                 code.append(CGGeneric("interface_proto.set(GetRealmFunctionPrototype(cx));"))
++            # (kweb) An object of an interface that is for secure pages only can be had on
++            # others too (`canvas.getContext("webgpu")`). Its name isn't there for that.
++            secure = self.descriptor.interface.getExtendedAttribute("SecureContext")
++            shown = "ConstructorEnabled::<D>(cx, global)" if secure else "true"
+             code.append(
+                 CGGeneric(f"""
+ assert!(!interface_proto.is_null());
+ 
+ rooted!(&in(cx) let mut interface = ptr::null_mut::<JSObject>());
++let shown = {shown};
+ create_noncallback_interface_object::<D>(cx,
+                                     global,
+                                     interface_proto.handle(),
+@@ -4050,6 +4185,7 @@
+                                     {properties["name"]},
+                                     {properties["length"]},
+                                     {properties["legacyWindowAliases"]},
++                                    shown,
+                                     interface.handle_mut());
+ assert!(!interface.is_null());""")
+             )
+@@ -4078,8 +4214,16 @@
                      defineFn = "JS_DefinePropertyById2"
                      prop = "iteratorId.handle()"
                      enumFlags = "0 as u32"  # Not enumerable, per spec.
@@ -1680,7 +1933,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  else:
                      getSymbolJSID = None
                      defineFn = "JS_DefineProperty"
-@@ -4546,6 +4666,7 @@
+@@ -4546,6 +4690,7 @@
          self.arguments = arguments
          self.argCount = len(arguments)
          cgThings: list[CGThing] = []
@@ -1688,7 +1941,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          cgThings.extend(
              [
                  CGArgumentConverter(
-@@ -4555,6 +4676,8 @@
+@@ -4555,6 +4700,8 @@
                      self.getArgc(),
                      self.descriptor,
                      invalidEnumValueFatal=methodType != MethodType.Setter,
@@ -1697,7 +1950,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  )
                  for i in range(argConversionStartsAt, self.argCount)
              ]
-@@ -4605,7 +4728,7 @@
+@@ -4605,7 +4752,7 @@
          return "argc"
  
      def getArguments(self) -> list[tuple[IDLArgument | FakeArgument, str]]:
@@ -1706,7 +1959,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      def isFallible(self) -> bool:
          return "infallible" not in self.extendedAttributes
-@@ -4864,10 +4987,10 @@
+@@ -4864,10 +5011,10 @@
              let cx = &mut cx;
              return exception_to_promise(cx, (*args).rval());
              """,
@@ -1721,7 +1974,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      @staticmethod
      def makeNativeName(descriptor: Descriptor, m: IDLMethod) -> str:
-@@ -5989,7 +6112,7 @@
+@@ -5989,7 +6136,7 @@
              Err(_) => Err(()),
              Ok((None, search)) => {{
                  Ok(ConversionResult::Failure(
@@ -1730,7 +1983,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ))
              }}
              Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
-@@ -8295,6 +8418,8 @@
+@@ -8295,6 +8442,8 @@
                      isMember="Dictionary",
                      defaultValue=member.defaultValue,
                      exceptionCode="return Err(());\n",
@@ -1739,7 +1992,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ),
              )
              for member in dictionary.members
-@@ -8554,8 +8679,10 @@
+@@ -8554,8 +8703,10 @@
          assert (member.defaultValue is None) == (default is None)
          if not member.optional:
              assert default is None
@@ -1751,7 +2004,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )
          elif not default:
              default = "None"
-@@ -9800,15 +9927,21 @@
+@@ -8634,6 +8785,9 @@
+     elif type.isSequence():
+         tracedType, conversionCode = getTracingConversion(innerContainerType(type), resolvedType)
+         if conversionCode is not None:
++            # (kweb) Some of it may be null: `sequence<GPUBindGroupLayout?>`.
++            if innerContainerType(type).nullable():
++                conversionCode = f".map(|val| val{conversionCode})"
+             return (tracedType, f".into_iter().map(|val| val{conversionCode}).collect()")
+ 
+     elif type.isGeckoInterface():
+@@ -9800,15 +9954,21 @@
                  // Returns itself per https://webidl.spec.whatwg.org/#es-set-add
                  let result = this;
                  """,
@@ -1782,7 +2045,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  let result = ${trt}::${method}(this, cx, arg0);
                  """,
                      trt=trait,
-@@ -9905,6 +10038,22 @@
+@@ -9905,6 +10065,22 @@
      return "_".join(m.group(0).upper() for m in re.finditer("[A-Z][a-z]*", s))
  
  
@@ -1805,7 +2068,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  def process_arg(expr: str, arg: IDLArgument | FakeArgument) -> str:
      if arg.type.isGeckoInterface() and not arg.type.unroll().inner.isCallback():
          if arg.variadic or arg.type.isSequence():
-@@ -10197,12 +10346,12 @@
+@@ -10197,12 +10373,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
@@ -1827,7 +2090,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/run.py b/servo-script-bindings/codegen/run.py
 --- a/servo-script-bindings/codegen/run.py
 +++ b/servo-script-bindings/codegen/run.py
-@@ -177,7 +177,8 @@
+@@ -177,13 +177,16 @@
  def add_css_properties_attributes(css_properties_json: str, parser: Parser) -> None:
      from codegen import STYLO_PREF_PREFIX
      css_properties = json.load(open(css_properties_json, "rb"))
@@ -1837,6 +2100,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          "  [%sCEReactions, SetterThrows] attribute [LegacyNullToEmptyString] DOMString %s;" % (
              (f'Pref="{STYLO_PREF_PREFIX + data["pref"]}", ' if data["pref"] else ""),
              attribute_name
+         )
+         for (kind, properties_list) in sorted(css_properties.items())
+         for (property_name, data) in sorted(properties_list.items())
++        # (kweb) As in Firefox: only its declarations are read.
++        if property_name != "-moz-appearance"
+         for attribute_name in attribute_names(property_name)
+     )
+     parser.parse(idl, "CSSStyleDeclaration_generated.webidl")
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/constructor.rs b/servo-script-bindings/constructor.rs
 --- a/servo-script-bindings/constructor.rs
 +++ b/servo-script-bindings/constructor.rs
@@ -2095,7 +2366,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      define_on_global_object(cx, global, name, rval.handle());
  }
  
-@@ -444,6 +511,11 @@
+@@ -310,6 +377,8 @@
+     name: &CStr,
+     length: u32,
+     legacy_window_alias_names: &[&CStr],
++    // (kweb) Whether the global gets its name.
++    shown: bool,
+     mut rval: MutableHandleObject,
+ ) {
+     create_object::<D>(
+@@ -331,6 +400,9 @@
+     }
+     define_name(cx, rval.handle(), name);
+     define_length(cx, rval.handle(), i32::try_from(length).expect("overflow"));
++    if !shown {
++        return;
++    }
+     define_on_global_object(cx, global, name, rval.handle());
+ 
+     if is_exposed_in(global, Globals::WINDOW) {
+@@ -444,6 +516,11 @@
      }
  }
  
@@ -2107,7 +2397,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  /// Define a property with a given name on the global object. Should be called
  /// through the resolve hook.
  pub(crate) fn define_on_global_object(
-@@ -452,6 +524,9 @@
+@@ -452,6 +529,9 @@
      name: &CStr,
      obj: HandleObject,
  ) {
@@ -2117,7 +2407,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      unsafe {
          assert!(JS_DefineProperty3(
              cx,
-@@ -557,7 +632,19 @@
+@@ -557,7 +637,19 @@
  ) -> bool {
      // SAFETY: it is safe to construct a JSContext from engine hook.
      let mut cx = unsafe { js::context::JSContext::from_ptr(NonNull::new(cx).unwrap()) };
@@ -2152,7 +2442,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub trait ServoInternalsHelpers {
      fn is_servo_internal(cx: &mut JSContext, global: HandleObject) -> bool;
  }
-@@ -153,6 +157,15 @@
+@@ -153,6 +157,19 @@
          proto: HandleObject,
          object: MutableHandleObject,
      );
@@ -2163,6 +2453,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) There, unless kweb gives itself out as Firefox and the global is not a
 +    /// window's: what Firefox has in windows only.
 +    fn on_window_under_firefox_identity(cx: &mut JSContext, global: HandleObject) -> bool;
++    /// (kweb) Whether sites can have push messages.
++    fn push_is_available(cx: &mut JSContext, global: HandleObject) -> bool;
++    /// (kweb) Whether service workers can show notifications.
++    fn workers_can_notify(cx: &mut JSContext, global: HandleObject) -> bool;
 +    /// (kweb) Servo's `webdriver*` window functions: never shown to pages.
 +    fn webdriver_functions_exposed(cx: &mut JSContext, global: HandleObject) -> bool;
  }
@@ -2380,6 +2674,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          {
              Some(idx) => {
                  // Partial inlining of `Vec::swap_remove` to avoid having to read and return the value since
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/routed_promise.rs b/servo-script-bindings/routed_promise.rs
+--- a/servo-script-bindings/routed_promise.rs
++++ b/servo-script-bindings/routed_promise.rs
+@@ -16,4 +16,12 @@
+         response: R,
+         promise: &<D::Promise as PromiseHelpers<D>>::StackRoot,
+     );
++
++    /// (kweb) There will be no response: whoever was to give it is gone.
++    fn handle_gone(
++        &self,
++        _cx: &mut JSContext,
++        _promise: &<D::Promise as PromiseHelpers<D>>::StackRoot,
++    ) {
++    }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/structuredclone.rs b/servo-script-bindings/structuredclone.rs
+--- a/servo-script-bindings/structuredclone.rs
++++ b/servo-script-bindings/structuredclone.rs
+@@ -7,12 +7,12 @@
+ use rustc_hash::FxHashMap;
+ use servo_base::id::{
+     BlobId, CryptoKeyId, DomExceptionId, DomMatrixId, DomPointId, DomQuadId, DomRectId, FileId,
+-    FileListId, ImageBitmapId, ImageDataId, MessagePortId, OffscreenCanvasId, QuotaExceededErrorId,
++    FileListId, ImageBitmapId, ImageDataId, MessagePortId, OffscreenCanvasId, QuotaExceededErrorId, RtcEncodedFrameId,
+ };
+ use servo_constellation_traits::{
+     BlobImpl, DomException, DomMatrix, DomPoint, DomQuad, DomRect, MessagePortImpl,
+     SerializableCryptoKey, SerializableFile, SerializableFileList, SerializableImageBitmap,
+-    SerializableImageData, SerializableQuotaExceededError, TransferableOffscreenCanvas,
++    SerializableImageData, SerializableQuotaExceededError, SerializableRtcFrame, TransferableOffscreenCanvas,
+     TransformStreamData,
+ };
+ 
+@@ -66,6 +66,8 @@
+     pub offscreen_canvases: Option<FxHashMap<OffscreenCanvasId, TransferableOffscreenCanvas>>,
+     // A map of serialized image data.
+     pub image_data: Option<FxHashMap<ImageDataId, SerializableImageData>>,
++    /// (kweb) Serialized pictures and pieces of sound of a call.
++    pub rtc_frames: Option<FxHashMap<RtcEncodedFrameId, SerializableRtcFrame>>,
+     // A map of serialized crypto keys.
+     pub crypto_keys: Option<FxHashMap<CryptoKeyId, SerializableCryptoKey>>,
+ }
+@@ -107,6 +109,8 @@
+     pub offscreen_canvases: Option<FxHashMap<OffscreenCanvasId, TransferableOffscreenCanvas>>,
+     // A map of serialized image data.
+     pub image_data: Option<FxHashMap<ImageDataId, SerializableImageData>>,
++    /// (kweb) Serialized pictures and pieces of sound of a call.
++    pub rtc_frames: Option<FxHashMap<RtcEncodedFrameId, SerializableRtcFrame>>,
+     // A map of serialized crypto keys.
+     pub crypto_keys: Option<FxHashMap<CryptoKeyId, SerializableCryptoKey>>,
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/third_party/WebIDL/parser/WebIDL.py b/servo-script-bindings/third_party/WebIDL/parser/WebIDL.py
 --- a/servo-script-bindings/third_party/WebIDL/parser/WebIDL.py
 +++ b/servo-script-bindings/third_party/WebIDL/parser/WebIDL.py
@@ -2719,6 +3065,170 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [CEReactions] attribute DOMString? ariaAtomic;
    [CEReactions] attribute DOMString? ariaAutoComplete;
    [CEReactions] attribute DOMString? ariaBrailleLabel;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioData.webidl b/servo-script-bindings/webidls/AudioData.webidl
+--- a/servo-script-bindings/webidls/AudioData.webidl
++++ b/servo-script-bindings/webidls/AudioData.webidl
+@@ -0,0 +1,50 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webcodecs/#audiodata-interface
++// (As Firefox has it, with its order of members.)
++[Exposed=(Window,DedicatedWorker)]
++interface AudioData {
++  [Throws] constructor(AudioDataInit init);
++
++  readonly attribute AudioSampleFormat? format;
++  readonly attribute float sampleRate;
++  readonly attribute unsigned long numberOfFrames;
++  readonly attribute unsigned long numberOfChannels;
++  readonly attribute unsigned long long duration;
++  readonly attribute long long timestamp;
++
++  [Throws] unsigned long allocationSize(AudioDataCopyToOptions options);
++  [Throws] undefined copyTo(BufferSource destination, AudioDataCopyToOptions options);
++  [Throws] AudioData clone();
++  undefined close();
++};
++
++dictionary AudioDataInit {
++  required AudioSampleFormat format;
++  required float sampleRate;
++  required [EnforceRange] unsigned long numberOfFrames;
++  required [EnforceRange] unsigned long numberOfChannels;
++  required [EnforceRange] long long timestamp;
++  required BufferSource data;
++  sequence<ArrayBuffer> transfer = [];
++};
++
++enum AudioSampleFormat {
++  "u8",
++  "s16",
++  "s32",
++  "f32",
++  "u8-planar",
++  "s16-planar",
++  "s32-planar",
++  "f32-planar",
++};
++
++dictionary AudioDataCopyToOptions {
++  required [EnforceRange] unsigned long planeIndex;
++  [EnforceRange] unsigned long frameOffset = 0;
++  [EnforceRange] unsigned long frameCount;
++  AudioSampleFormat format;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioDecoder.webidl b/servo-script-bindings/webidls/AudioDecoder.webidl
+--- a/servo-script-bindings/webidls/AudioDecoder.webidl
++++ b/servo-script-bindings/webidls/AudioDecoder.webidl
+@@ -0,0 +1,40 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webcodecs/#audiodecoder-interface
++[Exposed=(Window,DedicatedWorker), SecureContext]
++interface AudioDecoder : EventTarget {
++  [Throws] constructor(AudioDecoderInit init);
++
++  readonly attribute CodecState state;
++  readonly attribute unsigned long decodeQueueSize;
++  attribute EventHandler ondequeue;
++
++  [Throws] undefined configure(AudioDecoderConfig config);
++  [Throws] undefined decode(EncodedAudioChunk chunk);
++  [NewObject, Throws] Promise<undefined> flush();
++  [Throws] undefined reset();
++  [Throws] undefined close();
++
++  [NewObject] static Promise<AudioDecoderSupport> isConfigSupported(AudioDecoderConfig config);
++};
++
++dictionary AudioDecoderInit {
++  required AudioDataOutputCallback output;
++  required WebCodecsErrorCallback error;
++};
++
++callback AudioDataOutputCallback = undefined (AudioData output);
++
++dictionary AudioDecoderSupport {
++  boolean supported;
++  AudioDecoderConfig config;
++};
++
++dictionary AudioDecoderConfig {
++  required DOMString codec;
++  required [EnforceRange] unsigned long sampleRate;
++  required [EnforceRange] unsigned long numberOfChannels;
++  BufferSource description;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioEncoder.webidl b/servo-script-bindings/webidls/AudioEncoder.webidl
+--- a/servo-script-bindings/webidls/AudioEncoder.webidl
++++ b/servo-script-bindings/webidls/AudioEncoder.webidl
+@@ -0,0 +1,62 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webcodecs/#audioencoder-interface, with Opus's settings from
++// https://w3c.github.io/webcodecs/opus_codec_registration.html
++[Exposed=(Window,DedicatedWorker), SecureContext]
++interface AudioEncoder : EventTarget {
++  [Throws] constructor(AudioEncoderInit init);
++
++  readonly attribute CodecState state;
++  readonly attribute unsigned long encodeQueueSize;
++  attribute EventHandler ondequeue;
++
++  [Throws] undefined configure(AudioEncoderConfig config);
++  [Throws] undefined encode(AudioData data);
++  [NewObject, Throws] Promise<undefined> flush();
++  [Throws] undefined reset();
++  [Throws] undefined close();
++
++  [NewObject] static Promise<AudioEncoderSupport> isConfigSupported(AudioEncoderConfig config);
++};
++
++dictionary AudioEncoderInit {
++  required EncodedAudioChunkOutputCallback output;
++  required WebCodecsErrorCallback error;
++};
++
++callback EncodedAudioChunkOutputCallback =
++    undefined (EncodedAudioChunk output, optional EncodedAudioChunkMetadata metadata = {});
++
++dictionary AudioEncoderSupport {
++  boolean supported;
++  AudioEncoderConfig config;
++};
++
++dictionary AudioEncoderConfig {
++  required DOMString codec;
++  [EnforceRange] unsigned long sampleRate;
++  [EnforceRange] unsigned long numberOfChannels;
++  [EnforceRange] unsigned long long bitrate;
++  BitrateMode bitrateMode = "variable";
++  OpusEncoderConfig opus;
++};
++
++enum OpusBitstreamFormat {
++  "opus",
++  "ogg",
++};
++
++dictionary OpusEncoderConfig {
++  OpusBitstreamFormat format = "opus";
++  [EnforceRange] unsigned long long frameDuration = 20000;
++  [EnforceRange] unsigned long complexity;
++  [EnforceRange] unsigned long packetlossperc = 0;
++  boolean useinbandfec = false;
++  boolean usedtx = false;
++};
++
++dictionary EncodedAudioChunkMetadata {
++  AudioDecoderConfig decoderConfig;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/AudioListener.webidl b/servo-script-bindings/webidls/AudioListener.webidl
 --- a/servo-script-bindings/webidls/AudioListener.webidl
 +++ b/servo-script-bindings/webidls/AudioListener.webidl
@@ -2981,7 +3491,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  interface mixin Body {
    readonly attribute boolean bodyUsed;
 -  readonly attribute ReadableStream? body;
-+  // (kweb: `body` is on Response and Request themselves: Firefox's Request has none.)
++  // (kweb: `body` is on Response and Request themselves, where Firefox has it.)
  
    [NewObject] Promise<ArrayBuffer> arrayBuffer();
    [NewObject] Promise<Blob> blob();
@@ -3035,9 +3545,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    // [NewObject] Promise<FrozenArray<Request>> keys(optional RequestInfo request, optional CacheQueryOptions options = {});
    // Workaround until FrozenArray get implemented.
    [NewObject] Promise<sequence<Request>> keys(optional RequestInfo request, optional CacheQueryOptions options = {});
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CanvasCaptureMediaStream.webidl b/servo-script-bindings/webidls/CanvasCaptureMediaStream.webidl
+--- a/servo-script-bindings/webidls/CanvasCaptureMediaStream.webidl
++++ b/servo-script-bindings/webidls/CanvasCaptureMediaStream.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) Firefox's: elsewhere these are its track's.
++
++[Exposed=Window]
++interface CanvasCaptureMediaStream : MediaStream {
++  readonly attribute HTMLCanvasElement canvas;
++  undefined requestFrame();
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/CanvasRenderingContext2D.webidl b/servo-script-bindings/webidls/CanvasRenderingContext2D.webidl
 --- a/servo-script-bindings/webidls/CanvasRenderingContext2D.webidl
 +++ b/servo-script-bindings/webidls/CanvasRenderingContext2D.webidl
+@@ -13,7 +13,7 @@
+          HTMLCanvasElement or
+          ImageBitmap or
+          OffscreenCanvas or
+-         /*VideoFrame or*/
++         VideoFrame or // (kweb)
+          /*CSSImageValue*/ CSSStyleValue) CanvasImageSource;
+ 
+ enum PredefinedColorSpace { "srgb", "srgb-linear", "display-p3", "display-p3-linear" };
 @@ -34,6 +34,8 @@
  interface CanvasRenderingContext2D {
    // back-reference to the canvas
@@ -3102,6 +3636,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  readonly attribute Node offsetNode;
 +  readonly attribute unsigned long offset;
 +  [NewObject] DOMRect? getClientRect();
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Clients.webidl b/servo-script-bindings/webidls/Clients.webidl
+--- a/servo-script-bindings/webidls/Clients.webidl
++++ b/servo-script-bindings/webidls/Clients.webidl
+@@ -0,0 +1,20 @@
++/* -*- Mode: IDL; tab-width: 2; indent-tabs-mode: nil; c-basic-offset: 2 -*- */
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://w3c.github.io/ServiceWorker/#clients-interface
++[Pref="dom_serviceworker_enabled", Exposed=ServiceWorker]
++interface Clients {
++  // The objects returned will be new instances every time
++  [NewObject] Promise<(Client or undefined)> get(DOMString id);
++  // (kweb) A frozen array in the standard, which the bindings don't have in promises.
++  [NewObject] Promise<sequence<Client>> matchAll(optional ClientQueryOptions options = {});
++  [NewObject] Promise<WindowClient?> openWindow(USVString url);
++  [NewObject] Promise<undefined> claim();
++};
++
++dictionary ClientQueryOptions {
++  boolean includeUncontrolled = false;
++  ClientType type = "window";
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Client.webidl b/servo-script-bindings/webidls/Client.webidl
+--- a/servo-script-bindings/webidls/Client.webidl
++++ b/servo-script-bindings/webidls/Client.webidl
+@@ -8,6 +8,7 @@
+ interface Client {
+   readonly attribute USVString url;
+   readonly attribute FrameType frameType;
++  readonly attribute ClientType type;
+   readonly attribute DOMString id;
+   [Throws] undefined postMessage(any message, sequence<object> transfer);
+   [Throws] undefined postMessage(any message, optional StructuredSerializeOptions options = {});
+@@ -19,3 +20,11 @@
+   "nested",
+   "none"
+ };
++
++// https://w3c.github.io/ServiceWorker/#enumdef-clienttype
++enum ClientType {
++  "window",
++  "worker",
++  "sharedworker",
++  "all"
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Clipboard.webidl b/servo-script-bindings/webidls/Clipboard.webidl
 --- a/servo-script-bindings/webidls/Clipboard.webidl
@@ -4151,6 +4732,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    CSSUnitValue dppx(double value);
 +    CSSUnitValue fr(double value);
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DedicatedWorkerGlobalScope.webidl b/servo-script-bindings/webidls/DedicatedWorkerGlobalScope.webidl
+--- a/servo-script-bindings/webidls/DedicatedWorkerGlobalScope.webidl
++++ b/servo-script-bindings/webidls/DedicatedWorkerGlobalScope.webidl
+@@ -11,6 +11,8 @@
+   [Throws] undefined postMessage(any message, optional StructuredSerializeOptions options = {});
+   attribute EventHandler onmessage;
+   attribute EventHandler onmessageerror;
++  // (kweb) https://w3c.github.io/webrtc-encoded-transform/
++  [Pref="dom_webrtc_enabled"] attribute EventHandler onrtctransform;
+ 
+   undefined close();
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/DeviceAcceleration.webidl b/servo-script-bindings/webidls/DeviceAcceleration.webidl
 --- a/servo-script-bindings/webidls/DeviceAcceleration.webidl
 +++ b/servo-script-bindings/webidls/DeviceAcceleration.webidl
@@ -4565,6 +5158,71 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  // https://w3c.github.io/pointerevents/#extensions-to-the-element-interface
  partial interface Element {
    [Throws] undefined setPointerCapture(long pointerId);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EncodedAudioChunk.webidl b/servo-script-bindings/webidls/EncodedAudioChunk.webidl
+--- a/servo-script-bindings/webidls/EncodedAudioChunk.webidl
++++ b/servo-script-bindings/webidls/EncodedAudioChunk.webidl
+@@ -0,0 +1,29 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webcodecs/#encodedaudiochunk-interface
++// (As Firefox has it, with its order of members.)
++[Exposed=(Window,DedicatedWorker)]
++interface EncodedAudioChunk {
++  [Throws] constructor(EncodedAudioChunkInit init);
++  readonly attribute EncodedAudioChunkType type;
++  readonly attribute long long timestamp;
++  readonly attribute unsigned long long? duration;
++  readonly attribute unsigned long byteLength;
++
++  [Throws] undefined copyTo(BufferSource destination);
++};
++
++dictionary EncodedAudioChunkInit {
++  required EncodedAudioChunkType type;
++  required [EnforceRange] long long timestamp;
++  [EnforceRange] unsigned long long duration;
++  required BufferSource data;
++  sequence<ArrayBuffer> transfer = [];
++};
++
++enum EncodedAudioChunkType {
++    "key",
++    "delta"
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EncodedVideoChunk.webidl b/servo-script-bindings/webidls/EncodedVideoChunk.webidl
+--- a/servo-script-bindings/webidls/EncodedVideoChunk.webidl
++++ b/servo-script-bindings/webidls/EncodedVideoChunk.webidl
+@@ -0,0 +1,28 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webcodecs/#encodedvideochunk-interface
++// (As Firefox has it, with its order of members.)
++[Exposed=(Window,DedicatedWorker)]
++interface EncodedVideoChunk {
++  [Throws] constructor(EncodedVideoChunkInit init);
++  readonly attribute EncodedVideoChunkType type;
++  readonly attribute long long timestamp;
++  readonly attribute unsigned long long? duration;
++  readonly attribute unsigned long byteLength;
++
++  [Throws] undefined copyTo(BufferSource destination);
++};
++
++dictionary EncodedVideoChunkInit {
++  required EncodedVideoChunkType type;
++  required [EnforceRange] long long timestamp;
++  [EnforceRange] unsigned long long duration;
++  required BufferSource data;
++};
++
++enum EncodedVideoChunkType {
++    "key",
++    "delta",
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/EncryptedMediaExtensions.webidl b/servo-script-bindings/webidls/EncryptedMediaExtensions.webidl
 --- a/servo-script-bindings/webidls/EncryptedMediaExtensions.webidl
 +++ b/servo-script-bindings/webidls/EncryptedMediaExtensions.webidl
@@ -4805,6 +5463,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +interface EXTDepthClamp {
 +  const GLenum DEPTH_CLAMP_EXT = 0x864F;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ExtendableEvent.webidl b/servo-script-bindings/webidls/ExtendableEvent.webidl
+--- a/servo-script-bindings/webidls/ExtendableEvent.webidl
++++ b/servo-script-bindings/webidls/ExtendableEvent.webidl
+@@ -9,7 +9,7 @@
+ interface ExtendableEvent : Event {
+   [Throws] constructor(DOMString type,
+  optional ExtendableEventInit eventInitDict = {});
+-  [Throws] undefined waitUntil(/*Promise<*/any/*>*/ f);
++  [Throws] undefined waitUntil(Promise<any> f);
+ };
+ 
+ dictionary ExtendableEventInit : EventInit {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/External.webidl b/servo-script-bindings/webidls/External.webidl
 --- a/servo-script-bindings/webidls/External.webidl
 +++ b/servo-script-bindings/webidls/External.webidl
@@ -4981,6 +5651,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  const GLenum RGB16_SNORM_EXT = 0x8F9A;
 +  const GLenum RGBA16_SNORM_EXT = 0x8F9B;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FetchEvent.webidl b/servo-script-bindings/webidls/FetchEvent.webidl
+--- a/servo-script-bindings/webidls/FetchEvent.webidl
++++ b/servo-script-bindings/webidls/FetchEvent.webidl
+@@ -0,0 +1,26 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb)
++// https://w3c.github.io/ServiceWorker/#fetchevent-interface
++
++[Exposed=ServiceWorker,
++ Pref="dom_serviceworker_enabled"]
++interface FetchEvent : ExtendableEvent {
++  [Throws] constructor(DOMString type, FetchEventInit eventInitDict);
++  [SameObject] readonly attribute Request request;
++  readonly attribute Promise<any> preloadResponse;
++  readonly attribute DOMString clientId;
++  readonly attribute DOMString resultingClientId;
++  readonly attribute Promise<undefined> handled;
++
++  [Throws] undefined respondWith(Promise<Response> r);
++};
++
++// (Without preloadResponse and handled, as in Firefox.)
++dictionary FetchEventInit : ExtendableEventInit {
++  required Request request;
++  DOMString clientId = "";
++  DOMString resultingClientId = "";
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FetchLaterResult.webidl b/servo-script-bindings/webidls/FetchLaterResult.webidl
 --- a/servo-script-bindings/webidls/FetchLaterResult.webidl
 +++ b/servo-script-bindings/webidls/FetchLaterResult.webidl
@@ -4993,6 +5693,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  interface FetchLaterResult {
    readonly attribute boolean activated;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FileReaderSync.webidl b/servo-script-bindings/webidls/FileReaderSync.webidl
+--- a/servo-script-bindings/webidls/FileReaderSync.webidl
++++ b/servo-script-bindings/webidls/FileReaderSync.webidl
+@@ -4,7 +4,7 @@
+ 
+ // https://w3c.github.io/FileAPI/#FileReaderSync
+ 
+-[Exposed=Worker]
++[Exposed=(DedicatedWorker,SharedWorker)]
+ interface FileReaderSync {
+   [Throws] constructor();
+   // Synchronously return strings
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/FileSystemDirectoryHandle.webidl b/servo-script-bindings/webidls/FileSystemDirectoryHandle.webidl
 --- a/servo-script-bindings/webidls/FileSystemDirectoryHandle.webidl
 +++ b/servo-script-bindings/webidls/FileSystemDirectoryHandle.webidl
@@ -5447,15 +6159,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLCanvasElement.webidl b/servo-script-bindings/webidls/HTMLCanvasElement.webidl
 --- a/servo-script-bindings/webidls/HTMLCanvasElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLCanvasElement.webidl
-@@ -35,7 +35,7 @@
+@@ -35,8 +35,8 @@
  };
  
  partial interface HTMLCanvasElement {
 -    [Pref="dom_canvas_capture_enabled"]
+-    MediaStream captureStream (optional double frameRequestRate);
 +    // (kweb) Its pictures go to the track: always there, as in browsers.
-     MediaStream captureStream (optional double frameRequestRate);
++    [Throws] CanvasCaptureMediaStream captureStream (optional double frameRequestRate);
  };
  
+ callback BlobCallback = undefined(Blob? blob);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLDListElement.webidl b/servo-script-bindings/webidls/HTMLDListElement.webidl
 --- a/servo-script-bindings/webidls/HTMLDListElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLDListElement.webidl
@@ -5471,7 +6185,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLElement.webidl b/servo-script-bindings/webidls/HTMLElement.webidl
 --- a/servo-script-bindings/webidls/HTMLElement.webidl
 +++ b/servo-script-bindings/webidls/HTMLElement.webidl
-@@ -24,11 +24,15 @@
+@@ -19,16 +19,20 @@
+   sequence<DOMString>? itemtypes();
+ 
+   // user interaction
+-  [CEReactions] attribute boolean hidden;
++  [CEReactions] attribute (boolean or unrestricted double or DOMString)? hidden;
+   [CEReactions] attribute boolean inert;
    undefined click();
    [CEReactions] attribute DOMString accessKey;
    readonly attribute DOMString accessKeyLabel;
@@ -5754,7 +6474,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  [Exposed=Window, Abstract]
  interface HTMLMediaElement : HTMLElement {
-@@ -59,8 +60,9 @@
+@@ -44,6 +45,7 @@
+   readonly attribute boolean paused;
+   [Throws] attribute double defaultPlaybackRate;
+   [Throws] attribute double playbackRate;
++  attribute boolean preservesPitch; // (kweb)
+   readonly attribute TimeRanges played;
+   readonly attribute TimeRanges seekable;
+   readonly attribute boolean ended;
+@@ -59,8 +61,9 @@
    [CEReactions] attribute boolean defaultMuted;
  
    // tracks
@@ -6110,6 +6838,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    [CEReactions, SetterThrows]
             attribute unsigned long cols;
    [CEReactions]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/HTMLVideoElement.webidl b/servo-script-bindings/webidls/HTMLVideoElement.webidl
+--- a/servo-script-bindings/webidls/HTMLVideoElement.webidl
++++ b/servo-script-bindings/webidls/HTMLVideoElement.webidl
+@@ -14,6 +14,30 @@
+   [CEReactions] attribute USVString poster;
+ };
+ 
++// (kweb) https://wicg.github.io/video-rvfc/
++dictionary VideoFrameCallbackMetadata {
++  required DOMHighResTimeStamp presentationTime;
++  required DOMHighResTimeStamp expectedDisplayTime;
++
++  required unsigned long width;
++  required unsigned long height;
++  required double mediaTime;
++
++  required unsigned long presentedFrames;
++  double processingDuration;
++
++  DOMHighResTimeStamp captureTime;
++  DOMHighResTimeStamp receiveTime;
++  unsigned long rtpTimestamp;
++};
++
++callback VideoFrameRequestCallback = undefined(DOMHighResTimeStamp now, VideoFrameCallbackMetadata metadata);
++
++partial interface HTMLVideoElement {
++  unsigned long requestVideoFrameCallback(VideoFrameRequestCallback callback);
++  undefined cancelVideoFrameCallback(unsigned long handle);
++};
++
+ partial interface HTMLVideoElement {
+   [Pref="media_testing_enabled"]
+   attribute EventHandler onpostershown;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/IdleDeadline.webidl b/servo-script-bindings/webidls/IdleDeadline.webidl
 --- a/servo-script-bindings/webidls/IdleDeadline.webidl
 +++ b/servo-script-bindings/webidls/IdleDeadline.webidl
@@ -6132,6 +6894,86 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +};
 +
 +callback IdleRequestCallback = undefined (IdleDeadline deadline);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ImageDecoder.webidl b/servo-script-bindings/webidls/ImageDecoder.webidl
+--- a/servo-script-bindings/webidls/ImageDecoder.webidl
++++ b/servo-script-bindings/webidls/ImageDecoder.webidl
+@@ -0,0 +1,42 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webcodecs/#image-decoding
++typedef (BufferSource or ReadableStream) ImageBufferSource;
++
++dictionary ImageDecoderInit {
++  required DOMString type;
++  required ImageBufferSource data;
++  ColorSpaceConversion colorSpaceConversion = "default";
++  [EnforceRange] unsigned long desiredWidth;
++  [EnforceRange] unsigned long desiredHeight;
++  boolean preferAnimation;
++  sequence<ArrayBuffer> transfer = [];
++};
++
++dictionary ImageDecodeOptions {
++  [EnforceRange] unsigned long frameIndex = 0;
++  boolean completeFramesOnly = true;
++};
++
++dictionary ImageDecodeResult {
++  required VideoFrame image;
++  required boolean complete;
++};
++
++[Exposed=(Window,DedicatedWorker), SecureContext]
++interface ImageDecoder {
++  [Throws] constructor(ImageDecoderInit init);
++
++  readonly attribute DOMString type;
++  readonly attribute boolean complete;
++  readonly attribute Promise<undefined> completed;
++  readonly attribute ImageTrackList tracks;
++
++  Promise<ImageDecodeResult> decode(optional ImageDecodeOptions options = {});
++  undefined reset();
++  undefined close();
++
++  static Promise<boolean> isTypeSupported(DOMString type);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ImageTrackList.webidl b/servo-script-bindings/webidls/ImageTrackList.webidl
+--- a/servo-script-bindings/webidls/ImageTrackList.webidl
++++ b/servo-script-bindings/webidls/ImageTrackList.webidl
+@@ -0,0 +1,14 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webcodecs/#imagetracklist-interface
++[Exposed=(Window,DedicatedWorker), SecureContext]
++interface ImageTrackList {
++  getter ImageTrack (unsigned long index);
++
++  readonly attribute Promise<undefined> ready;
++  readonly attribute unsigned long length;
++  readonly attribute long selectedIndex;
++  readonly attribute ImageTrack? selectedTrack;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ImageTrack.webidl b/servo-script-bindings/webidls/ImageTrack.webidl
+--- a/servo-script-bindings/webidls/ImageTrack.webidl
++++ b/servo-script-bindings/webidls/ImageTrack.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webcodecs/#imagetrack-interface
++[Exposed=(Window,DedicatedWorker), SecureContext]
++interface ImageTrack {
++  readonly attribute boolean animated;
++  readonly attribute unsigned long frameCount;
++  readonly attribute unrestricted float repetitionCount;
++  attribute boolean selected;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/InstallTriggerImpl.webidl b/servo-script-bindings/webidls/InstallTriggerImpl.webidl
 --- a/servo-script-bindings/webidls/InstallTriggerImpl.webidl
 +++ b/servo-script-bindings/webidls/InstallTriggerImpl.webidl
@@ -7188,6 +8030,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    readonly attribute DOMString userAgent;
    [Exposed=Window] readonly attribute DOMString vendor;
    [Exposed=Window] readonly attribute DOMString vendorSub; // constant ""
+@@ -32,7 +53,7 @@
+ 
+ // https://w3c.github.io/ServiceWorker/#navigator-service-worker
+ partial interface Navigator {
+-  [SameObject, Pref="dom_serviceworker_enabled"] readonly attribute ServiceWorkerContainer serviceWorker;
++  [SecureContext, SameObject, Pref="dom_serviceworker_enabled"] readonly attribute ServiceWorkerContainer serviceWorker;
+ };
+ 
+ // https://html.spec.whatwg.org/multipage/#navigatorlanguage
 @@ -72,6 +93,11 @@
    readonly attribute unsigned long long hardwareConcurrency;
  };
@@ -7207,10 +8058,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -  [Throws, SecureContext, Pref="dom_navigator_protocol_handlers_enabled"] undefined unregisterProtocolHandler(DOMString scheme, USVString url);
 +  // (kweb) No unregisterProtocolHandler: Firefox hasn't it.
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/NotificationEvent.webidl b/servo-script-bindings/webidls/NotificationEvent.webidl
+--- a/servo-script-bindings/webidls/NotificationEvent.webidl
++++ b/servo-script-bindings/webidls/NotificationEvent.webidl
+@@ -0,0 +1,22 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://notifications.spec.whatwg.org/#service-worker-api
++
++dictionary NotificationEventInit : ExtendableEventInit {
++  required Notification notification;
++  DOMString action = "";
++};
++
++[Exposed=ServiceWorker, Func="Window::workers_can_notify"]
++interface NotificationEvent : ExtendableEvent {
++  constructor(DOMString type, NotificationEventInit eventInitDict);
++  readonly attribute Notification notification;
++  readonly attribute DOMString action;
++};
++
++partial interface ServiceWorkerGlobalScope {
++  [Func="Window::workers_can_notify"] attribute EventHandler onnotificationclick;
++  [Func="Window::workers_can_notify"] attribute EventHandler onnotificationclose;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Notification.webidl b/servo-script-bindings/webidls/Notification.webidl
 --- a/servo-script-bindings/webidls/Notification.webidl
 +++ b/servo-script-bindings/webidls/Notification.webidl
-@@ -37,26 +37,16 @@
+@@ -37,26 +37,20 @@
    readonly attribute DOMString tag;
  
    [Pure]
@@ -7219,11 +8096,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -  [Pure]
    readonly attribute USVString icon;
  
--  [Pure]
++  // (kweb) https://notifications.spec.whatwg.org/#dom-notification-navigate
+   [Pure]
 -  readonly attribute USVString badge;
 -
 -  readonly attribute boolean renotify;
--
++  readonly attribute USVString navigate;
+ 
    [Constant]
    readonly attribute boolean requireInteraction;
  
@@ -7240,6 +8119,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
    [Constant]
    readonly attribute any data;
+@@ -79,6 +73,7 @@
+   USVString image;
+   USVString icon;
+   USVString badge;
++  USVString navigate; // (kweb)
+   VibratePattern vibrate;
+   EpochTimeStamp timestamp;
+   boolean renotify = false;
+@@ -110,4 +105,5 @@
+   required DOMString action;
+   required DOMString title;
+   USVString icon;
++  USVString navigate; // (kweb)
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl b/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl
 --- a/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl
 +++ b/servo-script-bindings/webidls/OESDrawBuffersIndexed.webidl
@@ -7367,6 +8260,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  OffscreenCanvasRenderingContext2D includes CanvasSettings;
  OffscreenCanvasRenderingContext2D includes CanvasState;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/OffscreenCanvas.webidl b/servo-script-bindings/webidls/OffscreenCanvas.webidl
+--- a/servo-script-bindings/webidls/OffscreenCanvas.webidl
++++ b/servo-script-bindings/webidls/OffscreenCanvas.webidl
+@@ -9,6 +9,9 @@
+   or WebGLRenderingContext
+   or WebGL2RenderingContext
+   // skip-unless CARGO_FEATURE_WEBGL end
++  // skip-unless CARGO_FEATURE_WEBGPU begin
++  or GPUCanvasContext
++  // skip-unless CARGO_FEATURE_WEBGPU end
+ ) OffscreenRenderingContext;
+ 
+ dictionary ImageEncodeOptions {
+@@ -23,8 +26,11 @@
+   "webgl",
+   "webgl2",
+   "experimental-webgl",
+-  "experimental-webgl2"
++  "experimental-webgl2",
+   // skip-unless CARGO_FEATURE_WEBGL end
++  // skip-unless CARGO_FEATURE_WEBGPU begin
++  "webgpu",
++  // skip-unless CARGO_FEATURE_WEBGPU end
+ };
+ 
+ [Exposed=(Window,Worker), Transferable, Pref="dom_offscreen_canvas_enabled"]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Origin.webidl b/servo-script-bindings/webidls/Origin.webidl
 --- a/servo-script-bindings/webidls/Origin.webidl
 +++ b/servo-script-bindings/webidls/Origin.webidl
@@ -7674,6 +8593,110 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  static Promise<boolean> isUserVerifyingPlatformAuthenticatorAvailable();
 +  static Promise<record<DOMString, boolean>> getClientCapabilities();
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PushEvent.webidl b/servo-script-bindings/webidls/PushEvent.webidl
+--- a/servo-script-bindings/webidls/PushEvent.webidl
++++ b/servo-script-bindings/webidls/PushEvent.webidl
+@@ -0,0 +1,43 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/push-api/#push-events
++
++typedef (BufferSource or USVString) PushMessageDataInit;
++
++dictionary PushEventInit : ExtendableEventInit {
++  PushMessageDataInit data;
++};
++
++[Exposed=ServiceWorker, SecureContext, Func="Window::push_is_available"]
++interface PushEvent : ExtendableEvent {
++  [Throws] constructor(DOMString type, optional PushEventInit eventInitDict = {});
++  readonly attribute PushMessageData? data;
++};
++
++[Exposed=ServiceWorker, SecureContext, Func="Window::push_is_available"]
++interface PushMessageData {
++  [NewObject, Throws] ArrayBuffer arrayBuffer();
++  [NewObject] Blob blob();
++  [NewObject, Throws] Uint8Array bytes();
++  [NewObject, Throws] any json();
++  USVString text();
++};
++
++dictionary PushSubscriptionChangeEventInit : ExtendableEventInit {
++  PushSubscription? newSubscription = null;
++  PushSubscription? oldSubscription = null;
++};
++
++[Exposed=ServiceWorker, SecureContext, Func="Window::push_is_available"]
++interface PushSubscriptionChangeEvent : ExtendableEvent {
++  constructor(DOMString type, optional PushSubscriptionChangeEventInit eventInitDict = {});
++  readonly attribute PushSubscription? newSubscription;
++  readonly attribute PushSubscription? oldSubscription;
++};
++
++partial interface ServiceWorkerGlobalScope {
++  [Func="Window::push_is_available"] attribute EventHandler onpush;
++  [Func="Window::push_is_available"] attribute EventHandler onpushsubscriptionchange;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PushManager.webidl b/servo-script-bindings/webidls/PushManager.webidl
+--- a/servo-script-bindings/webidls/PushManager.webidl
++++ b/servo-script-bindings/webidls/PushManager.webidl
+@@ -0,0 +1,53 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/push-api/, as far as Firefox has it: no `userVisibleOnly`
++// in the options, and only the current encoding. (`pushManager` is in
++// ServiceWorkerRegistration.webidl.)
++
++[Exposed=(Window,Worker), SecureContext, Func="Window::push_is_available"]
++interface PushManager {
++  // (A new array each time, as in Firefox.)
++  static readonly attribute /*FrozenArray<DOMString>*/ any supportedContentEncodings;
++
++  [NewObject] Promise<PushSubscription> subscribe(optional PushSubscriptionOptionsInit options = {});
++  [NewObject] Promise<PushSubscription?> getSubscription();
++  [NewObject] Promise<PermissionState> permissionState(optional PushSubscriptionOptionsInit options = {});
++};
++
++dictionary PushSubscriptionOptionsInit {
++  // (`userVisibleOnly` is not read in Firefox either: messages that show nothing are counted.)
++  (BufferSource or DOMString)? applicationServerKey = null;
++};
++
++[Exposed=(Window,Worker), SecureContext, Func="Window::push_is_available"]
++interface PushSubscriptionOptions {
++  [SameObject] readonly attribute ArrayBuffer? applicationServerKey;
++};
++
++enum PushEncryptionKeyName {
++  "p256dh",
++  "auth"
++};
++
++[Exposed=(Window,Worker), SecureContext, Func="Window::push_is_available"]
++interface PushSubscription {
++  readonly attribute USVString endpoint;
++  [SameObject] readonly attribute PushSubscriptionOptions options;
++  ArrayBuffer? getKey(PushEncryptionKeyName name);
++  [NewObject] Promise<boolean> unsubscribe();
++  PushSubscriptionJSON toJSON();
++  readonly attribute EpochTimeStamp? expirationTime;
++};
++
++dictionary PushSubscriptionKeys {
++  ByteString auth;
++  ByteString p256dh;
++};
++
++dictionary PushSubscriptionJSON {
++  USVString endpoint;
++  EpochTimeStamp? expirationTime;
++  PushSubscriptionKeys keys;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/QuotaExceededError.webidl b/servo-script-bindings/webidls/QuotaExceededError.webidl
 --- a/servo-script-bindings/webidls/QuotaExceededError.webidl
 +++ b/servo-script-bindings/webidls/QuotaExceededError.webidl
@@ -7732,25 +8755,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Func="Window::not_under_firefox_identity"] readonly attribute boolean isReloadNavigation;
 +  [Func="Window::not_under_firefox_identity"] readonly attribute boolean isHistoryNavigation;
    readonly attribute AbortSignal signal;
--  readonly attribute RequestDuplex duplex;
-+  [Func="Window::not_under_firefox_identity"] readonly attribute RequestDuplex duplex;
-+  // (kweb) The Body mixin's, here; Firefox's Request has none.
-+  [Func="Window::not_under_firefox_identity"] readonly attribute ReadableStream? body;
+   readonly attribute RequestDuplex duplex;
++  // (kweb) The Body mixin's, here.
++  readonly attribute ReadableStream? body;
  
    [NewObject, Throws] Request clone();
  };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Response.webidl b/servo-script-bindings/webidls/Response.webidl
 --- a/servo-script-bindings/webidls/Response.webidl
 +++ b/servo-script-bindings/webidls/Response.webidl
-@@ -7,6 +7,8 @@
-  [Exposed=(Window,Worker)]
- interface Response {
-   [Throws] constructor(optional BodyInit? body = null, optional ResponseInit init = {});
+@@ -19,6 +19,8 @@
+   readonly attribute boolean ok;
+   readonly attribute ByteString statusText;
+   [SameObject] readonly attribute Headers headers;
 +  // (kweb) The Body mixin's, here.
 +  readonly attribute ReadableStream? body;
-   [NewObject] static Response error();
-   [NewObject, Throws] static Response redirect(USVString url, optional unsigned short status = 302);
-   [NewObject, Throws, BinaryName="createFromJson"] static Response json(any data, optional ResponseInit init = {});
+ 
+   [NewObject, Throws] Response clone();
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCCertificate.webidl b/servo-script-bindings/webidls/RTCCertificate.webidl
 --- a/servo-script-bindings/webidls/RTCCertificate.webidl
 +++ b/servo-script-bindings/webidls/RTCCertificate.webidl
@@ -7824,6 +8846,97 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    "connected",
 +    "closed",
 +    "failed"
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCDTMFSender.webidl b/servo-script-bindings/webidls/RTCDTMFSender.webidl
+--- a/servo-script-bindings/webidls/RTCDTMFSender.webidl
++++ b/servo-script-bindings/webidls/RTCDTMFSender.webidl
+@@ -0,0 +1,23 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webrtc-pc/#rtcdtmfsender
++
++[Exposed=Window, Pref="dom_webrtc_enabled"]
++interface RTCDTMFSender : EventTarget {
++  [Throws] undefined insertDTMF(DOMString tones, optional unsigned long duration = 100, optional unsigned long interToneGap = 70);
++  attribute EventHandler ontonechange;
++  readonly attribute boolean canInsertDTMF;
++  readonly attribute DOMString toneBuffer;
++};
++
++[Exposed=Window, Pref="dom_webrtc_enabled"]
++interface RTCDTMFToneChangeEvent : Event {
++  constructor(DOMString type, optional RTCDTMFToneChangeEventInit eventInitDict = {});
++  readonly attribute DOMString tone;
++};
++
++dictionary RTCDTMFToneChangeEventInit : EventInit {
++  DOMString tone = "";
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCEncodedFrame.webidl b/servo-script-bindings/webidls/RTCEncodedFrame.webidl
+--- a/servo-script-bindings/webidls/RTCEncodedFrame.webidl
++++ b/servo-script-bindings/webidls/RTCEncodedFrame.webidl
+@@ -0,0 +1,60 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webrtc-encoded-transform/, as Firefox has it.
++
++dictionary RTCEncodedFrameMetadata {
++  unsigned long synchronizationSource;
++  octet payloadType;
++  sequence<unsigned long> contributingSources;
++  unsigned long rtpTimestamp;
++  DOMHighResTimeStamp receiveTime;
++  DOMString mimeType;
++};
++
++enum RTCEncodedVideoFrameType {
++  "empty",
++  "key",
++  "delta",
++};
++
++dictionary RTCEncodedVideoFrameMetadata : RTCEncodedFrameMetadata {
++  unsigned long long frameId;
++  sequence<unsigned long long> dependencies;
++  unsigned short width;
++  unsigned short height;
++  unsigned long spatialIndex;
++  unsigned long temporalIndex;
++  long long timestamp;
++};
++
++dictionary RTCEncodedVideoFrameOptions {
++  RTCEncodedVideoFrameMetadata metadata;
++};
++
++[Exposed=(Window,DedicatedWorker), Serializable, Pref="dom_webrtc_enabled"]
++interface RTCEncodedVideoFrame {
++  [Throws] constructor(RTCEncodedVideoFrame originalFrame, optional RTCEncodedVideoFrameOptions options = {});
++  readonly attribute RTCEncodedVideoFrameType type;
++  readonly attribute unsigned long timestamp;
++  attribute ArrayBuffer data;
++  RTCEncodedVideoFrameMetadata getMetadata();
++};
++
++dictionary RTCEncodedAudioFrameMetadata : RTCEncodedFrameMetadata {
++  short sequenceNumber;
++  double audioLevel;
++};
++
++dictionary RTCEncodedAudioFrameOptions {
++  RTCEncodedAudioFrameMetadata metadata;
++};
++
++[Exposed=(Window,DedicatedWorker), Serializable, Pref="dom_webrtc_enabled"]
++interface RTCEncodedAudioFrame {
++  [Throws] constructor(RTCEncodedAudioFrame originalFrame, optional RTCEncodedAudioFrameOptions options = {});
++  readonly attribute unsigned long timestamp;
++  attribute ArrayBuffer data;
++  RTCEncodedAudioFrameMetadata getMetadata();
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCIceCandidate.webidl b/servo-script-bindings/webidls/RTCIceCandidate.webidl
 --- a/servo-script-bindings/webidls/RTCIceCandidate.webidl
@@ -8115,7 +9228,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCRtpReceiver.webidl b/servo-script-bindings/webidls/RTCRtpReceiver.webidl
 --- a/servo-script-bindings/webidls/RTCRtpReceiver.webidl
 +++ b/servo-script-bindings/webidls/RTCRtpReceiver.webidl
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,25 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -8132,6 +9245,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    sequence<RTCRtpContributingSource> getSynchronizationSources();
 +    Promise<RTCStatsReport> getStats();
 +    attribute DOMHighResTimeStamp? jitterBufferTarget;
++    [SetterThrows] attribute RTCRtpScriptTransform? transform;
 +};
 +
 +dictionary RTCRtpContributingSource {
@@ -8140,10 +9254,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    double audioLevel;
 +    required unsigned long rtpTimestamp;
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCRtpScriptTransform.webidl b/servo-script-bindings/webidls/RTCRtpScriptTransform.webidl
+--- a/servo-script-bindings/webidls/RTCRtpScriptTransform.webidl
++++ b/servo-script-bindings/webidls/RTCRtpScriptTransform.webidl
+@@ -0,0 +1,29 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webrtc-encoded-transform/, as Firefox has it.
++
++[Exposed=Window, Pref="dom_webrtc_enabled"]
++interface RTCRtpScriptTransform {
++  [Throws] constructor(Worker worker, optional any options, optional sequence<object> transfer = []);
++};
++
++[Exposed=DedicatedWorker, Pref="dom_webrtc_enabled"]
++interface RTCRtpScriptTransformer {
++  readonly attribute ReadableStream readable;
++  readonly attribute WritableStream writable;
++  readonly attribute any options;
++  Promise<unsigned long long> generateKeyFrame(optional DOMString rid);
++  Promise<undefined> sendKeyFrameRequest();
++};
++
++[Exposed=DedicatedWorker, Pref="dom_webrtc_enabled"]
++interface RTCTransformEvent : Event {
++  constructor(DOMString type, RTCTransformEventInit eventInitDict);
++  readonly attribute RTCRtpScriptTransformer transformer;
++};
++
++dictionary RTCTransformEventInit : EventInit {
++  required RTCRtpScriptTransformer transformer;
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/RTCRtpSender.webidl b/servo-script-bindings/webidls/RTCRtpSender.webidl
 --- a/servo-script-bindings/webidls/RTCRtpSender.webidl
 +++ b/servo-script-bindings/webidls/RTCRtpSender.webidl
-@@ -2,46 +2,77 @@
+@@ -2,46 +2,79 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
@@ -8160,6 +9307,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    Promise<undefined> replaceTrack(MediaStreamTrack? withTrack);
 +    [Throws] undefined setStreams(MediaStream... streams);
 +    Promise<RTCStatsReport> getStats();
++    readonly attribute RTCDTMFSender? dtmf;
++    [SetterThrows] attribute RTCRtpScriptTransform? transform;
 +};
  
  dictionary RTCRtpHeaderExtensionParameters {
@@ -8504,6 +9653,110 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
    stringifier;
  };
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ServiceWorkerContainer.webidl b/servo-script-bindings/webidls/ServiceWorkerContainer.webidl
+--- a/servo-script-bindings/webidls/ServiceWorkerContainer.webidl
++++ b/servo-script-bindings/webidls/ServiceWorkerContainer.webidl
+@@ -3,22 +3,22 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ // https://w3c.github.io/ServiceWorker/#serviceworkercontainer-interface
+-[Pref="dom_serviceworker_enabled", Exposed=(Window,Worker)]
++[Pref="dom_serviceworker_enabled", SecureContext, Exposed=(Window,Worker)]
+ interface ServiceWorkerContainer : EventTarget {
+   readonly attribute ServiceWorker? controller;
+-  //readonly attribute Promise<ServiceWorkerRegistration> ready;
++  readonly attribute Promise<ServiceWorkerRegistration> ready;
+ 
+-  [NewObject] Promise<ServiceWorkerRegistration> register(USVString scriptURL,
++  [NewObject] Promise<ServiceWorkerRegistration> register((TrustedScriptURL or USVString) scriptURL,
+                                                           optional RegistrationOptions options = {});
+ 
+   [NewObject] Promise<(ServiceWorkerRegistration or undefined)> getRegistration(optional USVString clientURL = "");
+-  //[NewObject] Promise<FrozenArray<ServiceWorkerRegistration>> getRegistrations();
++  // (kweb) A frozen array in the standard, which the bindings don't have in promises.
++  [NewObject] Promise<sequence<ServiceWorkerRegistration>> getRegistrations();
+ 
+-  //void startMessages();
++  undefined startMessages();
+ 
+   // events
+-  //attribute EventHandler oncontrollerchange;
+-  //attribute EventHandler onerror;
++  attribute EventHandler oncontrollerchange;
+   attribute EventHandler onmessage;
+   attribute EventHandler onmessageerror;
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ServiceWorkerGlobalScope.webidl b/servo-script-bindings/webidls/ServiceWorkerGlobalScope.webidl
+--- a/servo-script-bindings/webidls/ServiceWorkerGlobalScope.webidl
++++ b/servo-script-bindings/webidls/ServiceWorkerGlobalScope.webidl
+@@ -7,16 +7,14 @@
+ [Global=(Worker,ServiceWorker), Exposed=ServiceWorker,
+  Pref="dom_serviceworker_enabled"]
+ interface ServiceWorkerGlobalScope : WorkerGlobalScope {
+-  // A container for a list of Client objects that correspond to
+-  // browsing contexts (or shared workers) that are on the origin of this SW
+-  //[SameObject] readonly attribute Clients clients;
+-  //[SameObject] readonly attribute ServiceWorkerRegistration registration;
++  [SameObject] readonly attribute Clients clients;
++  [SameObject] readonly attribute ServiceWorkerRegistration registration;
+ 
+-  //[NewObject] Promise<void> skipWaiting();
++  [NewObject] Promise<undefined> skipWaiting();
+ 
+-  //attribute EventHandler oninstall;
+-  //attribute EventHandler onactivate;
+-  //attribute EventHandler onfetch;
++  attribute EventHandler oninstall;
++  attribute EventHandler onactivate;
++  attribute EventHandler onfetch;
+ 
+   // event
+   attribute EventHandler onmessage; // event.source of the message events is Client object
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ServiceWorkerRegistration.webidl b/servo-script-bindings/webidls/ServiceWorkerRegistration.webidl
+--- a/servo-script-bindings/webidls/ServiceWorkerRegistration.webidl
++++ b/servo-script-bindings/webidls/ServiceWorkerRegistration.webidl
+@@ -5,6 +5,7 @@
+ // https://w3c.github.io/ServiceWorker/#serviceworkerregistration-interface
+ [Pref="dom_serviceworker_enabled", SecureContext, Exposed=(Window,Worker)]
+ interface ServiceWorkerRegistration : EventTarget {
++  // (kweb: in the order of Firefox's.)
+   readonly attribute ServiceWorker? installing;
+   readonly attribute ServiceWorker? waiting;
+   readonly attribute ServiceWorker? active;
+@@ -13,11 +14,20 @@
+   readonly attribute USVString scope;
+   readonly attribute ServiceWorkerUpdateViaCache updateViaCache;
+ 
+-  // [NewObject] Promise<void> update();
++  [NewObject] Promise<ServiceWorkerRegistration> update();
+   [NewObject] Promise<boolean> unregister();
+ 
++  // (kweb) https://notifications.spec.whatwg.org/#extensions-to-the-serviceworkerregistration-interface
++  [NewObject, Func="Window::workers_can_notify"]
++  Promise<undefined> showNotification(DOMString title, optional NotificationOptions options = {});
++  [NewObject, Func="Window::workers_can_notify"]
++  Promise<sequence<Notification>> getNotifications(optional GetNotificationOptions filter = {});
++
+   // event
+-  // attribute EventHandler onupdatefound;
++  attribute EventHandler onupdatefound;
++
++  // (kweb) https://w3c.github.io/push-api/#extensions-to-the-serviceworkerregistration-interface
++  [SameObject, Func="Window::push_is_available"] readonly attribute PushManager pushManager;
+ };
+ 
+ enum ServiceWorkerUpdateViaCache {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/ServiceWorker.webidl b/servo-script-bindings/webidls/ServiceWorker.webidl
+--- a/servo-script-bindings/webidls/ServiceWorker.webidl
++++ b/servo-script-bindings/webidls/ServiceWorker.webidl
+@@ -17,6 +17,7 @@
+ ServiceWorker includes AbstractWorker;
+ 
+ enum ServiceWorkerState {
++  "parsed",
+   "installing",
+   "installed",
+   "activating",
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SnapEvent.webidl b/servo-script-bindings/webidls/SnapEvent.webidl
 --- a/servo-script-bindings/webidls/SnapEvent.webidl
 +++ b/servo-script-bindings/webidls/SnapEvent.webidl
@@ -10919,16 +12172,370 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/URL.webidl b/servo-script-bindings/webidls/URL.webidl
 --- a/servo-script-bindings/webidls/URL.webidl
 +++ b/servo-script-bindings/webidls/URL.webidl
-@@ -26,7 +26,8 @@
+@@ -26,7 +26,10 @@
             attribute USVString hash;
  
    // https://w3c.github.io/FileAPI/#creating-revoking
 -  static DOMString createObjectURL(Blob blob);
 +  // (kweb: or a MediaSource, as Media Source Extensions add.)
++  [Exposed=(Window,DedicatedWorker,SharedWorker)]
 +  static DOMString createObjectURL((Blob or MediaSource) obj);
++  [Exposed=(Window,DedicatedWorker,SharedWorker)]
    static undefined revokeObjectURL(DOMString url);
  
    USVString toJSON();
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/VideoColorSpace.webidl b/servo-script-bindings/webidls/VideoColorSpace.webidl
+--- a/servo-script-bindings/webidls/VideoColorSpace.webidl
++++ b/servo-script-bindings/webidls/VideoColorSpace.webidl
+@@ -0,0 +1,49 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webcodecs/#videocolorspace-interface
++// (As Firefox has it, with its order of members.)
++[Exposed=(Window,DedicatedWorker)]
++interface VideoColorSpace {
++  [Throws] constructor(optional VideoColorSpaceInit init = {});
++
++  readonly attribute VideoColorPrimaries? primaries;
++  readonly attribute VideoTransferCharacteristics? transfer;
++  readonly attribute VideoMatrixCoefficients? matrix;
++  readonly attribute boolean? fullRange;
++
++  [Default] object toJSON();
++};
++
++dictionary VideoColorSpaceInit {
++  VideoColorPrimaries? primaries = null;
++  VideoTransferCharacteristics? transfer = null;
++  VideoMatrixCoefficients? matrix = null;
++  boolean? fullRange = null;
++};
++
++enum VideoColorPrimaries {
++  "bt709",
++  "bt470bg",
++  "smpte170m",
++  "bt2020",
++  "smpte432",
++};
++
++enum VideoTransferCharacteristics {
++  "bt709",
++  "smpte170m",
++  "iec61966-2-1",
++  "linear",
++  "pq",
++  "hlg",
++};
++
++enum VideoMatrixCoefficients {
++  "rgb",
++  "bt709",
++  "bt470bg",
++  "smpte170m",
++  "bt2020-ncl",
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/VideoDecoder.webidl b/servo-script-bindings/webidls/VideoDecoder.webidl
+--- a/servo-script-bindings/webidls/VideoDecoder.webidl
++++ b/servo-script-bindings/webidls/VideoDecoder.webidl
+@@ -0,0 +1,59 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webcodecs/#videodecoder-interface
++[Exposed=(Window,DedicatedWorker), SecureContext]
++interface VideoDecoder : EventTarget {
++  [Throws] constructor(VideoDecoderInit init);
++
++  readonly attribute CodecState state;
++  readonly attribute unsigned long decodeQueueSize;
++  attribute EventHandler ondequeue;
++
++  [Throws] undefined configure(VideoDecoderConfig config);
++  [Throws] undefined decode(EncodedVideoChunk chunk);
++  [NewObject, Throws] Promise<undefined> flush();
++  [Throws] undefined reset();
++  [Throws] undefined close();
++
++  [NewObject] static Promise<VideoDecoderSupport> isConfigSupported(VideoDecoderConfig config);
++};
++
++dictionary VideoDecoderInit {
++  required VideoFrameOutputCallback output;
++  required WebCodecsErrorCallback error;
++};
++
++callback VideoFrameOutputCallback = undefined (VideoFrame output);
++
++dictionary VideoDecoderSupport {
++  boolean supported;
++  VideoDecoderConfig config;
++};
++
++dictionary VideoDecoderConfig {
++  required DOMString codec;
++  BufferSource description;
++  [EnforceRange] unsigned long codedWidth;
++  [EnforceRange] unsigned long codedHeight;
++  [EnforceRange] unsigned long displayAspectWidth;
++  [EnforceRange] unsigned long displayAspectHeight;
++  VideoColorSpaceInit colorSpace;
++  HardwareAcceleration hardwareAcceleration = "no-preference";
++  boolean optimizeForLatency;
++};
++
++enum HardwareAcceleration {
++  "no-preference",
++  "prefer-hardware",
++  "prefer-software",
++};
++
++enum CodecState {
++  "unconfigured",
++  "configured",
++  "closed",
++};
++
++callback WebCodecsErrorCallback = undefined (DOMException error);
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/VideoEncoder.webidl b/servo-script-bindings/webidls/VideoEncoder.webidl
+--- a/servo-script-bindings/webidls/VideoEncoder.webidl
++++ b/servo-script-bindings/webidls/VideoEncoder.webidl
+@@ -0,0 +1,90 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webcodecs/#videoencoder-interface, with H.264's settings from
++// https://w3c.github.io/webcodecs/avc_codec_registration.html
++[Exposed=(Window,DedicatedWorker), SecureContext]
++interface VideoEncoder : EventTarget {
++  [Throws] constructor(VideoEncoderInit init);
++
++  readonly attribute CodecState state;
++  readonly attribute unsigned long encodeQueueSize;
++  attribute EventHandler ondequeue;
++
++  [Throws] undefined configure(VideoEncoderConfig config);
++  [Throws] undefined encode(VideoFrame frame, optional VideoEncoderEncodeOptions options = {});
++  [NewObject, Throws] Promise<undefined> flush();
++  [Throws] undefined reset();
++  [Throws] undefined close();
++
++  [NewObject] static Promise<VideoEncoderSupport> isConfigSupported(VideoEncoderConfig config);
++};
++
++dictionary VideoEncoderInit {
++  required EncodedVideoChunkOutputCallback output;
++  required WebCodecsErrorCallback error;
++};
++
++callback EncodedVideoChunkOutputCallback =
++    undefined (EncodedVideoChunk chunk, optional EncodedVideoChunkMetadata metadata = {});
++
++enum AvcBitstreamFormat {
++  "annexb",
++  "avc",
++};
++
++dictionary AvcEncoderConfig {
++  AvcBitstreamFormat format = "avc";
++};
++
++dictionary VideoEncoderConfig {
++  required DOMString codec;
++  required [EnforceRange] unsigned long width;
++  required [EnforceRange] unsigned long height;
++  [EnforceRange] unsigned long displayWidth;
++  [EnforceRange] unsigned long displayHeight;
++  [EnforceRange] unsigned long long bitrate;
++  double framerate;
++  HardwareAcceleration hardwareAcceleration = "no-preference";
++  AlphaOption alpha = "discard";
++  DOMString scalabilityMode;
++  VideoEncoderBitrateMode bitrateMode = "variable";
++  LatencyMode latencyMode = "quality";
++  DOMString contentHint;
++  AvcEncoderConfig avc;
++};
++
++dictionary VideoEncoderEncodeOptions {
++  boolean keyFrame = false;
++  VideoEncoderEncodeOptionsForAvc avc;
++};
++
++dictionary VideoEncoderEncodeOptionsForAvc {
++  unsigned short? quantizer;
++};
++
++enum VideoEncoderBitrateMode {
++  "constant",
++  "variable",
++  "quantizer",
++};
++
++enum LatencyMode {
++  "quality",
++  "realtime",
++};
++
++dictionary VideoEncoderSupport {
++  boolean supported;
++  VideoEncoderConfig config;
++};
++
++dictionary EncodedVideoChunkMetadata {
++  VideoDecoderConfig decoderConfig;
++  SvcOutputMetadata svc;
++};
++
++dictionary SvcOutputMetadata {
++  unsigned long temporalLayerId;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/VideoFrame.webidl b/servo-script-bindings/webidls/VideoFrame.webidl
+--- a/servo-script-bindings/webidls/VideoFrame.webidl
++++ b/servo-script-bindings/webidls/VideoFrame.webidl
+@@ -0,0 +1,118 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/webcodecs/#videoframe-interface
++// (As Firefox has it, with its order of members.)
++enum AlphaOption {
++  "keep",
++  "discard",
++};
++
++[Exposed=(Window,DedicatedWorker)]
++interface VideoFrame {
++  [Throws] constructor(HTMLImageElement imageElement, optional VideoFrameInit init = {});
++  [Throws] constructor(SVGImageElement svgImageElement, optional VideoFrameInit init = {});
++  [Throws] constructor(HTMLCanvasElement canvasElement, optional VideoFrameInit init = {});
++  [Throws] constructor(HTMLVideoElement videoElement, optional VideoFrameInit init = {});
++  [Throws] constructor(OffscreenCanvas offscreenCanvas, optional VideoFrameInit init = {});
++  [Throws] constructor(ImageBitmap imageBitmap, optional VideoFrameInit init = {});
++  [Throws] constructor(VideoFrame videoFrame, optional VideoFrameInit init = {});
++  [Throws] constructor(ArrayBufferView bufferView, VideoFrameBufferInit init);
++  [Throws] constructor(ArrayBuffer buffer, VideoFrameBufferInit init);
++
++  readonly attribute VideoPixelFormat? format;
++  readonly attribute unsigned long codedWidth;
++  readonly attribute unsigned long codedHeight;
++  readonly attribute DOMRectReadOnly? codedRect;
++  readonly attribute DOMRectReadOnly? visibleRect;
++  readonly attribute unsigned long displayWidth;
++  readonly attribute unsigned long displayHeight;
++  readonly attribute unsigned long long? duration;
++  readonly attribute long long timestamp;
++  readonly attribute VideoColorSpace colorSpace;
++
++  [Throws] unsigned long allocationSize(
++      optional VideoFrameCopyToOptions options = {});
++  [NewObject] Promise<sequence<PlaneLayout>> copyTo(
++      BufferSource destination,
++      optional VideoFrameCopyToOptions options = {});
++  [Throws] VideoFrame clone();
++  undefined close();
++};
++
++dictionary VideoFrameInit {
++  unsigned long long duration;
++  long long timestamp;
++  AlphaOption alpha = "keep";
++
++  DOMRectInit visibleRect;
++
++  [EnforceRange] unsigned long displayWidth;
++  [EnforceRange] unsigned long displayHeight;
++};
++
++dictionary VideoFrameBufferInit {
++  required VideoPixelFormat format;
++  required [EnforceRange] unsigned long codedWidth;
++  required [EnforceRange] unsigned long codedHeight;
++  required [EnforceRange] long long timestamp;
++  [EnforceRange] unsigned long long duration;
++
++  sequence<PlaneLayout> layout;
++
++  DOMRectInit visibleRect;
++
++  [EnforceRange] unsigned long displayWidth;
++  [EnforceRange] unsigned long displayHeight;
++
++  VideoColorSpaceInit colorSpace;
++};
++
++dictionary VideoFrameCopyToOptions {
++  DOMRectInit rect;
++  sequence<PlaneLayout> layout;
++  VideoPixelFormat format;
++  PredefinedColorSpace colorSpace;
++};
++
++dictionary PlaneLayout {
++  required [EnforceRange] unsigned long offset;
++  required [EnforceRange] unsigned long stride;
++};
++
++enum VideoPixelFormat {
++  "I420",
++  "I420P10",
++  "I420P12",
++
++  "I420A",
++  "I420AP10",
++  "I420AP12",
++
++  "I422",
++  "I422P10",
++  "I422P12",
++
++  "I422A",
++  "I422AP10",
++  "I422AP12",
++
++  "I444",
++  "I444P10",
++  "I444P12",
++
++  "I444A",
++  "I444AP10",
++  "I444AP12",
++
++  "NV12",
++
++  "RGBA",
++
++  "RGBX",
++
++  "BGRA",
++
++  "BGRX",
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/VideoPlaybackQuality.webidl b/servo-script-bindings/webidls/VideoPlaybackQuality.webidl
+--- a/servo-script-bindings/webidls/VideoPlaybackQuality.webidl
++++ b/servo-script-bindings/webidls/VideoPlaybackQuality.webidl
+@@ -0,0 +1,16 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// (kweb) https://w3c.github.io/media-playback-quality/ (Without `corruptedVideoFrames`, as in
++// Firefox.)
++[Exposed=Window]
++interface VideoPlaybackQuality {
++  readonly attribute DOMHighResTimeStamp creationTime;
++  readonly attribute unsigned long totalVideoFrames;
++  readonly attribute unsigned long droppedVideoFrames;
++};
++
++partial interface HTMLVideoElement {
++  [NewObject] VideoPlaybackQuality getVideoPlaybackQuality();
++};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/VideoTrackList.webidl b/servo-script-bindings/webidls/VideoTrackList.webidl
 --- a/servo-script-bindings/webidls/VideoTrackList.webidl
 +++ b/servo-script-bindings/webidls/VideoTrackList.webidl
@@ -11493,18 +13100,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGLRenderingContext.webidl b/servo-script-bindings/webidls/WebGLRenderingContext.webidl
 --- a/servo-script-bindings/webidls/WebGLRenderingContext.webidl
 +++ b/servo-script-bindings/webidls/WebGLRenderingContext.webidl
-@@ -30,7 +30,9 @@
+@@ -30,7 +30,10 @@
           ImageData or
           HTMLImageElement or
           HTMLCanvasElement or
 -         HTMLVideoElement) TexImageSource;
 +         HTMLVideoElement or
-+         // (kweb) It was missing.
-+         OffscreenCanvas) TexImageSource;
++         // (kweb) These two were missing.
++         OffscreenCanvas or
++         VideoFrame) TexImageSource;
  
  typedef (/*[AllowShared]*/ Float32Array or sequence<GLfloat>) Float32List;
  typedef (/*[AllowShared]*/ Int32Array or sequence<GLint>) Int32List;
-@@ -42,10 +44,14 @@
+@@ -42,10 +45,14 @@
      GLboolean antialias = true;
      GLboolean premultipliedAlpha = true;
      GLboolean preserveDrawingBuffer = false;
@@ -11520,7 +13128,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [Exposed=(Window,Worker)]
  interface mixin WebGLRenderingContextBase
  {
-@@ -422,7 +428,9 @@
+@@ -422,7 +429,9 @@
  
      const GLenum RGBA4                          = 0x8056;
      const GLenum RGB5_A1                        = 0x8057;
@@ -11531,7 +13139,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      const GLenum RGB565                         = 0x8D62;
      const GLenum DEPTH_COMPONENT16              = 0x81A5;
      const GLenum STENCIL_INDEX8                 = 0x8D48;
-@@ -687,6 +695,8 @@
+@@ -687,6 +696,8 @@
  [Exposed=(Window,Worker)]
  interface WebGLRenderingContext
  {
@@ -11595,6 +13203,198 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +[Exposed=(Window,Worker), Pref="dom_webgl2_enabled"]
  interface WebGLVertexArrayObject : WebGLObject {
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebGPU.webidl b/servo-script-bindings/webidls/WebGPU.webidl
+--- a/servo-script-bindings/webidls/WebGPU.webidl
++++ b/servo-script-bindings/webidls/WebGPU.webidl
+@@ -30,12 +30,12 @@
+     readonly attribute unsigned long maxDynamicStorageBuffersPerPipelineLayout;
+     readonly attribute unsigned long maxSampledTexturesPerShaderStage;
+     readonly attribute unsigned long maxSamplersPerShaderStage;
+-    readonly attribute unsigned long maxStorageBuffersPerShaderStage;
+     readonly attribute unsigned long maxStorageBuffersInVertexStage;
+     readonly attribute unsigned long maxStorageBuffersInFragmentStage;
+-    readonly attribute unsigned long maxStorageTexturesPerShaderStage;
++    readonly attribute unsigned long maxStorageBuffersPerShaderStage;
+     readonly attribute unsigned long maxStorageTexturesInVertexStage;
+     readonly attribute unsigned long maxStorageTexturesInFragmentStage;
++    readonly attribute unsigned long maxStorageTexturesPerShaderStage;
+     readonly attribute unsigned long maxUniformBuffersPerShaderStage;
+     readonly attribute unsigned long long maxUniformBufferBindingSize;
+     readonly attribute unsigned long long maxStorageBufferBindingSize;
+@@ -114,6 +114,7 @@
+ dictionary GPUDeviceDescriptor : GPUObjectDescriptorBase {
+     sequence<GPUFeatureName> requiredFeatures = [];
+     record<DOMString, GPUSize64> requiredLimits;// = {};
++    GPUQueueDescriptor defaultQueue = {};
+ };
+ 
+ enum GPUFeatureName {
+@@ -130,6 +131,7 @@
+     "rg11b10ufloat-renderable",
+     "bgra8unorm-storage",
+     "float32-filterable",
++    "float32-blendable",
+     "clip-distances",
+     "dual-source-blending",
+     "subgroups",
+@@ -436,8 +438,7 @@
+ GPUExternalTexture includes GPUObjectBase;
+ 
+ dictionary GPUExternalTextureDescriptor : GPUObjectDescriptorBase {
+-    // TODO: VideoFrame
+-    required HTMLVideoElement source;
++    required (HTMLVideoElement or VideoFrame) source;
+     PredefinedColorSpace colorSpace = "srgb";
+ };
+ 
+@@ -600,7 +601,7 @@
+ GPUPipelineLayout includes GPUObjectBase;
+ 
+ dictionary GPUPipelineLayoutDescriptor : GPUObjectDescriptorBase {
+-    required sequence<GPUBindGroupLayout> bindGroupLayouts;
++    required sequence<GPUBindGroupLayout?> bindGroupLayouts;
+ };
+ 
+ [Exposed=(Window, Worker), SecureContext, Pref="dom_webgpu_enabled"]
+@@ -701,8 +702,8 @@
+     GPUIndexFormat stripIndexFormat;
+     GPUFrontFace frontFace = "ccw";
+     GPUCullMode cullMode = "none";
+-    // Enable depth clamping (requires "depth-clamping" feature)
+-    boolean clampDepth = false;
++    // Requires "depth-clip-control" feature.
++    boolean unclippedDepth = false;
+ };
+ 
+ enum GPUPrimitiveTopology {
+@@ -731,7 +732,7 @@
+ };
+ 
+ dictionary GPUFragmentState : GPUProgrammableStage {
+-    required sequence<GPUColorTargetState> targets;
++    required sequence<GPUColorTargetState?> targets;
+ };
+ 
+ dictionary GPUColorTargetState {
+@@ -914,7 +915,7 @@
+ };
+ 
+ dictionary GPUCopyExternalImageDestInfo : GPUTexelCopyTextureInfo {
+-    PredefinedColorSpace colorSpace = "srgb";
++    // (kweb) Firefox knows no `colorSpace` here yet, nor of a canvas.
+     boolean premultipliedAlpha = false;
+ };
+ 
+@@ -922,7 +923,7 @@
+          ImageData or
+          HTMLImageElement or
+          HTMLVideoElement or
+-         //VideoFrame or
++         VideoFrame or
+          HTMLCanvasElement or
+          OffscreenCanvas) GPUCopyExternalImageSource;
+ 
+@@ -951,10 +952,14 @@
+ 
+     undefined copyBufferToBuffer(
+         GPUBuffer source,
++        GPUBuffer destination,
++        optional GPUSize64 size);
++    undefined copyBufferToBuffer(
++        GPUBuffer source,
+         GPUSize64 sourceOffset,
+         GPUBuffer destination,
+         GPUSize64 destinationOffset,
+-        GPUSize64 size);
++        optional GPUSize64 size);
+ 
+     [Throws]
+     undefined copyBufferToTexture(
+@@ -981,6 +986,11 @@
+         GPUExtent3D copySize);
+     */
+ 
++    undefined clearBuffer(
++        GPUBuffer buffer,
++        optional GPUSize64 offset = 0,
++        optional GPUSize64 size);
++
+     undefined resolveQuerySet(
+         GPUQuerySet querySet,
+         GPUSize32 firstQuery,
+@@ -998,13 +1008,15 @@
+ };
+ 
+ interface mixin GPUBindingCommandsMixin {
+-    undefined setBindGroup(GPUIndex32 index, GPUBindGroup bindGroup,
++    [Throws]
++    undefined setBindGroup(GPUIndex32 index, GPUBindGroup? bindGroup,
+         optional sequence<GPUBufferDynamicOffset> dynamicOffsets = []);
+ 
+-    //undefined setBindGroup(GPUIndex32 index, GPUBindGroup? bindGroup,
+-    //    [AllowShared] Uint32Array dynamicOffsetsData,
+-    //    GPUSize64 dynamicOffsetsDataStart,
+-    //    GPUSize32 dynamicOffsetsDataLength);
++    [Throws]
++    undefined setBindGroup(GPUIndex32 index, GPUBindGroup? bindGroup,
++        [AllowShared] Uint32Array dynamicOffsetsData,
++        GPUSize64 dynamicOffsetsDataStart,
++        GPUSize32 dynamicOffsetsDataLength);
+ 
+     //undefined setImmediates(GPUSize32 rangeOffset, AllowSharedBufferSource data,
+     //    optional GPUSize64 dataOffset = 0, optional GPUSize64 dataSize);
+@@ -1052,8 +1064,8 @@
+     undefined setBlendConstant(GPUColor color);
+     undefined setStencilReference(GPUStencilValue reference);
+ 
+-    //undefined beginOcclusionQuery(GPUSize32 queryIndex);
+-    //undefined endOcclusionQuery();
++    undefined beginOcclusionQuery(GPUSize32 queryIndex);
++    undefined endOcclusionQuery();
+ 
+     undefined executeBundles(sequence<GPURenderBundle> bundles);
+     undefined end();
+@@ -1071,7 +1083,7 @@
+ };
+ 
+ dictionary GPURenderPassDescriptor : GPUObjectDescriptorBase {
+-    required sequence<GPURenderPassColorAttachment> colorAttachments;
++    required sequence<GPURenderPassColorAttachment?> colorAttachments;
+     GPURenderPassDepthStencilAttachment depthStencilAttachment;
+     GPUQuerySet occlusionQuerySet;
+     GPURenderPassTimestampWrites timestampWrites;
+@@ -1080,6 +1092,7 @@
+ 
+ dictionary GPURenderPassColorAttachment {
+     required (GPUTexture or GPUTextureView) view;
++    GPUIntegerCoordinate depthSlice;
+     (GPUTexture or GPUTextureView) resolveTarget;
+ 
+     GPUColor clearValue;
+@@ -1112,8 +1125,7 @@
+ };
+ 
+ dictionary GPURenderPassLayout : GPUObjectDescriptorBase {
+-    // TODO: We don't support nullable enumerated arguments yet
+-    required sequence<GPUTextureFormat> colorFormats;
++    required sequence<GPUTextureFormat?> colorFormats;
+     GPUTextureFormat depthStencilFormat;
+     GPUSize32 sampleCount = 1;
+ };
+@@ -1125,11 +1137,11 @@
+     undefined setIndexBuffer(GPUBuffer buffer,
+                              GPUIndexFormat indexFormat,
+                              optional GPUSize64 offset = 0,
+-                             optional GPUSize64 size = 0);
++                             optional GPUSize64 size);
+     undefined setVertexBuffer(GPUIndex32 slot,
+                              GPUBuffer? buffer,
+                              optional GPUSize64 offset = 0,
+-                             optional GPUSize64 size = 0);
++                             optional GPUSize64 size);
+ 
+     undefined draw(GPUSize32 vertexCount,
+                    optional GPUSize32 instanceCount = 1,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WebMIDI.webidl b/servo-script-bindings/webidls/WebMIDI.webidl
 --- a/servo-script-bindings/webidls/WebMIDI.webidl
 +++ b/servo-script-bindings/webidls/WebMIDI.webidl
@@ -11694,6 +13494,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      undefined initWheelEvent (DOMString typeArg, boolean bubblesArg, boolean cancelableArg,
                           Window? viewArg, long detailArg,
                           double deltaX, double deltaY,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WindowClient.webidl b/servo-script-bindings/webidls/WindowClient.webidl
+--- a/servo-script-bindings/webidls/WindowClient.webidl
++++ b/servo-script-bindings/webidls/WindowClient.webidl
+@@ -6,9 +6,10 @@
+ 
+ [Pref="dom_serviceworker_enabled", Exposed=ServiceWorker]
+ interface WindowClient : Client {
+-  // readonly attribute VisibilityState visibilityState;
+-  // readonly attribute boolean focused;
+-  // [SameObject] readonly attribute FrozenArray<USVString> any ancestorOrigins;
++  readonly attribute DocumentVisibilityState visibilityState;
++  readonly attribute boolean focused;
++  // (Not in Firefox either.)
++  // [SameObject] readonly attribute FrozenArray<USVString> ancestorOrigins;
+   [NewObject] Promise<WindowClient> focus();
+   [NewObject] Promise<WindowClient?> navigate(USVString url);
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WindowOrWorkerGlobalScope.webidl b/servo-script-bindings/webidls/WindowOrWorkerGlobalScope.webidl
 --- a/servo-script-bindings/webidls/WindowOrWorkerGlobalScope.webidl
 +++ b/servo-script-bindings/webidls/WindowOrWorkerGlobalScope.webidl
@@ -11862,6 +13679,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [SecureContext] attribute EventHandler ondeviceorientation;
 +  [SecureContext] attribute EventHandler ondeviceorientationabsolute;
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WorkerNavigator.webidl b/servo-script-bindings/webidls/WorkerNavigator.webidl
+--- a/servo-script-bindings/webidls/WorkerNavigator.webidl
++++ b/servo-script-bindings/webidls/WorkerNavigator.webidl
+@@ -17,3 +17,8 @@
+   [Pref="dom_permissions_enabled"] readonly attribute Permissions permissions;
+ };
+ 
++// https://w3c.github.io/ServiceWorker/#navigator-serviceworker
++partial interface WorkerNavigator {
++  [SecureContext, SameObject, Pref="dom_serviceworker_enabled"]
++  readonly attribute ServiceWorkerContainer serviceWorker;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/Worker.webidl b/servo-script-bindings/webidls/Worker.webidl
+--- a/servo-script-bindings/webidls/Worker.webidl
++++ b/servo-script-bindings/webidls/Worker.webidl
+@@ -9,7 +9,7 @@
+ };
+ 
+ // https://html.spec.whatwg.org/multipage/#worker
+-[Exposed=(Window,Worker)]
++[Exposed=(Window,DedicatedWorker,SharedWorker)]
+ interface Worker : EventTarget {
+   [Throws] constructor((TrustedScriptURL or USVString) scriptURL, optional WorkerOptions options = {});
+   undefined terminate();
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WorkletGlobalScope.webidl b/servo-script-bindings/webidls/WorkletGlobalScope.webidl
 --- a/servo-script-bindings/webidls/WorkletGlobalScope.webidl
 +++ b/servo-script-bindings/webidls/WorkletGlobalScope.webidl
@@ -11891,6 +13732,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -    RequestCredentials credentials = "omit";
 +    RequestCredentials credentials = "same-origin";
  };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/XMLHttpRequestEventTarget.webidl b/servo-script-bindings/webidls/XMLHttpRequestEventTarget.webidl
+--- a/servo-script-bindings/webidls/XMLHttpRequestEventTarget.webidl
++++ b/servo-script-bindings/webidls/XMLHttpRequestEventTarget.webidl
+@@ -12,7 +12,7 @@
+  * http://www.openwebfoundation.org/legal/the-owf-1-0-agreements/owfa-1-0.
+  */
+ 
+-[Abstract, Exposed=(Window,Worker)]
++[Abstract, Exposed=(Window,DedicatedWorker,SharedWorker)]
+ interface XMLHttpRequestEventTarget : EventTarget {
+   // event handlers
+   attribute EventHandler onloadstart;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/XMLHttpRequestUpload.webidl b/servo-script-bindings/webidls/XMLHttpRequestUpload.webidl
+--- a/servo-script-bindings/webidls/XMLHttpRequestUpload.webidl
++++ b/servo-script-bindings/webidls/XMLHttpRequestUpload.webidl
+@@ -12,6 +12,6 @@
+  * http://www.openwebfoundation.org/legal/the-owf-1-0-agreements/owfa-1-0.
+  */
+ 
+-[Exposed=(Window,Worker)]
++[Exposed=(Window,DedicatedWorker,SharedWorker)]
+ interface XMLHttpRequestUpload : XMLHttpRequestEventTarget {
+ };
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/XMLHttpRequest.webidl b/servo-script-bindings/webidls/XMLHttpRequest.webidl
+--- a/servo-script-bindings/webidls/XMLHttpRequest.webidl
++++ b/servo-script-bindings/webidls/XMLHttpRequest.webidl
+@@ -27,7 +27,7 @@
+   "text",
+ };
+ 
+-[Exposed=(Window,Worker)]
++[Exposed=(Window,DedicatedWorker,SharedWorker)]
+ interface XMLHttpRequest : XMLHttpRequestEventTarget {
+   [Throws] constructor();
+   // event handler
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/wrap.rs b/servo-script-bindings/wrap.rs
 --- a/servo-script-bindings/wrap.rs
 +++ b/servo-script-bindings/wrap.rs

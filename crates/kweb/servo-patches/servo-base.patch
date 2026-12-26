@@ -56,7 +56,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-bas
  impl<T: Serialize> fmt::Debug for GenericSender<T> {
      fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
          write!(f, "Sender(..)")
-@@ -435,6 +444,14 @@
+@@ -312,6 +321,20 @@
+ 
+ pub type SendResult = Result<(), SendError>;
+ 
++/// (kweb) For an answer: whoever asked may be gone, or have closed its end (a page's process that
++/// has ended, or been taken over). The threads of Kite's that answer all pages panicked over it.
++pub trait Answered {
++    fn or_gone(self);
++}
++
++impl Answered for SendResult {
++    fn or_gone(self) {
++        if let Err(error) = self {
++            log::debug!("Nobody is there any more for an answer: {error}");
++        }
++    }
++}
++
+ #[derive(Debug)]
+ pub enum ReceiveError {
+     DeserializationFailed(String),
+@@ -435,6 +458,14 @@
  where
      T: for<'de> Deserialize<'de> + Serialize,
  {
@@ -71,3 +92,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-bas
      #[inline]
      pub fn recv(&self) -> ReceiveResult<T> {
          match &self.0 {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-base/id.rs b/servo-base/id.rs
+--- a/servo-base/id.rs
++++ b/servo-base/id.rs
+@@ -457,6 +457,9 @@
+ 
+ namespace_id! {CryptoKeyId, CryptoKeyIndex, "CryptoKey"}
+ 
++// (kweb)
++namespace_id! {RtcEncodedFrameId, RtcEncodedFrameIndex, "RtcEncodedFrame"}
++
+ // We provide ids just for unit testing.
+ pub const TEST_NAMESPACE: PipelineNamespaceId = PipelineNamespaceId(1234);
+ pub const TEST_PIPELINE_INDEX: Index<PipelineIndex> =

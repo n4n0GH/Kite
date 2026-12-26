@@ -1,0 +1,115 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/content-security-policy/src/lib.rs b/content-security-policy/src/lib.rs
+--- a/content-security-policy/src/lib.rs
++++ b/content-security-policy/src/lib.rs
+@@ -51,7 +51,6 @@
+ use serde::{Deserialize, Serialize};
+ use sha2::Digest;
+ use std::borrow::{Borrow, Cow};
+-use std::cmp;
+ use std::collections::HashSet;
+ use std::fmt::{self, Display, Formatter};
+ use std::str::FromStr;
+@@ -355,8 +354,7 @@
+                     continue;
+                 }
+                 let sample = if directive.value.iter().any(|t| &t[..] == "'report-sample'") {
+-                    let max_length = cmp::min(40, source.len());
+-                    Some(source[0..max_length].to_owned())
++                    Some(first_forty_characters(source))
+                 } else {
+                     None
+                 };
+@@ -463,9 +461,8 @@
+                 if !create_violation {
+                     continue;
+                 }
+-                let max_length = cmp::min(40, policy_name.len());
+                 // Step 2.10: Set violation’s sample to the substring of policyName, containing its first 40 characters.
+-                let sample = policy_name[0..max_length].to_owned();
++                let sample = first_forty_characters(policy_name);
+                 // Step 2.8: Let violation be the result of executing Create a violation object for global, policy,
+                 // and directive on global, policy and "trusted-types"
+                 let violation = Violation {
+@@ -576,8 +573,7 @@
+                 continue;
+             }
+             // Step 4.6: Let trimmedSample be the substring of sample, containing its first 40 characters.
+-            let mut trimmed_sample: String = sample.into();
+-            trimmed_sample.truncate(40);
++            let trimmed_sample = first_forty_characters(sample);
+             // Step 4.4: Let violation be the result of executing Create a violation object for global, policy,
+             // and directive on global, policy and "require-trusted-types-for"
+             violations.push(Violation {
+@@ -670,8 +666,7 @@
+             // Step 5.3.6: If source-list contains the expression "'report-sample'",
+             // then set violation’s sample to the substring of sourceString containing its first 40 characters.
+             let sample = if directive.value.iter().any(|t| &t[..] == "'report-sample'") {
+-                let max_length = cmp::min(40, source.len());
+-                Some(source[0..max_length].to_owned())
++                Some(first_forty_characters(source))
+             } else {
+                 None
+             };
+@@ -799,7 +794,7 @@
+                     // Step 3.1.1.2: If directive’s inline check returns "Allowed" when executed upon null,
+                     // "navigation" and navigation request’s current URL, skip to the next directive.
+                     if directive.inline_check(
+-                        &Element { nonce: None },
++                        &Element { nonce: None, is_inserted_script: false },
+                         InlineCheckType::Navigation,
+                         policy,
+                         request.current_url.as_str(),
+@@ -880,6 +875,12 @@
+     }
+ }
+ 
++/// (kweb) The sample of a violation. (Cut off at the 40th byte, which may be in the middle of a letter,
++/// it ended the page's process.)
++fn first_forty_characters(source: &str) -> String {
++    source.chars().take(40).collect()
++}
++
+ #[derive(Clone, Debug)]
+ pub struct Element<'a> {
+     /// When there is no nonce, populate this member with `None`.
+@@ -888,6 +889,8 @@
+     ///
+     /// [nonceable]: https://www.w3.org/TR/CSP/#is-element-nonceable
+     pub nonce: Option<Cow<'a, str>>,
++    /// (kweb) Whether it is a script that the parser did not put in the document.
++    pub is_inserted_script: bool,
+ }
+ 
+ /**
+@@ -2079,6 +2082,19 @@
+         {
+             return Matches;
+         }
++        // (kweb) What `'strict-dynamic'` means for scripts with an address, it means for those with
++        // their text in them in Firefox and Chromium, too, though the standard only has the
++        // former: a script that was allowed to run may put in others.
++        if type_ == InlineCheckType::Script
++            && element.is_inserted_script
++            && self
++                .0
++                .clone()
++                .into_iter()
++                .any(|ex| ascii_case_insensitive_match(ex.borrow(), "'strict-dynamic'"))
++        {
++            return Matches;
++        }
+         if type_ == InlineCheckType::Script || type_ == InlineCheckType::Style {
+             if let Some(nonce) = element.nonce.as_ref() {
+                 for expression in self.0.clone().into_iter().map(Borrow::borrow) {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/content-security-policy/tests/examples.rs b/content-security-policy/tests/examples.rs
+--- a/content-security-policy/tests/examples.rs
++++ b/content-security-policy/tests/examples.rs
+@@ -410,7 +410,7 @@
+             fn $name() {
+                 let csp_list = CspList::parse($policy, PolicySource::Header, PolicyDisposition::Enforce);
+                 let (check_result, _) = csp_list.should_elements_inline_type_behavior_be_blocked(
+-                    &Element { nonce: $nonce },
++                    &Element { nonce: $nonce, is_inserted_script: false },
+                     InlineCheckType::$type_,
+                     $source,
+                 );

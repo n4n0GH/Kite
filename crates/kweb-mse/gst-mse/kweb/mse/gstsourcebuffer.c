@@ -164,6 +164,11 @@ struct _KwebSourceBuffer
   gboolean append_in_flight;
   AppendToBufferTask *append_to_buffer_task;
   KwebAppendPipeline *append_pipeline;
+  /* kweb: held while the append pipeline is reset, started again or handed something,
+   * by one thread at a time. Those wait for the pipeline's own threads, which take the
+   * object's lock, the tracks' and the media source's: so this one is never taken with
+   * any of them held, and never by a thread of the pipeline. */
+  GMutex parser_lock;
   KwebMseEventQueue *event_queue;
 
   GMutex tracks_lock;
@@ -226,8 +231,8 @@ static void call_active_state_changed (KwebSourceBuffer * self);
 
 static GArray *get_buffered_unlocked (KwebSourceBuffer * self);
 static inline gboolean is_removed_unlocked (KwebSourceBuffer * self);
-static void reset_parser_state_unlocked (KwebSourceBuffer * self);
-static void append_error_unlocked (KwebSourceBuffer * self);
+static void reset_parser_state (KwebSourceBuffer * self);
+static void append_error (KwebSourceBuffer * self);
 
 static void seek_track_buffer_unlocked (KwebMediaSourceTrack * track,
     KwebMediaSourceTrackBuffer * buffer, KwebSourceBuffer * self);
@@ -269,6 +274,9 @@ static void on_received_init_segment (KwebAppendPipeline * pipeline,
 
 #define TRACKS_LOCK(b)   g_mutex_lock(&(b)->tracks_lock)
 #define TRACKS_UNLOCK(b) g_mutex_unlock(&(b)->tracks_lock)
+
+#define PARSER_LOCK(b)   g_mutex_lock(&(b)->parser_lock)
+#define PARSER_UNLOCK(b) g_mutex_unlock(&(b)->parser_lock)
 
 static inline KwebMediaSource *
 get_media_source_unlocked (KwebSourceBuffer * self)
@@ -393,6 +401,10 @@ kweb_source_buffer_dispose (GObject * object)
 
   g_clear_pointer (&self->append_to_buffer_task, append_to_buffer_task_free);
 
+  /* kweb: (see there: letting go of it did not end it always) */
+  if (self->append_pipeline != NULL) {
+    kweb_append_pipeline_shutdown (self->append_pipeline);
+  }
   gst_clear_object (&self->append_pipeline);
 
   g_hash_table_remove_all (self->track_feeds);
@@ -418,6 +430,7 @@ kweb_source_buffer_finalize (GObject * object)
   g_hash_table_unref (self->track_buffers);
   g_hash_table_unref (self->track_feeds);
   g_mutex_clear (&self->tracks_lock);
+  g_mutex_clear (&self->parser_lock);
   g_mutex_clear (&self->append_in_flight_lock);
   g_cond_clear (&self->append_in_flight_cond);
 
@@ -719,12 +732,13 @@ on_error (KwebAppendPipeline * pipeline, gpointer user_data)
 {
   KwebSourceBuffer *self = KWEB_SOURCE_BUFFER (user_data);
 
-  GST_OBJECT_LOCK (self);
-  append_error_unlocked (self);
-  GST_OBJECT_UNLOCK (self);
-
-  /* kweb: an append that failed is over too. */
+  /* kweb: only said here, by a thread of the append pipeline. This reset the pipeline
+   * itself, which waits for the pipeline's threads, and told the media source, all with
+   * the source buffer's lock held: a page whose video went away at that moment held the
+   * media source's lock and waited for this one, and both waited for ever. The append's
+   * own task does it (append_to_buffer_task_func), at once if it waits. */
   on_end_of_append (pipeline, user_data);
+  g_cond_signal (&self->pending_data_cond);
 }
 
 /* kweb: what was appended has gone through the append pipeline. */
@@ -904,28 +918,46 @@ on_new_sample (KwebAppendPipeline * pipeline, KwebMediaSourceTrack * track,
 static void
 call_received_init_segment (KwebSourceBuffer * self)
 {
+  /* kweb: the media source is held while it is called, and not called once it let go of
+   * this source buffer: a page may hold that one longer (these three were given a
+   * media source that was gone). */
   KwebSourceBufferCallbacks *callbacks = &self->callbacks.callbacks;
-  if (callbacks->received_init_segment) {
-    callbacks->received_init_segment (self, self->callbacks.user_data);
+  KwebMediaSource *source = get_media_source (self);
+  if (source == NULL) {
+    return;
   }
+  if (callbacks->received_init_segment) {
+    callbacks->received_init_segment (self, source);
+  }
+  kweb_mse_let_go (source);
 }
 
 static void
 call_duration_changed (KwebSourceBuffer * self)
 {
   KwebSourceBufferCallbacks *callbacks = &self->callbacks.callbacks;
-  if (callbacks->duration_changed) {
-    callbacks->duration_changed (self, self->callbacks.user_data);
+  KwebMediaSource *source = get_media_source (self);
+  if (source == NULL) {
+    return;
   }
+  if (callbacks->duration_changed) {
+    callbacks->duration_changed (self, source);
+  }
+  kweb_mse_let_go (source);
 }
 
 static void
 call_active_state_changed (KwebSourceBuffer * self)
 {
   KwebSourceBufferCallbacks *callbacks = &self->callbacks.callbacks;
-  if (callbacks->active_state_changed) {
-    callbacks->active_state_changed (self, self->callbacks.user_data);
+  KwebMediaSource *source = get_media_source (self);
+  if (source == NULL) {
+    return;
   }
+  if (callbacks->active_state_changed) {
+    callbacks->active_state_changed (self, source);
+  }
+  kweb_mse_let_go (source);
 }
 
 static void
@@ -1041,6 +1073,7 @@ kweb_source_buffer_init (KwebSourceBuffer * self)
   self->track_buffers = g_hash_table_new_full ((GHashFunc) track_buffer_hash,
       (GEqualFunc) track_buffer_equal, NULL, gst_object_unref);
   g_mutex_init (&self->tracks_lock);
+  g_mutex_init (&self->parser_lock);
 
   self->track_feeds = g_hash_table_new_full (g_direct_hash, g_direct_equal,
       NULL, (GDestroyNotify) clear_track_feed);
@@ -1776,34 +1809,46 @@ evict_coded_frames_unlocked (KwebSourceBuffer * self, gsize space_required,
       self->size * 100 / size_limit);
 }
 
+/* kweb: with no lock held (see parser_lock). */
 static void
-reset_parser_state_unlocked (KwebSourceBuffer * self)
+reset_parser_state (KwebSourceBuffer * self)
 {
+  PARSER_LOCK (self);
+  gboolean reset = kweb_append_pipeline_reset (self->append_pipeline);
+  PARSER_UNLOCK (self);
+
+  GST_OBJECT_LOCK (self);
   clear_pending_data_unlocked (self);
-  if (kweb_append_pipeline_reset (self->append_pipeline)) {
+  if (reset) {
     clear_errored (self);
   } else {
     set_errored (self);
   }
+  GST_OBJECT_UNLOCK (self);
 }
 
+/* kweb: with no lock held: the media source is told once this source buffer's is given
+ * back, as whoever holds the media source's may be waiting for it. */
 static void
-append_error_unlocked (KwebSourceBuffer * self)
+append_error (KwebSourceBuffer * self)
 {
-  reset_parser_state_unlocked (self);
+  reset_parser_state (self);
+
+  KwebMediaSource *source = NULL;
+  GST_OBJECT_LOCK (self);
   clear_updating (self);
-
-  if (is_removed_unlocked (self)) {
-    return;
+  if (!is_removed_unlocked (self)) {
+    schedule_event_unlocked (self, ON_ERROR);
+    schedule_event_unlocked (self, ON_UPDATE_END);
+    source = get_media_source_unlocked (self);
   }
+  GST_OBJECT_UNLOCK (self);
 
-  schedule_event_unlocked (self, ON_ERROR);
-  schedule_event_unlocked (self, ON_UPDATE_END);
-
-  KwebMediaSource *source = get_media_source_unlocked (self);
-  kweb_media_source_end_of_stream (source, KWEB_MEDIA_SOURCE_EOS_ERROR_DECODE,
-      NULL);
-  gst_object_unref (source);
+  if (source != NULL) {
+    kweb_media_source_end_of_stream (source, KWEB_MEDIA_SOURCE_EOS_ERROR_DECODE,
+        NULL);
+    kweb_mse_let_go (source);
+  }
 }
 
 static void
@@ -1892,12 +1937,24 @@ append_to_buffer_task_func (AppendToBufferTask * task)
 
   if (is_removed_unlocked (self)) {
     append_successful_unlocked (self, TRUE);
+    gst_clear_buffer (&pending_data);
     goto done;
   }
 
   if (encountered_bad_bytes_unlocked (self)) {
-    append_error_unlocked (self);
-    goto done;
+    GST_OBJECT_UNLOCK (self);
+    gst_clear_buffer (&pending_data);
+    append_error (self);
+    return;
+  }
+
+  /* kweb: marked by who appended it: it is not what the source buffer's type says. */
+  if (GST_IS_BUFFER (pending_data)
+      && GST_BUFFER_FLAG_IS_SET (pending_data, GST_BUFFER_FLAG_CORRUPTED)) {
+    GST_OBJECT_UNLOCK (self);
+    gst_clear_buffer (&pending_data);
+    append_error (self);
+    return;
   }
 
   if (!GST_IS_BUFFER (pending_data)) {
@@ -1907,17 +1964,22 @@ append_to_buffer_task_func (AppendToBufferTask * task)
     goto done;
   }
 
+  /* (kweb: without the lock from here, see parser_lock) */
+  GST_OBJECT_UNLOCK (self);
+
   g_mutex_lock (&self->append_in_flight_lock);
   self->append_in_flight = TRUE;
   g_mutex_unlock (&self->append_in_flight_lock);
 
+  PARSER_LOCK (self);
   GstFlowReturn result = kweb_append_pipeline_append (self->append_pipeline,
       pending_data);
+  PARSER_UNLOCK (self);
 
   if (result != GST_FLOW_OK) {
     GST_ERROR_OBJECT (self, "failed to append: %s", gst_flow_get_name (result));
-    append_error_unlocked (self);
-    goto done;
+    append_error (self);
+    return;
   }
 
   /* kweb: the append is done when what was appended has gone through the append
@@ -1925,7 +1987,6 @@ append_to_buffer_task_func (AppendToBufferTask * task)
    * pipeline: a page that looks at `buffered` when told "update end" has to find what
    * it appended there. Not for ever: a pipeline that says nothing is not to hold up
    * the source buffer. */
-  GST_OBJECT_UNLOCK (self);
   g_mutex_lock (&self->append_in_flight_lock);
   gint64 deadline = g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND;
   while (self->append_in_flight && !g_atomic_int_get (&task->cancelled)) {
@@ -1937,10 +1998,21 @@ append_to_buffer_task_func (AppendToBufferTask * task)
   }
   self->append_in_flight = FALSE;
   g_mutex_unlock (&self->append_in_flight_lock);
+
+  /* (Nobody waits for the outcome of an append whose source buffer goes.) */
+  if (g_atomic_int_get (&task->cancelled)) {
+    return;
+  }
+  if (encountered_bad_bytes_unlocked (self)) {
+    /* It failed on the way (on_error). */
+    append_error (self);
+    return;
+  }
+
   GST_OBJECT_LOCK (self);
 
   if (!is_updating (self)) {
-    /* It failed on the way (on_error has said so), or was given up. */
+    /* It was given up. */
     goto done;
   }
 
@@ -2226,7 +2298,13 @@ kweb_source_buffer_restart_parser (KwebSourceBuffer * self, GError ** error)
   gboolean busy = is_removed_unlocked (self) || is_updating (self);
   GST_OBJECT_UNLOCK (self);
   /* (Without the lock, which the pipeline's threads take when they say something.) */
-  if (busy || !kweb_append_pipeline_restart (self->append_pipeline)) {
+  gboolean restarted = FALSE;
+  if (!busy) {
+    PARSER_LOCK (self);
+    restarted = kweb_append_pipeline_restart (self->append_pipeline);
+    PARSER_UNLOCK (self);
+  }
+  if (!restarted) {
     g_set_error (error,
         KWEB_MEDIA_SOURCE_ERROR, KWEB_MEDIA_SOURCE_ERROR_INVALID_STATE,
         busy ? "source buffer is removed or still updating" :
@@ -2439,10 +2517,12 @@ kweb_source_buffer_cancel_feeds (KwebSourceBuffer * self)
 void
 kweb_source_buffer_teardown (KwebSourceBuffer * self)
 {
+  reset_parser_state (self);
   GST_OBJECT_LOCK (self);
-  reset_parser_state_unlocked (self);
   clear_updating (self);
   GST_OBJECT_UNLOCK (self);
+  /* kweb: the append's task need not wait for what was given up. */
+  on_end_of_append (self->append_pipeline, self);
 }
 
 GPtrArray *

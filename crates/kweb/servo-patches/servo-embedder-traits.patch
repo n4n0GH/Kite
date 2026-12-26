@@ -183,7 +183,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-embedder-traits/lib.rs b/servo-embedder-traits/lib.rs
 --- a/servo-embedder-traits/lib.rs
 +++ b/servo-embedder-traits/lib.rs
-@@ -715,6 +715,18 @@
+@@ -715,6 +715,30 @@
      pub referrer_url: Option<ServoUrl>,
      pub is_for_main_frame: bool,
      pub is_redirect: bool,
@@ -199,10 +199,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
 +    /// (kweb) Refused already, by the page's policy or as mixed content: it is not sent,
 +    /// and only told of. What is answered changes nothing.
 +    pub is_refused: bool,
++    /// (kweb) It is a service worker's, which is in no tab.
++    pub of_service_worker: Option<OfServiceWorker>,
++}
++
++/// (kweb) What is to be known of a service worker that asks for something.
++#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
++pub struct OfServiceWorker {
++    /// The page it stands for: its scope's address, or the site of the page all this is in, if
++    /// that is another.
++    pub page: String,
++    pub within_another: bool,
++    pub private: bool,
  }
  
  #[derive(Clone, Deserialize, Serialize)]
-@@ -966,6 +978,9 @@
+@@ -966,6 +990,9 @@
  
      /// The [`ExternalScrollId`] of the scroll tree node associated with this hit test item.
      pub external_scroll_id: ExternalScrollId,
@@ -212,7 +224,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-emb
  }
  
  /// For a given pipeline, whether any animations are currently running
-@@ -1167,6 +1182,11 @@
+@@ -1167,6 +1194,11 @@
          ScriptToEmbedderChan(embedder_callback)
      }
  

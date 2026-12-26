@@ -1,0 +1,34 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/fontsan/src/ots_glue.cc b/fontsan/src/ots_glue.cc
+--- a/fontsan/src/ots_glue.cc
++++ b/fontsan/src/ots_glue.cc
+@@ -38,9 +38,29 @@
+     void *stream; // pointer to Rust object
+ };
+ 
++// (kweb) The tables for shaping are handed on as they are, as in Firefox and Chrome: what
++// reads them (HarfRust, HarfBuzz) checks every step itself, and leaves out what is damaged.
++// This sanitiser refused the whole font for one glyph too high in a `GSUB` table, and there
++// are many such: Roboto as deepl.com serves it was refused, and the text came out in the
++// thin face of the family.
++class KwebContext : public ots::OTSContext {
++public:
++    ots::TableAction GetTableAction(uint32_t tag) override {
++        switch (tag) {
++            case OTS_TAG('B', 'A', 'S', 'E'):
++            case OTS_TAG('G', 'D', 'E', 'F'):
++            case OTS_TAG('G', 'P', 'O', 'S'):
++            case OTS_TAG('G', 'S', 'U', 'B'):
++                return ots::TABLE_ACTION_PASSTHRU;
++            default:
++                return ots::TABLE_ACTION_DEFAULT;
++        }
++    }
++};
++
+ extern "C" int RustOTS_Process(void *dest, const uint8_t *data, size_t length) {
+     RustOTSStream stream(dest);
+-    ots::OTSContext context;
++    KwebContext context;
+ 
+     return context.Process(&stream, data, length);
+ }

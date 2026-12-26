@@ -44,15 +44,15 @@ extern "C" void kite_favicon_ready(const char *pageUrl, const unsigned char *png
 
 static QQmlApplicationEngine *g_engine = nullptr;
 
-// What the QML engine keeps of things that are gone: its JavaScript heap's garbage, and
-// the compiled types of components no object is made of any more (a closed panel's, the
-// developer tools'). Let go before freed memory is handed back to the system
+// The QML engine's garbage. Let go before freed memory is handed back to the system
 // (Browser.trimMemory). On the GUI thread.
+// (Not trimComponentCache(), for the compiled types of components no object is made of any
+// more: Qt 6.12.1 lets go of scripts with them that other components still use. With
+// the Settings window opened before, the command palette ended Kite at the next letter,
+// kwebt/palettecrash.py.)
 extern "C" void kite_cpp_release_qml()
 {
-    if (!g_engine) return;
-    g_engine->collectGarbage();
-    g_engine->trimComponentCache();
+    if (g_engine) g_engine->collectGarbage();
 }
 
 // Input the QML side can't see because web pages consume it first:

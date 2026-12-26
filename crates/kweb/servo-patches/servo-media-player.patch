@@ -1,7 +1,55 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-player/audio.rs b/servo-media-player/audio.rs
+--- a/servo-media-player/audio.rs
++++ b/servo-media-player/audio.rs
+@@ -4,6 +4,13 @@
+ 
+ use malloc_size_of::MallocSizeOf;
+ 
++/// (kweb: it got each channel for itself, by the bit of its place, and nothing said at which rate
++/// or in which form.)
+ pub trait AudioRenderer: Send + MallocSizeOf + 'static {
+-    fn render(&mut self, sample: Box<dyn AsRef<[f32]>>, channel: u32);
++    /// Takes the next piece of sound, when it is to be heard: the samples of all channels for one
++    /// moment after another. The channels are in the order of WAV files.
++    fn render(&mut self, samples: &[f32], channels: usize);
++
++    /// The samples a second it wants of each channel.
++    fn sample_rate(&self) -> f32;
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-player/lib.rs b/servo-media-player/lib.rs
 --- a/servo-media-player/lib.rs
 +++ b/servo-media-player/lib.rs
-@@ -88,6 +88,16 @@
+@@ -3,6 +3,7 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use std::ops::Range;
++use std::sync::{Arc, Mutex};
+ use std::time::Duration;
+ 
+ extern crate servo_media_streams as streams;
+@@ -12,6 +13,7 @@
+ pub mod context;
+ pub mod metadata;
+ pub mod video;
++pub mod whole_file; // (kweb)
+ 
+ use malloc_size_of::MallocSizeOf;
+ use malloc_size_of_derive::MallocSizeOf;
+@@ -60,8 +62,11 @@
+     pub fn unlock(&self, result: bool) {
+         let (ack_sender, ack_recv) =
+             generic_channel::channel::<()>().expect("Could not create IPC channel");
+-        self.lock_channel.send((result, ack_sender)).unwrap();
+-        ack_recv.recv().unwrap()
++        // (kweb) Whoever asked may have gone meanwhile (the pipeline was made anew, or the wait was
++        // too long): no reason to end the page.
++        if self.lock_channel.send((result, ack_sender)).is_ok() {
++            let _ = ack_recv.recv();
++        }
+     }
+ }
+ 
+@@ -88,6 +93,16 @@
      /// The player has performed a seek to the given time offset in seconds.
      SeekDone(f64),
      StateChanged(PlaybackState),
@@ -18,7 +66,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, MallocSizeOf)]
-@@ -96,6 +106,66 @@
+@@ -96,6 +111,66 @@
      Stream,
      /// The stream is seekable.
      Seekable,
@@ -85,7 +133,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  pub trait Player: Send + MediaInstance + MallocSizeOf {
-@@ -133,4 +203,84 @@
+@@ -115,7 +190,20 @@
+     fn set_download_buffering_enabled(&self, enabled: bool) -> Result<(), PlayerError>;
+     fn set_playback_rate(&self, playback_rate: f64) -> Result<(), PlayerError>;
+     fn playback_rate(&self) -> f64;
++    /// (kweb) Whether sound keeps its pitch when it is played faster or slower
++    /// (`HTMLMediaElement.preservesPitch`). It does unless this says otherwise.
++    fn set_preserves_pitch(&self, _preserves: bool) {}
++    /// (kweb) Has the player's sound go to this renderer from here on, without a break in what
++    /// it plays. Returns false if the player can't: another is to be made then.
++    fn set_audio_renderer(&self, _renderer: Arc<Mutex<dyn audio::AudioRenderer>>) -> bool {
++        false
++    }
+     fn push_data(&self, data: Vec<u8>) -> Result<(), PlayerError>;
++    /// (kweb) How many bytes of what was pushed the player has not come to yet: they are lost
++    /// when it goes elsewhere in the file.
++    fn waiting_bytes(&self) -> u64 {
++        0
++    }
+     fn end_of_stream(&self) -> Result<(), PlayerError>;
+     /// Get the list of time ranges in seconds that have been buffered.
+     fn buffered(&self) -> Vec<Range<f64>>;
+@@ -133,4 +221,88 @@
      fn render_use_gl(&self) -> bool;
      fn set_audio_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
      fn set_video_track(&self, stream_index: i32, enabled: bool) -> Result<(), PlayerError>;
@@ -169,11 +238,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    fn source_end_of_stream(&self, _how: SourceEnd) -> Result<(), SourceError> {
 +        no_media_source()
 +    }
++    /// Whether nothing at all could be read of the media appended to a source buffer.
++    fn source_came_to_nothing(&self, _buffer: SourceBufferId) -> bool {
++        false
++    }
  }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-player/video.rs b/servo-media-player/video.rs
 --- a/servo-media-player/video.rs
 +++ b/servo-media-player/video.rs
-@@ -12,6 +12,160 @@
+@@ -2,7 +2,9 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use std::borrow::Cow;
+ use std::sync::Arc;
++use std::sync::atomic::{AtomicU64, Ordering};
+ 
+ use malloc_size_of::MallocSizeOf;
+ use malloc_size_of_derive::MallocSizeOf;
+@@ -12,6 +14,238 @@
      Raw(#[conditional_malloc_size_of] Arc<Vec<u8>>),
      Texture(u32),
      OESTexture(u32),
@@ -218,6 +301,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    /// The frame in BGRA, for what reads its pixels (a canvas, WebGL): worked out on the
 +    /// processor, only when asked.
 +    pub fn to_bgra(&self) -> Vec<u8> {
++        self.to_pixels::<0, 2>()
++    }
++
++    /// The same in RGBA, as a canvas wants it.
++    pub fn to_rgba(&self) -> Vec<u8> {
++        self.to_pixels::<2, 0>()
++    }
++
++    /// In whole numbers, and many pixels at a time where the processor can: a page that draws a
++    /// video into a canvas asks for this with every frame it draws, two million pixels of a
++    /// 1080p video each time. (In floating point, a pixel at a time, that took ten times the
++    /// work of decoding the video.)
++    fn to_pixels<const BLUE: u32, const RED: u32>(&self) -> Vec<u8> {
++        #[cfg(target_arch = "x86_64")]
++        if std::arch::is_x86_feature_detected!("avx2") {
++            // SAFETY: the processor has what the function is compiled for.
++            return unsafe { self.to_pixels_avx2::<BLUE, RED>() };
++        }
++        self.to_pixels_here::<BLUE, RED>()
++    }
++
++    #[cfg(target_arch = "x86_64")]
++    #[target_feature(enable = "avx2")]
++    fn to_pixels_avx2<const BLUE: u32, const RED: u32>(&self) -> Vec<u8> {
++        self.to_pixels_here::<BLUE, RED>()
++    }
++
++    /// `BLUE` and `RED`: the bytes of a pixel these are in. (Nothing here comes near 2^31. The
++    /// `wrapping` is for the compiler, which in a development build would look after every sum,
++    /// and take the pixels one by one for it.)
++    #[inline(always)]
++    fn to_pixels_here<const BLUE: u32, const RED: u32>(&self) -> Vec<u8> {
++        // (In 2^20ths: exact to a ten thousandth.)
++        const BITS: u32 = 20;
 +        let (kr, kb) = match self.matrix {
 +            YuvMatrix::Bt601 => (0.299f32, 0.114f32),
 +            YuvMatrix::Bt709 => (0.2126, 0.0722),
@@ -225,35 +342,66 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        };
 +        let kg = 1. - kr - kb;
 +        let (y_offset, y_scale, c_scale) = if self.full_range {
-+            (0., 1., 1.)
++            (0, 1., 1.)
 +        } else {
-+            (16., 255. / 219., 255. / 224.)
++            (16, 255. / 219., 255. / 224.)
 +        };
-+        let r_v = 2. * (1. - kr) * c_scale;
-+        let b_u = 2. * (1. - kb) * c_scale;
-+        let g_u = 2. * (1. - kb) * kb / kg * c_scale;
-+        let g_v = 2. * (1. - kr) * kr / kg * c_scale;
++        let fixed = |value: f32| (value * (1 << BITS) as f32).round() as i32;
++        let y_scale = fixed(y_scale);
++        let r_v = fixed(2. * (1. - kr) * c_scale);
++        let b_u = fixed(2. * (1. - kb) * c_scale);
++        let g_u = fixed(-2. * (1. - kb) * kb / kg * c_scale);
++        let g_v = fixed(-2. * (1. - kr) * kr / kg * c_scale);
++        // (With the half that rounds.)
++        let base = (1 << (BITS - 1)) - y_offset * y_scale;
++
 +        let (width, height) = (self.width.max(0) as usize, self.height.max(0) as usize);
-+        let chroma_width = self.chroma_width.max(0) as usize;
 +        let mut out = vec![0u8; width * height * 4];
-+        let clamp = |value: f32| value.round().clamp(0., 255.) as u8;
-+        for row in 0..height {
-+            let chroma_row = (row / 2) * chroma_width;
-+            for column in 0..width {
-+                let luma = (self.y.get(row * width + column).copied().unwrap_or(0) as f32 - y_offset) * y_scale;
-+                let (u, v) = if self.nv12 {
-+                    let at = (chroma_row + column / 2) * 2;
-+                    (self.u.get(at).copied().unwrap_or(128), self.u.get(at + 1).copied().unwrap_or(128))
-+                } else {
-+                    let at = chroma_row + column / 2;
-+                    (self.u.get(at).copied().unwrap_or(128), self.v.get(at).copied().unwrap_or(128))
++        if out.is_empty() {
++            return out;
++        }
++        let half = width.div_ceil(2);
++        let chroma_width = self.chroma_width.max(0) as usize;
++        let chroma = (height - 1) / 2 * chroma_width + half;
++        let y = at_least(&self.y, width * height, 0);
++        let u = at_least(&self.u, if self.nv12 { chroma * 2 } else { chroma }, 128);
++        let v = at_least(&self.v, if self.nv12 { 0 } else { chroma }, 128);
++
++        // What U and V add to blue, green and red of each pixel of two rows.
++        let (mut blues, mut greens, mut reds) =
++            (vec![0i32; half * 2], vec![0i32; half * 2], vec![0i32; half * 2]);
++        for (row, line) in out.chunks_exact_mut(width * 4).enumerate() {
++            if row % 2 == 0 {
++                let from = row / 2 * chroma_width;
++                let tints = blues
++                    .chunks_exact_mut(2)
++                    .zip(greens.chunks_exact_mut(2))
++                    .zip(reds.chunks_exact_mut(2));
++                type Tint<'a> = ((&'a mut [i32], &'a mut [i32]), &'a mut [i32]);
++                let set = |((blue, green), red): Tint, u: u8, v: u8| {
++                    let (u, v) = ((u as i32).wrapping_sub(128), (v as i32).wrapping_sub(128));
++                    blue.fill(b_u.wrapping_mul(u));
++                    green.fill(g_u.wrapping_mul(u).wrapping_add(g_v.wrapping_mul(v)));
++                    red.fill(r_v.wrapping_mul(v));
 +                };
-+                let (u, v) = (u as f32 - 128., v as f32 - 128.);
-+                let pixel = (row * width + column) * 4;
-+                out[pixel] = clamp(luma + b_u * u);
-+                out[pixel + 1] = clamp(luma - g_u * u - g_v * v);
-+                out[pixel + 2] = clamp(luma + r_v * v);
-+                out[pixel + 3] = 255;
++                if self.nv12 {
++                    let pairs = u[from * 2..][..half * 2].chunks_exact(2);
++                    tints.zip(pairs).for_each(|(tint, pair)| set(tint, pair[0], pair[1]));
++                } else {
++                    let pairs = u[from..][..half].iter().zip(&v[from..][..half]);
++                    tints.zip(pairs).for_each(|(tint, (u, v))| set(tint, *u, *v));
++                }
++            }
++            let samples = &y[row * width..][..width];
++            let tints = blues.iter().zip(&greens).zip(&reds);
++            for ((pixel, sample), ((blue, green), red)) in
++                line.as_chunks_mut::<4>().0.iter_mut().zip(samples).zip(tints)
++            {
++                let light = (*sample as i32).wrapping_mul(y_scale).wrapping_add(base);
++                let value = |tint: &i32| (light.wrapping_add(*tint) >> BITS).clamp(0, 255);
++                let (blue, green, red) = (value(blue), value(green), value(red));
++                *pixel =
++                    (blue << (BLUE * 8) | green << 8 | red << (RED * 8) | 255 << 24).to_le_bytes();
 +            }
 +        }
 +        out
@@ -331,10 +479,74 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        }
 +        Some(out)
 +    }
++}
++
++/// (kweb) A plane's first `count` samples. (One from elsewhere may have less than its size says:
++/// the rest is `fill`.)
++fn at_least(plane: &[u8], count: usize, fill: u8) -> Cow<'_, [u8]> {
++    match plane.get(..count) {
++        Some(plane) => Cow::Borrowed(plane),
++        None => {
++            let mut plane = plane.to_vec();
++            plane.resize(count, fill);
++            Cow::Owned(plane)
++        },
++    }
  }
  
  pub trait Buffer: Send + Sync + MallocSizeOf {
-@@ -49,10 +203,58 @@
+@@ -25,6 +259,17 @@
+     data: VideoFrameData,
+     #[ignore_malloc_size_of = "Difficult"]
+     _buffer: Arc<dyn Buffer>,
++    /// (kweb) Where in the video it belongs, in seconds, if that is known.
++    time: Option<f64>,
++    /// (kweb) It came after its time was up.
++    late: bool,
++    /// (kweb) No other has this number in this process, but for those cloned from it.
++    number: u64,
++}
++
++fn next_number() -> u64 {
++    static NUMBER: AtomicU64 = AtomicU64::new(1);
++    NUMBER.fetch_add(1, Ordering::Relaxed)
+ }
+ 
+ impl VideoFrame {
+@@ -35,9 +280,32 @@
+             height,
+             data,
+             _buffer: buffer,
++            time: None,
++            late: false,
++            number: next_number(),
+         })
+     }
+ 
++    pub fn with_time(self, time: Option<f64>) -> Self {
++        VideoFrame { time, ..self }
++    }
++
++    pub fn time(&self) -> Option<f64> {
++        self.time
++    }
++
++    pub fn with_late(self, late: bool) -> Self {
++        VideoFrame { late, ..self }
++    }
++
++    pub fn is_late(&self) -> bool {
++        self.late
++    }
++
++    pub fn number(&self) -> u64 {
++        self.number
++    }
++
+     pub fn get_width(&self) -> i32 {
+         self.width
+     }
+@@ -49,10 +317,67 @@
      pub fn get_data(&self) -> Arc<Vec<u8>> {
          match self.data {
              VideoFrameData::Raw(ref data) => data.clone(),
@@ -344,6 +556,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
      }
  
++    /// (kweb) The pixels for a canvas: in RGBA if they are worked out from YUV, and then without
++    /// transparency; else as they are, in BGRA. And whether they are in RGBA.
++    pub fn to_canvas_pixels(&self) -> (Arc<Vec<u8>>, bool) {
++        match self.data {
++            VideoFrameData::Yuv(ref planes) => (Arc::new(planes.to_rgba()), true),
++            _ => (self.get_data(), false),
++        }
++    }
++
 +    /// (kweb) The planes of a frame that is in YUV, if it is.
 +    pub fn yuv(&self) -> Option<&Arc<YuvPlanes>> {
 +        match self.data {
@@ -393,3 +614,457 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      pub fn get_texture_id(&self) -> u32 {
          match self.data {
              VideoFrameData::Texture(data) | VideoFrameData::OESTexture(data) => data,
+@@ -75,3 +400,129 @@
+ pub trait VideoFrameRenderer: Send + MallocSizeOf + 'static {
+     fn render(&mut self, frame: VideoFrame);
+ }
++
++// (kweb)
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn planes(
++        matrix: YuvMatrix,
++        full_range: bool,
++        nv12: bool,
++        width: i32,
++        height: i32,
++    ) -> YuvPlanes {
++        let (chroma_width, chroma_height) = ((width + 1) / 2, (height + 1) / 2);
++        let chroma = (chroma_width * chroma_height) as usize;
++        let of = |count: usize, step: usize| {
++            (0..count).map(|at| (at * step % 256) as u8).collect::<Vec<u8>>()
++        };
++        let (u, v) = (of(chroma, 7), of(chroma, 11));
++        YuvPlanes {
++            y: Arc::new(of((width * height) as usize, 5)),
++            u: Arc::new(if nv12 {
++                u.iter().zip(&v).flat_map(|(u, v)| [*u, *v]).collect()
++            } else {
++                u
++            }),
++            v: Arc::new(if nv12 { vec![] } else { v }),
++            nv12,
++            width,
++            height,
++            chroma_width,
++            chroma_height,
++            matrix,
++            full_range,
++        }
++    }
++
++    /// The colour by the book, in floating point.
++    fn by_the_book(matrix: YuvMatrix, full_range: bool, y: u8, u: u8, v: u8) -> [f64; 3] {
++        let (kr, kb) = match matrix {
++            YuvMatrix::Bt601 => (0.299, 0.114),
++            YuvMatrix::Bt709 => (0.2126, 0.0722),
++            YuvMatrix::Bt2020 => (0.2627, 0.0593),
++        };
++        let kg = 1. - kr - kb;
++        let (light, tint) =
++            if full_range { (y as f64, 1.) } else { ((y as f64 - 16.) * 255. / 219., 255. / 224.) };
++        let (u, v) = ((u as f64 - 128.) * tint, (v as f64 - 128.) * tint);
++        let (red, blue) = (light + 2. * (1. - kr) * v, light + 2. * (1. - kb) * u);
++        [blue, (light - kr * red - kb * blue) / kg, red]
++    }
++
++    #[test]
++    fn colours_are_those_of_the_book() {
++        for matrix in [YuvMatrix::Bt601, YuvMatrix::Bt709, YuvMatrix::Bt2020] {
++            for full_range in [false, true] {
++                // Every Y with every fifth U and V, a frame for each pair: one row of 256 pixels.
++                for u in (0..=255u8).step_by(5) {
++                    for v in (0..=255u8).step_by(5) {
++                        let frame = YuvPlanes {
++                            y: Arc::new((0..=255).collect()),
++                            u: Arc::new(vec![u; 128]),
++                            v: Arc::new(vec![v; 128]),
++                            ..planes(matrix, full_range, false, 256, 1)
++                        };
++                        for (y, pixel) in frame.to_bgra().chunks_exact(4).enumerate() {
++                            let right = by_the_book(matrix, full_range, y as u8, u, v);
++                            for (is, right) in pixel.iter().zip(right) {
++                                // (Half a step is rounding; the rest what 2^20ths leave.)
++                                let far = (*is as f64 - right.clamp(0., 255.)).abs();
++                                assert!(far <= 0.501, "{y} {u} {v}: {is}, not {right}");
++                            }
++                            assert_eq!(pixel[3], 255);
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn every_shape_takes_its_own_samples() {
++        for (width, height) in [(1, 1), (2, 2), (3, 3), (5, 2), (8, 5), (17, 9)] {
++            let frame = planes(YuvMatrix::Bt709, false, false, width, height);
++            let pixels = frame.to_bgra();
++            assert_eq!(pixels.len(), (width * height * 4) as usize);
++            for (at, pixel) in pixels.chunks_exact(4).enumerate() {
++                let (row, column) = (at / width as usize, at % width as usize);
++                let chroma = (row / 2) * frame.chroma_width as usize + column / 2;
++                let right = by_the_book(
++                    YuvMatrix::Bt709,
++                    false,
++                    frame.y[at],
++                    frame.u[chroma],
++                    frame.v[chroma],
++                );
++                for (is, right) in pixel.iter().zip(right) {
++                    assert!(
++                        (*is as f64 - right.clamp(0., 255.)).abs() <= 0.501,
++                        "{width}x{height} {at}"
++                    );
++                }
++            }
++            assert_eq!(pixels, planes(YuvMatrix::Bt709, false, true, width, height).to_bgra());
++            // (Without the processor's larger steps: the same.)
++            assert_eq!(pixels, frame.to_pixels_here::<0, 2>());
++            let swapped: Vec<u8> =
++                frame.to_rgba().chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
++            assert_eq!(pixels, swapped);
++        }
++    }
++
++    #[test]
++    fn a_frame_with_too_little_in_it_is_no_reason_to_fall() {
++        for (y, chroma) in [(0, 0), (10, 1), (20, 100)] {
++            let frame = YuvPlanes {
++                y: Arc::new(vec![100; y]),
++                u: Arc::new(vec![100; chroma]),
++                v: Arc::new(vec![]),
++                ..planes(YuvMatrix::Bt601, true, false, 7, 5)
++            };
++            assert_eq!(frame.to_bgra().len(), 7 * 5 * 4);
++        }
++        assert!(planes(YuvMatrix::Bt601, true, false, 0, 0).to_bgra().is_empty());
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-player/whole_file.rs b/servo-media-player/whole_file.rs
+--- a/servo-media-player/whole_file.rs
++++ b/servo-media-player/whole_file.rs
+@@ -0,0 +1,320 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) A media file from a server that sends it only whole, from its start (it knows no
++//! `Range`, and answers 200 to a request with one).
++//!
++//! A player goes about in a file: to an index at its end, and back. Each time the file had been
++//! asked for anew and thrown away up to the place that was wanted; a film of 40 MB came down five
++//! times. To ask anew is never faster here than to read on. So the file is fetched once: a place
++//! further on is waited for, and what the player passed over is kept until it comes back for it.
++//!
++//! What the player has taken is forgotten, as the player's own buffer has it then. Should that
++//! be wanted all the same, or should more have to be kept than is reasonable ([`MOST_KEPT`]), the
++//! file has to be asked for again, as before.
++
++use std::collections::VecDeque;
++use std::ops::Range;
++
++/// How much is kept for the player at most.
++const MOST_KEPT: u64 = 64 * 1024 * 1024;
++
++/// How much of what the player has taken is kept all the same: it may be on its way to the
++/// player's buffer still, and is lost there when the player goes elsewhere.
++const ON_ITS_WAY: u64 = 2 * 1024 * 1024;
++
++/// What has come of a file, and where the player is in it.
++pub struct WholeFile {
++    /// What is kept, without gaps from `kept_from` (or before it) to `received`: each with its
++    /// place in the file.
++    pieces: VecDeque<(u64, Vec<u8>)>,
++    kept_from: u64,
++    /// How much of the file has come.
++    received: u64,
++    is_complete: bool,
++    /// The next byte for the player, and where it went last: it has all from there to here, but
++    /// for what is on its way.
++    next: u64,
++    went_to: u64,
++    /// How far it had read when it was given something last.
++    read_to: u64,
++    /// What it has read of what it was given before it went elsewhere, and what of all that it
++    /// has for sure (behind `kept_from`).
++    read: Vec<Range<u64>>,
++    taken: Vec<Range<u64>>,
++    has_told_end: bool,
++}
++
++impl WholeFile {
++    /// For a new answer of the server. The player wants the file from `next` on.
++    pub fn new(next: u64) -> WholeFile {
++        WholeFile {
++            pieces: VecDeque::new(),
++            kept_from: next,
++            received: 0,
++            is_complete: false,
++            next,
++            went_to: next,
++            read_to: next,
++            read: vec![],
++            taken: vec![],
++            has_told_end: false,
++        }
++    }
++
++    /// The next part of the file has come. `false` if it is too much: the player takes nothing.
++    pub fn receive(&mut self, mut data: Vec<u8>) -> bool {
++        let mut start = self.received;
++        self.received += data.len() as u64;
++        if self.received <= self.kept_from {
++            return true;
++        }
++        if start < self.kept_from {
++            // (Smaller than the data, as that ends behind it.)
++            data.drain(..(self.kept_from - start) as usize);
++            start = self.kept_from;
++        }
++        self.pieces.push_back((start, data));
++        if self.received - self.kept_from <= MOST_KEPT {
++            return true;
++        }
++        if self.next < start {
++            return false;
++        }
++        // The player waits for this or for what is further on: that comes first.
++        self.forget_before(start);
++        true
++    }
++
++    /// The whole file has come.
++    pub fn complete(&mut self) {
++        self.is_complete = true;
++    }
++
++    /// The player goes to a place in the file. `false` if it can't be had from there.
++    pub fn go_to(&mut self, place: u64) -> bool {
++        if place < self.kept_from || (self.is_complete && place > self.received) {
++            return false;
++        }
++        if self.read_to > self.went_to {
++            self.read.push(self.went_to..self.read_to);
++        }
++        // What it has read up to there, it has: it would have gone back further.
++        if place <= follow(&self.read, self.kept_from) {
++            self.forget_before(place);
++        }
++        self.next = place;
++        self.went_to = place;
++        self.read_to = place;
++        self.has_told_end = false;
++        true
++    }
++
++    /// Where the player is.
++    pub fn next(&self) -> u64 {
++        self.next
++    }
++
++    /// What the player gets next, if it is there.
++    pub fn next_piece(&self) -> Option<Vec<u8>> {
++        let index = self.pieces.partition_point(|(start, _)| *start <= self.next).checked_sub(1)?;
++        let (start, data) = &self.pieces[index];
++        let rest = data.get(usize::try_from(self.next - start).ok()?..)?;
++        (!rest.is_empty()).then(|| rest.to_vec())
++    }
++
++    /// The player got so many bytes. Of all it got, `waiting` have yet to be read by it.
++    pub fn pushed(&mut self, bytes: u64, waiting: u64) {
++        self.next += bytes;
++        self.read_to = self.next.saturating_sub(waiting);
++        let sure = self.read_to.saturating_sub(ON_ITS_WAY);
++        if sure > self.went_to {
++            match self.taken.iter_mut().find(|range| range.start == self.went_to) {
++                Some(range) => range.end = range.end.max(sure),
++                None => self.taken.push(self.went_to..sure),
++            }
++        }
++        self.forget_before(follow(&self.taken, self.kept_from));
++    }
++
++    /// Whether the player has come to the end, and has not been told yet.
++    pub fn is_at_end(&self) -> bool {
++        self.is_complete && self.next >= self.received && !self.has_told_end
++    }
++
++    pub fn told_end(&mut self) {
++        self.has_told_end = true;
++    }
++
++    /// The file is not fetched any further, and what has come is let go of.
++    pub fn forget(&mut self) {
++        self.pieces = VecDeque::new();
++        self.kept_from = self.received;
++    }
++
++    fn forget_before(&mut self, place: u64) {
++        self.kept_from = self.kept_from.max(place);
++        while self
++            .pieces
++            .front()
++            .is_some_and(|(start, data)| start + data.len() as u64 <= self.kept_from)
++        {
++            self.pieces.pop_front();
++        }
++        let kept_from = self.kept_from;
++        self.read.retain(|range| range.end > kept_from);
++        self.taken.retain(|range| range.end > kept_from);
++    }
++}
++
++/// How far these reach without a gap, from a place on.
++fn follow(ranges: &[Range<u64>], mut place: u64) -> u64 {
++    while let Some(range) = ranges.iter().find(|range| range.contains(&place)) {
++        place = range.end;
++    }
++    place
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// The byte at a place of the file.
++    fn byte(place: u64) -> u8 {
++        (place * 7 + place / 251) as u8
++    }
++
++    fn part(from: u64, length: u64) -> Vec<u8> {
++        (from..from + length).map(byte).collect()
++    }
++
++    /// Gives the player what is there; all of it is as in the file.
++    fn play(file: &mut WholeFile, waiting: u64) -> u64 {
++        let from = file.next();
++        while let Some(piece) = file.next_piece() {
++            assert!(piece == part(file.next(), piece.len() as u64));
++            file.pushed(piece.len() as u64, waiting);
++        }
++        file.next() - from
++    }
++
++    fn receive(file: &mut WholeFile, length: u64) -> bool {
++        file.receive(part(file.received, length))
++    }
++
++    const K: u64 = 1024;
++
++    #[test]
++    fn from_start_to_end() {
++        let mut file = WholeFile::new(0);
++        for _ in 0..200 {
++            assert!(receive(&mut file, 20 * K));
++            assert_eq!(play(&mut file, 0), 20 * K);
++            assert!(!file.is_at_end());
++        }
++        // Only what may be on its way is kept.
++        assert!(file.received - file.pieces[0].0 <= ON_ITS_WAY + 20 * K);
++        file.complete();
++        assert!(file.is_at_end());
++        file.told_end();
++        assert!(!file.is_at_end());
++        // What the player took is had anew only.
++        assert!(!file.go_to(0) && !file.go_to(4000 * K + 1));
++        assert!(file.go_to(4000 * K) && file.is_at_end());
++    }
++
++    #[test]
++    fn index_at_the_end() {
++        let mut file = WholeFile::new(0);
++        receive(&mut file, 32 * K);
++        assert_eq!(play(&mut file, 0), 32 * K);
++        // To the end, which has not come, and back.
++        assert!(file.go_to(2970 * K));
++        for _ in 0..148 {
++            receive(&mut file, 20 * K);
++            play(&mut file, 0);
++        }
++        file.complete();
++        assert_eq!(file.next(), 2992 * K);
++        assert!(file.is_at_end());
++        assert!(file.go_to(30 * K) && !file.is_at_end());
++        assert_eq!(play(&mut file, 0), 2962 * K);
++        assert!(file.is_at_end());
++        assert!(!file.go_to(0));
++    }
++
++    #[test]
++    fn what_was_on_its_way_is_kept() {
++        let mut file = WholeFile::new(0);
++        receive(&mut file, 3000 * K);
++        assert_eq!(play(&mut file, 1000 * K), 3000 * K);
++        // The player goes elsewhere: what waited is lost to it.
++        assert!(file.go_to(5000 * K));
++        receive(&mut file, 3000 * K);
++        assert_eq!(play(&mut file, 0), 1000 * K);
++        assert!(file.go_to(2000 * K));
++        assert_eq!(play(&mut file, 0), 4000 * K);
++        assert!(!file.go_to(1000 * K));
++    }
++
++    #[test]
++    fn ahead_in_what_waits() {
++        // All of it was given and nothing read, and the player goes on to a place in it.
++        let mut file = WholeFile::new(0);
++        receive(&mut file, 1000 * K);
++        assert_eq!(play(&mut file, 1000 * K), 1000 * K);
++        assert!(file.go_to(700 * K));
++        assert_eq!(play(&mut file, 0), 300 * K);
++        // What waited before that place never came to it.
++        assert!(file.go_to(100 * K));
++        assert_eq!(play(&mut file, 0), 900 * K);
++    }
++
++    #[test]
++    fn asked_for_anew() {
++        let mut file = WholeFile::new(50 * K);
++        assert!(file.next_piece().is_none());
++        receive(&mut file, 20 * K);
++        receive(&mut file, 20 * K);
++        assert!(file.next_piece().is_none() && file.pieces.is_empty());
++        receive(&mut file, 20 * K);
++        assert_eq!(play(&mut file, 0), 10 * K);
++        assert!(!file.go_to(49 * K) && file.go_to(50 * K));
++    }
++
++    #[test]
++    fn not_too_much() {
++        // A player that takes nothing.
++        let mut file = WholeFile::new(0);
++        while receive(&mut file, K * K) {
++            assert!(file.received <= MOST_KEPT);
++        }
++        file.forget();
++        assert_eq!(file.next(), 0);
++        assert!(file.next_piece().is_none() && !file.go_to(0));
++
++        // One that waits for the end.
++        let mut file = WholeFile::new(0);
++        receive(&mut file, K * K);
++        assert_eq!(play(&mut file, 0), K * K);
++        let end = 3 * MOST_KEPT;
++        assert!(file.go_to(end));
++        while file.received < end {
++            assert!(receive(&mut file, K * K));
++            assert!(file.received - file.kept_from <= MOST_KEPT);
++        }
++        receive(&mut file, K);
++        assert_eq!(play(&mut file, 0), K);
++        assert!(!file.go_to(K * K));
++    }
++
++    #[test]
++    fn empty() {
++        let mut file = WholeFile::new(0);
++        assert!(receive(&mut file, 0));
++        assert!(file.next_piece().is_none() && !file.is_at_end());
++        file.complete();
++        assert!(file.is_at_end());
++    }
++}

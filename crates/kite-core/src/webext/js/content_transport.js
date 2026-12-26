@@ -15,8 +15,11 @@
   let nextId = 1;
   const doc = document;
   const inFrame = window !== top;
-  // Frame ids aren't known to Kite; a random one is unique enough per tab.
-  const frameId = inFrame ? 1 + Math.floor(Math.random() * 0x3fffffff) : 0;
+  // kweb tells which frame this is and which one it is in. QtWebEngine doesn't; a random
+  // number is unique enough per tab.
+  const known = typeof globalThis.__kwebFrame === 'number';
+  const frameId = known ? globalThis.__kwebFrame : inFrame ? 1 + Math.floor(Math.random() * 0x3fffffff) : 0;
+  const parentFrameId = known ? globalThis.__kwebParentFrame : inFrame ? 0 : -1;
   const rpcBase = 'moz-extension://' + cfg.uuid + '/__kite__/';
   const rawFetch = globalThis.fetch.bind(globalThis);
   // The top frame's origin tells Kite which tab this frame is in.
@@ -77,7 +80,7 @@
   Object.defineProperty(globalThis, 'chrome', { value: api.chrome, writable: true, configurable: true });
   if (kwebPost) {
     Object.defineProperty(globalThis, '__kiteDown', { value: (json) => { let d; try { d = JSON.parse(json); } catch (x) { return; } onDown(d); } });
-    const register = () => send('_.register', [{ kind: 'content', url: location.href, frameId }], 0);
+    const register = () => send('_.register', [{ kind: 'content', url: location.href, frameId, parentFrameId }], 0);
     register();
     addEventListener('pagehide', () => send('_.unregister', [], 0));
     // (A page gone back to may be the one that was left, kept whole, with this script in it.)

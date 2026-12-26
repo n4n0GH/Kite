@@ -56,6 +56,7 @@
 #include "gstmsesrc-private.h"
 
 #include "gstmselogging-private.h"
+#include "gstmseeventqueue-private.h"
 
 #include "gstmediasource.h"
 #include "gstmediasource-private.h"
@@ -274,6 +275,12 @@ struct _KwebMseSrc
   GstStreamCollection *collection;
   GHashTable *streams;
   GMutex streams_lock;
+  /* kweb: the element has gone from paused to ready, or is on its way: no stream is made
+   * known until it starts again. An append does that on a thread of its own, while the
+   * player that is let go of stops the element, and urisourcebin takes for granted that a
+   * source it has stopped adds no pad: it asserts so, which ended the page's process.
+   * With the streams' lock. */
+  gboolean stopped;
 
   GstClockTime duration;
   GstClockTime start_time;
@@ -870,8 +877,10 @@ flush_stream (KwebMseSrc * self, Stream * stream, gboolean is_seek)
     GST_DEBUG_OBJECT (pad, "flushing for seek to %" GST_TIMEP_FORMAT,
         &self->start_time);
     set_flushing_and_signal (pad);
-    kweb_media_source_track_flush (stream->track);
+    /* kweb: (held: see there) */
+    kweb_media_source_track_hold (stream->track);
     gst_pad_stop_task (GST_PAD (pad));
+    kweb_media_source_track_release (stream->track);
     GST_DEBUG_OBJECT (pad, "stopped task");
     /* kweb: what was kept to try again is from before the seek. */
     gst_clear_mini_object (&pad->held);
@@ -997,13 +1006,20 @@ kweb_mse_src_change_state (GstElement * element, GstStateChange transition)
   switch (transition) {
     case GST_STATE_CHANGE_PAUSED_TO_READY:
       ready_state_update_task_stop (self->ready_state_update_task);
+      /* kweb: under the streams' lock, and none come after (see `stopped`). */
+      STREAMS_LOCK (self);
+      self->stopped = TRUE;
       tear_down_all_streams (self);
+      STREAMS_UNLOCK (self);
       break;
     case GST_STATE_CHANGE_READY_TO_NULL:
       ready_state_update_task_join (self->ready_state_update_task);
       kweb_mse_src_detach (self);
       break;
     case GST_STATE_CHANGE_READY_TO_PAUSED:
+      STREAMS_LOCK (self);
+      self->stopped = FALSE;
+      STREAMS_UNLOCK (self);
       ready_state_update_task_start (self->ready_state_update_task);
       break;
     default:
@@ -1348,8 +1364,10 @@ pad_activate_mode (KwebMseSrcPad * pad, GstObject * parent, GstPadMode mode,
     gst_pad_start_task (GST_PAD (pad), (GstTaskFunction) pad_task, pad, NULL);
   } else {
     set_flushing_and_signal (pad);
-    kweb_media_source_track_flush (pad->track);
+    /* kweb: (held: see there) */
+    kweb_media_source_track_hold (pad->track);
     gst_pad_stop_task (GST_PAD (pad));
+    kweb_media_source_track_release (pad->track);
     gst_clear_mini_object (&pad->held);
     pad->refusals = 0;
     clear_flushing (pad);
@@ -1486,7 +1504,7 @@ kweb_mse_src_emit_streams (KwebMseSrc * self, KwebMediaSourceTrack ** tracks,
         g_ptr_array_extend (all_tracks, of_buffer, NULL, NULL);
         g_ptr_array_unref (of_buffer);
       }
-      gst_object_unref (buf);
+      kweb_mse_let_go (buf);
     }
     gst_object_unref (buffers);
   }
@@ -1502,6 +1520,12 @@ kweb_mse_src_emit_streams (KwebMseSrc * self, KwebMediaSourceTrack ** tracks,
   }
 
   STREAMS_LOCK (self);
+  if (self->stopped) {
+    GST_DEBUG_OBJECT (self, "stopped, no streams are made known");
+    STREAMS_UNLOCK (self);
+    g_ptr_array_unref (all_tracks);
+    return;
+  }
   gboolean added = FALSE;
 
   for (gsize i = 0; i < n_tracks; i++) {
@@ -1672,7 +1696,7 @@ update_ready_state_for_init_segment (KwebMseSrc * self)
       break;
     }
     all_received_init_segment &= kweb_source_buffer_has_init_segment (buf);
-    gst_object_unref (buf);
+    kweb_mse_let_go (buf);
   }
   /* kweb: the list was never let go of: every media source's list of source buffers,
    * and the thread of its event queue, stayed to the end of the process (one for
@@ -1711,7 +1735,7 @@ has_current_data (KwebMseSrc * self, GstClockTime position,
       break;
     }
     has_data = kweb_source_buffer_is_buffered (buf, position);
-    gst_object_unref (buf);
+    kweb_mse_let_go (buf);
   }
   g_object_unref (active);
   return has_data;
@@ -1742,7 +1766,7 @@ has_future_data (KwebMseSrc * self, GstClockTime position,
     }
     has_data = kweb_source_buffer_is_range_buffered (buf, position,
         target_position);
-    gst_object_unref (buf);
+    kweb_mse_let_go (buf);
   }
   g_object_unref (active);
   return has_data;
@@ -1773,7 +1797,7 @@ has_enough_data (KwebMseSrc * self, GstClockTime position, GstClockTime duration
     }
     has_data = kweb_source_buffer_is_range_buffered (buf, position,
         target_position);
-    gst_object_unref (buf);
+    kweb_mse_let_go (buf);
   }
   g_object_unref (active);
   return has_data;
@@ -1899,7 +1923,7 @@ position_past_gap (KwebMseSrc * self, GstClockTime position)
     }
     all = near;
     g_clear_pointer (&ranges, g_array_unref);
-    gst_object_unref (buf);
+    kweb_mse_let_go (buf);
   }
   g_object_unref (active);
   return all && i > 0 ? start : position;
@@ -1928,7 +1952,7 @@ has_all_there_will_be (KwebMseSrc * self, GstClockTime position)
             ranges->len - 1).end <= position
         || kweb_source_buffer_is_buffered (buf, position));
     g_clear_pointer (&ranges, g_array_unref);
-    gst_object_unref (buf);
+    kweb_mse_let_go (buf);
   }
   g_object_unref (active);
   return has_data && i > 0;

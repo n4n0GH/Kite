@@ -92,6 +92,13 @@ void kweb_media_source_track_flush (KwebMediaSourceTrack * self);
 KWEB_MSE_PRIVATE
 void kweb_media_source_track_resume (KwebMediaSourceTrack * self);
 
+/* kweb */
+KWEB_MSE_PRIVATE
+void kweb_media_source_track_hold (KwebMediaSourceTrack * self);
+
+KWEB_MSE_PRIVATE
+void kweb_media_source_track_release (KwebMediaSourceTrack * self);
+
 KWEB_MSE_PRIVATE
 gboolean kweb_media_source_track_is_empty (KwebMediaSourceTrack * self);
 

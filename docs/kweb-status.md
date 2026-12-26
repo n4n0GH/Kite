@@ -19,7 +19,7 @@ takes all of it away. (Settings → Web Engine: "Draw buttons, fields and check 
 | `type` | Status | |
 |---|---|---|
 | text, search, tel, url, email, password | ✅ Supported | Typing, selection, clipboard, `maxlength`, `pattern`, `placeholder`. A search field has no button to clear it. |
-| number | ✅ Supported | Spin buttons and the arrow keys step by `step`. |
+| number | ✅ Supported | Spin buttons and the arrow keys step by `step`; `appearance: textfield` takes the buttons away. |
 | range | ✅ Supported | Dragged with the mouse, stepped with the arrow keys. |
 | checkbox, radio | ✅ Supported | With `indeterminate`, groups, `required`. |
 | color | ✅ Supported | The desktop's colour dialog. Colours with alpha or in display-p3 (`alpha`, `colorspace`) are taken as values; the dialog picks sRGB without alpha. |
@@ -47,7 +47,7 @@ rows above and `webkitdirectory`.
 
 ## CSS properties
 
-503 properties: 470 supported, 9 partial, 24 not supported.
+503 properties: 471 supported, 8 partial, 24 not supported.
 
 The list is every property that kweb or Chromium (QtWebEngine, Kite's other engine) knows, as the
 engines themselves report them. A property kweb knows is listed as supported unless something is
@@ -639,7 +639,7 @@ You can take it that a shorthand is supported where its longhands are, and the o
 | `stroke-miterlimit` | ✅ Supported |  |
 | `stroke-opacity` | ✅ Supported |  |
 | `stroke-width` | ✅ Supported |  |
-| `vector-effect` | ⚠ Partial | Read, but not drawn: a line gets wider with its drawing |
+| `vector-effect` | ✅ Supported | `non-scaling-stroke`, as in other browsers. |
 | `x` | ✅ Supported |  |
 | `y` | ✅ Supported |  |
 

@@ -1,12 +1,13 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_atoms/static_atoms.txt b/stylo_atoms/static_atoms.txt
 --- a/stylo_atoms/static_atoms.txt
 +++ b/stylo_atoms/static_atoms.txt
-@@ -26,11 +26,13 @@
+@@ -26,11 +26,14 @@
  any-pointer
  aspect-ratio
  audio
 +autocorrect
  beforeinput
++beforematch
  beforetoggle
  beforeunload
  block-size
@@ -15,7 +16,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  button
  cancel
  canplay
-@@ -44,15 +46,19 @@
+@@ -44,15 +47,19 @@
  close
  closing
  color
@@ -35,7 +36,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  datachannel
  date
  datetime-local
-@@ -60,8 +66,14 @@
+@@ -60,8 +67,14 @@
  device-height
  device-pixel-ratio
  device-width
@@ -50,7 +51,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  email
  embed
  emptied
-@@ -75,6 +87,8 @@
+@@ -75,6 +88,8 @@
  file
  fill
  fill-opacity
@@ -59,7 +60,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  foreignObject
  formdata
  frame
-@@ -82,13 +96,16 @@
+@@ -82,13 +97,16 @@
  fullscreenchange
  fullscreenerror
  g
@@ -76,7 +77,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  iceconnectionstatechange
  icegatheringstatechange
  iframe
-@@ -114,12 +131,14 @@
+@@ -114,12 +132,14 @@
  message
  messageerror
  meter
@@ -91,7 +92,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  negotiationneeded
  none
  normal
-@@ -129,13 +148,18 @@
+@@ -129,13 +149,18 @@
  open
  orientation
  outside
@@ -110,13 +111,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  popstate
  postershown
  prefers-color-scheme
-@@ -151,11 +175,13 @@
+@@ -151,11 +176,14 @@
  referrer
  reftest-wait
  rejectionhandled
 +remove
  removetrack
  reset
++rtctransform
  resize
  resolution
  resourcetimingbufferfull
@@ -124,7 +126,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  right
  rtl
  safe-area-inset-bottom
-@@ -165,12 +191,14 @@
+@@ -165,12 +193,14 @@
  sans-serif
  scan
  screen
@@ -139,7 +141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  selectend
  selectionchange
  selectstart
-@@ -183,7 +211,9 @@
+@@ -183,7 +213,9 @@
  squeezeend
  squeezestart
  srclang
@@ -149,15 +151,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/stylo_ato
  storage
  stroke
  stroke-opacity
-@@ -199,6 +229,7 @@
+@@ -198,7 +230,9 @@
+ time
  timeupdate
  toggle
++tonechange
  track
 +transform-3d
  transitioncancel
  transitionend
  transitionrun
-@@ -207,9 +238,12 @@
+@@ -207,9 +241,12 @@
  uncapturederror
  unhandledrejection
  unload

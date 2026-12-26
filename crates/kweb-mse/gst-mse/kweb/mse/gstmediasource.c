@@ -106,9 +106,7 @@ static guint signals[N_SIGNALS];
 #define DEFAULT_DURATION    GST_CLOCK_TIME_NONE
 
 static void rebuild_active_source_buffers_unlocked (KwebMediaSource * self);
-static void detach_unlocked (KwebMediaSource * self);
-static void set_duration_unlocked (KwebMediaSource * self,
-    GstClockTime duration);
+static void detach (KwebMediaSource * self);
 
 /**
  * kweb_media_source_is_type_supported:
@@ -183,7 +181,7 @@ kweb_media_source_dispose (GObject * object)
 {
   KwebMediaSource *self = (KwebMediaSource *) object;
 
-  detach_unlocked (self);
+  detach (self);
 
   g_clear_object (&self->active_buffers);
 
@@ -399,27 +397,38 @@ is_attached (KwebMediaSource * self)
   return KWEB_IS_MSE_SRC (self->element);
 }
 
+/* kweb: these three used the element without a lock or a reference, while another
+ * thread may detach the media source; and the element is told with no lock held. */
 static inline void
 network_error (KwebMediaSource * self)
 {
-  if (is_attached (self)) {
-    kweb_mse_src_network_error (self->element);
+  KwebMseSrc *element = kweb_media_source_get_source_element (self);
+  if (KWEB_IS_MSE_SRC (element)) {
+    kweb_mse_src_network_error (element);
   }
+  gst_clear_object (&element);
 }
 
 static inline void
 decode_error (KwebMediaSource * self)
 {
-  if (is_attached (self)) {
-    kweb_mse_src_decode_error (self->element);
+  KwebMseSrc *element = kweb_media_source_get_source_element (self);
+  if (KWEB_IS_MSE_SRC (element)) {
+    kweb_mse_src_decode_error (element);
   }
+  gst_clear_object (&element);
 }
 
 static inline void
 update_duration (KwebMediaSource * self)
 {
-  if (is_attached (self)) {
-    kweb_mse_src_set_duration (self->element, self->duration);
+  GST_OBJECT_LOCK (self);
+  KwebMseSrc *element = is_attached (self) ? gst_object_ref (self->element) : NULL;
+  GstClockTime duration = self->duration;
+  GST_OBJECT_UNLOCK (self);
+  if (element != NULL) {
+    kweb_mse_src_set_duration (element, duration);
+    gst_object_unref (element);
   }
 }
 
@@ -478,10 +487,13 @@ kweb_media_source_attach (KwebMediaSource * self, KwebMseSrc * element)
   g_return_if_fail (KWEB_IS_MSE_SRC (element));
 
   GST_OBJECT_LOCK (self);
-  if (is_attached (self)) {
-    detach_unlocked (self);
+  gboolean attached = is_attached (self);
+  GST_OBJECT_UNLOCK (self);
+  if (attached) {
+    detach (self);
   }
 
+  GST_OBJECT_LOCK (self);
   self->element = gst_object_ref (element);
   self->parked_position = GST_CLOCK_TIME_NONE;
   kweb_mse_src_attach (element, self);
@@ -560,19 +572,36 @@ kweb_media_source_attach_again (KwebMediaSource * self, KwebMseSrc * element,
   kweb_mse_src_set_duration (element, duration);
 }
 
+/* kweb: this was all done with the media source's lock held. Letting go of a source
+ * buffer takes that one's lock, and ends its threads if nobody else has it: a thread
+ * that held the source buffer's lock and wanted the media source's (an append that
+ * failed at that moment) and the page's thread, in here, waited for each other for
+ * ever. Closed under the lock, after which nothing is added; the rest without. */
 static void
-detach_unlocked (KwebMediaSource * self)
+detach (KwebMediaSource * self)
 {
-  self->ready_state = KWEB_MEDIA_SOURCE_READY_STATE_CLOSED;
-  set_duration_unlocked (self, GST_CLOCK_TIME_NONE);
-
-  kweb_source_buffer_list_remove_all (self->active_buffers);
-  empty_buffers (self);
-
-  if (is_attached (self)) {
-    kweb_mse_src_detach (self->element);
-    gst_clear_object (&self->element);
+  GST_OBJECT_LOCK (self);
+  g_atomic_int_set ((gint *) & self->ready_state,
+      KWEB_MEDIA_SOURCE_READY_STATE_CLOSED);
+  self->duration = GST_CLOCK_TIME_NONE;
+  KwebMseSrc *element = g_steal_pointer (&self->element);
+  if (self->active_buffers != NULL) {
+    /* (Under the lock, see rebuild_active_source_buffers_unlocked. Not their end: the
+     * other list has them too.) */
+    kweb_source_buffer_list_remove_all (self->active_buffers);
   }
+  GST_OBJECT_UNLOCK (self);
+
+  if (KWEB_IS_MSE_SRC (element)) {
+    kweb_mse_src_set_duration (element, GST_CLOCK_TIME_NONE);
+  }
+  if (self->buffers != NULL) {
+    empty_buffers (self);
+  }
+  if (KWEB_IS_MSE_SRC (element)) {
+    kweb_mse_src_detach (element);
+  }
+  gst_clear_object (&element);
 
   schedule_event (self, ON_SOURCE_CLOSE);
 }
@@ -590,9 +619,7 @@ kweb_media_source_detach (KwebMediaSource * self)
 {
   g_return_if_fail (KWEB_IS_MEDIA_SOURCE (self));
 
-  GST_OBJECT_LOCK (self);
-  detach_unlocked (self);
-  GST_OBJECT_UNLOCK (self);
+  detach (self);
 }
 
 /**
@@ -618,8 +645,11 @@ void
 kweb_media_source_open (KwebMediaSource * self)
 {
   g_return_if_fail (KWEB_IS_MEDIA_SOURCE (self));
-  if (self->ready_state != KWEB_MEDIA_SOURCE_READY_STATE_OPEN) {
-    self->ready_state = KWEB_MEDIA_SOURCE_READY_STATE_OPEN;
+  /* kweb: only one that has ended opens again (its source buffers ask for it); one
+   * that was closed meanwhile stays closed. */
+  if (g_atomic_int_compare_and_exchange ((gint *) & self->ready_state,
+          KWEB_MEDIA_SOURCE_READY_STATE_ENDED,
+          KWEB_MEDIA_SOURCE_READY_STATE_OPEN)) {
     schedule_event (self, ON_SOURCE_OPEN);
   }
 }
@@ -748,13 +778,6 @@ kweb_media_source_get_duration (KwebMediaSource * self)
   return duration;
 }
 
-static void
-set_duration_unlocked (KwebMediaSource * self, GstClockTime duration)
-{
-  self->duration = duration;
-  update_duration (self);
-}
-
 /**
  * kweb_media_source_set_duration:
  * @self: #KwebMediaSource instance
@@ -776,8 +799,8 @@ kweb_media_source_set_duration (KwebMediaSource * self, GstClockTime duration,
 
   GST_OBJECT_LOCK (self);
   self->duration = duration;
-  update_duration (self);
   GST_OBJECT_UNLOCK (self);
+  update_duration (self);
 
   g_object_notify_by_pspec (G_OBJECT (self), properties[PROP_DURATION]);
   return TRUE;
@@ -812,7 +835,7 @@ on_received_init_segment (G_GNUC_UNUSED KwebSourceBuffer * source_buffer,
     GPtrArray *tracks = kweb_source_buffer_get_all_tracks (buf);
     g_ptr_array_extend (all_tracks, tracks, NULL, NULL);
     g_ptr_array_unref (tracks);
-    gst_object_unref (buf);
+    kweb_mse_let_go (buf);
   }
 
   kweb_mse_src_emit_streams (element,
@@ -838,7 +861,7 @@ on_duration_changed (G_GNUC_UNUSED KwebSourceBuffer * source_buffer,
     if (GST_CLOCK_TIME_IS_VALID (duration)) {
       max = MAX (max, duration);
     }
-    gst_object_unref (buf);
+    kweb_mse_let_go (buf);
   }
   /* kweb: (none says one: there is none, not one of 0) */
   if (current == max || max == 0) {
@@ -873,6 +896,10 @@ source_buffer_list_as_set (KwebSourceBufferList * list)
 static void
 rebuild_active_source_buffers_unlocked (KwebMediaSource * self)
 {
+  /* kweb: a media source that is closed has none (see detach). */
+  if (self->ready_state == KWEB_MEDIA_SOURCE_READY_STATE_CLOSED) {
+    return;
+  }
   GST_DEBUG_OBJECT (self, "rebuilding active source buffers");
   GHashTable *previously_active =
       source_buffer_list_as_set (self->active_buffers);
@@ -1025,17 +1052,24 @@ kweb_media_source_remove_source_buffer (KwebMediaSource * self,
     goto error;
   }
 
+  /* kweb: from here without the lock: this waits for the source buffer's threads, which
+   * take it (see detach). */
+  GST_OBJECT_UNLOCK (self);
+
   if (kweb_source_buffer_get_updating (buffer))
     kweb_source_buffer_teardown (buffer);
   /* kweb: its feeds end (see kweb_source_buffer_cancel_feeds). */
   kweb_source_buffer_cancel_feeds (buffer);
 
+  /* (From both lists at once: the one is made anew from the other, under this lock.) */
+  gst_object_ref (buffer);
+  GST_OBJECT_LOCK (self);
   kweb_source_buffer_list_remove (self->active_buffers, buffer);
+  kweb_source_buffer_list_remove (self->buffers, buffer);
+  GST_OBJECT_UNLOCK (self);
 
   gst_object_unparent (GST_OBJECT (buffer));
-  kweb_source_buffer_list_remove (self->buffers, buffer);
-
-  GST_OBJECT_UNLOCK (self);
+  gst_object_unref (buffer);
 
   return TRUE;
 
@@ -1086,7 +1120,10 @@ kweb_media_source_end_of_stream (KwebMediaSource * self,
     goto error;
   }
 
-  if (is_updating (self)) {
+  /* kweb: only for a page that says it is done. A piece that could not be read ends the
+   * stream whatever the other source buffers are at (the standard's "append error"):
+   * with sound being appended at that moment, a broken picture went unreported. */
+  if (eos_error == KWEB_MEDIA_SOURCE_EOS_ERROR_NONE && is_updating (self)) {
     g_set_error (error,
         KWEB_MEDIA_SOURCE_ERROR, KWEB_MEDIA_SOURCE_ERROR_INVALID_STATE,
         "some buffers are still updating");

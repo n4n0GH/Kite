@@ -23,7 +23,7 @@ size-adjust speak-as src suffix symbols syntax system types unicode-range""".spl
 OK, PART, NO = "✅ Supported", "⚠ Partial", "❌ Not supported"
 # property (or a prefix ending in *) -> (status, note)
 NOTES = {
-    "vector-effect": (PART, "Read, but not drawn: a line gets wider with its drawing"),
+    "vector-effect": (OK, "`non-scaling-stroke`, as in other browsers."),
     "break-after": (PART, "On paper; between columns, `avoid` and its like are not followed."),
     "break-before": (PART, "On paper; between columns, `avoid` and its like are not followed."),
     "break-inside": (PART, "On paper; within columns, a table, a flex or a grid container is never broken."),
@@ -69,7 +69,7 @@ def note_for(name):
 # What a user can do with each kind of <input> in kweb.
 INPUTS = [
     ("text, search, tel, url, email, password", OK, "Typing, selection, clipboard, `maxlength`, `pattern`, `placeholder`. A search field has no button to clear it."),
-    ("number", OK, "Spin buttons and the arrow keys step by `step`."),
+    ("number", OK, "Spin buttons and the arrow keys step by `step`; `appearance: textfield` takes the buttons away."),
     ("range", OK, "Dragged with the mouse, stepped with the arrow keys."),
     ("checkbox, radio", OK, "With `indeterminate`, groups, `required`."),
     ("color", OK, "The desktop's colour dialog. Colours with alpha or in display-p3 (`alpha`, `colorspace`) are taken as values; the dialog picks sRGB without alpha."),

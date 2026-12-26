@@ -25,8 +25,10 @@ use kweb_bridge::{Bytes, Handed, Known, Order, Question, Role, Setting, Word};
 /// [`crate::report_panic`], as in Kite's process.)
 pub fn be_one_if_asked(begins: fn(RawFd)) {
     let mut arguments = std::env::args_os().skip(1);
-    if arguments.next().is_none_or(|first| first != "--content-process") {
-        return;
+    match arguments.next() {
+        Some(first) if first == "--content-process" => {}
+        Some(first) if first == "--graphics-process" => be_graphics(arguments),
+        _ => return,
     }
     let mut text = || arguments.next()?.into_string().ok();
     let (Some(token), Some(door)) = (text(), text()) else {
@@ -58,9 +60,54 @@ pub fn be_one_if_asked(begins: fn(RawFd)) {
     end(0);
 }
 
-/// The page processes there are, as the system calls them; none while all pages are in this one.
+/// The other kind of process this program is started as: what does WebGPU for a page process,
+/// with the driver of the graphics card in it (servo-webgpu). A fault of that ends it and
+/// nothing else.
+fn be_graphics(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> ! {
+    let mut text = || arguments.next()?.into_string().ok();
+    let (Some(token), Some(door)) = (text(), text()) else {
+        eprintln!("kweb: a graphics process needs to be told whose it is");
+        end(2);
+    };
+    let Some(door) = kweb_bridge::door_given(&door) else {
+        eprintln!("kweb: a graphics process without its door");
+        end(2);
+    };
+    let process = match webgpu::process::GraphicsProcess::meet(token) {
+        Ok(process) => process,
+        Err(error) => {
+            eprintln!("kweb: a graphics process heard nothing: {error}");
+            end(2);
+        }
+    };
+    let most = limit_graphics();
+    let fence = crate::page_sandbox::enter(arguments);
+    process.run(door, most, || crate::page_sandbox::say(fence), end);
+    end(0);
+}
+
+/// What a page has the graphics process keep in memory (not on the card) has an end, before
+/// the system has to look for something to stop; and if it must, then this comes first. The
+/// limit in bytes: files of memory, as Mesa's software renderer has them, don't count for the
+/// system's, and the process looks after them itself.
+fn limit_graphics() -> u64 {
+    let _ = std::fs::write("/proc/self/oom_score_adj", "800");
+    const MOST: libc::rlim_t = 8 << 30;
+    // SAFETY: numbers of this process; `limit` is there for the call.
+    unsafe {
+        let all = libc::sysconf(libc::_SC_PHYS_PAGES).max(0) as libc::rlim_t * libc::sysconf(libc::_SC_PAGESIZE).max(0) as libc::rlim_t;
+        let limit = MOST.min((all / 2).max(1 << 30));
+        libc::setrlimit(libc::RLIMIT_DATA, &libc::rlimit { rlim_cur: limit, rlim_max: limit });
+        limit
+    }
+}
+
+/// The page processes there are, as the system calls them, and what does graphics for them;
+/// none while all pages are in this one.
 pub fn in_system() -> Vec<u32> {
-    kweb_bridge::in_system()
+    let mut all = kweb_bridge::in_system();
+    all.extend(webgpu::kite::in_system());
+    all
 }
 
 /// glibc keeps what is freed in the heaps of the threads that had it, and a loaded page has
@@ -103,6 +150,7 @@ fn end(code: i32) -> ! {
 pub(crate) fn pages_elsewhere() {
     kweb_bridge::pages_elsewhere(&known());
     kweb_bridge::tell_at_start(crate::page_sandbox::arguments);
+    webgpu::kite::tell_at_start(crate::page_sandbox::graphics_arguments);
     // (A page process begins with the preferences its first page came with, and one that is
     // there hears of what changes.)
     struct Changed;
@@ -119,6 +167,7 @@ static PREFERENCES: Setting<servo_config::prefs::Preferences> = Setting::with("p
 
 /// All that Kite can say to a page process.
 fn known() -> Known {
+    script::service_workers::hear();
     let mut known = Known::default();
     known.settings.extend([
         &PREFERENCES as &dyn kweb_bridge::AnySetting,
@@ -151,6 +200,7 @@ fn known() -> Known {
     pixels::placeholder::known(&mut known);
     net_traits::site_rules::known(&mut known);
     net_traits::cookie_sites::known(&mut known);
+    net_traits::service_workers::known(&mut known);
     net_traits::user_agents::known(&mut known);
     paint_api::known(&mut known);
     script::known(&mut known);

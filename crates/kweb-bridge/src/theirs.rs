@@ -102,10 +102,40 @@ pub fn has_page(process: u64, id: u64) -> bool {
         || known.with_those_gone().any(|(of, page)| of == id && page.process == process)
 }
 
+/// The process that has the page, if it is there.
+pub fn process_of_page(id: u64) -> Option<u64> {
+    read().pages.get(&id).map(|page| page.process)
+}
+
 /// Whether the process may say that the page is no more: its own, or one nobody has any more (a
 /// process with much to do says so late).
 pub fn may_say_gone(process: u64, id: u64) -> bool {
     read().pages.get(&id).is_none_or(|page| page.process == process)
+}
+
+/// What Kite knows of a page of this process's, also of one that was there until just now.
+pub fn page_of(process: u64, id: u64) -> Option<Page> {
+    let known = read();
+    let page = known.with_those_gone().find(|(of, page)| *of == id && page.process == process);
+    page.map(|(_, page)| *page)
+}
+
+/// Whether this tab has pages, and none of them is the process's.
+pub fn is_anothers_view(process: u64, view: u64) -> bool {
+    let known = read();
+    let mut there = known.with_those_gone().filter(|(_, page)| page.view == view).peekable();
+    let has_any = there.peek().is_some();
+    has_any && there.all(|(_, page)| page.process != process)
+}
+
+/// Whether what the process asks for may be this tab's own page, and not only something in it:
+/// `page` is the one it asks for it with, if Kite knows that. (What is no tab, a service worker's,
+/// has no such page.)
+pub fn may_be_top_of(process: u64, page: Option<Page>, view: u64) -> bool {
+    let known = read();
+    let mut tops = known.with_those_gone().map(|(_, page)| page).filter(|page| page.view == view && page.top).peekable();
+    let has_none = tops.peek().is_none();
+    has_none || page.map_or_else(|| tops.any(|page| page.process == process), |page| page.top)
 }
 
 /// Whether the page is one of another tab.
@@ -288,6 +318,14 @@ mod tests {
         assert!(has_page(41, packed(901, 2)) && !has_page(42, packed(901, 2)));
         assert!(has_view(41, tab) && has_view(42, tab) && !has_view(42, packed(0, 78)));
         assert!(is_top_of(41, tab) && !is_top_of(42, tab));
+        // What Kite knows of a page goes before what its process says of it.
+        assert!(page_of(41, mine).is_some_and(|page| page.view == tab) && page_of(41, other).is_none());
+        assert!(!is_anothers_view(41, tab) && is_anothers_view(43, tab) && !is_anothers_view(43, packed(0, 78)));
+        assert!(may_be_top_of(41, page_of(41, mine), tab) && !may_be_top_of(42, page_of(42, other), tab));
+        assert!(may_be_top_of(41, None, tab) && !may_be_top_of(42, None, tab));
+        // (A service worker's: no tab.)
+        let worker = Page { process: 42, view: packed(0, 79), top: false };
+        assert!(may_be_top_of(42, Some(worker), packed(0, 79)));
         // Made by Kite (space 1), given to one process and moved to another.
         let moved = packed(1, 5);
         assert!(!has_page(41, moved));

@@ -1,3 +1,607 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/audio_decoder.rs b/servo-media-gstreamer/audio_decoder.rs
+--- a/servo-media-gstreamer/audio_decoder.rs
++++ b/servo-media-gstreamer/audio_decoder.rs
+@@ -2,8 +2,15 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-use std::io::{Cursor, Read};
+-use std::sync::{Arc, Mutex, mpsc};
++//! (kweb) `decodeAudioData`, written anew (2026-12-26). It took a file apart into its
++//! channels with `deinterleave`, and told them apart by their places: sounds with places
++//! beyond the number of their channels (four in the corners, eight) failed, those without
++//! places (nine channels and more) ended the page. A film's file was refused, where Firefox
++//! gives its sound, a second track got in the way of the first, and a large file that turned
++//! out to be damaged left a thread waiting for ever.
++
++use std::sync::Arc;
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+ 
+ use byte_slice_cast::*;
+ use gstreamer;
+@@ -14,15 +21,15 @@
+     AudioDecoder, AudioDecoderCallbacks, AudioDecoderError, AudioDecoderOptions,
+ };
+ 
+-pub struct GStreamerAudioDecoderProgress(
+-    gstreamer::buffer::MappedBuffer<gstreamer::buffer::Readable>,
+-);
+-
+-impl AsRef<[f32]> for GStreamerAudioDecoderProgress {
+-    fn as_ref(&self) -> &[f32] {
+-        self.0.as_ref().as_slice_of::<f32>().unwrap()
+-    }
+-}
++/// The most channels an `AudioBuffer` has, here as in Firefox.
++const MOST_CHANNELS: u32 = 32;
++/// The least samples in a second a file may have. (Chromium's least is 3000, but Firefox takes
++/// what is below, and measurements are recorded so.)
++const LEAST_RATE: u32 = 100;
++/// The most sound one file may become, in bytes: three hours of two channels at 48000 Hz.
++const MOST_BYTES: usize = 4 << 30;
++/// How much of the file goes in at a time.
++const PIECE: usize = 65536;
+ 
+ #[derive(Default)]
+ pub struct GStreamerAudioDecoder {}
+@@ -33,7 +40,16 @@
+     }
+ }
+ 
++fn backend(what: impl std::fmt::Display) -> AudioDecoderError {
++    AudioDecoderError::Backend(what.to_string())
++}
++
++fn make(name: &str) -> Result<gstreamer::Element, AudioDecoderError> {
++    gstreamer::ElementFactory::make(name).build().map_err(backend)
++}
++
+ impl AudioDecoder for GStreamerAudioDecoder {
++    /// Returns when all is decoded, or it failed.
+     fn decode(
+         &self,
+         data: Vec<u8>,
+@@ -42,369 +58,189 @@
+     ) {
+         let pipeline = gstreamer::Pipeline::new();
+         let callbacks = Arc::new(callbacks);
++        let rate = options.unwrap_or_default().sample_rate as u32;
++        let decoded = decode(&pipeline, data, rate, &callbacks);
++        let _ = pipeline.set_state(gstreamer::State::Null);
++        match decoded {
++            Ok(()) => callbacks.eos(),
++            Err(error) => callbacks.error(error),
++        }
++    }
++}
+ 
+-        let appsrc = match gstreamer::ElementFactory::make("appsrc").build() {
+-            Ok(appsrc) => appsrc,
+-            _ => {
+-                return callbacks.error(AudioDecoderError::Backend(
+-                    "appsrc creation failed".to_owned(),
+-                ));
+-            },
++fn decode(
++    pipeline: &gstreamer::Pipeline,
++    data: Vec<u8>,
++    rate: u32,
++    callbacks: &Arc<AudioDecoderCallbacks>,
++) -> Result<(), AudioDecoderError> {
++    let source = make("appsrc")?;
++    let decodebin = make("decodebin")?;
++    // Of a film only the sound: its pictures aren't decoded.
++    decodebin.set_property("caps", gstreamer::Caps::new_empty_simple("audio/x-raw"));
++    decodebin.set_property("expose-all-streams", false);
++    kweb_codecs::guard::choose(&decodebin);
++    pipeline.add_many([&source, &decodebin]).map_err(backend)?;
++    source.link(&decodebin).map_err(backend)?;
++    pipeline.connect_deep_element_added(|_, _, element| kweb_codecs::guard::watch(element));
++
++    // The first track with sound is what the page gets.
++    let found = Arc::new(AtomicBool::new(false));
++    let found_ = found.clone();
++    decodebin.connect_no_more_pads(move |decodebin| {
++        if !found_.load(Ordering::Relaxed) {
++            gstreamer::element_error!(decodebin, gstreamer::StreamError::CodecNotFound, ("No sound"));
++        }
++    });
++    let pipeline_ = pipeline.downgrade();
++    let callbacks_ = callbacks.clone();
++    decodebin.connect_pad_added(move |decodebin, pad| {
++        let Some(pipeline) = pipeline_.upgrade() else {
++            return;
+         };
+-
+-        let decodebin = match gstreamer::ElementFactory::make("decodebin").build() {
+-            Ok(decodebin) => decodebin,
+-            _ => {
+-                return callbacks.error(AudioDecoderError::Backend(
+-                    "decodebin creation failed".to_owned(),
+-                ));
++        let caps = pad.current_caps();
++        let sound = caps.as_ref().and_then(|caps| gstreamer_audio::AudioInfo::from_caps(caps).ok());
++        let taken = match sound {
++            Some(sound) if !found.swap(true, Ordering::Relaxed) => {
++                take_sound(&pipeline, pad, &sound, rate, &callbacks_)
+             },
++            _ => pass_over(&pipeline, pad),
+         };
+-
+-        // decodebin uses something called a "sometimes-pad", which is basically
+-        // a pad that will show up when a certain condition is met,
+-        // in decodebins case that is media being decoded
+-        if let Err(e) = pipeline.add_many([&appsrc, &decodebin]) {
+-            return callbacks.error(AudioDecoderError::Backend(e.to_string()));
++        if let Err(error) = taken {
++            gstreamer::element_error!(decodebin, gstreamer::StreamError::Failed, ("{error:?}"));
+         }
++    });
+ 
+-        if let Err(e) = gstreamer::Element::link_many([&appsrc, &decodebin]) {
+-            return callbacks.error(AudioDecoderError::Backend(e.to_string()));
++    let source = source.downcast::<gstreamer_app::AppSrc>().map_err(|_| backend("No appsrc"))?;
++    source.set_format(gstreamer::Format::Bytes);
++    // (All of it is there already: the pieces are parts of it, and none has to wait for room.)
++    source.set_max_bytes(0);
++    pipeline
++        .set_state(gstreamer::State::Playing)
++        .map_err(|_| AudioDecoderError::StateChangeFailed)?;
++    let length = data.len();
++    let data = gstreamer::Buffer::from_slice(data);
++    for start in (0..length).step_by(PIECE) {
++        let piece = data
++            .copy_region(gstreamer::BufferCopyFlags::MEMORY, start..length.min(start + PIECE))
++            .map_err(backend)?;
++        if source.push_buffer(piece).is_err() {
++            break;
+         }
++    }
++    let _ = source.end_of_stream();
+ 
+-        let appsrc = appsrc.downcast::<gstreamer_app::AppSrc>().unwrap();
+-
+-        let options = options.unwrap_or_default();
+-
+-        let (sender, receiver) = mpsc::channel();
+-        let sender = Arc::new(Mutex::new(sender));
+-
+-        let pipeline_ = pipeline.downgrade();
+-        let callbacks_ = callbacks.clone();
+-        let sender_ = sender.clone();
+-        // Initial pipeline looks like
+-        //
+-        // appsrc ! decodebin2! ...
+-        //
+-        // We plug in the second part of the pipeline, including the deinterleave element,
+-        // once the media starts being decoded.
+-        decodebin.connect_pad_added(move |_, src_pad| {
+-            // A decodebin pad was added, if this is an audio file,
+-            // plug in a deinterleave element to separate each planar channel.
+-            //
+-            // Sub pipeline looks like
+-            //
+-            // ... decodebin2 ! audioconvert ! audioresample ! capsfilter ! deinterleave ...
+-            //
+-            // deinterleave also uses a sometime-pad, so we need to wait until
+-            // a pad for a planar channel is added to plug in the last part of
+-            // the pipeline, with the appsink that will be pulling the data from
+-            // each channel.
+-
+-            let callbacks = &callbacks_;
+-            let sender = &sender_;
+-            let pipeline = match pipeline_.upgrade() {
+-                Some(pipeline) => pipeline,
+-                None => {
+-                    callbacks.error(AudioDecoderError::Backend(
+-                        "Pipeline failed upgrade".to_owned(),
+-                    ));
+-                    let _ = sender.lock().unwrap().send(());
+-                    return;
+-                },
+-            };
+-
+-            let (is_audio, caps) = {
+-                let media_type = src_pad.current_caps().and_then(|caps| {
+-                    caps.structure(0).map(|s| {
+-                        let name = s.name();
+-                        (name.starts_with("audio/"), caps.clone())
+-                    })
+-                });
+-
+-                match media_type {
+-                    None => {
+-                        callbacks.error(AudioDecoderError::Backend(
+-                            "Failed to get media type from pad".to_owned(),
+-                        ));
+-                        let _ = sender.lock().unwrap().send(());
+-                        return;
+-                    },
+-                    Some(media_type) => media_type,
+-                }
+-            };
+-
+-            if !is_audio {
+-                callbacks.error(AudioDecoderError::InvalidMediaFormat);
+-                let _ = sender.lock().unwrap().send(());
+-                return;
+-            }
+-
+-            let sample_audio_info = match gstreamer_audio::AudioInfo::from_caps(&caps) {
+-                Ok(sample_audio_info) => sample_audio_info,
+-                _ => {
+-                    callbacks.error(AudioDecoderError::Backend("AudioInfo failed".to_owned()));
+-                    let _ = sender.lock().unwrap().send(());
+-                    return;
+-                },
+-            };
+-            let channels = sample_audio_info.channels();
+-            callbacks.ready(channels);
+-
+-            let insert_deinterleave = || -> Result<(), AudioDecoderError> {
+-                let convert = gstreamer::ElementFactory::make("audioconvert")
+-                    .build()
+-                    .map_err(|error| {
+-                        AudioDecoderError::Backend(format!(
+-                            "audioconvert creation failed: {error:?}"
+-                        ))
+-                    })?;
+-                let resample = gstreamer::ElementFactory::make("audioresample")
+-                    .build()
+-                    .map_err(|error| {
+-                        AudioDecoderError::Backend(format!(
+-                            "audioresample creation failed: {error:?}"
+-                        ))
+-                    })?;
+-                let filter = gstreamer::ElementFactory::make("capsfilter")
+-                    .build()
+-                    .map_err(|error| {
+-                        AudioDecoderError::Backend(format!("capsfilter creation failed: {error:?}"))
+-                    })?;
+-                let deinterleave = gstreamer::ElementFactory::make("deinterleave")
+-                    .name("deinterleave")
+-                    .property("keep-positions", true)
+-                    .build()
+-                    .map_err(|error| {
+-                        AudioDecoderError::Backend(format!(
+-                            "deinterleave creation failed: {error:?}"
+-                        ))
+-                    })?;
+-
+-                let pipeline_ = pipeline.downgrade();
+-                let callbacks_ = callbacks.clone();
+-                deinterleave.connect_pad_added(move |_, src_pad| {
+-                    // A new pad for a planar channel was added in deinterleave.
+-                    // Plug in an appsink so we can pull the data from each channel.
+-                    //
+-                    // The end of the pipeline looks like:
+-                    //
+-                    // ... deinterleave ! queue ! appsink.
+-                    let callbacks = &callbacks_;
+-                    let pipeline = match pipeline_.upgrade() {
+-                        Some(pipeline) => pipeline,
+-                        None => {
+-                            return callbacks.error(AudioDecoderError::Backend(
+-                                "Pipeline failedupgrade".to_owned(),
+-                            ));
+-                        },
+-                    };
+-                    let insert_sink = || -> Result<(), AudioDecoderError> {
+-                        let queue =
+-                            gstreamer::ElementFactory::make("queue")
+-                                .build()
+-                                .map_err(|error| {
+-                                    AudioDecoderError::Backend(format!(
+-                                        "queue creation failed: {error:?}"
+-                                    ))
+-                                })?;
+-                        let sink = gstreamer::ElementFactory::make("appsink").build().map_err(
+-                            |error| {
+-                                AudioDecoderError::Backend(format!(
+-                                    "appsink creation failed: {error:?}"
+-                                ))
+-                            },
+-                        )?;
+-                        let appsink = sink
+-                            .clone()
+-                            .dynamic_cast::<gstreamer_app::AppSink>()
+-                            .unwrap();
+-                        sink.set_property("sync", false);
+-
+-                        let callbacks_ = callbacks.clone();
+-                        appsink.set_callbacks(
+-                            gstreamer_app::AppSinkCallbacks::builder()
+-                                .new_sample(move |appsink| {
+-                                    let sample = appsink
+-                                        .pull_sample()
+-                                        .map_err(|_| gstreamer::FlowError::Eos)?;
+-                                    let buffer = sample.buffer_owned().ok_or_else(|| {
+-                                        callbacks_.error(AudioDecoderError::InvalidSample);
+-                                        gstreamer::FlowError::Error
+-                                    })?;
+-
+-                                    let audio_info = sample
+-                                        .caps()
+-                                        .and_then(|caps| {
+-                                            gstreamer_audio::AudioInfo::from_caps(caps).ok()
+-                                        })
+-                                        .ok_or_else(|| {
+-                                            callbacks_.error(AudioDecoderError::Backend(
+-                                                "Could not get caps from sample".to_owned(),
+-                                            ));
+-                                            gstreamer::FlowError::Error
+-                                        })?;
+-                                    let positions = audio_info.positions().ok_or_else(|| {
+-                                        callbacks_.error(AudioDecoderError::Backend(
+-                                            "AudioInfo failed".to_owned(),
+-                                        ));
+-                                        gstreamer::FlowError::Error
+-                                    })?;
+-
+-                                    for position in positions.iter() {
+-                                        let buffer = buffer.clone();
+-                                        let map = match buffer.into_mapped_buffer_readable() {
+-                                            Ok(map) => map,
+-                                            _ => {
+-                                                callbacks_
+-                                                    .error(AudioDecoderError::BufferReadFailed);
+-                                                return Err(gstreamer::FlowError::Error);
+-                                            },
+-                                        };
+-                                        let progress = Box::new(GStreamerAudioDecoderProgress(map));
+-                                        let channel = position.to_mask() as u32;
+-                                        callbacks_.progress(progress, channel);
+-                                    }
+-
+-                                    Ok(gstreamer::FlowSuccess::Ok)
+-                                })
+-                                .build(),
+-                        );
+-
+-                        let elements = &[&queue, &sink];
+-                        pipeline
+-                            .add_many(elements)
+-                            .map_err(|e| AudioDecoderError::Backend(e.to_string()))?;
+-                        gstreamer::Element::link_many(elements)
+-                            .map_err(|e| AudioDecoderError::Backend(e.to_string()))?;
+-
+-                        for e in elements {
+-                            e.sync_state_with_parent()
+-                                .map_err(|e| AudioDecoderError::Backend(e.to_string()))?;
+-                        }
+-
+-                        let sink_pad = queue.static_pad("sink").ok_or(
+-                            AudioDecoderError::Backend("Could not get static pad sink".to_owned()),
+-                        )?;
+-                        src_pad.link(&sink_pad).map(|_| ()).map_err(|e| {
+-                            AudioDecoderError::Backend(format!("Sink pad link failed: {}", e))
+-                        })
+-                    };
+-
+-                    if let Err(e) = insert_sink() {
+-                        callbacks.error(e);
+-                    }
+-                });
+-
+-                let mut audio_info_builder = gstreamer_audio::AudioInfo::builder(
+-                    gstreamer_audio::AUDIO_FORMAT_F32,
+-                    options.sample_rate as u32,
+-                    channels,
+-                );
+-                if let Some(positions) = sample_audio_info.positions() {
+-                    audio_info_builder = audio_info_builder.positions(positions);
+-                }
+-                let audio_info = audio_info_builder.build().map_err(|error| {
+-                    AudioDecoderError::Backend(format!("AudioInfo failed: {error:?}"))
+-                })?;
+-                let caps = audio_info.to_caps().map_err(|error| {
+-                    AudioDecoderError::Backend(format!("AudioInfo failed: {error:?}"))
+-                })?;
+-                filter.set_property("caps", caps);
+-
+-                let elements = &[&convert, &resample, &filter, &deinterleave];
+-                pipeline
+-                    .add_many(elements)
+-                    .map_err(|e| AudioDecoderError::Backend(e.to_string()))?;
+-                gstreamer::Element::link_many(elements)
+-                    .map_err(|e| AudioDecoderError::Backend(e.to_string()))?;
+-
+-                for e in elements {
+-                    e.sync_state_with_parent()
+-                        .map_err(|e| AudioDecoderError::Backend(e.to_string()))?;
+-                }
+-
+-                let sink_pad = convert
+-                    .static_pad("sink")
+-                    .ok_or(AudioDecoderError::Backend(
+-                        "Get static pad sink failed".to_owned(),
+-                    ))?;
+-                src_pad
+-                    .link(&sink_pad)
+-                    .map(|_| ())
+-                    .map_err(|e| AudioDecoderError::Backend(format!("Sink pad link failed: {}", e)))
+-            };
+-
+-            if let Err(e) = insert_deinterleave() {
+-                callbacks.error(e);
+-                let _ = sender.lock().unwrap().send(());
+-            }
+-        });
+-
+-        appsrc.set_format(gstreamer::Format::Bytes);
+-        appsrc.set_block(true);
+-
+-        let bus = match pipeline.bus() {
+-            Some(bus) => bus,
+-            None => {
+-                callbacks.error(AudioDecoderError::Backend(
+-                    "Pipeline without bus. Shouldn't happen!".to_owned(),
+-                ));
+-                let _ = sender.lock().unwrap().send(());
+-                return;
+-            },
+-        };
+-
+-        let callbacks_ = callbacks.clone();
+-        bus.set_sync_handler(move |_, msg| {
+-            use gstreamer::MessageView;
+-
+-            match msg.view() {
+-                MessageView::Error(e) => {
+-                    callbacks_.error(AudioDecoderError::Backend(
+-                        e.debug()
+-                            .map(|d| d.to_string())
+-                            .unwrap_or_else(|| "Unknown".to_owned()),
+-                    ));
+-                    let _ = sender.lock().unwrap().send(());
+-                },
+-                MessageView::Eos(_) => {
+-                    callbacks_.eos();
+-                    let _ = sender.lock().unwrap().send(());
+-                },
+-                _ => (),
+-            }
+-            gstreamer::BusSyncReply::Drop
+-        });
+-
+-        if pipeline.set_state(gstreamer::State::Playing).is_err() {
+-            callbacks.error(AudioDecoderError::StateChangeFailed);
+-            return;
++    let bus = pipeline.bus().ok_or_else(|| backend("A pipeline without a bus"))?;
++    let ends = [gstreamer::MessageType::Error, gstreamer::MessageType::Eos];
++    // (An error can be lost: `multiqueue` drops it if the file's end comes just after a decoder has
++    // refused what it was given, and the page waited for ever.)
++    let end = loop {
++        let end = bus.timed_pop_filtered(gstreamer::ClockTime::from_mseconds(500), &ends);
++        if end.is_some() {
++            break end;
++        }
++        if let Some(error) = refused_for_good(pipeline) {
++            return Err(backend(error));
+         }
++    };
++    match end.as_ref().map(|message| message.view()) {
++        Some(gstreamer::MessageView::Eos(_)) => Ok(()),
++        Some(gstreamer::MessageView::Error(error)) => {
++            // Is it no kind of file with sound, or a damaged one?
++            let unknown = error.src().is_some_and(|source| {
++                ["GstDecodeBin", "GstTypeFindElement"].contains(&source.type_().name())
++            }) && !error.error().matches(gstreamer::StreamError::Failed);
++            log::debug!("decodeAudioData: {} ({:?})", error.error(), error.debug());
++            Err(if unknown { AudioDecoderError::InvalidMediaFormat } else { backend(error.error()) })
++        },
++        _ => Err(backend("No end")),
++    }
++}
+ 
+-        let max_bytes = appsrc.max_bytes() as usize;
+-        let data_len = data.len();
+-        let mut reader = Cursor::new(data);
+-        while (reader.position() as usize) < data_len {
+-            let data_left = data_len - reader.position() as usize;
+-            let buffer_size = if data_left < max_bytes {
+-                data_left
+-            } else {
+-                max_bytes
+-            };
+-            let mut buffer = gstreamer::Buffer::with_size(buffer_size).unwrap();
+-            {
+-                let buffer = buffer.get_mut().unwrap();
+-                let mut map = buffer.map_writable().unwrap();
+-                let buffer = map.as_mut_slice();
+-                let _ = reader.read(buffer);
++/// The error that the last push of one of the pipeline's pads came back with, if there is one
++/// after which nothing more goes that way.
++fn refused_for_good(pipeline: &gstreamer::Pipeline) -> Option<gstreamer::FlowError> {
++    let mut elements = pipeline.iterate_recurse();
++    // (Changed while it is gone through: at the next look.)
++    while let Ok(Some(element)) = elements.next() {
++        for pad in element.src_pads() {
++            if let Err(error @ (gstreamer::FlowError::NotNegotiated | gstreamer::FlowError::Error)) = pad.last_flow_result() {
++                return Some(error);
+             }
+-            let _ = appsrc.push_buffer(buffer);
+         }
+-        let _ = appsrc.end_of_stream();
++    }
++    None
++}
+ 
+-        // Wait until we get an error or EOS.
+-        receiver.recv().unwrap();
+-        let _ = pipeline.set_state(gstreamer::State::Null);
++fn add(pipeline: &gstreamer::Pipeline, elements: &[&gstreamer::Element], pad: &gstreamer::Pad) -> Result<(), AudioDecoderError> {
++    pipeline.add_many(elements).map_err(backend)?;
++    gstreamer::Element::link_many(elements).map_err(backend)?;
++    for element in elements {
++        element.sync_state_with_parent().map_err(backend)?;
++    }
++    let sink = elements[0].static_pad("sink").ok_or_else(|| backend("An element without its pad"))?;
++    pad.link(&sink).map(|_| ()).map_err(backend)
++}
++
++/// Another track, which nobody gets.
++fn pass_over(pipeline: &gstreamer::Pipeline, pad: &gstreamer::Pad) -> Result<(), AudioDecoderError> {
++    let sink = make("fakesink")?;
++    sink.set_property("async", false);
++    add(pipeline, &[&sink], pad)
++}
++
++/// What comes out of this pad goes to the page: `audioconvert ! audioresample ! appsink`.
++fn take_sound(
++    pipeline: &gstreamer::Pipeline,
++    pad: &gstreamer::Pad,
++    sound: &gstreamer_audio::AudioInfo,
++    rate: u32,
++    callbacks: &Arc<AudioDecoderCallbacks>,
++) -> Result<(), AudioDecoderError> {
++    let channels = sound.channels();
++    if !(1..=MOST_CHANNELS).contains(&channels) {
++        return Err(backend(format!("{channels} channels")));
+     }
++    // (A second of ordinary sound said to be of one sample a second is thirteen hours at the
++    // page's rate: gigabytes, from a small file.)
++    if sound.rate() < LEAST_RATE {
++        return Err(backend(format!("{} samples in a second", sound.rate())));
++    }
++    let wanted = gstreamer_audio::AudioInfo::builder(gstreamer_audio::AUDIO_FORMAT_F32, rate, channels);
++    let wanted = match sound.positions() {
++        Some(positions) => wanted.positions(positions),
++        None => wanted,
++    };
++    let wanted = wanted.build().and_then(|wanted| wanted.to_caps()).map_err(backend)?;
++    callbacks.ready(channels);
++
++    let channels = channels as usize;
++    let callbacks = callbacks.clone();
++    let left = AtomicUsize::new(MOST_BYTES);
++    let sink = gstreamer_app::AppSink::builder()
++        .caps(&wanted)
++        .sync(false)
++        .callbacks(
++            gstreamer_app::AppSinkCallbacks::builder()
++                .new_sample(move |sink| {
++                    let sample = sink.pull_sample().map_err(|_| gstreamer::FlowError::Eos)?;
++                    let buffer = sample.buffer().ok_or(gstreamer::FlowError::Error)?;
++                    let size = buffer.size();
++                    if left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(size)).is_err() {
++                        gstreamer::element_error!(sink, gstreamer::StreamError::Failed, ("Too much sound"));
++                        return Err(gstreamer::FlowError::Error);
++                    }
++                    let map = buffer.map_readable().map_err(|_| gstreamer::FlowError::Error)?;
++                    let samples = map.as_slice_of::<f32>().map_err(|_| gstreamer::FlowError::Error)?;
++                    for channel in 0..channels {
++                        let of_channel: Vec<f32> =
++                            samples.chunks_exact(channels).map(|frame| frame[channel]).collect();
++                        callbacks.progress(Box::new(of_channel), channel as u32);
++                    }
++                    Ok(gstreamer::FlowSuccess::Ok)
++                })
++                .build(),
++        )
++        .build();
++    add(pipeline, &[&make("audioconvert")?, &make("audioresample")?, sink.upcast_ref()], pad)
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/audio_sink.rs b/servo-media-gstreamer/audio_sink.rs
 --- a/servo-media-gstreamer/audio_sink.rs
 +++ b/servo-media-gstreamer/audio_sink.rs
@@ -235,7 +839,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/Cargo.toml b/servo-media-gstreamer/Cargo.toml
 --- a/servo-media-gstreamer/Cargo.toml
 +++ b/servo-media-gstreamer/Cargo.toml
-@@ -78,6 +78,24 @@
+@@ -78,6 +78,28 @@
  version = "0.25"
  features = ["v1_18"]
  
@@ -245,6 +849,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +
 +[dependencies.kweb-eme]
 +path = "../../../crates/kweb-eme"
++
++# (kweb) What a decoder is not to be given.
++[dependencies.kweb-codecs]
++path = "../../../crates/kweb-codecs"
 +
 +# (kweb) Sound, which Kite's process plays for a page process.
 +[dependencies.kweb-sound]
@@ -260,10 +868,197 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  [dependencies.log]
  version = "0.4.32"
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/collections.rs b/servo-media-gstreamer/collections.rs
+--- a/servo-media-gstreamer/collections.rs
++++ b/servo-media-gstreamer/collections.rs
+@@ -0,0 +1,151 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Lets GstPlay answer a stream collection without standing still.
++//!
++//! GstPlay chooses among the streams of a medium in the moment they are made known, on the thread
++//! that tells of them, one of the pipeline's own: it sends the pipeline an event, for which it
++//! takes the pipeline's state lock. Its other thread, which stops the pipeline (a video that is
++//! let go of, an error), holds that lock and waits for the first to be done. Both waited for
++//! ever, and with them every player that was to be freed after that one, decoder and all: some
++//! thousand of them, until the graphics card's driver ended the page's process (2026-12-26;
++//! GStreamer 1.26 to 1.28 and its main branch).
++//!
++//! So the lock is taken before GstPlay hears of the collection, and never waited for in vain:
++//! one of a pipeline that is being stopped is dropped, and one that comes while something else
++//! holds the lock (a seek, which waits for the same threads) goes to GstPlay's own thread.
++
++use std::cell::RefCell;
++use std::sync::Arc;
++use std::time::{Duration, Instant};
++
++use glib::translate::ToGlibPtr;
++use gstreamer::prelude::*;
++
++/// How long the state lock is waited for before GstPlay's own thread is asked. (A pipeline that
++/// is only being started holds it for as long as its elements take.)
++const LONGEST_WAIT: Duration = Duration::from_millis(200);
++
++/// The name of the message that brings a collection to GstPlay's thread.
++const HANDED_OVER: &str = "kweb-stream-collection";
++
++/// The state lock of a pipeline, held by this thread.
++struct StateLock(gstreamer::Element);
++
++impl StateLock {
++    fn of(element: &gstreamer::Element) -> Option<Self> {
++        let pointer: *mut gstreamer::ffi::GstElement = element.to_glib_none().0;
++        // Safety: the element is alive as long as the guard, which has a reference to it; the lock
++        // is recursive, and given back by the thread that took it (the guard stays in `HELD`).
++        let taken = unsafe { glib_sys::g_rec_mutex_trylock(&raw mut (*pointer).state_lock) };
++        (taken != glib_sys::GFALSE).then(|| StateLock(element.clone()))
++    }
++}
++
++impl Drop for StateLock {
++    fn drop(&mut self) {
++        let pointer: *mut gstreamer::ffi::GstElement = self.0.to_glib_none().0;
++        // Safety: see `of`.
++        unsafe { glib_sys::g_rec_mutex_unlock(&raw mut (*pointer).state_lock) };
++    }
++}
++
++thread_local! {
++    /// What this thread holds while GstPlay answers. (More than one if choosing the streams
++    /// brings another collection.)
++    static HELD: RefCell<Vec<StateLock>> = const { RefCell::new(Vec::new()) };
++}
++
++/// Gives back what this thread holds for GstPlay's answer. For a handler that GstPlay calls once
++/// it has chosen, before it takes a lock that another thread may hold while it waits for the
++/// state lock.
++pub(crate) fn has_chosen() {
++    drop(HELD.take());
++}
++
++/// Whether the pipeline is stopped, or on its way there.
++fn is_stopping(pipeline: &gstreamer::Element) -> bool {
++    let pointer: *mut gstreamer::ffi::GstElement = pipeline.to_glib_none().0;
++    let _lock = pipeline.object_lock();
++    // Safety: read with the object's lock, as GStreamer writes it.
++    unsafe { (*pointer).target_state <= gstreamer::ffi::GST_STATE_READY }
++}
++
++/// Has GstPlay's handler run, on this thread.
++fn tell(bus: &gstreamer::Bus, message: &gstreamer::Message) {
++    // Safety: both are alive, and the function only emits a signal with them.
++    unsafe {
++        gstreamer::ffi::gst_bus_sync_signal_handler(
++            bus.to_glib_none().0,
++            message.as_ptr() as *mut _,
++            std::ptr::null_mut(),
++        );
++    }
++}
++
++fn answer(pipeline: &gstreamer::Element, bus: &gstreamer::Bus, message: &gstreamer::Message) {
++    let since = Instant::now();
++    loop {
++        if is_stopping(pipeline) {
++            return;
++        }
++        if let Some(lock) = StateLock::of(pipeline) {
++            let before = HELD.with_borrow_mut(|held| {
++                held.push(lock);
++                held.len() - 1
++            });
++            tell(bus, message);
++            // (Given back outside of the borrow.)
++            drop(HELD.with_borrow_mut(|held| held.split_off(before.min(held.len()))));
++            return;
++        }
++        if since.elapsed() >= LONGEST_WAIT {
++            let structure = gstreamer::Structure::builder(HANDED_OVER)
++                .field("message", message)
++                .build();
++            let _ = bus.post(gstreamer::message::Application::new(structure));
++            return;
++        }
++        std::thread::sleep(Duration::from_millis(1));
++    }
++}
++
++/// To be called once GstPlay has made its pipeline, before that is given anything to play.
++pub(crate) fn watch(pipeline: &gstreamer::Element, reading: Arc<crate::reading::Reading>) {
++    let Some(bus) = pipeline.bus() else {
++        return;
++    };
++    let pipeline = pipeline.downgrade();
++    bus.set_sync_handler(move |bus, message| {
++        // (A file that only names another: GstPlay would go there. See `plugging.rs`.)
++        if let Some(error) = crate::plugging::refuse_redirect(message) {
++            let _ = bus.post(error);
++            return gstreamer::BusSyncReply::Drop;
++        }
++        if let Some(correct) = reading.correct(message) {
++            let _ = bus.post(correct);
++            return gstreamer::BusSyncReply::Drop;
++        }
++        if message.type_() != gstreamer::MessageType::StreamCollection {
++            return gstreamer::BusSyncReply::Pass;
++        }
++        if let Some(pipeline) = pipeline.upgrade() {
++            answer(&pipeline, bus, message);
++        }
++        // (`Pass` would have the bus call GstPlay's handler once more. It has none for the
++        // message's second way, over the queue.)
++        gstreamer::BusSyncReply::Drop
++    });
++    bus.connect_message(Some("application"), |bus, message| {
++        let gstreamer::MessageView::Application(message) = message.view() else {
++            return;
++        };
++        if let Some(structure) = message.structure() &&
++            structure.name() == HANDED_OVER &&
++            let Ok(message) = structure.get::<gstreamer::Message>("message")
++        {
++            tell(bus, &message);
++        }
++    });
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/lib.rs b/servo-media-gstreamer/lib.rs
 --- a/servo-media-gstreamer/lib.rs
 +++ b/servo-media-gstreamer/lib.rs
-@@ -72,8 +72,20 @@
+@@ -5,14 +5,18 @@
+ pub mod audio_decoder;
+ pub mod audio_sink;
+ pub mod audio_stream_reader;
++mod collections; // (kweb)
+ mod datachannel;
+ mod device_monitor;
+ pub mod media_capture;
+ pub mod media_stream;
+ mod media_stream_source;
+ pub mod player;
++mod plugging; // (kweb)
++mod reading; // (kweb)
+ mod registry_scanner;
+ mod render;
++mod sound; // (kweb)
+ mod source;
+ pub mod webrtc;
+ 
+@@ -24,12 +28,10 @@
+ use std::thread;
+ use std::vec::Vec;
+ 
+-use data_url::mime::Mime;
+ use device_monitor::GStreamerDeviceMonitor;
+ use gstreamer::prelude::*;
+ use log::warn;
+ use media_stream::GStreamerMediaStream;
+-use registry_scanner::GSTREAMER_REGISTRY_SCANNER;
+ use servo_base::generic_channel::GenericCallback;
+ use servo_media::{Backend, BackendDeInit, BackendInit, MediaInstanceError, SupportsMediaType};
+ use servo_media_audio::context::{AudioContext, AudioContextOptions};
+@@ -72,7 +74,22 @@
          plugin_dir: PathBuf,
          plugins: &'a [T],
      ) -> Result<Box<dyn Backend>, ErrorLoadingPlugins<'a>> {
@@ -272,19 +1067,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            LISTED.ask(());
 +        }
          gstreamer::init().unwrap();
- 
++        // (kweb) What a decoder leaves out of a picture is nobody else's.
++        kweb_mse::clean_memory();
++
 +        // (kweb) Media Source Extensions: what kweb's Media Source library can take.
-+        servo_media_player::set_source_type_support(kweb_mse::MediaSource::is_type_supported);
++        servo_media_player::set_source_type_support(registry_scanner::can_play_from_source);
++        plugging::restrict();
 +        // (kweb) kweb's own parsers, before GStreamer's: an AV1 video with a damaged frame
 +        // ended the program in GStreamer's av1parse (kweb_mse::register_parsers).
 +        if let Err(error) = kweb_mse::register_parsers() {
 +            log::warn!("kweb: kweb's own parsers not registered: {error}");
 +        }
-+
+ 
          // GStreamer between 1.19.1 and 1.22.7 will not send messages like "end of stream"
          // to GstPlayer unless there is a GLib main loop running somewhere. We should remove
-         // this workaround when we raise of required version of GStreamer.
-@@ -94,13 +106,13 @@
+@@ -94,13 +111,13 @@
          {
              // Remove the va plugins that have some issues on certain platforms.
              // When the driver is fixed we will remove this.
@@ -301,7 +1098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
  
          // This is a workaround for a race condition in GStreamer. Real fix is
-@@ -112,7 +124,11 @@
+@@ -112,7 +129,11 @@
          {
              static PULSESINK_KEEPALIVE: std::sync::OnceLock<Option<gstreamer::Element>> =
                  std::sync::OnceLock::new();
@@ -313,7 +1110,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                  let sink = gstreamer::ElementFactory::make("pulsesink").build().ok()?;
                  sink.set_state(gstreamer::State::Ready).ok()?;
                  Some(sink)
-@@ -263,6 +279,16 @@
+@@ -263,6 +284,16 @@
          &self,
          ty: MediaStreamType,
      ) -> (Box<dyn MediaSocket>, MediaStreamId) {
@@ -330,7 +1127,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let (id, socket) = GStreamerMediaStream::create_proxy(ty);
          (Box::new(socket), id)
      }
-@@ -341,6 +367,12 @@
+@@ -284,24 +315,7 @@
+     }
+ 
+     fn can_play_type(&self, media_type: &str) -> SupportsMediaType {
+-        if let Ok(mime) = media_type.parse::<Mime>() {
+-            let mime_type = format!("{}/{}", mime.type_, mime.subtype);
+-            let codecs = match mime.get_parameter("codecs") {
+-                Some(codecs) => codecs.split(',').map(|codec| codec.trim()).collect(),
+-                None => vec![],
+-            };
+-
+-            if GSTREAMER_REGISTRY_SCANNER.is_container_type_supported(&mime_type) {
+-                if codecs.is_empty() {
+-                    return SupportsMediaType::Maybe;
+-                } else if GSTREAMER_REGISTRY_SCANNER.are_all_codecs_supported(&codecs) {
+-                    return SupportsMediaType::Probably;
+-                } else {
+-                    return SupportsMediaType::No;
+-                }
+-            }
+-        }
+-        SupportsMediaType::No
++        registry_scanner::can_play_type(media_type)
+     }
+ 
+     fn set_capture_mocking(&self, mock: bool) {
+@@ -341,6 +355,12 @@
          id: MediaStreamId,
          sample_rate: f32,
      ) -> Result<Box<dyn AudioStreamReader + Send>, AudioSinkError> {
@@ -343,7 +1166,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let reader = audio_stream_reader::GStreamerAudioStreamReader::new(id, sample_rate)
              .map_err(AudioSinkError::Backend)?;
          Ok(Box::new(reader))
-@@ -388,3 +420,56 @@
+@@ -388,3 +408,56 @@
          }
      }
  }
@@ -544,7 +1367,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/player.rs b/servo-media-gstreamer/player.rs
 --- a/servo-media-gstreamer/player.rs
 +++ b/servo-media-gstreamer/player.rs
-@@ -4,9 +4,9 @@
+@@ -4,12 +4,11 @@
  
  use std::cell::{Cell, RefCell};
  use std::ops::Range;
@@ -552,11 +1375,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
  use std::sync::mpsc::{self, Sender};
 -use std::sync::{Arc, Mutex, Once};
-+use std::sync::{Arc, Mutex, Once, Weak};
++use std::sync::{Arc, Mutex, Once, OnceLock, Weak};
  use std::time;
  
- use byte_slice_cast::AsSliceOf;
-@@ -25,7 +25,8 @@
+-use byte_slice_cast::AsSliceOf;
+ use glib;
+ use glib::prelude::*;
+ use gstreamer;
+@@ -18,14 +17,15 @@
+ use gstreamer_play::prelude::*;
+ use malloc_size_of::MallocSizeOf;
+ use malloc_size_of_derive::MallocSizeOf;
+-use servo_base::generic_channel::{self, GenericCallback, GenericReceiver};
++use servo_base::generic_channel::{self, GenericCallback, GenericReceiver, TryReceiveError};
+ use servo_media::MediaInstanceError;
+ use servo_media_player::audio::AudioRenderer;
+ use servo_media_player::context::PlayerGLContext;
  use servo_media_player::metadata::Metadata;
  use servo_media_player::video::VideoFrameRenderer;
  use servo_media_player::{
@@ -566,7 +1400,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  };
  use servo_media_streams::registry::{MediaStreamId, get_stream};
  use servo_media_traits::{BackendMsg, ClientContextId, MediaInstance};
-@@ -89,6 +90,12 @@
+@@ -34,6 +34,7 @@
+ use crate::media_stream::GStreamerMediaStream;
+ use crate::media_stream_source::{ServoMediaStreamSrc, register_servo_media_stream_src};
+ use crate::render::GStreamerRender;
++use crate::sound::PlayerSound;
+ use crate::source::{ServoSrc, register_servo_src};
+ 
+ const DEFAULT_MUTED: bool = false;
+@@ -45,6 +46,34 @@
+ 
+ const MAX_BUFFER_SIZE: i32 = 500 * 1024 * 1024;
+ 
++/// (kweb) How fast the player plays for a `playbackRate`: as in Firefox, whatever the page may
++/// set. 0 stands still.
++fn speed_for(playback_rate: f64) -> f64 {
++    if playback_rate == 0. {
++        0.
++    } else {
++        playback_rate.clamp(1. / 16., 16.)
++    }
++}
++
++/// (kweb) The speeds at which there is sound (Firefox's
++/// `media.audio.playbackrate.muting_threshold`).
++fn is_heard_at(speed: f64) -> bool {
++    speed == 0. || (1. / 8. ..=8.).contains(&speed)
++}
++
++/// (kweb) Where to send the pipeline of a file for a place just behind its start: to the start.
++/// GStreamer's WebM demuxer (1.26 to 1.28) fails, and the player with it, in a file without an
++/// index if the place is within three bytes of its first cluster, by its reckoning: a video
++/// whose speed was set right after `play()`, 0.1 ms on, stood still at 0 for ever.
++fn not_a_speck(place: gstreamer::ClockTime) -> gstreamer::ClockTime {
++    if place < gstreamer::ClockTime::from_mseconds(10) {
++        gstreamer::ClockTime::ZERO
++    } else {
++        place
++    }
++}
++
+ fn metadata_from_media_info(media_info: &gstreamer_play::PlayMediaInfo) -> Result<Metadata, ()> {
+     let dur = media_info.duration();
+     let duration = if let Some(dur) = dur {
+@@ -89,6 +118,12 @@
      let height: u32 = if media_info.number_of_video_streams() > 0 {
          let first_video_stream = &media_info.video_streams()[0];
          width = first_video_stream.width() as u32;
@@ -579,7 +1456,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          first_video_stream.height() as u32
      } else {
          0
-@@ -122,6 +129,462 @@
+@@ -111,17 +146,579 @@
+     })
+ }
+ 
+-pub struct GStreamerAudioChunk(gstreamer::buffer::MappedBuffer<gstreamer::buffer::Readable>);
+-impl AsRef<[f32]> for GStreamerAudioChunk {
+-    fn as_ref(&self) -> &[f32] {
+-        self.0.as_ref().as_slice_of::<f32>().unwrap_or_default()
+-    }
+-}
+-
+ #[derive(PartialEq)]
  enum PlayerSource {
      Seekable(ServoSrc),
      Stream(ServoMediaStreamSrc),
@@ -691,7 +1579,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                            // the last: `into_inner` sees to that.)
 +                            Ok(player) => {
 +                                if let Some(player) = Arc::into_inner(player) {
-+                                    free_player(
++                                    free_player_within(
++                                        time::Duration::from_secs(2),
 +                                        player.into_inner().unwrap_or_else(|e| e.into_inner()),
 +                                    );
 +                                    freed = true;
@@ -723,6 +1612,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            fn malloc_trim(pad: usize) -> std::ffi::c_int;
 +        }
 +        unsafe { malloc_trim(0) };
++    }
++}
++
++/// (kweb) Whether a frame comes from the sink after its time is up: that of the next one has
++/// come, and a screen has shown a picture since. (The sink shows such ones all the same. Without
++/// the screen's picture most frames of a video played six times as fast were late, each of
++/// which has 5 ms: sites take that for a machine that is too slow.)
++fn is_late(sink: &gstreamer_app::AppSink, sample: &gstreamer::Sample) -> bool {
++    use gstreamer_base::prelude::BaseSinkExt;
++    let ends = || {
++        let latency = sink.dynamic_cast_ref::<gstreamer_base::BaseSink>()?.latency();
++        let buffer = sample.buffer()?;
++        let segment = sample.segment()?.downcast_ref::<gstreamer::ClockTime>()?;
++        let end = segment.to_running_time(buffer.pts()?.checked_add(buffer.duration()?)?)?;
++        end.checked_add(latency)?.checked_add(gstreamer::ClockTime::from_mseconds(17))
++    };
++    ends()
++        .zip(sink.current_running_time())
++        .is_some_and(|(end, now)| now > end)
++}
++
++/// (kweb) Frees a player on a thread of its own, and waits for that only so long. Stopping a
++/// pipeline can fail to end: `urisourcebin` stops a demuxer with its lock held, for which the
++/// demuxer's thread waits if it has just found a stream (GStreamer 1.28; a page that dropped
++/// WebM files while they loaded met it once in some thousand). That player stays, and there is
++/// nothing to be done about it. But the players after it stayed as well, each with its decoder.
++fn free_player_within(at_most: time::Duration, inner: PlayerInner) {
++    let (done, wait) = mpsc::channel::<()>();
++    let started = std::thread::Builder::new()
++        .name("kweb-media-free".to_owned())
++        .spawn(move || {
++            free_player(inner);
++            drop(done);
++        });
++    if started.is_ok() && wait.recv_timeout(at_most) == Err(mpsc::RecvTimeoutError::Timeout) {
++        log::warn!("A media player does not stop; the others are freed without it");
 +    }
 +}
 +
@@ -769,6 +1694,82 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    let _ = std::thread::Builder::new()
 +        .name("kweb-media-resume".to_owned())
 +        .spawn(move || then(&mut inner.lock().unwrap()));
++}
++
++/// (kweb) A player's file is none of kweb's own sources: an error, and nothing is read. (For the
++/// handler of GstPlay's `source-setup`, which has nothing to answer.)
++fn refuse_source(source: &gstreamer::Element) -> Option<glib::Value> {
++    source.set_locked_state(true);
++    gstreamer::element_error!(source, gstreamer::ResourceError::NotAuthorized, ("Not a source of kweb's"));
++    None
++}
++
++/// (kweb) A file that was read to its end, and nothing comes of it: `tell` is called.
++///
++/// Some that are damaged (sound of 65535 channels, or of 4 billion samples a second) leave
++/// GStreamer's pipeline without a stream and without a word of an error. The page then waited
++/// for ever, and its `load` event with it, where other browsers have an `error`; and in some
++/// of them the pipeline asks itself for another format without end, at the cost of a whole
++/// processor. So: when the end of the file has left the source, nothing more does (a demuxer
++/// that goes back for an index asks for more), and after a long while it isn't known what is
++/// in it, or the pipeline still hasn't begun. A file that waits for its key may take as long
++/// as it likes.
++fn watch_for_nothing(
++    inner: &Weak<Mutex<PlayerInner>>,
++    source: &gstreamer::Element,
++    context: Arc<OnceLock<glib::MainContext>>,
++    waits_for_key: Arc<AtomicBool>,
++    tell: impl Fn(String) + Send + Sync + 'static,
++) {
++    const A_LONG_WHILE: time::Duration = time::Duration::from_secs(10);
++    let Some(pad) = source.static_pad("src") else {
++        return;
++    };
++    let inner = inner.clone();
++    let tell = Arc::new(tell);
++    let pieces = Arc::new(AtomicU64::new(0));
++    let probes = gstreamer::PadProbeType::BUFFER |
++        gstreamer::PadProbeType::BUFFER_LIST |
++        gstreamer::PadProbeType::EVENT_DOWNSTREAM |
++        // (A jump in the file: the server may take its time to answer.)
++        gstreamer::PadProbeType::EVENT_FLUSH;
++    pad.add_probe(probes, move |_, info| {
++        let now = pieces.fetch_add(1, Ordering::Relaxed) + 1;
++        let is_end = info
++            .event()
++            .is_some_and(|event| event.type_() == gstreamer::EventType::Eos);
++        // (Not with the player's lock, which who waits for this thread may have.)
++        if is_end && let Some(context) = context.get() {
++            let (inner, pieces, tell) = (inner.clone(), pieces.clone(), tell.clone());
++            let waits_for_key = waits_for_key.clone();
++            glib::timeout_source_new(A_LONG_WHILE, None, glib::Priority::DEFAULT, move || {
++                if pieces.load(Ordering::Relaxed) == now &&
++                    !waits_for_key.load(Ordering::Relaxed) &&
++                    let Some(inner) = HeldPlayer::of(&inner)
++                {
++                    let nothing = {
++                        let inner = inner.lock().unwrap();
++                        let is_nothing = inner.idle == Idle::Active &&
++                            (inner.last_metadata.is_none() || !inner.has_begun.get());
++                        if is_nothing {
++                            inner.told_speed.set(DEFAULT_PLAYBACK_RATE);
++                        }
++                        is_nothing.then(|| inner.player.clone())
++                    };
++                    // As GstPlay does at an error of its own: first the news, then the stop.
++                    // (And not with the player's lock: this is GstPlay's thread, on which it
++                    // stops at once and tells of that at once, to handlers that take the lock.)
++                    if let Some(player) = nothing {
++                        tell("Nothing in this file can be played".to_owned());
++                        player.stop();
++                    }
++                }
++                glib::ControlFlow::Break
++            })
++            .attach(Some(context));
++        }
++        gstreamer::PadProbeReturn::Ok
++    });
 +}
 +
 +/// (kweb) Does `tell` with what the source element of a media source's pipeline made
@@ -1042,16 +2043,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  impl MallocSizeOf for PlayerSource {
-@@ -140,14 +603,26 @@
+@@ -140,14 +737,39 @@
      source: Option<PlayerSource>,
      #[ignore_malloc_size_of = "External Type"]
      video_sink: gstreamer_app::AppSink,
-+    /// (kweb) The element that does a page's volume and mute, when the sound goes to
-+    /// the system's output (see `setup`).
++    /// (kweb) What does a page's volume and mute, and takes the sound out (see `setup`).
 +    #[ignore_malloc_size_of = "External Type"]
-+    soft_volume: Option<gstreamer::Element>,
++    sound: PlayerSound,
++    /// (kweb) The sound goes to a page's audio graph.
++    is_for_graph: bool,
      input_size: u64,
      seekable: bool,
++    /// (kweb) What is known of the file, for it to begin soon.
++    #[ignore_malloc_size_of = "External Type"]
++    reading: Arc<crate::reading::Reading>,
      #[ignore_malloc_size_of = "External Type"]
      play_state: gstreamer_play::PlayState,
      paused: Cell<bool>,
@@ -1061,7 +2066,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    /// (kweb) The pipeline has had its first picture (or sound): GstPlay was paused or
 +    /// playing.
 +    has_begun: Cell<bool>,
++    /// (kweb: as fast as script wants it, by `speed_for`.)
      playback_rate: Cell<f64>,
++    /// (kweb) The speed GstPlay was told (see `bring_speed`).
++    told_speed: Cell<f64>,
++    /// (kweb) Where the player was when it last said so, in nanoseconds.
++    #[ignore_malloc_size_of = "A number"]
++    last_place: Arc<AtomicU64>,
++    /// (kweb) Itself, for what is to be done on GstPlay's thread.
++    #[ignore_malloc_size_of = "Itself"]
++    this: Weak<Mutex<PlayerInner>>,
      muted: Cell<bool>,
 +    /// (kweb) The browser's user has muted the whole tab (`MediaInstance::mute`), whatever the
 +    /// page has done with this player's own `muted`.
@@ -1069,7 +2083,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      volume: Cell<f64>,
      stream_type: StreamType,
      last_metadata: Option<Metadata>,
-@@ -155,11 +630,246 @@
+@@ -155,15 +777,256 @@
      cat: gstreamer::DebugCategory,
      #[conditional_malloc_size_of]
      enough_data: Arc<AtomicBool>,
@@ -1121,6 +2135,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    quiet: Arc<AtomicBool>,
      /// To allow teardown to free seek_data that is waiting for the script thread.
      seek_lock: Option<SeekLock>,
++    /// (kweb) Script has let go of the player, and answers none of its questions any more.
++    #[conditional_malloc_size_of]
++    let_go: Arc<AtomicBool>,
  }
  
  impl PlayerInner {
@@ -1131,6 +2148,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            let Some(context) = glib::MainContext::thread_default() &&
 +            context.is_owner()
 +        {
++            let _ = self.sound.play_context.set(context.clone());
 +            self.play_context = Some(context);
 +        }
 +    }
@@ -1198,7 +2216,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            media_source.source.park(position);
 +        }
 +        self.attached_again_at = None;
-+        self.player.stop();
++        self.stop_play();
 +        self.source = None;
 +        true
 +    }
@@ -1273,7 +2291,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        self.resume_sought.store(false, Ordering::Relaxed);
 +        self.quiet.store(false, Ordering::Relaxed);
 +        self.show_frames.store(true, Ordering::Relaxed);
-+        if !self.paused.get() {
++        self.bring_speed_soon();
++        if self.runs() {
 +            self.player.play();
 +        }
 +        tell_seek.then_some(position)
@@ -1316,28 +2335,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      pub fn set_input_size(&mut self, size: u64) -> Result<(), PlayerError> {
          // Set input_size to proxy its value, since it
          // could be set by the user before calling .setup().
-@@ -188,16 +898,31 @@
+         self.input_size = size;
++        self.reading.set_size(size);
+         if let Some(PlayerSource::Seekable(ref mut source)) = self.source {
+             source.set_size(if size > 0 {
+                 size as i64
+@@ -176,6 +1039,7 @@
+ 
+     pub fn set_seekable(&mut self, seekable: bool) -> Result<(), PlayerError> {
+         self.seekable = seekable;
++        self.reading.set_has_no_ranges(!seekable);
+         if let Some(PlayerSource::Seekable(ref mut source)) = self.source {
+             source.set_seekable(seekable);
+         }
+@@ -188,33 +1052,168 @@
          }
  
          self.muted.set(muted);
 -        self.player.set_mute(muted);
 +        self.apply_mute();
-+        Ok(())
-+    }
-+
+         Ok(())
+     }
+ 
 +    /// (kweb) See the field.
 +    pub fn set_silenced(&mut self, silenced: bool) -> Result<(), PlayerError> {
 +        self.silenced.set(silenced);
 +        self.apply_mute();
-         Ok(())
-     }
- 
++        Ok(())
++    }
++
 +    fn apply_mute(&self) {
-+        let muted = self.muted.get() || self.silenced.get();
-+        match self.soft_volume.as_ref() {
-+            Some(volume) => volume.set_property("mute", muted),
-+            None => self.player.set_mute(muted),
-+        }
++        let muted = self.muted.get() ||
++            // (A page's graph is silenced itself, and goes on showing what it plays.)
++            (self.silenced.get() && !self.is_for_graph) ||
++            !is_heard_at(self.playback_rate.get());
++        self.sound.volume.set_property("mute", muted);
 +    }
 +
      pub fn muted(&self) -> bool {
@@ -1350,7 +2382,153 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              return Err(PlayerError::NonSeekableStream);
          }
  
-@@ -228,14 +953,31 @@
+-        if self.playback_rate.get() == playback_rate {
++        // (kweb: what is told GstPlay, and when, is `bring_speed`'s. GstPlay knows no speed of
++        // 0 and went on as it was; it is paused for that, which script doesn't see.)
++        let speed = speed_for(playback_rate);
++        let before = self.playback_rate.replace(speed);
++        if before == speed {
+             return Ok(());
+         }
++        if is_heard_at(before) != is_heard_at(speed) {
++            self.apply_mute();
++        }
++        if self.idle == Idle::Active && !self.paused.get() {
++            self.bring_speed_soon();
++            // (Paused, it comes with `play()`.)
++            if speed == 0. {
++                self.player.pause();
++            } else if before == 0. {
++                self.player.play();
++            }
++        }
++        Ok(())
++    }
+ 
+-        self.playback_rate.set(playback_rate);
++    /// (kweb) `Player::set_preserves_pitch`.
++    fn set_preserves_pitch(&mut self, preserves: bool) {
++        if self.sound.set_preserves_pitch(preserves) &&
++            ![0., 1.].contains(&self.told_speed.get()) &&
++            self.last_metadata.as_ref().is_some_and(|metadata| metadata.is_seekable)
++        {
++            // (Told again, the sound comes with a new segment.)
++            self.told_speed.set(f64::NAN);
++            if !self.paused.get() {
++                self.bring_speed_soon();
++            }
++        }
++    }
+ 
+-        // The new playback rate will not be passed to the pipeline if the
+-        // current GstPlay state is less than GST_STATE_PAUSED, which will be
+-        // set immediately before the initial gstreamer_play_MESSAGE_MEDIA_INFO_UPDATED
+-        // message is posted to bus.
+-        if self.last_metadata.is_some() {
+-            self.player.set_rate(playback_rate);
++    /// (kweb) `Player::set_audio_renderer`.
++    fn set_audio_renderer(&mut self, renderer: &Arc<Mutex<dyn AudioRenderer>>) -> bool {
++        if let Err(error) = self.sound.divert(renderer, &self.player.pipeline()) {
++            log::warn!("The sound of a player can't go to the page's graph: {error}");
++            return false;
+         }
+-        Ok(())
++        self.is_for_graph = true;
++        self.apply_mute();
++        true
++    }
++
++    /// (kweb) Whether GstPlay is to be playing.
++    fn runs(&self) -> bool {
++        !self.paused.get() && self.playback_rate.get() != 0.
++    }
++
++    /// (kweb) GstPlay, stopped, forgets its speed.
++    fn stop_play(&self) {
++        self.player.stop();
++        self.told_speed.set(DEFAULT_PLAYBACK_RATE);
++    }
++
++    /// (kweb) `bring_speed`, as soon as GstPlay's thread comes to it, if there is a new one. (Not
++    /// known yet, that thread: the first news of the medium see to it.)
++    fn bring_speed_soon(&self) {
++        let speed = self.playback_rate.get();
++        let Some(context) = self.play_context.as_ref() else {
++            return;
++        };
++        if speed == 0. || speed == self.told_speed.get() {
++            return;
++        }
++        let this = self.this.clone();
++        glib::idle_source_new(None, glib::Priority::DEFAULT, move || {
++            if let Some(inner) = HeldPlayer::of(&this) {
++                let instead = inner.lock().unwrap().bring_speed();
++                if let Some(instead) = instead {
++                    instead();
++                }
++            }
++            glib::ControlFlow::Break
++        })
++        .attach(Some(context));
++    }
++
++    /// (kweb) Has GstPlay play at the speed script wants, on GstPlay's own thread.
++    ///
++    /// GstPlay changes its speed by a seek to where the pipeline says it is, whatever else it
++    /// was told: a `currentTime` set just before was forgotten, and the page's `seeked` never
++    /// came; a place it could not find out became no place at all; and in a medium that can't be
++    /// sought in it never went on (it waits for such a seek before it plays). So it is told the
++    /// place with the speed. Both on its own thread, where the seek can't begin in between.
++    ///
++    /// A medium that can't be sought in has its sinks play faster. What does that is handed
++    /// back, for when the player isn't locked any more.
++    #[must_use]
++    fn bring_speed(&mut self) -> Option<impl FnOnce() + use<>> {
++        let speed = self.playback_rate.get();
++        let is_seekable = self.last_metadata.as_ref()?.is_seekable;
++        if speed == 0. ||
++            speed == self.told_speed.get() ||
++            self.idle != Idle::Active ||
++            self.at_end.get() ||
++            self.source.is_none()
++        {
++            return None;
++        }
++        self.told_speed.set(speed);
++        if !is_seekable {
++            let pipeline = self.player.pipeline();
++            return Some(move || {
++                let event = gstreamer::event::Seek::new(
++                    speed,
++                    gstreamer::SeekFlags::INSTANT_RATE_CHANGE,
++                    gstreamer::SeekType::None,
++                    gstreamer::ClockTime::NONE,
++                    gstreamer::SeekType::None,
++                    gstreamer::ClockTime::NONE,
++                );
++                if !pipeline.send_event(event) {
++                    log::warn!("A medium that can't be sought in keeps its speed");
++                }
++            });
++        }
++        let mut place = if self.seeking.load(Ordering::Relaxed) {
++            gstreamer::ClockTime::from_nseconds(self.sought.load(Ordering::Relaxed))
++        } else {
++            self.player.position().unwrap_or(gstreamer::ClockTime::from_nseconds(
++                self.last_place.load(Ordering::Relaxed),
++            ))
++        };
++        if self.media_source.is_none() {
++            place = not_a_speck(place);
++        }
++        self.sought.store(place.nseconds(), Ordering::Relaxed);
++        self.player.set_rate(speed);
++        self.player.seek(place);
++        None
+     }
+ 
+     pub fn playback_rate(&self) -> f64 {
+@@ -228,14 +1227,37 @@
  
          self.paused.set(false);
          self.can_resume.set(false);
@@ -1358,7 +2536,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        self.at_end.set(false);
 +        self.idle_since = time::Instant::now();
 +        match self.idle {
-+            Idle::Active => self.player.play(),
++            // (kweb: at a speed of 0 it stands still, see `set_playback_rate`.)
++            Idle::Active => {
++                self.bring_speed_soon();
++                if self.runs() {
++                    self.player.play();
++                }
++            },
 +            // (kweb) It plays when it is there again (`resumed`).
 +            Idle::Released { position } => self.resume_released(position, false),
 +            Idle::Resuming { .. } => {},
@@ -1367,6 +2551,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      pub fn stop(&mut self) -> Result<(), PlayerError> {
+-        self.player.stop();
 +        self.idle = Idle::Active;
 +        self.seeking.store(false, Ordering::Relaxed);
 +        self.resume_sought.store(false, Ordering::Relaxed);
@@ -1375,7 +2560,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        self.restart_fetch.store(false, Ordering::Relaxed);
 +        self.attached_again_at = None;
 +        self.source_settling.store(false, Ordering::Relaxed);
-         self.player.stop();
++        self.stop_play();
          self.paused.set(true);
          self.can_resume.set(false);
 +        self.at_end.set(false);
@@ -1383,7 +2568,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          self.last_metadata = None;
          self.source = None;
          Ok(())
-@@ -248,7 +990,11 @@
+@@ -248,7 +1270,11 @@
  
          self.paused.set(true);
          self.can_resume.set(true);
@@ -1396,7 +2581,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          Ok(())
      }
  
-@@ -276,11 +1022,57 @@
+@@ -276,11 +1302,57 @@
          }
      }
  
@@ -1456,7 +2641,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let Some(ref duration) = metadata.duration &&
              duration < &time::Duration::new(time as u64, 0)
          {
-@@ -288,9 +1080,40 @@
+@@ -288,9 +1360,46 @@
              return Err(PlayerError::SeekOutOfRange);
          }
  
@@ -1494,25 +2679,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            self.player.pause();
 +        }
 +        let time = self.short_of_the_edge(time) * 1_000_000_000.;
-+        self.sought.store(time as u64, Ordering::Relaxed);
-+        let time = gstreamer::ClockTime::from_nseconds(time as u64);
++        let mut time = gstreamer::ClockTime::from_nseconds(time as u64);
++        if self.media_source.is_none() {
++            time = not_a_speck(time);
++        }
++        self.sought.store(time.nseconds(), Ordering::Relaxed);
++        self.last_place.store(time.nseconds(), Ordering::Relaxed);
 +        self.player.seek(time);
++        // (A speed set at the end of the medium.)
++        self.bring_speed_soon();
          Ok(())
      }
  
-@@ -300,7 +1123,10 @@
+@@ -300,7 +1409,7 @@
          }
  
          self.volume.set(volume);
 -        self.player.set_volume(volume);
-+        match self.soft_volume.as_ref() {
-+            Some(element) => element.set_property("volume", volume),
-+            None => self.player.set_volume(volume),
-+        }
++        self.sound.volume.set_property("volume", volume);
          Ok(())
      }
  
-@@ -318,6 +1144,11 @@
+@@ -310,7 +1419,9 @@
+ 
+     pub fn push_data(&mut self, data: Vec<u8>) -> Result<(), PlayerError> {
+         if let Some(PlayerSource::Seekable(ref mut source)) = self.source {
+-            if self.enough_data.load(Ordering::Relaxed) {
++            // (kweb: or is on its way to another place, where this is not wanted. It was dropped
++            // without a word.)
++            if self.enough_data.load(Ordering::Relaxed) || source.is_seeking() {
+                 return Err(PlayerError::EnoughData);
+             }
+             return source
+@@ -318,14 +1429,31 @@
                  .map(|_| ())
                  .map_err(|_| PlayerError::BufferPushFailed);
          }
@@ -1524,7 +2723,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          Err(PlayerError::BufferPushFailed)
      }
  
-@@ -326,6 +1157,10 @@
++    /// (kweb) What was pushed and not taken yet.
++    fn waiting_bytes(&self) -> u64 {
++        match self.source {
++            Some(PlayerSource::Seekable(ref source)) => source.waiting_bytes(),
++            _ => 0,
++        }
++    }
++
+     pub fn set_src(&mut self, source: PlayerSource) {
+         self.source = Some(source);
      }
  
      pub fn buffered(&self) -> Vec<Range<f64>> {
@@ -1535,7 +2743,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let mut buffered_ranges = vec![];
  
          let Some(duration) = self
-@@ -382,7 +1217,11 @@
+@@ -382,7 +1510,11 @@
              return Err(PlayerError::SetStreamFailed);
          };
  
@@ -1548,7 +2756,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let mut stream = stream.lock().unwrap();
          let Some(stream) = stream.as_mut_any().downcast_mut::<GStreamerMediaStream>() else {
              return Err(PlayerError::SetStreamFailed);
-@@ -480,6 +1319,9 @@
+@@ -446,8 +1578,23 @@
+         self.sender.clone()
+     }
+ 
+-    fn _await(&self) -> SeekLockMsg {
+-        self.recv.recv().unwrap()
++    /// (kweb) Script's answer; none once it has let go of the player, or after `at_most`. It drops
++    /// what a player asks that it has let go of. `Drop` ends one wait with an answer of its own,
++    /// but a demuxer that is refused one place in a file may ask for the next: that one waited
++    /// for ever, and with it the thread that frees players, so that every later one stayed.
++    fn answer(&self, let_go: &AtomicBool, at_most: Option<time::Duration>) -> Option<SeekLockMsg> {
++        let since = time::Instant::now();
++        while !let_go.load(Ordering::Relaxed) && at_most.is_none_or(|most| since.elapsed() < most) {
++            match self
++                .recv
++                .try_recv_timeout(time::Duration::from_millis(100))
++            {
++                Ok(answer) => return Some(answer),
++                Err(TryReceiveError::Empty) => {},
++                Err(TryReceiveError::ReceiveError(_)) => return None,
++            }
++        }
++        None
+     }
+ }
+ 
+@@ -480,6 +1627,9 @@
      /// Whether to enable download buffering. This is only enabled heuristically for some media,
      /// because it causes issues in certain situations. See <https://github.com/servo/servo/issues/23241>.
      download_buffering_enabled: AtomicBool,
@@ -1558,7 +2792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  /// downloadbuffer keeps the download in the user cache directory and it will
-@@ -530,6 +1372,12 @@
+@@ -530,6 +1680,12 @@
              stream_type,
              render: Arc::new(Mutex::new(GStreamerRender::new(gl_context))),
              download_buffering_enabled: AtomicBool::new(false),
@@ -1571,7 +2805,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
      }
  
-@@ -557,6 +1405,7 @@
+@@ -554,9 +1710,13 @@
+         let player = gstreamer_play::Play::default();
+         let signal_adapter = gstreamer_play::PlaySignalAdapter::new_sync_emit(&player);
+         let pipeline = player.pipeline();
++        // (kweb) So that choosing streams and stopping can't wait for one another.
++        let reading = Arc::new(crate::reading::Reading::default());
++        crate::collections::watch(&pipeline, reading.clone());
  
          // FIXME(#43421): The progressive downloading breaks playback on Android.
          if !cfg!(target_os = "android") &&
@@ -1579,7 +2819,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              self.download_buffering_enabled.load(Ordering::Relaxed) &&
              ensure_download_directory()
          {
-@@ -588,12 +1437,55 @@
+@@ -588,67 +1748,79 @@
              pipeline.set_property_from_value("flags", &flags);
          }
  
@@ -1606,14 +2846,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        // player's number (`kweb_mse::decryptor`), and say when one waits for a key.
 +        kweb_mse::decryptor::mark_pipeline(&pipeline, self.eme_id());
 +        let observer = self.observer.clone();
++        let waits_for_key = Arc::new(AtomicBool::new(false));
++        let waits_for_key_ = waits_for_key.clone();
 +        kweb_eme::keys::on_waiting(self.eme_id(), Box::new(move || {
++            waits_for_key_.store(true, Ordering::Relaxed);
 +            let _ = notify!(observer, PlayerEvent::WaitingForKey);
 +        }));
 +
-+        // (kweb) Fewer threads for libav's video decoders: see `limit_decoder_threads`.
-+        pipeline.connect("deep-element-added", false, |args| {
++        // (kweb) Fewer threads for libav's video decoders: see `limit_decoder_threads`. And no
++        // headers that a decoder falls over: see `kweb_codecs::guard`.
++        let reading_ = reading.clone();
++        pipeline.connect("deep-element-added", false, move |args| {
 +            if let Some(Ok(element)) = args.get(2).map(|value| value.get::<gstreamer::Element>()) {
++                let parent = args.get(1).and_then(|value| value.get::<gstreamer::Bin>().ok());
++                crate::reading::watch(&element, parent.as_ref(), &reading_);
 +                limit_decoder_threads(&element);
++                kweb_codecs::guard::watch(&element);
 +                mend_stream_collections(&element);
 +            }
 +            None
@@ -1637,10 +2885,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          player
              .set_config(config)
              .map_err(|e| PlayerError::Backend(e.to_string()))?;
-@@ -650,6 +1542,32 @@
-             );
-         }
  
+-        if let Some(ref audio_renderer) = self.audio_renderer {
+-            let audio_sink =
+-                gstreamer::ElementFactory::make("appsink")
+-                    .build()
+-                    .map_err(|error| {
+-                        PlayerError::Backend(format!("appsink creation failed: {error:?}"))
+-                    })?;
+-
+-            pipeline.set_property("audio-sink", &audio_sink);
+-
+-            let audio_sink = audio_sink.dynamic_cast::<gstreamer_app::AppSink>().unwrap();
+-
+-            let weak_audio_renderer = Arc::downgrade(audio_renderer);
+-
+-            audio_sink.set_callbacks(
+-                gstreamer_app::AppSinkCallbacks::builder()
+-                    .new_preroll(|_| Ok(gstreamer::FlowSuccess::Ok))
+-                    .new_sample(move |audio_sink| {
+-                        let sample = audio_sink
+-                            .pull_sample()
+-                            .map_err(|_| gstreamer::FlowError::Eos)?;
+-                        let buffer = sample.buffer_owned().ok_or(gstreamer::FlowError::Error)?;
+-                        let audio_info = sample
+-                            .caps()
+-                            .and_then(|caps| gstreamer_audio::AudioInfo::from_caps(caps).ok())
+-                            .ok_or(gstreamer::FlowError::Error)?;
+-                        let positions =
+-                            audio_info.positions().ok_or(gstreamer::FlowError::Error)?;
+-
+-                        let Some(audio_renderer) = weak_audio_renderer.upgrade() else {
+-                            return Err(gstreamer::FlowError::Flushing);
+-                        };
+-
+-                        for position in positions.iter() {
+-                            let buffer = buffer.clone();
+-                            let map = match buffer.into_mapped_buffer_readable() {
+-                                Ok(map) => map,
+-                                _ => {
+-                                    return Err(gstreamer::FlowError::Error);
+-                                },
+-                            };
+-                            let chunk = Box::new(GStreamerAudioChunk(map));
+-                            let channel = position.to_mask() as u32;
+-
+-                            audio_renderer.lock().unwrap().render(chunk, channel);
+-                        }
+-                        Ok(gstreamer::FlowSuccess::Ok)
+-                    })
+-                    .build(),
+-            );
+-        }
 +        // (kweb) How loud a page plays, and whether it is muted, is done here in the
 +        // player, by a volume element of its own before the sink. Left to the player's
 +        // defaults it is handed to the sink as the loudness of its stream at the sound
@@ -1649,28 +2945,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        // that name: a page that had played muted left every page after it without
 +        // sound, in this and in every other program that plays through GStreamer.
 +        //
-+        // Where it goes: `kweb_sound`.
-+        let mut soft_volume = None;
-+        if self.audio_renderer.is_none() {
-+            let sink = kweb_sound::description();
-+            let description = format!("volume name=kweb-volume ! {sink}");
-+            match gstreamer::parse::bin_from_description(&description, true) {
-+                Ok(bin) => {
-+                    soft_volume = bin.by_name("kweb-volume");
-+                    pipeline.set_property("audio-sink", &bin);
-+                },
-+                Err(error) => {
-+                    return Err(PlayerError::Backend(format!(
-+                        "No audio sink from \"{description}\": {error:?}"
-+                    )));
-+                },
-+            }
-+        }
-+
++        // Where it goes: `PlayerSound`.
++        let sound = PlayerSound::new(&pipeline, self.audio_renderer.as_ref())
++            .map_err(PlayerError::Backend)?;
++        pipeline.set_property("audio-sink", &sound.bin);
+ 
          let video_sink = self.render.lock().unwrap().setup_video_sink(&pipeline)?;
  
-         // There's a known bug in gstreamer that may cause a wrong transition
-@@ -674,6 +1592,12 @@
+@@ -674,6 +1846,12 @@
                  })?;
                  "servosrc://".to_value()
              },
@@ -1683,19 +2965,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          };
          player.set_property("uri", &uri);
  
-@@ -687,26 +1611,83 @@
+@@ -682,31 +1860,95 @@
+             player.set_video_track_enabled(false);
+         }
+ 
+-        *self.inner.borrow_mut() = Some(Arc::new(Mutex::new(PlayerInner {
++        *self.inner.borrow_mut() = Some(Arc::new_cyclic(|this| Mutex::new(PlayerInner {
++            this: this.clone(),
+             player,
              signal_adapter: signal_adapter.clone(),
              source: None,
              video_sink,
-+            soft_volume,
++            sound,
++            is_for_graph: self.audio_renderer.is_some(),
              input_size: 0,
              seekable: true,
++            reading,
              play_state: gstreamer_play::PlayState::Stopped,
              paused: Cell::new(DEFAULT_PAUSED),
              can_resume: Cell::new(DEFAULT_CAN_RESUME),
 +            at_end: Cell::new(false),
 +            has_begun: Cell::new(false),
              playback_rate: Cell::new(DEFAULT_PLAYBACK_RATE),
++            told_speed: Cell::new(DEFAULT_PLAYBACK_RATE),
++            last_place: Arc::new(AtomicU64::new(0)),
              muted: Cell::new(DEFAULT_MUTED),
 +            silenced: Cell::new(false),
              volume: Cell::new(DEFAULT_VOLUME),
@@ -1717,6 +3010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            show_frames: Arc::new(AtomicBool::new(true)),
 +            quiet: Arc::new(AtomicBool::new(false)),
              seek_lock: None,
++            let_go: Default::default(),
          })));
  
          let inner = self.inner.borrow();
@@ -1724,7 +3018,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        if self.stream_type != StreamType::Stream && self.video_renderer.is_some() {
 +            watch_for_idleness(inner);
 +        }
-+        let (restart_fetch, show_frames, quiet, seeking, resume_sought, sought) = {
++        let (restart_fetch, show_frames, quiet, seeking, resume_sought, sought, last_place) = {
 +            let inner = inner.lock().unwrap();
 +            (
 +                inner.restart_fetch.clone(),
@@ -1733,6 +3027,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                inner.seeking.clone(),
 +                inner.resume_sought.clone(),
 +                inner.sought.clone(),
++                inner.last_place.clone(),
 +            )
 +        };
 +        if let Some(media_source) = self.media_source.as_ref() {
@@ -1767,7 +3062,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let _ = notify!(observer, PlayerEvent::EndOfStream);
          });
  
-@@ -716,14 +1697,49 @@
+@@ -716,14 +1958,49 @@
              let _ = notify!(observer, PlayerEvent::Error(error.to_string()));
          });
  
@@ -1820,17 +3115,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
              let state = match play_state {
                  gstreamer_play::PlayState::Buffering => Some(PlaybackState::Buffering),
-@@ -739,34 +1755,102 @@
+@@ -739,49 +2016,148 @@
  
          let observer = self.observer.clone();
          // Handle `position-update` signal.
 +        let quiet_ = quiet.clone();
          signal_adapter.connect_position_updated(move |_, position| {
+-            if let Some(seconds) = position.map(|p| p.seconds_f64()) {
+-                let _ = notify!(observer, PlayerEvent::PositionChanged(seconds));
 +            if quiet_.load(Ordering::Relaxed) {
 +                return;
 +            }
-             if let Some(seconds) = position.map(|p| p.seconds_f64()) {
-                 let _ = notify!(observer, PlayerEvent::PositionChanged(seconds));
++            if let Some(position) = position {
++                last_place.store(position.nseconds(), Ordering::Relaxed);
++                let _ = notify!(observer, PlayerEvent::PositionChanged(position.seconds_f64()));
              }
          });
  
@@ -1866,7 +3164,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                }
 +                return;
 +            }
-+            seeking.store(false, Ordering::Relaxed);
 +            // (kweb) GstPlay says with it where the pipeline is, and when that can't tell just
 +            // then, where it was when it last could: at a `play()` after the end GstPlay goes
 +            // to the start by itself, and the seek there comes on top of it. That was "done,
@@ -1877,7 +3174,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            let is_there = move |position: f64| {
 +                (position - sought.load(Ordering::Relaxed) as f64 / 1e9).abs() <= 0.5
 +            };
++            // (Until then a new speed goes to where it was sent, see `bring_speed`.)
++            let seeking = seeking.clone();
 +            if is_there(position) {
++                seeking.store(false, Ordering::Relaxed);
 +                let _ = notify!(observer, PlayerEvent::SeekDone(position));
 +                return;
 +            }
@@ -1898,6 +3198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                            break;
 +                        }
 +                    }
++                    seeking.store(false, Ordering::Relaxed);
 +                    let _ = notify!(observer, PlayerEvent::SeekDone(position));
 +                });
          });
@@ -1906,17 +3207,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 -        let weak_inner = Arc::downgrade(inner);
 +        let inner_weak = Arc::downgrade(inner);
          let observer = self.observer.clone();
++        // (kweb) How soon the file plays on after it had to stop.
++        let reading = inner.lock().unwrap().reading.clone();
++        let reading_ = reading.clone();
++        signal_adapter.connect_buffering(move |_, percent| reading_.has_ahead(percent));
++
          signal_adapter.connect_media_info_updated(move |_, info| {
 -            let Ok(metadata) = metadata_from_media_info(info) else {
++            // (kweb) Before a player is locked.
++            crate::collections::has_chosen();
 +            let Some(inner_clone) = HeldPlayer::of(&inner_weak) else {
                  return;
              };
 -
 -            let Some(inner_clone) = weak_inner.upgrade() else {
-+            let Ok(metadata) = metadata_from_media_info(info) else {
++            let Ok(mut metadata) = metadata_from_media_info(info) else {
                  return;
              };
 +
++            // (kweb: GstPlay tells of a medium first and asks how long it is right after, so its
++            // first news never has the length. A page that was quick saw `duration` as
++            // `Infinity` in `loadedmetadata`, as of a live stream, and nothing `seekable`, and
++            // its seek was dropped. A live stream has no answer here either. A media source's
++            // length is script's to say: its element knows of none for a moment and answers 0,
++            // for which a jump made then went to the start.)
++            if metadata.duration.is_none() {
++                let (pipeline, stream_type) = {
++                    let inner = inner_clone.lock().unwrap();
++                    (inner.player.pipeline(), inner.stream_type)
++                };
++                if stream_type != StreamType::MediaSource {
++                    metadata.duration = pipeline
++                        .query_duration::<gstreamer::ClockTime>()
++                        .filter(|length| !length.is_zero())
++                        .map(|length| time::Duration::from_nanos(length.nseconds()));
++                }
++            }
++
++            reading.begin(metadata.duration);
              let mut inner = inner_clone.lock().unwrap();
 +            inner.note_play_context();
  
@@ -1929,7 +3257,44 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
              // TODO: Workaround to generate expected `paused` state change event.
              // <https://github.com/servo/servo/issues/40740>
-@@ -820,9 +1904,12 @@
+             let mut send_pause_event = false;
+ 
+-            if inner.last_metadata.is_none() {
+-                if metadata.is_seekable && inner.playback_rate.get() != DEFAULT_PLAYBACK_RATE {
+-                    // The `paused` state change event will be fired after the
+-                    // seek initiated by the playback rate change has
+-                    // completed.
+-                    inner.player.set_rate(inner.playback_rate.get());
+-                } else if inner.play_state == gstreamer_play::PlayState::Paused {
+-                    // We need to send the paused event for non seekable push streams.
+-                    send_pause_event = true;
+-                }
++            let is_first = inner.last_metadata.is_none();
++            let has_speed = ![0., DEFAULT_PLAYBACK_RATE].contains(&inner.playback_rate.get());
++            // (With another speed the `paused` state change event will be fired after the
++            // seek initiated by the playback rate change has completed: `bring_speed` below.)
++            if is_first &&
++                !(metadata.is_seekable && has_speed) &&
++                inner.play_state == gstreamer_play::PlayState::Paused
++            {
++                // We need to send the paused event for non seekable push streams.
++                send_pause_event = true;
+             }
+ 
+             let new_duration = metadata.duration;
+@@ -817,12 +2193,24 @@
+             if send_pause_event {
+                 let _ = notify!(observer, PlayerEvent::StateChanged(PlaybackState::Paused));
+             }
++
++            // (kweb: the first news come on GstPlay's own thread.)
++            if is_first {
++                let instead = inner.bring_speed();
++                drop(inner);
++                if let Some(instead) = instead {
++                    instead();
++                }
++            }
          });
  
          // Handle `duration-changed` signal.
@@ -1943,7 +3308,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let duration = duration.map(|duration| {
                  time::Duration::new(
                      duration.seconds(),
-@@ -830,10 +1917,10 @@
+@@ -830,10 +2218,10 @@
                  )
              });
  
@@ -1957,18 +3322,52 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              if let Some(ref mut metadata) = inner.last_metadata &&
                  metadata.duration != duration
              {
-@@ -857,6 +1944,10 @@
+@@ -856,10 +2244,22 @@
+                 let observer = self.observer.clone();
                  let weak_video_renderer = Arc::downgrade(&video_renderer);
  
-                 move |sample: gstreamer::Sample| {
+-                move |sample: gstreamer::Sample| {
++                move |sample: gstreamer::Sample, late: bool| {
 +                    // (kweb: see `Idle`.)
 +                    if !show_frames.load(Ordering::Relaxed) {
 +                        return Ok(gstreamer::FlowSuccess::Ok);
 +                    }
++                    // (kweb: for `requestVideoFrameCallback()`.)
++                    let time = sample
++                        .segment()
++                        .and_then(|segment| segment.downcast_ref::<gstreamer::ClockTime>())
++                        .zip(sample.buffer().and_then(|buffer| buffer.pts()))
++                        .and_then(|(segment, pts)| segment.to_stream_time(pts))
++                        .map(|time| time.nseconds() as f64 / 1e9);
                      let Some(frame) = render.lock().unwrap().get_frame_from_sample(sample) else {
                          return Err(gstreamer::FlowError::Error);
                      };
-@@ -900,7 +1991,7 @@
++                    let frame = frame.with_time(time).with_late(late);
+ 
+                     match weak_video_renderer.upgrade() {
+                         Some(video_renderer) => {
+@@ -885,22 +2285,23 @@
+                                 video_sink
+                                     .pull_preroll()
+                                     .map_err(|_| gstreamer::FlowError::Eos)?,
++                                false,
+                             )
+                         }
+                     })
+                     .new_sample(move |video_sink| {
+-                        render_sample(
+-                            video_sink
+-                                .pull_sample()
+-                                .map_err(|_| gstreamer::FlowError::Eos)?,
+-                        )
++                        let sample = video_sink
++                            .pull_sample()
++                            .map_err(|_| gstreamer::FlowError::Eos)?;
++                        let late = is_late(video_sink, &sample);
++                        render_sample(sample, late)
+                     })
+                     .build(),
+             );
          };
  
          let (receiver, error_handler_id) = {
@@ -1977,7 +3376,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let inner = inner.lock().unwrap();
              let pipeline = inner.player.pipeline();
  
-@@ -910,12 +2001,57 @@
+@@ -910,21 +2311,82 @@
              let sender_clone = sender.clone();
              let is_ready_clone = self.is_ready.clone();
              let observer = self.observer.clone();
@@ -1993,6 +3392,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                  let mut inner = inner_clone.lock().unwrap();
                  let source = match inner.stream_type {
 +                    StreamType::MediaSource => {
++                        if source.factory().is_none_or(|factory| factory.name() != "kwebmsesrc") {
++                            return refuse_source(&source);
++                        }
 +                        // (kweb) The element is the media source's own: the media source
 +                        // opens on it, and says what it has around the playback position.
 +                        let media_source = media_source
@@ -2034,9 +3436,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                        PlayerSource::MediaSource(source)
 +                    },
                      StreamType::Seekable => {
-                         let servosrc = source
-                             .dynamic_cast::<ServoSrc>()
-@@ -934,6 +2070,8 @@
+-                        let servosrc = source
+-                            .dynamic_cast::<ServoSrc>()
+-                            .expect("Source element is expected to be a ServoSrc!");
++                        // (kweb) GStreamer has no other (`plugging.rs`). It had ended the
++                        // program here when a file named another one and GstPlay went there.
++                        let servosrc = match source.dynamic_cast::<ServoSrc>() {
++                            Ok(servosrc) => servosrc,
++                            Err(other) => return refuse_source(&other),
++                        };
+ 
+                         if inner.input_size > 0 {
+                             servosrc.set_size(inner.input_size as i64);
+                         }
+                         servosrc.set_seekable(inner.seekable);
++                        let observer_ = observer.clone();
++                        watch_for_nothing(
++                            &inner_weak,
++                            servosrc.upcast_ref(),
++                            inner.sound.play_context.clone(),
++                            waits_for_key.clone(),
++                            move |error| {
++                                let _ = notify!(observer_, PlayerEvent::Error(error));
++                            },
++                        );
+ 
+                         let sender_clone = sender.clone();
+                         let is_ready = is_ready_clone.clone();
+@@ -934,8 +2396,12 @@
                          let weak_servosrc = servosrc.downgrade();
                          let enough_data_ = inner.enough_data.clone();
                          let enough_data__ = inner.enough_data.clone();
@@ -2044,8 +3471,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                        let observer____ = observer.clone();
                          let seek_channel = Arc::new(Mutex::new(SeekChannel::new()));
                          inner.seek_lock = Some(seek_channel.lock().unwrap().sender());
++                        let let_go = inner.let_go.clone();
++                        let let_go_ = inner.let_go.clone();
                          servosrc.set_callbacks(
-@@ -949,6 +2087,24 @@
+                             gstreamer_app::AppSrcCallbacks::builder()
+                                 .need_data(move |_, _| {
+@@ -949,6 +2415,23 @@
                                      });
  
                                      enough_data_.store(false, Ordering::Relaxed);
@@ -2060,9 +3491,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                                            PlayerEvent::SeekData(0, channel.sender())
 +                                        )
 +                                        .is_ok() &&
-+                                            let Ok((_, ack_channel)) = channel
-+                                                .recv
-+                                                .try_recv_timeout(time::Duration::from_secs(10))
++                                            let Some((_, ack_channel)) = channel
++                                                .answer(&let_go_, Some(time::Duration::from_secs(10)))
 +                                        {
 +                                            let _ = ack_channel.send(());
 +                                        }
@@ -2070,11 +3500,84 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                                      let _ = notify!(observer_, PlayerEvent::NeedData);
                                  })
                                  .enough_data(move |_| {
-@@ -1079,15 +2235,67 @@
+@@ -959,6 +2442,10 @@
+                                     let Some(servosrc_) = weak_servosrc.upgrade() else {
+                                         return false;
+                                     };
++                                    // (kweb) Nobody is there to answer.
++                                    if let_go.load(Ordering::Relaxed) {
++                                        return false;
++                                    }
+                                     let (ret, ack_channel) = if servosrc_.set_seek_offset(offset) {
+                                         let _ = notify!(
+                                             observer___,
+@@ -967,16 +2454,19 @@
+                                                 seek_channel.lock().unwrap().sender()
+                                             )
+                                         );
+-                                        let (ret, ack_channel) =
+-                                            seek_channel.lock().unwrap()._await();
+-                                        (ret, Some(ack_channel))
++                                        match seek_channel.lock().unwrap().answer(&let_go, None) {
++                                            Some((ret, ack_channel)) => (ret, Some(ack_channel)),
++                                            None => (false, None),
++                                        }
+                                     } else {
+                                         (true, None)
+                                     };
+ 
+                                     servosrc_.set_seek_done();
+                                     if let Some(ack_channel) = ack_channel {
+-                                        ack_channel.send(()).unwrap();
++                                        // (kweb) Nobody waits for it any more when the element
++                                        // has been taken away meanwhile: no reason to fall over.
++                                        let _ = ack_channel.send(());
+                                     }
+                                     ret
+                                 })
+@@ -986,9 +2476,10 @@
+                         PlayerSource::Seekable(servosrc)
+                     },
+                     StreamType::Stream => {
+-                        let media_stream_src = source
+-                            .dynamic_cast::<ServoMediaStreamSrc>()
+-                            .expect("Source element is expected to be a ServoMediaStreamSrc!");
++                        let media_stream_src = match source.dynamic_cast::<ServoMediaStreamSrc>() {
++                            Ok(source) => source,
++                            Err(other) => return refuse_source(&other),
++                        };
+                         let sender_clone = sender.clone();
+                         is_ready_clone.call_once(|| {
+                             let _ = notify!(sender_clone, Ok(()));
+@@ -1077,17 +2568,91 @@
+     inner_player_proxy!(set_mute, muted, bool);
+     inner_player_proxy_getter!(muted, bool, DEFAULT_MUTED);
      inner_player_proxy!(set_playback_rate, playback_rate, f64);
++
++    fn set_preserves_pitch(&self, preserves: bool) {
++        if self.setup().is_ok() &&
++            let Some(inner) = self.inner.borrow().as_ref()
++        {
++            inner.lock().unwrap().set_preserves_pitch(preserves);
++        }
++    }
++
++    fn set_audio_renderer(&self, renderer: Arc<Mutex<dyn AudioRenderer>>) -> bool {
++        self.inner
++            .borrow()
++            .as_ref()
++            .is_some_and(|inner| inner.lock().unwrap().set_audio_renderer(&renderer))
++    }
++
      inner_player_proxy_getter!(playback_rate, f64, DEFAULT_PLAYBACK_RATE);
      inner_player_proxy!(push_data, data, Vec<u8>);
 -    inner_player_proxy!(seek, time, f64);
++
++    fn waiting_bytes(&self) -> u64 {
++        let inner = self.inner.borrow();
++        inner.as_ref().map_or(0, |inner| inner.lock().unwrap().waiting_bytes())
++    }
++
 +    fn seek(&self, time: f64) -> Result<(), PlayerError> {
 +        self.setup()?;
 +        let inner = self.inner.borrow();
@@ -2141,7 +3644,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      fn set_download_buffering_enabled(&self, enable: bool) -> Result<(), PlayerError> {
          // We can't use the default implementation because we need to set the
          // download_buffering_enabled flag before calling setup, which is where
-@@ -1102,6 +2310,147 @@
+@@ -1102,6 +2667,153 @@
      fn render_use_gl(&self) -> bool {
          self.render.lock().unwrap().is_gl()
      }
@@ -2260,6 +3763,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            .map_err(source_error)
 +    }
 +
++    fn source_came_to_nothing(&self, id: SourceBufferId) -> bool {
++        self.media_source()
++            .and_then(|media_source| media_source.buffer(id))
++            .is_ok_and(|buffer| buffer.came_to_nothing())
++    }
++
 +    fn source_end_of_stream(&self, how: SourceEnd) -> Result<(), SourceError> {
 +        self.media_source()?
 +            .source
@@ -2289,7 +3798,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  impl MediaInstance for GStreamerPlayer {
-@@ -1110,7 +2459,14 @@
+@@ -1110,7 +2822,14 @@
      }
  
      fn mute(&self, val: bool) -> Result<(), MediaInstanceError> {
@@ -2305,7 +3814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      fn suspend(&self) -> Result<(), MediaInstanceError> {
-@@ -1129,6 +2485,28 @@
+@@ -1129,6 +2848,33 @@
  impl Drop for GStreamerPlayer {
      fn drop(&mut self) {
          let _ = self.stop();
@@ -2323,7 +3832,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        if let Some(inner) = self.inner.borrow_mut().take() {
 +            // A seek that waits for script's answer gets none any more: it is called off, or
 +            // the player's threads could not end.
-+            let seek_lock = inner.lock().unwrap().seek_lock.take();
++            // (And none that comes after this one is asked: `let_go`.)
++            let seek_lock = {
++                let mut inner = inner.lock().unwrap();
++                inner.let_go.store(true, Ordering::Relaxed);
++                inner.seek_lock.take()
++            };
 +            if let Some(seek_lock) = seek_lock &&
 +                let Some((ack_sender, _)) = generic_channel::channel::<()>()
 +            {
@@ -2334,7 +3848,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let (tx_ack, rx_ack) = mpsc::channel();
          let _ = self
              .backend_chan
-@@ -1140,41 +2518,5 @@
+@@ -1140,41 +2886,5 @@
                  tx_ack,
              });
          let _ = rx_ack.recv();
@@ -2376,56 +3890,1396 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 -        }
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/plugging.rs b/servo-media-gstreamer/plugging.rs
+--- a/servo-media-gstreamer/plugging.rs
++++ b/servo-media-gstreamer/plugging.rs
+@@ -0,0 +1,157 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) What GStreamer may plug by itself.
++//!
++//! A player is handed a file and finds out what is in it. A file may also be no medium but a list
++//! of others: a playlist (HLS, DASH, Smooth Streaming), or a QuickTime film that only says where
++//! the film is. GStreamer goes to what such a file names by itself, over the network and among the
++//! user's files, and no rule of the browser's (blocker, CORS, proxy, cookies) hears of it. So:
++//!
++//! * only the demuxers named here take part ([`DEMUXERS`]); they read the one file they are given;
++//! * no address is opened but kweb's own ([`SOURCES`]);
++//! * a file that names another one instead of being one is an error, as in Firefox and Chromium
++//!   (`collections.rs`, which hears of it before GstPlay does).
++//!
++//! What is sent through media sources (hls.js, dash.js) is fetched by the page, and not concerned.
++
++use gstreamer::prelude::*;
++
++/// The demuxers for the types kweb says it plays (`registry_scanner.rs`), and for those that it
++/// does not name, but plays when it is given one: AIFF, AU, AVI, FLV, MPEG's streams, ASF.
++const DEMUXERS: &[&str] = &[
++    "qtdemux",
++    "matroskademux",
++    "oggdemux",
++    "wavparse",
++    // Tags before and after the sound of an MP3.
++    "id3demux",
++    "apedemux",
++    "aiffparse",
++    "auparse",
++    "avidemux",
++    "flvdemux",
++    "tsdemux",
++    "mpegpsdemux",
++    "asfdemux",
++];
++
++/// The elements that addresses may lead to: kweb's own, and what a program gives its data to.
++const SOURCES: &[&str] = &["servosrc", "servomediastreamsrc", "kwebmsesrc", "appsrc"];
++
++/// Whether an element of this kind takes files apart, or fetches more of them.
++fn is_demuxer(kind: &str) -> bool {
++    kind.split('/').any(|word| matches!(word, "Demuxer" | "Adaptive"))
++}
++
++/// To be called once GStreamer is there, before anything is played.
++pub(crate) fn restrict() {
++    let registry = gstreamer::Registry::get();
++    // An element that is taken out comes back when its plugin is loaded for another one. This
++    // plugin has the source for files, and every player loads it (queues, typefind). The others
++    // that have a source are not loaded for playing.
++    if let Some(core) = registry.find_plugin("coreelements") &&
++        let Err(error) = core.load()
++    {
++        log::warn!("kweb: GStreamer's core elements were not loaded: {error}");
++    }
++    for feature in registry.features(gstreamer::ElementFactory::static_type()) {
++        let Ok(factory) = feature.downcast::<gstreamer::ElementFactory>() else {
++            continue;
++        };
++        let name = factory.name();
++        if factory.uri_type() == gstreamer::URIType::Src {
++            // (A rank of none would not do: addresses are opened by whatever there is.)
++            if !SOURCES.contains(&name.as_str()) {
++                registry.remove_feature(&factory);
++            }
++        } else if !DEMUXERS.contains(&name.as_str()) &&
++            factory.metadata(gstreamer::ELEMENT_METADATA_KLASS).is_some_and(is_demuxer)
++        {
++            // (The rank stays when the plugin is loaded: libav's has demuxers and decoders.)
++            factory.set_rank(gstreamer::Rank::NONE);
++        }
++    }
++}
++
++/// The error for a message that tells whoever plays a file to go to another one, if it is one.
++pub(crate) fn refuse_redirect(message: &gstreamer::Message) -> Option<gstreamer::Message> {
++    let gstreamer::MessageView::Element(element) = message.view() else {
++        return None;
++    };
++    if element.structure()?.name() != "redirect" {
++        return None;
++    }
++    let error = gstreamer::message::Error::builder(
++        gstreamer::StreamError::WrongType,
++        "The file only names another one",
++    );
++    Some(match message.src() {
++        Some(source) => error.src(source).build(),
++        None => error.build(),
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn kinds() {
++        assert!(is_demuxer("Codec/Demuxer") && is_demuxer("Codec/Demuxer/Adaptive"));
++        assert!(!is_demuxer("Codec/Decoder/Audio") && !is_demuxer("Codec/Parser/Converter/Video"));
++    }
++
++    #[test]
++    fn nothing_is_opened_by_address() {
++        if gstreamer::init().is_err() {
++            return;
++        }
++        restrict();
++        // Loads their plugins, which must not bring back what was taken out.
++        for name in ["queue", "typefind", "avdec_h264", "tsparse"] {
++            let _ = gstreamer::ElementFactory::make(name).build();
++        }
++        for address in [
++            "file:///etc/hostname",
++            "http://127.0.0.1:1/",
++            "https://127.0.0.1:1/",
++            "rtsp://127.0.0.1:1/",
++            "data:text/plain,x",
++            "splitmux:///tmp/x*.mp4",
++        ] {
++            let source =
++                gstreamer::Element::make_from_uri(gstreamer::URIType::Src, address, None);
++            assert!(source.is_err(), "{address}: {source:?}");
++        }
++        let plugged = gstreamer::ElementFactory::factories_with_type(
++            gstreamer::ElementFactoryType::DEMUXER,
++            gstreamer::Rank::MARGINAL,
++        );
++        for factory in plugged {
++            assert!(DEMUXERS.contains(&factory.name().as_str()), "{}", factory.name());
++        }
++        // The common ones are there.
++        for name in &DEMUXERS[..4] {
++            let factory = gstreamer::ElementFactory::find(name);
++            assert!(factory.is_none_or(|factory| factory.rank() >= gstreamer::Rank::MARGINAL));
++        }
++    }
++
++    #[test]
++    fn redirects() {
++        if gstreamer::init().is_err() {
++            return;
++        }
++        let says = |name: &str| {
++            let structure = gstreamer::Structure::builder(name)
++                .field("new-location", "http://127.0.0.1:1/")
++                .build();
++            refuse_redirect(&gstreamer::message::Element::new(structure))
++        };
++        assert!(says("redirect").is_some_and(|m| m.type_() == gstreamer::MessageType::Error));
++        assert!(says("missing-plugin").is_none());
++        assert!(refuse_redirect(&gstreamer::message::Eos::new()).is_none());
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/reading.rs b/servo-media-gstreamer/reading.rs
+--- a/servo-media-gstreamer/reading.rs
++++ b/servo-media-gstreamer/reading.rs
+@@ -0,0 +1,727 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Files begin to play as soon as there is something to play, not when all has come.
++//!
++//! `downloadbuffer` keeps what has come of a file, and those who find out what is in it read from
++//! there: `typefind`, then a demuxer. They go all over the file: to its end for tags, to its
++//! middle for MP3, to an index. This is what made a film of 20 MB begin after 50 seconds at
++//! 400 kB/s, in Firefox after half a second:
++//!
++//! * When the end of a file has come, `downloadbuffer` goes back to what is missing by itself. If
++//!   it is asked for another place in that moment, it forgets that, and who asked waits until the
++//!   file has come up to there. So who reads waits until it has gone back ([`Reading::pause`]).
++//! * What a file is was found out twice, first from its start. If that says it for sure
++//!   ([`SURE_TYPES`]), once is enough, and nobody goes to the middle or to the end.
++//! * It played when five seconds of the download were there, however long they play. Now that is
++//!   about one second of the film ([`Reading::begin`]), and more after it had to stop.
++//! * Of a film in pieces `qtdemux` looks at the next piece's start early. More than 512 KB ahead,
++//!   `downloadbuffer` went there, and back for what it had left out, and lost count of what is
++//!   there. While a film plays, what comes soon anyway is waited for ([`Download::comes_soon`]).
++//! * `downloadbuffer` counts from who reads to where it writes. After a jump to what is there
++//!   already, while it was loading elsewhere, that was nothing, and the film stood until the
++//!   download came by. Now what is there counts ([`Reading::correct`]).
++//!
++//! A server may know no ranges, and send a file only whole, from its start. Then the end is there
++//! when all is. So nobody who can do without gets to go there before the medium has begun:
++//!
++//! * the last bytes of a file ([`TAIL`]), where tags are and where an MP4 in pieces says where its
++//!   index is, read as zeros as long as they are far off;
++//! * `matroskademux`, whose index may be larger, goes there only if it knows how long the file is,
++//!   and is not told.
++//!
++//! (An MP4's `moov` at the end there is no way without; and `oggdemux` finds out there how long a
++//! file plays. That these come only once, and not anew for each place the player goes to, is
++//! `servo_media_player::whole_file`'s.)
++
++use std::ops::Range;
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
++use std::sync::{Arc, Mutex, MutexGuard};
++use std::time::{Duration, Instant};
++
++use glib::translate::{FromGlibPtrBorrow, IntoGlibPtr, ToGlibPtr};
++use gstreamer::prelude::*;
++
++/// The types of files that begin with a sign of their own.
++const SURE_TYPES: &[&str] = &[
++    "video/quicktime",
++    "audio/x-m4a",
++    "application/x-3gp",
++    "video/webm",
++    "audio/webm",
++    "video/x-matroska",
++    "audio/x-matroska",
++    "application/ogg",
++    "audio/ogg",
++    "video/ogg",
++    "audio/x-wav",
++    "audio/x-flac",
++    "application/x-id3",
++];
++
++/// The end of a file that is not worth waiting for: the largest tag of a fixed size (ID3v1).
++const TAIL: u64 = 128;
++
++/// What is no further off than this is waited for.
++const NEAR: u64 = 64 * 1024;
++
++/// How long `downloadbuffer` may take to begin with going back, to be done with it once the way
++/// is free, and to go there (a request to the server) at most.
++const TO_BEGIN: Duration = Duration::from_millis(50);
++const TO_END: Duration = Duration::from_millis(5);
++const TO_GO: Duration = Duration::from_secs(30);
++
++/// How far ahead `downloadbuffer` waits for what comes, and goes there if it is more.
++const GOES_THERE: u64 = 512 * 1024;
++
++/// What comes in this time is worth waiting for, if there is no reason to go there: after a jump
++/// in the film there is one, for so long. And the download has stopped if nothing came for so long.
++const SOON: Duration = Duration::from_secs(10);
++const AFTER_JUMP: Duration = Duration::from_secs(3);
++const HAS_STOPPED: Duration = Duration::from_secs(2);
++
++/// Shorter, and the film did not stop: that is the demuxer looking at another place in the file.
++const A_STOP: Duration = Duration::from_millis(300);
++
++/// How much has to be there for a file to play: at least, for a start at most, and at most.
++const LEAST_AHEAD: u64 = 64 * 1024;
++const MOST_AT_START: u64 = 1024 * 1024;
++const MOST_AHEAD: u64 = 10 * 1024 * 1024;
++
++/// What is known of a player's file, and of those who read it.
++#[derive(Default)]
++pub(crate) struct Reading {
++    /// The server sends it only whole.
++    has_no_ranges: AtomicBool,
++    size: AtomicU64,
++    /// It is known what is in the file.
++    has_begun: AtomicBool,
++    download: Mutex<Download>,
++}
++
++/// What `downloadbuffer` has and does.
++#[derive(Default)]
++struct Download {
++    element: glib::WeakRef<gstreamer::Element>,
++    come: Vec<Range<u64>>,
++    /// It goes elsewhere in the file until then, and hears nothing.
++    busy_until: Option<Instant>,
++    /// What comes now, without a break: since when, how much, the last of it, and up to where.
++    since: Option<Instant>,
++    came: u64,
++    came_last: Option<Instant>,
++    comes_to: u64,
++    /// The last jump in the film.
++    jumped: Option<Instant>,
++    /// The places up to which was read last, and before.
++    reads: Option<(u64, u64)>,
++    /// How much has to be ahead for playing.
++    wanted_ahead: u64,
++    /// Whether it was ever, and since when it isn't: `None` too if more was wanted for that.
++    was_enough: bool,
++    stopped: Option<Instant>,
++}
++
++impl Download {
++    fn is_busy(&self) -> bool {
++        self.busy_until.is_some_and(|end| Instant::now() < end)
++    }
++
++    /// Whether all of this has come.
++    fn has(&self, wanted: Range<u64>) -> bool {
++        self.come.iter().any(|range| range.start <= wanted.start && wanted.end <= range.end)
++    }
++
++    /// So much has come, up to this place.
++    fn count(&mut self, bytes: u64, end: u64, now: Instant) {
++        if self.comes_to + bytes != end ||
++            self.came_last.is_none_or(|last| now - last > HAS_STOPPED)
++        {
++            self.since = Some(now);
++            self.came = 0;
++        }
++        self.came += bytes;
++        self.came_last = Some(now);
++        self.comes_to = end;
++    }
++
++    /// Whether the download comes to this place soon, for nobody to have to go there.
++    fn comes_soon(&self, place: u64, now: Instant) -> bool {
++        let (Some(since), Some(last)) = (self.since, self.came_last) else {
++            return false;
++        };
++        let Some(distance) = place.checked_sub(self.comes_to) else {
++            return false;
++        };
++        if self.jumped.is_some_and(|jumped| now - jumped < AFTER_JUMP) ||
++            now.saturating_duration_since(last) > HAS_STOPPED
++        {
++            return false;
++        }
++        let a_second = self.came as f64 / now.saturating_duration_since(since).as_secs_f64().max(0.1);
++        distance > GOES_THERE && distance as f64 <= a_second * SOON.as_secs_f64()
++    }
++
++    fn note_read(&mut self, end: u64) {
++        self.reads = Some((end, self.reads.map_or(end, |(last, _)| last)));
++    }
++
++    /// Whether there is enough from where the film is read, in a file of this size. (One look
++    /// further ahead is not where that is.) If the download is elsewhere, that is all there is:
++    /// more comes only when it has been read, and the download is called there.
++    fn is_enough_there(&self, size: u64) -> bool {
++        let Some(place) = self.reads.map(|(last, before)| last.min(before)) else {
++            return false;
++        };
++        let wanted = self.wanted_ahead.max(LEAST_AHEAD);
++        self.come
++            .iter()
++            .filter(|range| range.start <= place && place <= range.end)
++            .any(|range| {
++                let comes_here = range.start <= self.comes_to && self.comes_to <= range.end;
++                range.end >= size || range.end - place >= if comes_here { wanted } else { 1 }
++            })
++    }
++
++    /// A part of the file has come. Whether it goes up to what was there.
++    fn add(&mut self, mut part: Range<u64>) -> bool {
++        // (Nearly always the one it follows.)
++        if let [only] = &mut self.come[..] &&
++            only.end == part.start
++        {
++            only.end = part.end;
++            return false;
++        }
++        // (A short stretch that is there already, it takes once more, and goes nowhere.)
++        let has_met_another = self
++            .come
++            .iter()
++            .any(|range| range.contains(&part.end) && !range.contains(&part.start));
++        self.come.retain(|range| {
++            let is_apart = range.end < part.start || part.end < range.start;
++            if !is_apart {
++                part = part.start.min(range.start)..part.end.max(range.end);
++            }
++            is_apart
++        });
++        self.come.push(part);
++        has_met_another
++    }
++}
++
++impl Reading {
++    pub(crate) fn set_has_no_ranges(&self, it_has_not: bool) {
++        self.has_no_ranges.store(it_has_not, Ordering::Relaxed);
++    }
++
++    pub(crate) fn set_size(&self, size: u64) {
++        self.size.store(size, Ordering::Relaxed);
++    }
++
++    fn download(&self) -> MutexGuard<'_, Download> {
++        self.download.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
++    }
++
++    /// Has it play when so much is ahead.
++    fn want_ahead(&self, bytes: u64) {
++        let bytes = bytes.clamp(LEAST_AHEAD, MOST_AHEAD);
++        let element = {
++            let mut download = self.download();
++            download.wanted_ahead = bytes;
++            download.element.upgrade()
++        };
++        // (Not while it is locked: the element says at once how much of that is there, and that
++        // comes to `has_ahead`.)
++        if let Some(element) = element {
++            element.set_property("max-size-bytes", bytes as u32);
++        }
++    }
++
++    /// It is known what is in the file, and mostly how long it plays: it can play when a second
++    /// of it is there. (If the file doesn't say, `length` is that of its first piece.)
++    pub(crate) fn begin(&self, length: Option<Duration>) {
++        if self.has_begun.swap(true, Ordering::Relaxed) {
++            return;
++        }
++        let size = self.size.load(Ordering::Relaxed);
++        if let Some(length) = length &&
++            !length.is_zero() &&
++            size > 0
++        {
++            let second = (size as f64 / length.as_secs_f64()) as u64;
++            self.want_ahead(second.min(MOST_AT_START));
++        }
++    }
++
++    /// What GstPlay is to hear instead of this message of the pipeline's, if that says that there
++    /// is too little for playing, and it is not so.
++    pub(crate) fn correct(&self, message: &gstreamer::MessageRef) -> Option<gstreamer::Message> {
++        let gstreamer::MessageView::Buffering(buffering) = message.view() else {
++            return None;
++        };
++        let size = self.size.load(Ordering::Relaxed);
++        let is_wrong = buffering.percent() < 100 &&
++            size > 0 &&
++            self.has_begun.load(Ordering::Relaxed) &&
++            self.download().is_enough_there(size);
++        is_wrong.then(|| {
++            let correct = gstreamer::message::Buffering::builder(100);
++            match message.src() {
++                Some(source) => correct.src(source).build(),
++                None => correct.build(),
++            }
++        })
++    }
++
++    /// GStreamer says how much of what is wanted for playing is there. If it had to stop for more,
++    /// the file comes too slowly: more is wanted, for it not to stop every second.
++    ///
++    /// Not to be called by who posts that message: `urisourcebin` holds a lock meanwhile that it
++    /// takes again when `downloadbuffer` answers to [`Reading::want_ahead`] with another. A film
++    /// that had stopped once never went on.
++    pub(crate) fn has_ahead(&self, percent: i32) {
++        self.has_ahead_at(percent, Instant::now());
++    }
++
++    fn has_ahead_at(&self, percent: i32, now: Instant) {
++        if !self.has_begun.load(Ordering::Relaxed) {
++            return;
++        }
++        let wanted = {
++            let mut download = self.download();
++            if percent >= 100 {
++                download.was_enough = true;
++                download.stopped = None;
++                return;
++            }
++            if std::mem::replace(&mut download.was_enough, false) {
++                download.stopped = Some(now);
++            }
++            if download.stopped.is_none_or(|stopped| now - stopped < A_STOP) {
++                return;
++            }
++            download.stopped = None;
++            download.wanted_ahead
++        };
++        if wanted > 0 {
++            self.want_ahead(wanted * 2);
++        }
++    }
++
++    /// Waits until `downloadbuffer` can hear what is wanted, or needn't go there for it, if it
++    /// does not have that.
++    fn pause(&self, wanted: Range<u64>, is_over: impl Fn() -> bool) {
++        loop {
++            let download = self.download();
++            let is_worth_it = download.is_busy() ||
++                self.has_begun.load(Ordering::Relaxed) &&
++                    download.comes_soon(wanted.start, Instant::now());
++            if !is_worth_it || download.has(wanted.clone()) || is_over() {
++                return;
++            }
++            drop(download);
++            std::thread::sleep(Duration::from_millis(1));
++        }
++    }
++
++    /// Whether what is at the end of the file is not to be gone for yet.
++    fn avoids_the_end(&self) -> bool {
++        self.has_no_ranges.load(Ordering::Relaxed) && !self.has_begun.load(Ordering::Relaxed)
++    }
++
++    /// How much there is to read from here on, if that is only read in case there is something,
++    /// and would have to be waited for. (`typefind` reads 4096 bytes wherever it looks.)
++    fn far_tail(&self, offset: u64) -> Option<usize> {
++        let size = self.size.load(Ordering::Relaxed);
++        if !self.avoids_the_end() || size <= TAIL || !(size - TAIL..size).contains(&offset) {
++            return None;
++        }
++        let download = self.download();
++        let come = download.come.iter().filter(|range| range.start <= offset);
++        let come = come.map(|range| range.end).max().unwrap_or(0);
++        (offset > come.saturating_add(NEAR)).then(|| (size - offset) as usize)
++    }
++}
++
++/// To be called for each element that a player's pipeline gets, with the one it was put into.
++pub(crate) fn watch(
++    element: &gstreamer::Element,
++    parent: Option<&gstreamer::Bin>,
++    reading: &Arc<Reading>,
++) {
++    let name = element.factory().map(|factory| factory.name());
++    match name.as_deref() {
++        // (None is there for a file of unknown size: that is read from start to end as it is.)
++        Some("downloadbuffer") => {
++            if let (Some(sink), Some(source)) =
++                (element.static_pad("sink"), element.static_pad("src"))
++            {
++                reading.has_begun.store(false, Ordering::Relaxed);
++                *reading.download() =
++                    Download { element: element.downgrade(), ..Default::default() };
++                watch_what_comes(&sink, reading);
++                watch_who_reads(&source, reading);
++            }
++        },
++        Some("matroskademux") => hide_length(element, reading),
++        Some("parsebin") => {
++            if let Some(found) = parent.and_then(found_type) {
++                element.set_property("sink-caps", found);
++            }
++        },
++        _ => {},
++    }
++}
++
++/// What `urisourcebin` has found out a file is, from its first bytes, before it makes the
++/// `parsebin` that would find it out again.
++fn found_type(bin: &gstreamer::Bin) -> Option<gstreamer::Caps> {
++    let is_typefind = |element: &gstreamer::Element| {
++        element.factory().is_some_and(|factory| factory.name() == "typefind")
++    };
++    let caps = bin
++        .children()
++        .iter()
++        .filter(|element| is_typefind(element))
++        .find_map(|element| element.property::<Option<gstreamer::Caps>>("caps"))?;
++    let is_sure = SURE_TYPES.contains(&caps.structure(0)?.name().as_str());
++    is_sure.then_some(caps)
++}
++
++fn watch_what_comes(sink: &gstreamer::Pad, reading: &Arc<Reading>) {
++    let reading_ = reading.clone();
++    sink.add_probe(gstreamer::PadProbeType::BUFFER, move |_, info| {
++        if let Some(gstreamer::PadProbeData::Buffer(buffer)) = &info.data &&
++            let Some(end) = buffer.offset().checked_add(buffer.size() as u64)
++        {
++            let mut download = reading_.download();
++            // (What comes while it goes elsewhere is dropped by it.)
++            if !download.is_busy() {
++                download.count(buffer.size() as u64, end, Instant::now());
++                let has_met_another = download.add(buffer.offset()..end);
++                // With the last piece of the file, or of a part that was missing, it goes on to
++                // what else is missing.
++                let is_at_end = end >= reading_.size.load(Ordering::Relaxed);
++                download.busy_until = (is_at_end || has_met_another).then(|| Instant::now() + TO_BEGIN);
++            }
++        }
++        gstreamer::PadProbeReturn::Ok
++    });
++
++    let reading = reading.clone();
++    let events = gstreamer::PadProbeType::EVENT_UPSTREAM |
++        gstreamer::PadProbeType::EVENT_DOWNSTREAM |
++        gstreamer::PadProbeType::EVENT_FLUSH;
++    sink.add_probe(events, move |_, info| {
++        if let Some(gstreamer::PadProbeData::Event(event)) = &info.data {
++            let busy_until = match event.type_() {
++                gstreamer::EventType::Seek => Some(Instant::now() + TO_GO),
++                // It hears again when it has dealt with this.
++                gstreamer::EventType::FlushStop => Some(Instant::now() + TO_END),
++                gstreamer::EventType::Segment | gstreamer::EventType::Eos => None,
++                _ => return gstreamer::PadProbeReturn::Ok,
++            };
++            reading.download().busy_until = busy_until;
++        }
++        gstreamer::PadProbeReturn::Ok
++    });
++}
++
++fn watch_who_reads(source: &gstreamer::Pad, reading: &Arc<Reading>) {
++    // A demuxer that is told to go elsewhere in the film has those before it stop first.
++    let reading_ = reading.clone();
++    let flushes = gstreamer::PadProbeType::EVENT_UPSTREAM | gstreamer::PadProbeType::EVENT_FLUSH;
++    source.add_probe(flushes, move |_, info| {
++        if let Some(gstreamer::PadProbeData::Event(event)) = &info.data &&
++            event.type_() == gstreamer::EventType::FlushStart
++        {
++            let mut download = reading_.download();
++            download.jumped = Some(Instant::now());
++            download.reads = None;
++        }
++        gstreamer::PadProbeReturn::Ok
++    });
++
++    unsafe extern "C" fn before_reading(
++        pad: *mut gstreamer::ffi::GstPad,
++        info: *mut gstreamer::ffi::GstPadProbeInfo,
++        reading: glib::ffi::gpointer,
++    ) -> gstreamer::ffi::GstPadProbeReturn {
++        // Safety: the pad gives itself, a probe that is its own, and what it was given with the
++        // callback.
++        let (pad, info, reading) = unsafe {
++            (
++                gstreamer::Pad::from_glib_borrow(pad),
++                &mut *info,
++                &*(reading as *const Reading),
++            )
++        };
++        // (`OK` would have a probe of this kind block.)
++        let pass = gstreamer::ffi::GST_PAD_PROBE_PASS;
++        if !info.data.is_null() {
++            return pass;
++        }
++        let Some(tail) = reading.far_tail(info.offset) else {
++            let size = reading.size.load(Ordering::Relaxed);
++            let end = info.offset.saturating_add(info.size.into()).min(size);
++            let is_stopping = || pad.pad_flags().contains(gstreamer::PadFlags::FLUSHING);
++            reading.pause(info.offset..end, is_stopping);
++            reading.download().note_read(end);
++            return pass;
++        };
++        let mut zeros = gstreamer::Buffer::from_slice(vec![0_u8; tail.min(info.size as usize)]);
++        let end = info.offset + zeros.size() as u64;
++        if let Some(zeros) = zeros.get_mut() {
++            zeros.set_offset(info.offset);
++            zeros.set_offset_end(end);
++        }
++        // It takes the place of what would have been read.
++        info.data = zeros.into_glib_ptr().cast();
++        gstreamer::ffi::GST_PAD_PROBE_DROP
++    }
++    unsafe extern "C" fn let_go(reading: glib::ffi::gpointer) {
++        // Safety: from `into_raw` below, and called once.
++        drop(unsafe { Arc::from_raw(reading as *const Reading) });
++    }
++    // Safety: the pad is alive, and has the callback's data until it calls `let_go`. (The
++    // binding's own way has none to give a buffer to who reads.)
++    unsafe {
++        gstreamer::ffi::gst_pad_add_probe(
++            source.to_glib_none().0,
++            gstreamer::ffi::GST_PAD_PROBE_TYPE_PULL | gstreamer::ffi::GST_PAD_PROBE_TYPE_BLOCK,
++            Some(before_reading),
++            Arc::into_raw(reading.clone()) as glib::ffi::gpointer,
++            Some(let_go),
++        );
++    }
++}
++
++fn hide_length(demuxer: &gstreamer::Element, reading: &Arc<Reading>) {
++    let Some(sink) = demuxer.static_pad("sink") else {
++        return;
++    };
++    let reading = reading.clone();
++    let asked = gstreamer::PadProbeType::QUERY_UPSTREAM | gstreamer::PadProbeType::PUSH;
++    sink.add_probe(asked, move |_, info| {
++        if reading.avoids_the_end() &&
++            let Some(gstreamer::PadProbeData::Query(query)) = &info.data &&
++            let gstreamer::QueryView::Duration(query) = query.view() &&
++            query.format() == gstreamer::Format::Bytes
++        {
++            // (The answer is that nobody knows.)
++            return gstreamer::PadProbeReturn::Drop;
++        }
++        gstreamer::PadProbeReturn::Ok
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn parts_that_come() {
++        let mut download = Download::default();
++        assert!(!download.add(0..10) && !download.add(10..20));
++        assert_eq!(download.come, [0..20]);
++        assert!(!download.add(50..60) && !download.add(60..70));
++        assert!(download.has(0..20) && download.has(55..65));
++        assert!(!download.has(15..25) && !download.has(30..40) && !download.has(15..55));
++        assert!(!download.add(20..40));
++        // Up to what was there.
++        assert!(download.add(40..50));
++        assert_eq!(download.come, [0..70]);
++        assert!(!download.add(60..70) && !download.add(5..5));
++        assert_eq!(download.come, [0..70]);
++    }
++
++    #[test]
++    fn far_tails() {
++        let reading = Reading::default();
++        reading.set_size(1_000_000);
++        // Other servers are asked.
++        assert_eq!(reading.far_tail(999_872), None);
++        reading.set_has_no_ranges(true);
++        assert_eq!(reading.far_tail(999_872), Some(128));
++        assert_eq!(reading.far_tail(999_984), Some(16));
++        // More than that, or beyond the end.
++        assert_eq!(reading.far_tail(999_871), None);
++        assert_eq!(reading.far_tail(1_000_000), None);
++        reading.download().add(0..950_000);
++        assert_eq!(reading.far_tail(999_872), None);
++        *reading.download() = Default::default();
++        assert_eq!(reading.far_tail(999_872), Some(128));
++        reading.begin(None);
++        assert_eq!(reading.far_tail(999_872), None);
++        assert_eq!(Reading::default().far_tail(0), None);
++        assert_eq!(Reading::default().far_tail(u64::MAX), None);
++    }
++
++    #[test]
++    fn enough_to_play() {
++        let after = |size: u64, seconds: u64| {
++            let reading = Reading::default();
++            reading.set_size(size);
++            reading.has_ahead(100);
++            reading.begin(Some(Duration::from_secs(seconds)));
++            reading
++        };
++        let wanted = |reading: &Reading| reading.download().wanted_ahead;
++        assert_eq!(wanted(&after(20_000_000, 100)), 200_000);
++        assert_eq!(wanted(&after(1_000, 100)), LEAST_AHEAD);
++        assert_eq!(wanted(&after(2_000_000_000, 10)), MOST_AT_START);
++        assert_eq!(wanted(&after(2_000_000, 0)), 0);
++        // The file goes on being as it was when more news of it come.
++        let reading = after(20_000_000, 100);
++        reading.begin(Some(Duration::from_secs(1)));
++        assert_eq!(wanted(&reading), 200_000);
++        for percent in [20, 60, 100] {
++            reading.has_ahead(percent);
++        }
++        assert_eq!(wanted(&reading), 200_000);
++        // It only looked elsewhere.
++        let start = Instant::now();
++        let at = |ms| start + Duration::from_millis(ms);
++        for (percent, ms) in [(3, 0), (5, 30), (100, 40), (2, 1000), (100, 1100)] {
++            reading.has_ahead_at(percent, at(ms));
++        }
++        assert_eq!(wanted(&reading), 200_000);
++        // It had to stop.
++        for (percent, ms) in [(5, 2000), (30, 2500), (20, 3000), (60, 4000), (100, 5000)] {
++            reading.has_ahead_at(percent, at(ms));
++        }
++        assert_eq!(wanted(&reading), 400_000);
++        for time in 0..20 {
++            for (percent, ms) in [(5, 0), (6, 400), (100, 900)] {
++                reading.has_ahead_at(percent, at(6000 + time * 1000 + ms));
++            }
++        }
++        assert_eq!(wanted(&reading), MOST_AHEAD);
++    }
++
++    #[test]
++    fn what_comes_soon() {
++        let start = Instant::now();
++        let at = |ms| start + Duration::from_millis(ms);
++        let mut download = Download::default();
++        assert!(!download.comes_soon(1_000_000, start));
++        // 400 KB a second.
++        for tenth in 0..=10 {
++            download.count(40_000, 40_000 * (tenth + 1), at(tenth * 100));
++        }
++        let come = 440_000;
++        assert!(download.comes_soon(come + 1_000_000, at(1000)));
++        // Near enough for `downloadbuffer`; too far; there.
++        assert!(!download.comes_soon(come + 500_000, at(1000)));
++        assert!(!download.comes_soon(come + 6_000_000, at(1000)));
++        assert!(!download.comes_soon(come - 1, at(1000)));
++        // It has stopped, or the film was told to go there.
++        assert!(!download.comes_soon(come + 1_000_000, at(3100)));
++        download.jumped = Some(at(900));
++        assert!(!download.comes_soon(come + 1_000_000, at(1000)));
++        download.jumped = Some(at(0));
++        download.count(1_000, come + 1_000, at(3000));
++        assert!(download.comes_soon(come + 1_000_000, at(3100)));
++        // Elsewhere it is counted anew.
++        download.count(1_000, 90_001_000, at(3200));
++        assert_eq!(download.came, 1_000);
++    }
++
++    #[test]
++    fn enough_where_it_is_read() {
++        let mut download = Download { wanted_ahead: 100_000, ..Default::default() };
++        let size = 10_000_000;
++        assert!(!download.is_enough_there(size));
++        download.add(0..500_000);
++        download.comes_to = 500_000;
++        download.add(9_950_000..size);
++        download.note_read(300_000);
++        assert!(download.is_enough_there(size));
++        // A look ahead, and back.
++        download.note_read(9_000_000);
++        assert!(download.is_enough_there(size));
++        download.note_read(410_000);
++        assert!(!download.is_enough_there(size));
++        // The download is elsewhere.
++        download.comes_to = 6_000_000;
++        assert!(download.is_enough_there(size));
++        download.note_read(500_000);
++        download.note_read(500_000);
++        assert!(!download.is_enough_there(size));
++        // On to where nothing is, and to the end.
++        download.note_read(9_000_000);
++        download.note_read(9_010_000);
++        assert!(!download.is_enough_there(size));
++        download.note_read(9_960_000);
++        download.note_read(9_970_000);
++        assert!(download.is_enough_there(size));
++    }
++
++    #[test]
++    fn waits_while_it_goes_elsewhere() {
++        let reading = Reading::default();
++        let took = |wanted: Range<u64>, is_over: bool| {
++            let start = Instant::now();
++            reading.pause(wanted, || is_over);
++            start.elapsed() >= Duration::from_millis(100)
++        };
++        assert!(!took(0..10, false));
++        reading.download().add(0..10);
++        reading.download().busy_until = Some(Instant::now() + Duration::from_millis(100));
++        assert!(!took(0..10, false) && !took(5..20, true));
++        reading.download().busy_until = Some(Instant::now() + Duration::from_millis(100));
++        assert!(took(5..20, false));
++        assert!(!took(5..20, false));
++    }
++
++    #[test]
++    fn a_file_that_comes_slowly() {
++        if gstreamer::init().is_err() {
++            return;
++        }
++        let make = |name| gstreamer::ElementFactory::make(name).build();
++        let (Ok(server), Ok(element)) = (make("appsrc"), make("downloadbuffer")) else {
++            return;
++        };
++        let place = std::env::temp_dir().join("kweb-test-XXXXXX");
++        element.set_property("temp-template", place.to_string_lossy().as_ref());
++        let reading = Arc::new(Reading::default());
++        watch(&element, None, &reading);
++        reading.set_has_no_ranges(true);
++        reading.set_size(1_000_000);
++        let pipeline = gstreamer::Pipeline::new();
++        pipeline.add_many([&server, &element]).unwrap();
++        server.link(&element).unwrap();
++        pipeline.set_state(gstreamer::State::Ready).unwrap();
++        let source = element.static_pad("src").unwrap();
++        source.activate_mode(gstreamer::PadMode::Pull, true).ok();
++        assert_eq!(source.mode(), gstreamer::PadMode::Pull);
++        for (offset, size, there_is) in [(999_872, 128, 128), (999_968, 4096, 32), (999_984, 16, 16)] {
++            let read = source.range(offset, size).unwrap();
++            assert_eq!(read.map_readable().unwrap().as_slice(), vec![0; there_is]);
++        }
++        // It says how much is there while it is told how much is wanted.
++        let bus = pipeline.bus().unwrap();
++        let has_heard = Arc::new(AtomicBool::new(false));
++        let (reading_, has_heard_) = (reading.clone(), has_heard.clone());
++        bus.set_sync_handler(move |_, message| {
++            if let gstreamer::MessageView::Buffering(buffering) = message.view() {
++                reading_.has_ahead(buffering.percent());
++                has_heard_.store(true, Ordering::Relaxed);
++            }
++            gstreamer::BusSyncReply::Drop
++        });
++        pipeline.set_state(gstreamer::State::Paused).unwrap();
++        let mut data = gstreamer::Buffer::from_slice(vec![1_u8; 100_000]);
++        data.get_mut().unwrap().set_offset(0);
++        let _ = server.emit_by_name::<gstreamer::FlowReturn>("push-buffer", &[&data]);
++        source.range(0, 10).unwrap();
++        reading.begin(Some(Duration::from_secs(100)));
++        reading.begin(Some(Duration::from_secs(1)));
++        assert_eq!(element.property::<u32>("max-size-bytes"), LEAST_AHEAD as u32);
++        assert!(has_heard.load(Ordering::Relaxed));
++        source.activate_mode(gstreamer::PadMode::Pull, false).ok();
++        pipeline.set_state(gstreamer::State::Null).unwrap();
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/registry_scanner.rs b/servo-media-gstreamer/registry_scanner.rs
 --- a/servo-media-gstreamer/registry_scanner.rs
 +++ b/servo-media-gstreamer/registry_scanner.rs
-@@ -112,6 +112,9 @@
-                 self.supported_codecs.insert("vp9");
-                 self.supported_codecs.insert("x-vp9");
-                 self.supported_codecs.insert("vp9.0");
-+                // (kweb) VP9 as RFC 6381 writes it, "vp09.00.10.08", as sites ask for it
-+                // (YouTube); Firefox and Chrome know it.
-+                self.supported_codecs.insert("vp09*");
-             }
+@@ -2,269 +2,243 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
-             if is_opus_supported {
-@@ -133,6 +136,14 @@
-             self.supported_codecs.insert("mp4v*");
-         }
- 
-+        // (kweb) HEVC, where there is a decoder for it, as Firefox answers for it then.
-+        if has_element_for_media_type(&video_decoder_factories, "video/x-h265") &&
-+            has_element_for_media_type(&video_parser_factories, "video/x-h265")
-+        {
-+            self.supported_codecs.insert("hev1*");
-+            self.supported_codecs.insert("hvc1*");
-+        }
++//! (kweb) What a page is told of a media type: `canPlayType`, `MediaSource.isTypeSupported`, the
++//! `type` of a `<source>`, `mediaCapabilities`.
++//!
++//! As Firefox tells it, container by container, as long as there is a decoder. It was one list of
++//! containers and one of codecs: MP3 in MP4, which many a site asks for, was denied, H.264 in WebM
++//! promised, and an HLS playlist promised too: vimeo gave one instead of what it gives Firefox,
++//! and its player came to "Player error" (it was played by GStreamer, not by the site's player).
++//! Files of other kinds that GStreamer knows play all the same if a page just gives them.
++//!
++//! `kwebt/mediatypes.py` compares the answers with Firefox's.
 +
-         if has_element_for_media_type(&audio_decoder_factories, "audio/midi") {
-             self.supported_mime_types.insert("audio/midi");
-             self.supported_mime_types.insert("audio/riff-midi");
-@@ -145,6 +156,9 @@
-         if has_element_for_media_type(&audio_decoder_factories, "audio/x-flac") {
-             self.supported_mime_types.insert("audio/flac");
-             self.supported_mime_types.insert("audio/x-flac");
-+            // (kweb) And as a codec, in MP4 and Ogg, as Firefox has it.
-+            self.supported_codecs.insert("flac");
-+            self.supported_codecs.insert("fLaC");
-         }
+ use std::collections::HashSet;
+ use std::str::FromStr;
+ use std::sync::LazyLock;
  
-         if has_element_for_media_type(&audio_decoder_factories, "audio/x-speex") {
-@@ -188,6 +202,11 @@
-             self.supported_codecs.insert("1");
-         }
+-// The GStreamer registry holds the metadata of the set of plugins available in the host.
+-// This scanner is used to lazily analyze the registry and to provide information about
+-// the set of supported mime types and codecs that the backend is able to deal with.
+-pub static GSTREAMER_REGISTRY_SCANNER: LazyLock<GStreamerRegistryScanner> =
+-    LazyLock::new(GStreamerRegistryScanner::new);
+-
+-pub struct GStreamerRegistryScanner {
+-    supported_mime_types: HashSet<&'static str>,
+-    supported_codecs: HashSet<&'static str>,
+-}
+-
+-impl GStreamerRegistryScanner {
+-    fn new() -> GStreamerRegistryScanner {
+-        let mut registry_scanner = GStreamerRegistryScanner {
+-            supported_mime_types: HashSet::new(),
+-            supported_codecs: HashSet::new(),
+-        };
+-        registry_scanner.initialize();
+-        registry_scanner
+-    }
++use data_url::mime::Mime;
++use servo_media::SupportsMediaType;
  
-+        // (kweb) QuickTime movies, which the MP4 demuxer reads; Firefox says "maybe".
-+        if has_element_for_media_type(&demux_factories, "video/quicktime") {
-+            self.supported_mime_types.insert("video/quicktime");
-+        }
+-    pub fn is_container_type_supported(&self, container_type: &str) -> bool {
+-        self.supported_mime_types.contains(container_type)
+-    }
++#[derive(Clone, Copy, Eq, Hash, PartialEq)]
++enum Codec {
++    H264,
++    H265,
++    Vp8,
++    Vp9,
++    Av1,
++    Aac,
++    Mp3,
++    Opus,
++    Vorbis,
++    Flac,
++    Pcm,
++}
 +
-         if has_element_for_media_type(&demux_factories, "video/quicktime, variant=(string)3gpp") {
-             self.supported_mime_types.insert("video/3gpp");
-         }
++/// The codecs there is a decoder for.
++static DECODERS: LazyLock<HashSet<Codec>> = LazyLock::new(|| {
++    let factories = |kind, rank| {
++        gstreamer::ElementFactory::factories_with_type(kind, rank)
++    };
++    let decoder = gstreamer::ElementFactoryType::DECODER;
++    let audio = factories(
++        decoder | gstreamer::ElementFactoryType::MEDIA_AUDIO,
++        gstreamer::Rank::MARGINAL,
++    );
++    let video = factories(
++        decoder | gstreamer::ElementFactoryType::MEDIA_VIDEO,
++        gstreamer::Rank::MARGINAL,
++    );
++    [
++        (Codec::H264, &video, "video/x-h264, profile=(string){ constrained-baseline, baseline, high }"),
++        (Codec::H265, &video, "video/x-h265"),
++        (Codec::Vp8, &video, "video/x-vp8"),
++        (Codec::Vp9, &video, "video/x-vp9"),
++        (Codec::Av1, &video, "video/x-av1"),
++        (Codec::Aac, &audio, "audio/mpeg, mpegversion=(int)4"),
++        (Codec::Mp3, &audio, "audio/mpeg, mpegversion=(int)1, layer=(int)[1, 3]"),
++        (Codec::Opus, &audio, "audio/x-opus"),
++        (Codec::Vorbis, &audio, "audio/x-vorbis"),
++        (Codec::Flac, &audio, "audio/x-flac"),
++    ]
++    .into_iter()
++    .filter(|(_, factories, caps)| {
++        gstreamer::Caps::from_str(caps)
++            .is_ok_and(|caps| factories.iter().any(|factory| factory.can_sink_any_caps(&caps)))
++    })
++    .map(|(codec, ..)| codec)
++    .chain([Codec::Pcm])
++    .collect()
++});
++
++/// The codecs a container may have, if any. Those that are not looked for in the name
++/// (`codec_of`) go by a name of the container's own.
++struct Container {
++    /// What it has if nothing is said of that: one of these must do.
++    usual: &'static [Codec],
++    codec_of: fn(&str) -> Option<Codec>,
++}
+ 
+-    fn is_codec_supported(&self, codec: &str) -> bool {
+-        self.supported_codecs
+-            .iter()
+-            .any(|entry| match entry.strip_suffix('*') {
+-                Some(prefix) => codec.starts_with(prefix),
+-                None => codec == *entry,
++fn container(kind: &str) -> Option<Container> {
++    use Codec::*;
++    let (usual, codec_of): (&'static [Codec], fn(&str) -> Option<Codec>) = match kind {
++        "video/mp4" | "video/quicktime" | "video/x-m4v" => (&[H264, H265, Av1], |name| {
++            in_mp4(name).or_else(|| is_h264(name).then_some(H264))
++        }),
++        "audio/mp4" | "audio/x-m4a" => (&[Aac], in_mp4),
++        "video/webm" => (&[Vp8, Vp9, Av1], |name| match name {
++            "opus" => Some(Opus),
++            "vorbis" => Some(Vorbis),
++            _ => vpx_or_av1(name),
++        }),
++        "audio/webm" => (&[Opus, Vorbis], |name| match name {
++            "opus" => Some(Opus),
++            "vorbis" => Some(Vorbis),
++            _ => is_av1(name).then_some(Av1),
++        }),
++        "video/x-matroska" | "video/matroska" | "audio/x-matroska" | "audio/matroska" => {
++            (&[H264, H265, Vp8, Vp9, Av1, Aac, Opus], |name| match name {
++                "opus" => Some(Opus),
++                "vorbis" => Some(Vorbis),
++                "flac" => Some(Flac),
++                "mp3" => Some(Mp3),
++                "pcm" => Some(Pcm),
++                _ if is_aac(name) => Some(Aac),
++                _ if is_h264(name) => Some(H264),
++                _ if is_h265(name) => Some(H265),
++                _ => vpx_or_av1(name),
+             })
+-    }
++        },
++        "audio/ogg" | "application/ogg" => (&[Vorbis, Opus, Flac], |name| match name {
++            "opus" => Some(Opus),
++            "vorbis" => Some(Vorbis),
++            "flac" => Some(Flac),
++            _ => None,
++        }),
++        "audio/mpeg" | "audio/mp3" => (&[Mp3], |name| (name == "mp3").then_some(Mp3)),
++        "audio/aac" | "audio/aacp" | "audio/x-aac" => {
++            (&[Aac], |name| (name == "aac").then_some(Aac))
++        },
++        "audio/flac" | "audio/x-flac" => (&[Flac], |name| (name == "flac").then_some(Flac)),
++        // (The numbers of the formats in a WAV's header: whole numbers, floating point, and the two
++        // of telephones.)
++        "audio/wav" | "audio/wave" | "audio/x-wav" | "audio/x-pn-wav" => {
++            (&[Pcm], |name| matches!(name, "1" | "3" | "6" | "7").then_some(Pcm))
++        },
++        _ => return None,
++    };
++    Some(Container { usual, codec_of })
++}
+ 
+-    pub fn are_all_codecs_supported(&self, codecs: &Vec<&str>) -> bool {
+-        codecs.iter().all(|&codec| self.is_codec_supported(codec))
++fn in_mp4(name: &str) -> Option<Codec> {
++    match name {
++        "mp3" => Some(Codec::Mp3),
++        "opus" | "Opus" => Some(Codec::Opus),
++        "flac" | "fLaC" => Some(Codec::Flac),
++        _ if is_aac(name) => Some(Codec::Aac),
++        _ if is_h265(name) => Some(Codec::H265),
++        _ => vpx_or_av1(name).filter(|codec| *codec != Codec::Vp8),
+     }
++}
++
++fn is_aac(name: &str) -> bool {
++    matches!(
++        name,
++        "mp4a.40.2" | "mp4a.40.02" | "mp4a.40.5" | "mp4a.40.05" | "mp4a.40.29" | "mp4a.67"
++    )
++}
+ 
+-    fn initialize(&mut self) {
+-        let audio_decoder_factories = gstreamer::ElementFactory::factories_with_type(
+-            gstreamer::ElementFactoryType::DECODER | gstreamer::ElementFactoryType::MEDIA_AUDIO,
+-            gstreamer::Rank::MARGINAL,
+-        );
+-        let audio_parser_factories = gstreamer::ElementFactory::factories_with_type(
+-            gstreamer::ElementFactoryType::PARSER | gstreamer::ElementFactoryType::MEDIA_AUDIO,
+-            gstreamer::Rank::NONE,
+-        );
+-        let video_decoder_factories = gstreamer::ElementFactory::factories_with_type(
+-            gstreamer::ElementFactoryType::DECODER | gstreamer::ElementFactoryType::MEDIA_VIDEO,
+-            gstreamer::Rank::MARGINAL,
+-        );
+-        let video_parser_factories = gstreamer::ElementFactory::factories_with_type(
+-            gstreamer::ElementFactoryType::PARSER | gstreamer::ElementFactoryType::MEDIA_VIDEO,
+-            gstreamer::Rank::MARGINAL,
+-        );
+-        let demux_factories = gstreamer::ElementFactory::factories_with_type(
+-            gstreamer::ElementFactoryType::DEMUXER,
+-            gstreamer::Rank::MARGINAL,
+-        );
+-
+-        if has_element_for_media_type(&audio_decoder_factories, "audio/mpeg, mpegversion=(int)4") {
+-            self.supported_mime_types.insert("audio/aac");
+-            self.supported_mime_types.insert("audio/mp4");
+-            self.supported_mime_types.insert("audio/x-m4a");
+-            self.supported_codecs.insert("mpeg");
+-            self.supported_codecs.insert("mp4a*");
+-        }
+-
+-        let is_opus_supported =
+-            has_element_for_media_type(&audio_decoder_factories, "audio/x-opus");
+-        if is_opus_supported && has_element_for_media_type(&audio_parser_factories, "audio/x-opus")
+-        {
+-            self.supported_mime_types.insert("audio/opus");
+-            self.supported_codecs.insert("opus");
+-            self.supported_codecs.insert("x-opus");
+-        }
+-
+-        let is_vorbis_supported =
+-            has_element_for_media_type(&audio_decoder_factories, "audio/x-vorbis");
+-        if is_vorbis_supported &&
+-            has_element_for_media_type(&audio_parser_factories, "audio/x-vorbis")
+-        {
+-            self.supported_codecs.insert("vorbis");
+-            self.supported_codecs.insert("x-vorbis");
+-        }
+-
+-        if has_element_for_media_type(&demux_factories, "video/x-matroska") {
+-            let is_vp8_decoder_available =
+-                has_element_for_media_type(&video_decoder_factories, "video/x-vp8");
+-            let is_vp9_decoder_available =
+-                has_element_for_media_type(&video_decoder_factories, "video/x-vp9");
+-
+-            if is_vp8_decoder_available || is_vp9_decoder_available {
+-                self.supported_mime_types.insert("video/webm");
+-            }
+-
+-            if is_vp8_decoder_available {
+-                self.supported_codecs.insert("vp8");
+-                self.supported_codecs.insert("x-vp8");
+-                self.supported_codecs.insert("vp8.0");
+-            }
+-
+-            if is_vp9_decoder_available {
+-                self.supported_codecs.insert("vp9");
+-                self.supported_codecs.insert("x-vp9");
+-                self.supported_codecs.insert("vp9.0");
+-            }
+-
+-            if is_opus_supported {
+-                self.supported_mime_types.insert("audio/webm");
+-            }
+-        }
+-
+-        let is_h264_decoder_available = has_element_for_media_type(
+-            &video_decoder_factories,
+-            "video/x-h264, profile=(string){ constrained-baseline, baseline, high }",
+-        );
+-        if is_h264_decoder_available &&
+-            has_element_for_media_type(&video_parser_factories, "video/x-h264")
+-        {
+-            self.supported_mime_types.insert("video/mp4");
+-            self.supported_mime_types.insert("video/x-m4v");
+-            self.supported_codecs.insert("x-h264");
+-            self.supported_codecs.insert("avc*");
+-            self.supported_codecs.insert("mp4v*");
+-        }
+-
+-        if has_element_for_media_type(&audio_decoder_factories, "audio/midi") {
+-            self.supported_mime_types.insert("audio/midi");
+-            self.supported_mime_types.insert("audio/riff-midi");
+-        }
+-
+-        if has_element_for_media_type(&audio_decoder_factories, "audio/x-ac3") {
+-            self.supported_mime_types.insert("audio/x-ac3");
+-        }
+-
+-        if has_element_for_media_type(&audio_decoder_factories, "audio/x-flac") {
+-            self.supported_mime_types.insert("audio/flac");
+-            self.supported_mime_types.insert("audio/x-flac");
+-        }
+-
+-        if has_element_for_media_type(&audio_decoder_factories, "audio/x-speex") {
+-            self.supported_mime_types.insert("audio/speex");
+-            self.supported_mime_types.insert("audio/x-speex");
+-        }
+-
+-        if has_element_for_media_type(&audio_decoder_factories, "audio/x-wavpack") {
+-            self.supported_mime_types.insert("audio/x-wavpack");
+-        }
+-
+-        if has_element_for_media_type(
+-            &video_decoder_factories,
+-            "video/mpeg, mpegversion=(int){1,2}, systemstream=(boolean)false",
+-        ) {
+-            self.supported_mime_types.insert("video/mpeg");
+-            self.supported_codecs.insert("mpeg");
+-        }
+-
+-        if has_element_for_media_type(&video_decoder_factories, "video/x-flash-video") {
+-            self.supported_mime_types.insert("video/flv");
+-            self.supported_mime_types.insert("video/x-flv");
+-        }
+-
+-        if has_element_for_media_type(&video_decoder_factories, "video/x-msvideocodec") {
+-            self.supported_mime_types.insert("video/x-msvideo");
+-        }
+-
+-        if has_element_for_media_type(&demux_factories, "application/x-hls") {
+-            self.supported_mime_types
+-                .insert("application/vnd.apple.mpegurl");
+-            self.supported_mime_types.insert("application/x-mpegurl");
+-        }
+-
+-        if has_element_for_media_type(&demux_factories, "application/x-wav") ||
+-            has_element_for_media_type(&demux_factories, "audio/x-wav")
+-        {
+-            self.supported_mime_types.insert("audio/wav");
+-            self.supported_mime_types.insert("audio/vnd.wav");
+-            self.supported_mime_types.insert("audio/x-wav");
+-            self.supported_codecs.insert("1");
+-        }
+-
+-        if has_element_for_media_type(&demux_factories, "video/quicktime, variant=(string)3gpp") {
+-            self.supported_mime_types.insert("video/3gpp");
+-        }
+-
+-        if has_element_for_media_type(&demux_factories, "application/ogg") {
+-            self.supported_mime_types.insert("application/ogg");
+-
+-            if is_vorbis_supported {
+-                self.supported_mime_types.insert("audio/ogg");
+-                self.supported_mime_types.insert("audio/x-vorbis+ogg");
+-            }
+-
+-            if has_element_for_media_type(&audio_decoder_factories, "audio/x-speex") {
+-                self.supported_mime_types.insert("audio/ogg");
+-                self.supported_codecs.insert("speex");
+-            }
+-
+-            if has_element_for_media_type(&video_decoder_factories, "video/x-theora") {
+-                self.supported_mime_types.insert("video/ogg");
+-                self.supported_codecs.insert("theora");
+-            }
+-        }
+-
+-        let mut is_audio_mpeg_supported = false;
+-        if has_element_for_media_type(
+-            &audio_decoder_factories,
+-            "audio/mpeg, mpegversion=(int)1, layer=(int)[1, 3]",
+-        ) {
+-            is_audio_mpeg_supported = true;
+-            self.supported_mime_types.insert("audio/mp1");
+-            self.supported_mime_types.insert("audio/mp3");
+-            self.supported_mime_types.insert("audio/x-mp3");
+-            self.supported_codecs.insert("audio/mp3");
+-        }
+-
+-        if has_element_for_media_type(&audio_decoder_factories, "audio/mpeg, mpegversion=(int)2") {
+-            is_audio_mpeg_supported = true;
+-            self.supported_mime_types.insert("audio/mp2");
+-        }
+-
+-        is_audio_mpeg_supported |= self.is_container_type_supported("video/mp4");
+-        if is_audio_mpeg_supported {
+-            self.supported_mime_types.insert("audio/mpeg");
+-            self.supported_mime_types.insert("audio/x-mpeg");
+-        }
+-
+-        let is_matroska_supported =
+-            has_element_for_media_type(&demux_factories, "video/x-matroska");
+-        if is_matroska_supported {
+-            self.supported_mime_types.insert("video/x-matroska");
+-
+-            if has_element_for_media_type(&video_decoder_factories, "video/x-vp10") {
+-                self.supported_mime_types.insert("video/webm");
+-            }
+-        }
+-
+-        if (is_matroska_supported || self.is_container_type_supported("video/mp4")) &&
+-            has_element_for_media_type(&video_decoder_factories, "video/x-av1")
+-        {
+-            self.supported_codecs.insert("av01*");
+-        }
++/// "avc1.PPCCLL": the profiles Baseline, Main, Extended and High, up to level 6.2.
++fn is_h264(name: &str) -> bool {
++    let Some(digits) = name.strip_prefix("avc1.").or_else(|| name.strip_prefix("avc3.")) else {
++        return false;
++    };
++    if digits.len() != 6 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
++        return false;
+     }
++    let number = u32::from_str_radix(digits, 16).unwrap_or_default();
++    matches!(number >> 16, 0x42 | 0x4d | 0x58 | 0x64) && (9..=62).contains(&(number & 0xff))
+ }
+ 
+-fn has_element_for_media_type(
+-    factories: &glib::List<gstreamer::ElementFactory>,
+-    media_type: &str,
+-) -> bool {
+-    match gstreamer::caps::Caps::from_str(media_type) {
+-        Ok(caps) => {
+-            for factory in factories {
+-                if factory.can_sink_any_caps(&caps) {
+-                    return true;
+-                }
+-            }
+-            false
+-        },
+-        _ => false,
++/// "hvc1.1.6.L93.B0"
++fn is_h265(name: &str) -> bool {
++    (name.starts_with("hvc1.") || name.starts_with("hev1.")) && name.split('.').count() >= 4
++}
++
++/// "vp9", or "vp09.<profile>.<level>.<bits>" with colours or without.
++fn vpx_or_av1(name: &str) -> Option<Codec> {
++    let codec = match name {
++        "vp8" | "vp8.0" => return Some(Codec::Vp8),
++        "vp9" | "vp9.0" => return Some(Codec::Vp9),
++        _ if name.starts_with("vp08.") => Codec::Vp8,
++        _ if name.starts_with("vp09.") => Codec::Vp9,
++        _ => return is_av1(name).then_some(Codec::Av1),
++    };
++    let numbers = numbers_after_name(name)?;
++    let is_level = matches!(numbers.get(1)?, 10 | 11 | 20 | 21 | 30 | 31 | 40 | 41 | 50 | 51 | 52 | 60 | 61 | 62);
++    (*numbers.first()? <= 3 && is_level && matches!(numbers.get(2)?, 8 | 10 | 12)).then_some(codec)
++}
++
++/// "av1", or "av01.<profile>.<level><tier>.<bits>" with colours or without.
++fn is_av1(name: &str) -> bool {
++    if name == "av1" {
++        return true;
++    }
++    let mut parts = name.split('.');
++    let (Some("av01"), Some(profile), Some(level), Some(bits)) =
++        (parts.next(), parts.next(), parts.next(), parts.next())
++    else {
++        return false;
++    };
++    let level = level.strip_suffix('M').or_else(|| level.strip_suffix('H'));
++    matches!(profile, "0" | "1" | "2") &&
++        level.is_some_and(|level| {
++            level.len() == 2 && level.parse::<u8>().is_ok_and(|level| level <= 23 || level == 31)
++        }) &&
++        matches!(bits, "08" | "10" | "12")
++}
++
++fn numbers_after_name(name: &str) -> Option<Vec<u8>> {
++    let numbers = name.split('.').skip(1).map(|part| part.parse().ok()).collect::<Option<Vec<_>>>()?;
++    (numbers.len() <= 8).then_some(numbers)
++}
++
++pub fn can_play_type(media_type: &str) -> SupportsMediaType {
++    let Ok(mime) = media_type.parse::<Mime>() else {
++        return SupportsMediaType::No;
++    };
++    let Some(container) = container(&format!("{}/{}", mime.type_, mime.subtype)) else {
++        return SupportsMediaType::No;
++    };
++    let codecs = mime.get_parameter("codecs").unwrap_or_default().trim();
++    if codecs.is_empty() {
++        return if container.usual.iter().any(|codec| DECODERS.contains(codec)) {
++            SupportsMediaType::Maybe
++        } else {
++            SupportsMediaType::No
++        };
+     }
++    // (A WAV is of one format.)
++    if container.usual == [Codec::Pcm] && codecs.contains(',') {
++        return SupportsMediaType::No;
++    }
++    let all = codecs.split(',').all(|name| {
++        (container.codec_of)(name.trim()).is_some_and(|codec| DECODERS.contains(&codec))
++    });
++    if all {
++        SupportsMediaType::Probably
++    } else {
++        SupportsMediaType::No
++    }
++}
++
++/// `MediaSource.isTypeSupported`: WebM and MP4, that kweb's library for media sources takes too.
++pub fn can_play_from_source(media_type: &str) -> bool {
++    let is_container = media_type.parse::<Mime>().is_ok_and(|mime| {
++        matches!(mime.type_.as_str(), "audio" | "video") &&
++            matches!(mime.subtype.as_str(), "mp4" | "webm")
++    });
++    is_container &&
++        can_play_type(media_type) != SupportsMediaType::No &&
++        kweb_mse::MediaSource::is_type_supported(media_type)
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/render.rs b/servo-media-gstreamer/render.rs
 --- a/servo-media-gstreamer/render.rs
 +++ b/servo-media-gstreamer/render.rs
@@ -2588,6 +5442,316 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      // Normal case with no padding, ensure it does not break.
      #[test]
      fn packed_rows_are_unchanged() {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/sound.rs b/servo-media-gstreamer/sound.rs
+--- a/servo-media-gstreamer/sound.rs
++++ b/servo-media-gstreamer/sound.rs
+@@ -0,0 +1,306 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Where a player's sound goes: to the sound server, or to a page's audio graph
++//! (`MediaElementAudioSourceNode`), and how it sounds on the way.
++//!
++//! Before either comes what the element says of the sound: its speed with the pitch as it was
++//! recorded (`preservesPitch`) and its volume. (A graph gets the sound with both, as in
++//! Firefox.)
++
++use std::borrow::Cow;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::{Arc, Mutex, OnceLock};
++
++use byte_slice_cast::AsSliceOf;
++use gstreamer::prelude::*;
++use gstreamer::{EventView, PadProbeData, PadProbeReturn, PadProbeType};
++use servo_media_player::audio::AudioRenderer;
++
++/// The most channels a graph is given: what Web Audio knows how to mix, 5.1.
++const MOST_CHANNELS: i32 = 6;
++
++pub(crate) struct PlayerSound {
++    /// The player's `audio-sink`.
++    pub(crate) bin: gstreamer::Bin,
++    pub(crate) volume: gstreamer::Element,
++    preserves_pitch: Arc<AtomicBool>,
++    /// The main context of GstPlay's thread, once it is known.
++    pub(crate) play_context: Arc<OnceLock<glib::MainContext>>,
++}
++
++impl PlayerSound {
++    /// Sound for `graph`, else for the sound server (`kweb_sound`).
++    ///
++    /// `pipeline` is GstPlay's: what keeps the pitch at another speed is its own `scaletempo`,
++    /// which it puts before the sink if there is one (in gst-plugins-good, `audiofx`).
++    pub(crate) fn new(
++        pipeline: &gstreamer::Element,
++        graph: Option<&Arc<Mutex<dyn AudioRenderer>>>,
++    ) -> Result<Self, String> {
++        let volume = make("volume")?;
++        let end = match graph {
++            Some(renderer) => way_to_graph(renderer)?,
++            None => {
++                let description = kweb_sound::description();
++                gstreamer::parse::bin_from_description(&description, true)
++                    .map_err(|error| format!("No audio sink from \"{description}\": {error:?}"))?
++            },
++        };
++        let bin = gstreamer::Bin::new();
++        let preserves_pitch = Arc::new(AtomicBool::new(true));
++        let elements = [volume.clone(), end.upcast()];
++        if let Some(tempo) = pipeline.property::<Option<gstreamer::Element>>("audio-filter") {
++            hide_speed_unless(&tempo, preserves_pitch.clone());
++        }
++        bin.add_many(&elements).map_err(|error| error.to_string())?;
++        gstreamer::Element::link_many(&elements).map_err(|error| error.to_string())?;
++        let entry = elements[0].static_pad("sink").ok_or("no pad for the sound")?;
++        let entry = gstreamer::GhostPad::with_target(&entry).map_err(|error| error.to_string())?;
++        bin.add_pad(&entry).map_err(|error| error.to_string())?;
++        Ok(Self {
++            bin,
++            volume,
++            preserves_pitch,
++            play_context: Default::default(),
++        })
++    }
++
++    /// Whether another speed leaves the pitch as it was recorded. Holds from the next segment on.
++    /// Says whether that is news.
++    pub(crate) fn set_preserves_pitch(&self, preserves: bool) -> bool {
++        self.preserves_pitch.swap(preserves, Ordering::AcqRel) != preserves
++    }
++
++    /// From the next piece of sound on, it goes to this graph and not to the sound server.
++    ///
++    /// Between two pieces, in the thread that brings them: there the sink is not in use, and no
++    /// seek is needed, which a live stream couldn't make.
++    pub(crate) fn divert(
++        &self,
++        renderer: &Arc<Mutex<dyn AudioRenderer>>,
++        pipeline: &gstreamer::Element,
++    ) -> Result<(), String> {
++        let source = self.volume.static_pad("src").ok_or("no pad for the sound")?;
++        let way = Mutex::new(Some(way_to_graph(renderer)?));
++        let bin = self.bin.downgrade();
++        let pipeline = pipeline.downgrade();
++        let context = self.play_context.clone();
++        source.add_probe(PadProbeType::BLOCK_DOWNSTREAM, move |source, _| {
++            if let Some(way) = way.lock().unwrap().take() &&
++                let Some(bin) = bin.upgrade()
++            {
++                let clock = bin.clock();
++                // (A clock whose sink is gone stays at the time it told last, by which the
++                // pipeline reckons where it is.)
++                if let Some(clock) = clock.as_ref() {
++                    clock.time();
++                }
++                match exchange_end(&bin, source, &way) {
++                    Ok(()) => leave_clock(clock, pipeline.clone(), context.get()),
++                    Err(error) => {
++                        log::warn!("The sound of a player doesn't come to the page's graph: {error}")
++                    },
++                }
++            }
++            PadProbeReturn::Remove
++        });
++        Ok(())
++    }
++}
++
++fn make(name: &str) -> Result<gstreamer::Element, String> {
++    gstreamer::ElementFactory::make(name)
++        .build()
++        .map_err(|error| format!("{name}: {error:?}"))
++}
++
++/// Puts `way` where the sound went from `source` on.
++fn exchange_end(
++    bin: &gstreamer::Bin,
++    source: &gstreamer::Pad,
++    way: &gstreamer::Bin,
++) -> Result<(), String> {
++    let old_entry = source.peer().ok_or("it went nowhere")?;
++    let old = old_entry.parent_element().ok_or("it went nowhere")?;
++    source.unlink(&old_entry).map_err(|error| error.to_string())?;
++    bin.add(way).map_err(|error| error.to_string())?;
++    // (The old sink's clock goes with it: GstPlay is told so and takes another.)
++    old.set_locked_state(true);
++    let _ = old.set_state(gstreamer::State::Null);
++    bin.remove(&old).map_err(|error| error.to_string())?;
++    // Into a pipeline that plays, without having it wait for this sink's first piece: it would
++    // reckon its time from its start again.
++    let sink = way.iterate_sinks().into_iter().flatten().next();
++    if let Some(sink) = sink.as_ref() {
++        sink.set_property("async", false);
++    }
++    way.sync_state_with_parent().map_err(|error| error.to_string())?;
++    if let Some(sink) = sink.as_ref() {
++        sink.set_property("async", true);
++    }
++    let entry = way.static_pad("sink").ok_or("the graph has no pad")?;
++    source.link(&entry).map_err(|error| error.to_string())?;
++    Ok(())
++}
++
++/// Has the pipeline take another clock than `clock`, whose sink is gone, if it hasn't yet.
++/// GstPlay does so when it hears of it, and doesn't hear of it when the pipeline was just about
++/// to play: it stood still then.
++fn leave_clock(
++    clock: Option<gstreamer::Clock>,
++    pipeline: glib::WeakRef<gstreamer::Element>,
++    context: Option<&glib::MainContext>,
++) {
++    let (Some(clock), Some(context)) = (clock, context) else {
++        return;
++    };
++    glib::idle_source_new(None, glib::Priority::LOW, move || {
++        if let Some(pipeline) = pipeline.upgrade() &&
++            pipeline.clock().is_some_and(|now| now == clock) &&
++            pipeline.current_state() == gstreamer::State::Playing
++        {
++            let _ = pipeline.set_state(gstreamer::State::Paused);
++            let _ = pipeline.set_state(gstreamer::State::Playing);
++        }
++        glib::ControlFlow::Break
++    })
++    .attach(Some(context));
++}
++
++/// What hands sound to a graph when it is to be heard: as floating point numbers and at the
++/// graph's rate. (The sink named no format: 16-bit sound, of a WAV or an MP3, was taken for
++/// floating point, silence or noise, and each channel got all channels' samples.)
++fn way_to_graph(renderer: &Arc<Mutex<dyn AudioRenderer>>) -> Result<gstreamer::Bin, String> {
++    let rate = renderer.lock().unwrap().sample_rate();
++    let caps = gstreamer_audio::AudioCapsBuilder::new_interleaved()
++        .format(gstreamer_audio::AUDIO_FORMAT_F32)
++        .rate(rate as i32)
++        .channels_range(1..=MOST_CHANNELS)
++        .build();
++    let renderer = renderer.clone();
++    let sink = gstreamer_app::AppSink::builder().caps(&caps).build();
++    let mut faster = Faster::default();
++    sink.set_callbacks(
++        gstreamer_app::AppSinkCallbacks::builder()
++            .new_preroll(|_| Ok(gstreamer::FlowSuccess::Ok))
++            .new_sample(move |sink| {
++                let sample = sink.pull_sample().map_err(|_| gstreamer::FlowError::Eos)?;
++                let channels = sample
++                    .caps()
++                    .and_then(|caps| gstreamer_audio::AudioInfo::from_caps(caps).ok())
++                    .ok_or(gstreamer::FlowError::Error)?
++                    .channels();
++                let map = sample
++                    .buffer()
++                    .ok_or(gstreamer::FlowError::Error)?
++                    .map_readable()
++                    .map_err(|_| gstreamer::FlowError::Error)?;
++                // (An empty piece may lie anywhere.)
++                if let Ok(samples) = map.as_slice_of::<f32>() {
++                    // (Another speed, and `scaletempo` was not to see to it.)
++                    let speed = sample.segment().map_or(1., |segment| segment.rate());
++                    let faster = faster.samples(samples, channels as usize, speed);
++                    renderer.lock().unwrap().render(&faster, channels as usize);
++                }
++                Ok(gstreamer::FlowSuccess::Ok)
++            })
++            .build(),
++    );
++    let elements = [make("audioconvert")?, make("audioresample")?, sink.upcast()];
++    let way = gstreamer::Bin::new();
++    way.add_many(&elements).map_err(|error| error.to_string())?;
++    gstreamer::Element::link_many(&elements).map_err(|error| error.to_string())?;
++    let entry = elements[0].static_pad("sink").ok_or("no pad for the sound")?;
++    let entry = gstreamer::GhostPad::builder_with_target(&entry)
++        .map_err(|error| error.to_string())?
++        .name("sink")
++        .build();
++    way.add_pad(&entry).map_err(|error| error.to_string())?;
++    Ok(way)
++}
++
++/// Sound at another speed, and so at another pitch: what a sink for the sound server does itself.
++#[derive(Default)]
++struct Faster {
++    /// Where the next sample is taken from, in moments since the last one of the piece before.
++    place: f64,
++    /// That last one, of each channel.
++    last: Vec<f32>,
++}
++
++impl Faster {
++    fn samples<'a>(&mut self, samples: &'a [f32], channels: usize, speed: f64) -> Cow<'a, [f32]> {
++        if speed == 1. || speed <= 0. || channels == 0 || samples.len() < channels {
++            self.last.clear();
++            return Cow::Borrowed(samples);
++        }
++        if self.last.len() != channels {
++            self.last = samples[..channels].to_vec();
++            self.place = 0.;
++        }
++        let moments = samples.len() / channels;
++        let of = |moment: usize, channel: usize| match moment {
++            0 => self.last[channel],
++            _ => samples[(moment - 1) * channels + channel],
++        };
++        let mut all = Vec::with_capacity((samples.len() as f64 / speed) as usize + channels);
++        while self.place < moments as f64 {
++            let moment = self.place as usize;
++            let part = self.place.fract() as f32;
++            for channel in 0..channels {
++                let (from, to) = (of(moment, channel), of(moment + 1, channel));
++                all.push(from + (to - from) * part);
++            }
++            self.place += speed;
++        }
++        self.place -= moments as f64;
++        self.last = samples[(moments - 1) * channels..moments * channels].to_vec();
++        Cow::Owned(all)
++    }
++}
++
++/// `scaletempo` plays at another speed by leaving out or repeating short pieces, and tells the
++/// sink that nothing is out of the ordinary. While `preserves_pitch` says no, it isn't shown the
++/// speed: it passes the sound on as it is, and the sink, which gets the speed told as it was, plays
++/// the sound itself faster, and higher.
++fn hide_speed_unless(tempo: &gstreamer::Element, preserves_pitch: Arc<AtomicBool>) {
++    let hidden = Arc::new(Mutex::new(None::<gstreamer::Event>));
++    let (Some(entry), Some(exit)) = (tempo.static_pad("sink"), tempo.static_pad("src")) else {
++        return;
++    };
++    let as_it_was = hidden.clone();
++    entry.add_probe(PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
++        if let Some(PadProbeData::Event(event)) = info.data.as_mut() {
++            let shown = match event.view() {
++                EventView::Segment(segment) => {
++                    let mut shown = segment.segment().clone();
++                    let is_hidden = !preserves_pitch.load(Ordering::Acquire) && shown.rate() != 1.;
++                    shown.set_rate(1.);
++                    is_hidden.then(|| {
++                        gstreamer::event::Segment::builder(&shown)
++                            .seqnum(event.seqnum())
++                            .running_time_offset(event.running_time_offset())
++                            .build()
++                    })
++                },
++                _ => return PadProbeReturn::Ok,
++            };
++            *hidden.lock().unwrap() = shown.is_some().then(|| event.clone());
++            if let Some(shown) = shown {
++                *event = shown;
++            }
++        }
++        PadProbeReturn::Ok
++    });
++    exit.add_probe(PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
++        if let Some(PadProbeData::Event(event)) = info.data.as_mut() &&
++            event.type_() == gstreamer::EventType::Segment &&
++            let Some(was) = as_it_was.lock().unwrap().clone()
++        {
++            *event = was;
++        }
++        PadProbeReturn::Ok
++    });
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/source.rs b/servo-media-gstreamer/source.rs
 --- a/servo-media-gstreamer/source.rs
 +++ b/servo-media-gstreamer/source.rs
@@ -2605,3 +5769,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
  // Implementation sub-module of the GObject
  mod imp {
+@@ -201,6 +206,13 @@
+             ret
+         }
+ 
++        /// (kweb) Whether the player is on its way to another place in the file: what is pushed
++        /// now is not taken.
++        pub fn is_seeking(&self) -> bool {
++            self.seeking.load(Ordering::Relaxed)
++        }
++
++        inner_appsrc_proxy!(current_level_bytes, u64);
+         inner_appsrc_proxy!(end_of_stream, Result<gstreamer::FlowSuccess, gstreamer::FlowError>);
+         inner_appsrc_proxy!(set_callbacks, callbacks, gstreamer_app::AppSrcCallbacks, ());
+ 
+@@ -419,6 +431,16 @@
+         self.imp().push_buffer(self, data)
+     }
+ 
++    /// (kweb) See the element's own.
++    pub fn is_seeking(&self) -> bool {
++        self.imp().is_seeking()
++    }
++
++    /// (kweb) How much of what was pushed is waiting still.
++    pub fn waiting_bytes(&self) -> u64 {
++        self.imp().current_level_bytes()
++    }
++
+     pub fn push_end_of_stream(&self) -> Result<gstreamer::FlowSuccess, gstreamer::FlowError> {
+         self.imp().end_of_stream()
+     }

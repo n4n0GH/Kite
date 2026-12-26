@@ -52,9 +52,21 @@
     }
     return null;
   };
+  // The box hidden, closed or taken out of the page, or made another size: nothing scrolls
+  // then and the pointer may rest, so it is watched. (A consent dialog that was closed
+  // left its bar standing on the page.)
+  const boxSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => soon()) : null;
+  function setBox(b) {
+    if (b === box) return;
+    if (boxSize) {
+      if (box) boxSize.unobserve(box);
+      if (b) boxSize.observe(b);
+    }
+    box = b;
+  }
   function pick() {
     const b = hovered || boxOf(document.activeElement);
-    if (b !== box) { box = b; soon(); }
+    if (b !== box) { setBox(b); soon(); }
   }
   // What the page asks of an element's scroll bars (`scrollbar-width`, the handle's
   // colour from `scrollbar-color`) as "width colour".
@@ -132,7 +144,7 @@
       __kwebPost('kite-scroll', now);
     }
     // The smaller box's (its place changes as the page scrolls too).
-    if (box && (!box.isConnected || !scrolls(box))) { box = null; hovered = null; }
+    if (box && (!box.isConnected || !scrolls(box))) { setBox(null); hovered = null; }
     let boxNow = '';
     if (box) {
       const r = box.getBoundingClientRect();

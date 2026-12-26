@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use dpi::PhysicalSize;
 use euclid::{Point2D, Scale};
+use net_traits::service_workers::keeper as service_workers;
 use servo::{
     AllowOrDenyRequest, AuthenticationRequest, ClipboardAction, ConsoleLogLevel, ContextMenuAction, ContextMenuElementInformationFlags,
     CreateNewWebViewRequest, Cursor, DeviceIntRect, DevicePoint, EmbedderControl, EmbedderControlId, EventLoopWaker, InputEvent, JSValue, KeyboardEvent,
@@ -94,6 +95,14 @@ fn guarded<R>(faults: &Faults, what: &str, work: impl FnOnce() -> R) -> Option<R
     }
 }
 
+/// Whether this is the site of one of the hosts, or one under one of them.
+fn of_site(hosts: &[String], site: &str) -> bool {
+    hosts.iter().any(|host| {
+        let host = host.trim_start_matches('.');
+        site == host || host.ends_with(&format!(".{site}")) || site.ends_with(&format!(".{host}"))
+    })
+}
+
 type Faults = RefCell<Vec<Instant>>;
 const FAULTS_MOST: usize = 12;
 const FAULTS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
@@ -131,12 +140,14 @@ struct Core {
     asked: RefCell<HashMap<u64, (WebResourceLoad, Option<Arc<Shared>>)>>,
 }
 
-/// Requests that are for no view: a worker several pages share.
+/// Requests that are for no view: a worker several pages share, a service worker.
 struct OfNoView(Rc<Core>);
 
 impl servo::ServoDelegate for OfNoView {
     fn load_web_resource(&self, load: WebResourceLoad) {
-        self.0.ask(load, "", 0, false, None);
+        // (A service worker's are judged as those of the page that it answers for.)
+        let (page, private) = load.request().of_service_worker.clone().map_or_else(Default::default, |of| (of.page, of.private));
+        self.0.ask(load, &page, 0, private, None);
     }
 }
 
@@ -150,6 +161,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         crate::page_process::allow_open_files();
         crate::page_process::pages_elsewhere();
     }
+    // Service workers (`service_workers.rs` of net_traits and script): what is kept of them is
+    // in the profile, and with none it is kept nowhere.
+    script::service_workers::hear();
+    service_workers::set_root(config.profile_dir.clone());
     // Servo's network stack wants the process's TLS provider chosen before its first use.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
@@ -212,6 +227,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     preferences.dom_wakelock_enabled = true;
     preferences.dom_geolocation_enabled = true;
     preferences.dom_notification_enabled = true;
+    preferences.dom_serviceworker_enabled = net_traits::service_workers::is_to_be_on();
     if let Some(pages) = config.back_forward_pages {
         preferences.session_history_max_length = pages as i64;
     }
@@ -243,6 +259,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // WebGL 2 beside WebGL 1 (kweb builds Servo with "webgl"): Firefox has both, and a
     // missing `WebGL2RenderingContext` is one more name bot checks look for.
     preferences.dom_webgl2_enabled = true;
+    // WebGPU, where the browser is told to have it: Firefox does not on Linux, and kweb
+    // names itself Firefox. The work is done in a process of its own, which there is only
+    // with page processes.
+    preferences.dom_webgpu_enabled = config.webgpu && page_processes;
     preferences.layout_css_columns_enabled = true;
     preferences.layout_css_container_queries_enabled = true;
     // MathML: its elements are `MathMLElement`s (with `mathcolor`, `displaystyle` and
@@ -364,9 +384,24 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             Word::Withdrawn { id } => Event::PermissionWithdrawn(CAPTURE_QUESTIONS | id),
         });
     }));
-    script::notices::set_notice_sink(Box::new(|word| {
+    if let Some(service) = config.push.clone() {
+        crate::push::install(service);
+    }
+    let permissions = config.permissions.clone();
+    script::notices::set_notice_sink(Box::new(move |word| {
         use script::notices::Word;
         let (id, event) = match word {
+            // (The page has looked already. But a page process that has been taken over says so
+            // of a site that the user hasn't allowed any.)
+            Word::Show(notice)
+                if permissions.as_ref().is_some_and(|permissions| {
+                    let private = net_traits::site_rules::is_private_webview(notice.webview);
+                    permissions(&crate::PermissionQuestion { page: &notice.origin, what: crate::Permission::Notifications, private }) != Some(true)
+                }) =>
+            {
+                log::warn!("{} shows notifications that it isn't allowed", notice.origin);
+                return script::notices::happened(notice.id, script::notices::Outcome::Failed);
+            }
             Word::Show(notice) => (
                 notice.webview,
                 Event::Notice(crate::Notice {
@@ -387,6 +422,22 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             shared.push(event);
         }
     }));
+    crate::site_notices::install(&config);
+    let open_tab = config.open_tab.clone();
+    service_workers::set_browser(Some(Box::new(move |what| match (what, &open_tab) {
+        (service_workers::ForBrowser::Show(id), _) => {
+            let shared = crate::downloads::view(id);
+            if let Some(shared) = &shared {
+                shared.push(Event::BringUp);
+            }
+            shared.is_some()
+        }
+        (service_workers::ForBrowser::Open { url, container, private }, Some(open)) => {
+            open(url.as_str(), &container, private);
+            true
+        }
+        _ => false,
+    })));
     if let Some(permissions) = config.permissions.clone() {
         script::site_permissions::set_lookup(Box::new(move |view, feature, page| {
             let what = match feature {
@@ -549,6 +600,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     let names: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     sites.clear_site_data(&names, all);
+                    service_workers::clear(None);
                     servo.network_manager().clear_cache();
                 }
                 Cmd::Clear { cookies_and_storage, cache } => {
@@ -560,6 +612,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         let names: Vec<&str> = names.iter().map(String::as_str).collect();
                         sites.clear_site_data(&names, all);
                         script::opfs::clear(None);
+                        service_workers::clear(None);
                     }
                     if cache {
                         servo.network_manager().clear_cache();
@@ -568,6 +621,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                 Cmd::ClearContainer { name, cookies_and_storage, cache } => {
                     if cookies_and_storage {
                         script::opfs::clear(Some(&name));
+                        service_workers::clear(Some(&name));
                     }
                     if !servo.site_data_manager().clear_container(&name, cookies_and_storage, cache) {
                         if let Some(profile) = &core.config.profile_dir {
@@ -595,12 +649,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     let sites = servo.site_data_manager();
                     let all = StorageType::all();
                     // A site of the host's (its own, or one it is under), or one under it.
-                    let matches = |site: &str| {
-                        hosts.iter().any(|host| {
-                            let host = host.trim_start_matches('.');
-                            site == host || host.ends_with(&format!(".{site}")) || site.ends_with(&format!(".{host}"))
-                        })
-                    };
+                    let matches = |site: &str| of_site(&hosts, site);
                     let known: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
                     let names: Vec<String> = known.iter().filter(|name| matches(name)).cloned().collect();
                     log::debug!("kweb: forgetting the data of {names:?} (asked for {hosts:?}; there is data of {known:?})");
@@ -609,7 +658,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         sites.clear_site_data(&names, all);
                     }
                     // (The origin private file system's files, by the same sites.)
-                    script::opfs::clear_sites(&|host: &str| matches(net_traits::pub_domains::reg_suffix(host)) || matches(host));
+                    let is_of_them = |host: &str| matches(net_traits::pub_domains::reg_suffix(host)) || matches(host);
+                    script::opfs::clear_sites(&is_of_them);
+                    service_workers::clear_sites(move |host: &str| of_site(&hosts, net_traits::pub_domains::reg_suffix(host)) || of_site(&hosts, host));
                 }
                 Cmd::NewView { id, shared, width, height, scale, url, dark, private, container, foreign } => {
                     let told = shared.clone();
@@ -633,6 +684,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         // The last private view: what private browsing kept goes with it.
                         if page.private && !core.pages.borrow().values().any(|other| other.private) {
                             servo.site_data_manager().clear_private_data();
+                            service_workers::clear_private();
                             script::opfs::clear_private();
                         }
                     };
@@ -681,7 +733,7 @@ impl Core {
             destination: request.destination.as_str(),
             main_frame: request.is_for_main_frame,
             asked_by: &request.asked_by,
-            from_frame: request.from_frame,
+            from_frame: request.from_frame || request.of_service_worker.as_ref().is_some_and(|of| of.within_another),
             websocket: request.is_websocket,
             beacon: request.is_beacon,
             view,
@@ -778,6 +830,10 @@ impl Core {
 
 /// Says of a request to its view's embedder.
 fn told(request: &servo::WebResourceRequest, blocked: bool, shared: &Shared) {
+    if let Some(Ok(mut file)) = net_log_file().filter(|_| blocked).map(std::sync::Mutex::lock) {
+        use std::io::Write;
+        let _ = writeln!(file, "blocked {} {}", request.destination.as_str(), request.url);
+    }
     shared.push(Event::Request {
         url: request.url.as_str().to_owned(),
         method: request.method.as_str().to_owned(),
@@ -926,14 +982,14 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
         panic!("kweb-test-engine-fault");
     }
     let at = |x: f32, y: f32| DevicePoint::new(x, y).into();
-    if matches!(cmd, ViewCmd::Load(_) | ViewCmd::Reload | ViewCmd::Stop | ViewCmd::GoBack | ViewCmd::GoForward) {
+    if matches!(cmd, ViewCmd::Load(_) | ViewCmd::Reload | ViewCmd::ReloadAnew | ViewCmd::Stop | ViewCmd::GoBack | ViewCmd::GoForward) {
         dismiss_dialogs(webview, controls, shared);
         // (What was waited for is not any more.)
         let waiting = std::mem::take(&mut *waits.borrow_mut());
         for (id, waiting) in waiting {
             shared.push(Event::ControlClosed(id));
             // ("Leave this page?": not by a reload's way, which asks anew, or a stop's.)
-            if let (Waiting::Leave(request), ViewCmd::Reload | ViewCmd::Stop) = (waiting, &cmd) {
+            if let (Waiting::Leave(request), ViewCmd::Reload | ViewCmd::ReloadAnew | ViewCmd::Stop) = (waiting, &cmd) {
                 request.deny();
             }
         }
@@ -954,13 +1010,16 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
         // (A page whose script keeps its thread busy hears nothing until it is ended: see
         // `script::stop_busy_script`. Half a second: a turn of a busy page's own work,
         // not a caught one, is shorter.)
-        ViewCmd::Reload => {
+        ViewCmd::Reload | ViewCmd::ReloadAnew => {
+            let anew = matches!(cmd, ViewCmd::ReloadAnew);
             script::stop_busy_script(webview.id(), BUSY_FOR_STOP);
             let navigating = shared.navigating.lock().unwrap_or_else(|e| e.into_inner()).clone();
             match navigating.and_then(|url| Url::parse(&url).ok()) {
                 // The page waited for, afresh, in place of the request on its way (work.txt
                 // 2026-12-12: a page still loading could not be reloaded).
+                Some(url) if anew => webview.load_anew(url),
                 Some(url) => webview.load(url),
+                None if anew => webview.reload_anew(),
                 None => webview.reload(),
             }
         }
@@ -1333,7 +1392,7 @@ fn watch_network(id: servo::WebViewId, shared: Option<Arc<Shared>>) {
 
 /// `KWEB_NET_LOG=<file>`: every view's requests written to a file, for tests: the
 /// answer's status and address, then its length (and, for addresses that contain
-/// `KWEB_NET_LOG_SHOW`, the start of the content).
+/// `KWEB_NET_LOG_SHOW`, the start of the content); and what was blocked.
 fn net_log_file() -> Option<&'static std::sync::Mutex<std::fs::File>> {
     static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
     FILE.get_or_init(|| {
@@ -1487,7 +1546,8 @@ impl WebViewDelegate for Delegate {
         self.shared.push(Event::Frame);
     }
 
-    fn notify_url_changed(&self, _: WebView, url: Url) {
+    fn notify_url_changed(&self, webview: WebView, url: Url) {
+        crate::push::shown(webview.id(), &url);
         nav_trace(format_args!("address shown: {}", url.as_str()));
         // (The navigation has its page.)
         self.shared.navigating.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -1635,6 +1695,10 @@ impl WebViewDelegate for Delegate {
         request.allow();
     }
 
+    fn notify_no_page_left(&self, _: WebView) {
+        self.shared.push(Event::NoPageLeft);
+    }
+
     fn notify_navigation_called_off(&self, _: WebView) {
         nav_trace(format_args!("navigation called off"));
         self.shared.navigating.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -1744,6 +1808,7 @@ impl WebViewDelegate for Delegate {
         };
         let id = crate::next_id();
         self.waits.borrow_mut().insert(id, Waiting::Permission(request));
+        nav_trace(format_args!("asks Kite: {what:?}"));
         self.shared.push(Event::Permission { id, what });
     }
 

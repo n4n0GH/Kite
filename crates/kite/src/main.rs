@@ -27,6 +27,8 @@ mod native_hosts;
 mod pagesave;
 mod passwords;
 mod postscreen;
+#[cfg(feature = "kweb")]
+mod push;
 mod rpc;
 mod sealed;
 mod siteanswers;
@@ -286,6 +288,8 @@ fn main() {
     #[cfg(feature = "kweb")]
     kweb::page_process::be_one_if_asked(crash::start_in_page_process);
     crash::init_logging();
+    #[cfg(feature = "kweb")]
+    push::keep_messages_if_asked();
     work_in_home();
     let mut profile = kite_core::profiles::DEFAULT.to_owned();
     let mut chosen = false;

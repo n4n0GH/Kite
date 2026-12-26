@@ -116,6 +116,7 @@ struct _KwebAppendPipeline
   gboolean mp4_header_read;
   GstClockTime mp4_duration;
 
+  /* (kweb: set by the pipeline's threads and read by the source buffer's: atomic) */
   gboolean encountered_error;
 
   BackgroundTask *task;
@@ -177,6 +178,8 @@ call_parse_error (KwebAppendPipeline * self)
   KwebAppendPipelineCallbacks *callbacks = &self->callbacks.callbacks;
   gpointer user_data = self->callbacks.user_data;
 
+  /* kweb: here, for every kind of failure: whoever is told looks at it. */
+  g_atomic_int_set (&self->encountered_error, TRUE);
   if (callbacks->error) {
     callbacks->error (self, user_data);
     GST_TRACE_OBJECT (self, "done");
@@ -402,9 +405,10 @@ task_function (gpointer user_data)
       goto done;
     case GST_MESSAGE_ERROR:
       GST_DEBUG_OBJECT (self, "error: %" GST_PTR_FORMAT, message);
-      self->encountered_error = TRUE;
+      /* kweb: stopped before it is said, as whoever is told starts it again. (The
+       * tracks have not ended: what they have so far is not all there will be.) */
+      gst_task_stop (task->task);
       call_parse_error (self);
-      handle_shutdown (task);
       goto done;
     default:
       GST_TRACE_OBJECT (self, "ignoring message %" GST_PTR_FORMAT, message);
@@ -917,7 +921,7 @@ kweb_append_pipeline_init (KwebAppendPipeline * self)
       G_CALLBACK (on_autoplug_select), NULL);
 
   self->received_init_segment = FALSE;
-  self->encountered_error = FALSE;
+  g_atomic_int_set (&self->encountered_error, FALSE);
   self->tracks = new_tracks_array ();
   init_segment_init (&self->init_segment);
 }
@@ -1134,7 +1138,7 @@ kweb_append_pipeline_stop (KwebAppendPipeline * self)
     return FALSE;
   }
   self->received_init_segment = FALSE;
-  self->encountered_error = FALSE;
+  g_atomic_int_set (&self->encountered_error, FALSE);
 
   return TRUE;
 }
@@ -1163,7 +1167,7 @@ kweb_append_pipeline_reset (KwebAppendPipeline * self)
   self->received_init_segment = FALSE;
   self->have_outstanding_samples = FALSE;
   self->mp4_header_read = FALSE;
-  self->encountered_error = FALSE;
+  g_atomic_int_set (&self->encountered_error, FALSE);
   self->tracks = new_tracks_array ();
   init_segment_init (&self->init_segment);
 
@@ -1211,7 +1215,7 @@ kweb_append_pipeline_restart (KwebAppendPipeline * self)
   self->tracks = new_tracks_array ();
   gst_clear_object (&self->streams);
   self->have_outstanding_samples = FALSE;
-  self->encountered_error = FALSE;
+  g_atomic_int_set (&self->encountered_error, FALSE);
   GST_OBJECT_UNLOCK (self);
 
   if (!background_task_start (self->task)) {
@@ -1224,6 +1228,22 @@ kweb_append_pipeline_restart (KwebAppendPipeline * self)
     return FALSE;
   }
   return TRUE;
+}
+
+/* kweb: after this no thread of the append pipeline is running, and none calls back. For
+ * its owner, which the callbacks are given: to let go of the pipeline was not enough, as
+ * GObject holds it while one of its signals ("pad-added") is being answered, so that its
+ * threads went on, with an owner that was gone. Not from one of those threads, and with
+ * no lock held that a callback takes. */
+void
+kweb_append_pipeline_shutdown (KwebAppendPipeline * self)
+{
+  g_return_if_fail (KWEB_IS_APPEND_PIPELINE (self));
+
+  /* (Not to NULL before the task has stopped: that flushes the bus, and with it the
+   * message the task is stopped by.) */
+  gst_element_set_state (GST_ELEMENT (self->pipeline), GST_STATE_READY);
+  background_task_stop (self->task);
 }
 
 gsize
@@ -1302,5 +1322,5 @@ gboolean
 kweb_append_pipeline_get_failed (KwebAppendPipeline * self)
 {
   g_return_val_if_fail (KWEB_IS_APPEND_PIPELINE (self), FALSE);
-  return self->encountered_error;
+  return g_atomic_int_get (&self->encountered_error);
 }

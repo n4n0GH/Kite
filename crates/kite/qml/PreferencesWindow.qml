@@ -1235,6 +1235,8 @@ ManagerWindow {
           Form {
             Check { Kirigami.FormData.label: "Graphics card:"; text: "Paint pages with the graphics card"; key: "engine.kwebGpu" }
             Hint { text: "Off: kweb paints on the processor, which is slower on pages that move, and the same on every computer. Applies when Kite is next started." }
+            Check { text: "Let pages use the graphics card themselves (WebGPU)"; key: "engine.kwebWebGpu"; enabled: w.get("engine.kwebProcesses") }
+            Hint { text: "For 3D pages and for pages that calculate a lot. The programs of a page then run on your graphics card; one that makes the card's driver stumble can disturb the whole desktop, which no browser can rule out. Firefox on Linux doesn't offer WebGPU yet, so a page can tell by it that this is not Firefox. Needs each site's pages to have a process of their own (above). Applies when Kite is next started." }
             // ("engine.kwebHardwareVideo", kweb::set_hardware_video_decoding)
             Check { text: "Decode video with the graphics card"; key: "engine.kwebHardwareVideo" }
             Hint { text: "Videos are decoded by the graphics card where it can (VA-API), which takes far less of the processor. Turn this off if videos show wrong colours, stutter or stay black with your graphics driver. Applies to videos started from now on." }
@@ -1289,6 +1291,8 @@ ManagerWindow {
             // ("engine.kwebCrossOriginIsolation", kweb::set_cross_origin_isolation)
             Check { Kirigami.FormData.label: "Isolation:"; text: "Give pages that ask for it precise clocks and shared memory"; key: "engine.kwebCrossOriginIsolation" }
             Hint { text: "A page can ask to be \"cross-origin isolated\", and every browser then gives it clocks that count in microseconds and memory that its workers share. Checks that tell people from robots ask for it to see whether a real browser answers. Precise clocks make it easier for a page to spy by timing on others in its process: those of its own site, or all pages if sites have no processes of their own (above). Off, such checks may not let you through. Holds for pages loaded from then on." }
+            Check { Kirigami.FormData.label: "Service workers:"; text: "Let sites answer their pages' requests themselves"; key: "engine.kwebServiceWorkers" }
+            Hint { text: "A service worker is a script that a site leaves in the browser. It stands between the site's pages and the network, so that they open quickly, or without a connection. It runs only when there is something for it to do, and goes with the site's cookies and data. Off, sites work as if the browser had none. Holds for pages loaded from then on." }
             Check { Kirigami.FormData.label: "Extensions:"; text: "Let extensions run their scripts in pages"; key: "engine.kwebExtensions" }
             Hint { text: "kweb keeps an extension's script apart from the page's own, but not as firmly as QtWebEngine does: a page built to do so could reach into it. Turn this off for extensions that handle secrets, such as password managers." }
             Check { Kirigami.FormData.label: "Standards:"; text: "Follow the older rules that the Acid3 test checks"; key: "engine.kwebAcid3Rules" }
@@ -1789,6 +1793,21 @@ ManagerWindow {
                 Check { text: "Hide local network addresses from WebRTC"; key: "privacy.webrtcPublicOnly" }
                 Check { text: "Allow fingerprint protection"; key: "privacy.antiFingerprinting" }
                 Hint { text: "Turn it on for single sites in Site Settings: canvas, WebGL and audio readouts are blurred and the hardware reported is generic. Some sites may misbehave." }
+            }
+            SectionHeader { visible: Browser.kwebAvailable(); text: "Push Messages" }
+            Form {
+                id: push
+                visible: Browser.kwebAvailable()
+                property var status: ({desktop: "", trouble: "", settings: false, sites: []})
+                Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: push.visible && w.visible; onTriggered: { const now = Browser.pushStatus(); if (now !== JSON.stringify(push.status)) push.status = JSON.parse(now) } }
+                Check { Kirigami.FormData.label: "Sites:"; text: "Let sites send push messages"; key: "privacy.push" }
+                Hint { text: "Sites you let show notifications can then do so while they aren't open. Messages come through your desktop's push service: what they say is encrypted, but the service knows when they come and how long they are. Those that come while Kite is closed wait until you start it. Turned off, all sites are unsubscribed. Holds for pages shown by kweb." }
+                Hint { visible: push.status.sites.length > 0; text: "Subscribed: " + push.status.sites.join(", ") + ". Blocking a site's notifications, or deleting its cookies and data, ends that." }
+                Hint {
+                    visible: text !== ""
+                    text: push.status.desktop === "no" ? "Your desktop has no push service running (a UnifiedPush distributor, such as KDE's kunifiedpush), so sites can't subscribe." : push.status.trouble === "setup" ? "No push service is set up on your desktop, so a site couldn't subscribe." : push.status.trouble === "failed" ? "The last site that wanted to subscribe couldn't: your desktop's push service didn't answer, or refused." : ""
+                }
+                QQC2.Button { visible: push.status.settings; text: "Choose the Push Service…"; icon.name: "preferences-desktop-notification"; onClicked: Browser.openPushSettings() }
             }
             SectionHeader { text: "Connections" }
             Form {

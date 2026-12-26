@@ -13,7 +13,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  use webrender_api::FontVariation;
  
  /// `FontDescriptor` describes the parameters of a `Font`. It represents rendering a given font
-@@ -34,10 +37,66 @@
+@@ -34,10 +37,69 @@
      pub variation_settings: Vec<FontVariation>,
      pub synthesis_weight: FontSynthesis,
      pub optical_sizing: FontOpticalSizing,
@@ -29,6 +29,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +    /// (kweb) Whether this is the smaller font that stands in for small capitals: its
 +    /// glyph for a small letter is the one of the capital letter.
 +    pub synthesized_caps: bool,
++    /// (kweb) The font stands in for one of the page that is still on its way: text in it is not
++    /// to be seen before this time (`fonts::milliseconds`), as `font-display` has it.
++    pub hidden_until: Option<u64>,
  }
  
  impl Eq for FontDescriptor {}
@@ -80,7 +83,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  impl<'a> From<&'a FontStyleStruct> for FontDescriptor {
      fn from(style: &'a FontStyleStruct) -> Self {
          let variation_settings = &style.font_variation_settings.0;
-@@ -57,6 +116,10 @@
+@@ -57,6 +119,11 @@
              variation_settings,
              synthesis_weight: style.font_synthesis_weight,
              optical_sizing: style.font_optical_sizing,
@@ -88,21 +91,88 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +            synthesis_small_caps: style.font_synthesis_small_caps,
 +            size_adjust: SizeAdjust::from_style(&style.font_size_adjust),
 +            synthesized_caps: false,
++            hidden_until: None,
          }
      }
  }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts-traits/font_template.rs b/servo-fonts-traits/font_template.rs
 --- a/servo-fonts-traits/font_template.rs
 +++ b/servo-fonts-traits/font_template.rs
-@@ -115,7 +115,7 @@
+@@ -115,10 +115,13 @@
      /// The smaller the score, the better the fonts match. 0 indicates an exact match. This must
      /// be commutative (distance(A, B) == distance(B, A)).
      #[inline]
 -    fn distance_from(&self, target: &FontDescriptor) -> f32 {
-+    pub fn distance_from(&self, target: &FontDescriptor) -> f32 {
-         let width_distance = target.width.match_distance(&self.width);
-         let style_distance = target.style.match_distance(&self.style);
-         let weight_distance = target.weight.match_distance(&self.weight);
+-        let width_distance = target.width.match_distance(&self.width);
+-        let style_distance = target.style.match_distance(&self.style);
+-        let weight_distance = target.weight.match_distance(&self.weight);
++    pub fn distance_from(&self, target: &FontDescriptor) -> f64 {
++        // (kweb) In `f64`, as in Gecko: next to the distance of a width that is not to be had, times
++        // 1.0e8, an `f32` has no room for the weight's, and the first face of the family was
++        // taken, whatever its weight (zalando.de's `font-width: 102.6%` in Roboto Thin).
++        let width_distance = target.width.match_distance(&self.width) as f64;
++        let style_distance = target.style.match_distance(&self.style) as f64;
++        let weight_distance = target.weight.match_distance(&self.weight) as f64;
+ 
+         // Sanity-check that the distances are within the expected range
+         // (update if implementation of the distance functions is changed).
+@@ -134,9 +137,9 @@
+         //
+         // Also relevant for font selection is the emoji presentation preference, but this
+         // is handled later when filtering fonts based on the glyphs they contain.
+-        const WIDTH_FACTOR: f32 = 1.0e8;
+-        const STYLE_FACTOR: f32 = 1.0e4;
+-        const WEIGHT_FACTOR: f32 = 1.0e0;
++        const WIDTH_FACTOR: f64 = 1.0e8;
++        const STYLE_FACTOR: f64 = 1.0e4;
++        const WEIGHT_FACTOR: f64 = 1.0e0;
+ 
+         width_distance * WIDTH_FACTOR +
+             style_distance * STYLE_FACTOR +
+@@ -156,14 +159,25 @@
+         &mut self,
+         css_font_template_descriptors: &CSSFontFaceDescriptors,
+     ) {
++        // (kweb) What the rule doesn't say is `auto`: "normal", whatever the file says of itself,
++        // unless the font has an axis for it. (With the file's own weight, a page that gives a
++        // bold file no weight got another face than in the other browsers; and the faces that
++        // are fetched when they are needed are chosen before there is a file.)
++        let normal = Self::default();
+         if let Some(ref weight) = css_font_template_descriptors.weight {
+             self.weight = weight.clone();
++        } else if self.weight.0 == self.weight.1 {
++            self.weight = normal.weight;
+         }
+         if let Some(ref style) = css_font_template_descriptors.style {
+             self.style = style.clone();
++        } else if self.style.0 == self.style.1 {
++            self.style = normal.style;
+         }
+         if let Some(ref width) = css_font_template_descriptors.width {
+             self.width = width.clone();
++        } else if self.width.0 == self.width.1 {
++            self.width = normal.width;
+         }
+         if let Some(ref unicode_range) = css_font_template_descriptors.unicode_range {
+             self.unicode_range = Some(unicode_range.clone());
+@@ -245,7 +259,7 @@
+     fn matches_font_descriptor(&self, descriptor_to_match: &FontDescriptor) -> bool;
+     /// Calculate the distance from this [`FontTemplate`]s descriptor and return it
+     /// or None if this is not a valid [`FontTemplate`].
+-    fn descriptor_distance(&self, descriptor_to_match: &FontDescriptor) -> f32;
++    fn descriptor_distance(&self, descriptor_to_match: &FontDescriptor) -> f64;
+     /// Whether or not this character is in the unicode ranges specified in
+     /// this temlates `@font-face` definition, if any.
+     fn char_in_unicode_range(&self, character: char) -> bool;
+@@ -271,7 +285,7 @@
+         self.descriptor().matches(descriptor_to_match)
+     }
+ 
+-    fn descriptor_distance(&self, descriptor_to_match: &FontDescriptor) -> f32 {
++    fn descriptor_distance(&self, descriptor_to_match: &FontDescriptor) -> f64 {
+         self.descriptor().distance_from(descriptor_to_match)
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fonts-traits/lib.rs b/servo-fonts-traits/lib.rs
 --- a/servo-fonts-traits/lib.rs
 +++ b/servo-fonts-traits/lib.rs
@@ -115,7 +185,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
  
  pub use font_descriptor::*;
  pub use font_identifier::*;
-@@ -201,12 +201,21 @@
+@@ -98,6 +98,8 @@
+ pub enum WebFontLoadEvent {
+     LoadedSuccessfully,
+     UnblockedFontReadyPromise,
++    /// (kweb) The font can't be had, and text waited for it: that is laid out anew.
++    FailedToLoad,
+ }
+ 
+ pub type StylesheetWebFontLoadFinishedCallback =
+@@ -201,12 +203,24 @@
      ///
      /// This can cause different fonts to be selected during font matching.
      pub cascade_index_of_any_rule_changed: bool,
@@ -126,6 +205,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
 +    /// (kweb) Those of `removed_font_faces` that are still there, but overridden from now on:
 +    /// their fonts go, and they stay in `document.fonts`.
 +    pub overridden_font_faces: Vec<ServoArc<FontFaceRuleInfo>>,
++    /// (kweb) Whether text that is laid out already names the family of one of the
++    /// `added_font_faces`: it is to be laid out again, as that is when it asks for its fonts.
++    pub added_family_is_in_use: bool,
  }
  
  impl WebFontSetDifference {
@@ -138,7 +220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-fon
      }
  }
  
-@@ -223,4 +232,19 @@
+@@ -223,4 +237,19 @@
      /// to the set of live `@font-face` rules.
      #[conditional_malloc_size_of]
      pub rule: ServoArc<LockedFontFaceRule>,

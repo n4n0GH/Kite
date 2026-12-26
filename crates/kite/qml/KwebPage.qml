@@ -97,9 +97,11 @@ KwebView {
     // Sound playing in the page or a frame of it, and text typed into a form and not
     // sent, as the page's documents say (js/kweb_keep.js): what unloading the tab would
     // lose (WebTab.keepLoadedReason), and the tab's sound mark. By document: the page
-    // itself ("") and each frame's address; a new page starts anew.
+    // itself ("") and each frame's address; a new page starts anew. `speakers`: the documents
+    // that speak (speechSynthesis), which the engine says itself.
     property var keeps: ({})
-    readonly property bool recentlyAudible: Object.keys(keeps).some(k => keeps[k][0] === "a")
+    property var speakers: ({})
+    readonly property bool recentlyAudible: Object.keys(keeps).some(k => keeps[k][0] === "a") || Object.keys(speakers).length > 0
     readonly property bool typedText: Object.keys(keeps).some(k => keeps[k][1] === "d")
     onRecentlyAudibleChanged: if (wt && wt.window) wt.window.setTabProperty(wt.tabId, "audible", recentlyAudible)
     onTypedTextChanged: if (wt) wt.formDirty = typedText
@@ -198,11 +200,13 @@ KwebView {
     }
     return [0, 0];
   };
-  // Marks match i as the one the bar is at (and no other), and a range of it.
-  const activate = i => {
+  // Marks match i as the one the bar is at (and no other), and a range of it. With
+  // reveal, what the page hides until it is found (hidden="until-found", a closed
+  // <details>) is shown.
+  const activate = (i, reveal) => {
     const [d, k] = place(i);
     docs.forEach((doc, n) => { if (n !== d && st.counts[n]) __kwebFindActivate(-1, doc); });
-    return __kwebFindActivate(k, docs[d]);
+    return __kwebFindActivate(k, docs[d], !!reveal);
   };
   let at;
   if (same && st.at >= 0) {
@@ -227,7 +231,10 @@ KwebView {
       while (lo < hi) {
         const mid = (lo + hi) >> 1;
         const r = __kwebFindActivate(mid, docs[0]);
-        const rect = r && r.getBoundingClientRect();
+        // (One in a box that hides its contents counts as being where that box is.)
+        let rect = r && r.getBoundingClientRect();
+        for (let e = r && r.startContainer.parentElement; e; e = e.parentElement)
+          if (e.matches('[hidden], details:not([open])')) rect = e.getBoundingClientRect();
         if (rect && rect.bottom < 0) lo = mid + 1; else hi = mid;
       }
       at = lo < view[1] ? lo : 0;
@@ -235,7 +242,7 @@ KwebView {
     if (backward) at -= 1;
   }
   at = ((at % total) + total) % total;
-  const r = activate(at);
+  const r = activate(at, true);
   st.at = at; st.range = r;
   if (r) {
     // Into view, as Chromium brings it: in the middle of each box that scrolls it
@@ -365,7 +372,8 @@ KwebView {
         switch (action) {
         case WebEngineView.Back: goBack(); break
         case WebEngineView.Forward: goForward(); break
-        case WebEngineView.Reload: case WebEngineView.ReloadAndBypassCache: reload(); break
+        case WebEngineView.Reload: reload(); break
+        case WebEngineView.ReloadAndBypassCache: reloadAndBypassCache(); break
         case WebEngineView.Cut: engineAction("cut"); break
         case WebEngineView.Copy: engineAction("copy"); break
         case WebEngineView.Paste: engineAction("paste"); break
@@ -864,7 +872,8 @@ KwebView {
     // bar and kept with the site's settings, as for QtWebEngine's pages (WebTab.qml,
     // onRegisterProtocolHandlerRequested).
     onProtocolHandlerRequested: (scheme, url) => wt.askLinkHandler(scheme, url)
-    onCrashedChanged: if (crashed) { wt.crashInfo = {kweb: true, reason: crashReason, how: "", at: Date.now()}; wt.crashed = true; dropContexts(); wt.app.videoWindowOver(wt) }
+    onCrashedChanged: if (crashed) { wt.crashInfo = {kweb: true, reason: crashReason, how: "", at: Date.now()}; wt.crashed = true; wt.app.videoWindowOver(wt) }
+    onContentLost: dropContexts()
     // What a page opens is a tab shown by kweb too. One nobody looks at opens its
     // tab in the background, as with QtWebEngine; so does a link the user opened in a
     // new tab (a middle click or a Ctrl+click), unless Shift was held or the settings
@@ -898,11 +907,11 @@ KwebView {
     // Notifications of the page, as the desktop shows them: by their number, until they are gone.
     property var _notices: ({})
     onNoticeShown: (id, origin, title, body, icon, stays, buttons) => {
-        const p = page, clicked = token => { wt.app.noticeToken = token; p.noticeIs(id, 0) }
+        const p = page, clicked = (token, button) => { wt.app.noticeToken = token; p.noticeIs(id, 0, button) }
         const notice = wt.app.showNotification(title, Browser.hostOf(origin) + (body !== "" ? "\n" + body : ""), icon,
-            () => clicked(notice.xdgActivationToken || ""),
+            () => clicked(notice.xdgActivationToken || "", -1),
             () => { if (p && p._notices[id]) { delete p._notices[id]; p.noticeIs(id, 1) } },
-            Array.from(buttons, label => ({label: label, run: clicked})), stays ? -1 : 0)
+            Array.from(buttons, (label, i) => ({label: label, run: token => clicked(token, i)})), stays ? -1 : 0)
         _notices[id] = notice
     }
     onNoticeClosed: id => { const n = _notices[id]; delete _notices[id]; if (n) n.close() }
@@ -1037,6 +1046,16 @@ KwebView {
             const next = top ? {} : Object.assign({}, keeps)
             next[top ? "" : url] = text
             keeps = next
+            if (top) speakers = {}
+            return
+        }
+        // A document begins to speak, or is silent again (speechsynthesis.rs).
+        if (level === "kite-speech") {
+            if (world !== 1 || !/^[a-]$/.test(text)) return
+            const next = Object.assign({}, speakers)
+            if (text === "a") next[top ? "" : url] = true
+            else delete next[top ? "" : url]
+            speakers = next
             return
         }
         // A smaller box that scrolls, under the pointer or focused (js/kweb_scroll.js):

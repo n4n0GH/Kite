@@ -1,0 +1,4058 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/Cargo.toml b/servo-script-webgpu/Cargo.toml
+--- a/servo-script-webgpu/Cargo.toml
++++ b/servo-script-webgpu/Cargo.toml
+@@ -46,6 +46,9 @@
+ [dependencies.euclid]
+ version = "0.22"
+ 
++[dependencies.half]
++version = "2"
++
+ [dependencies.indexmap]
+ version = "2.14.0"
+ features = ["std"]
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/datablock.rs b/servo-script-webgpu/datablock.rs
+--- a/servo-script-webgpu/datablock.rs
++++ b/servo-script-webgpu/datablock.rs
+@@ -120,7 +120,9 @@
+         )
+     )]
+     pub(crate) fn consume(self) -> GenericSharedMemory {
+-        Arc::into_inner(self.data).expect("No view should be alive")
++        // (kweb) A page may have transferred the buffer of a view, which then is another's and
++        // is not detached with the views; that keeps what it has.
++        Arc::try_unwrap(self.data).unwrap_or_else(|shared| GenericSharedMemory::from_bytes(&shared))
+     }
+ }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/external_image.rs b/servo-script-webgpu/external_image.rs
+--- a/servo-script-webgpu/external_image.rs
++++ b/servo-script-webgpu/external_image.rs
+@@ -0,0 +1,119 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) A picture as the texels of a texture, for `copyExternalImageToTexture`. (Servo knew
++//! the four formats of a byte a channel, and copied from the picture's corner whatever the
++//! page's origin was.)
++
++use euclid::default::{Point2D, Rect, Size2D};
++use half::f16;
++use pixels::{Snapshot, SnapshotAlphaMode, SnapshotPixelFormat};
++use webgpu_traits::TextureFormat;
++
++/// How many bytes a texel has, of the formats a picture can be copied to:
++/// <https://gpuweb.github.io/gpuweb/#dom-gpuqueue-copyexternalimagetotexture>
++pub(crate) fn texel_size(format: TextureFormat) -> Option<u32> {
++    Some(match format {
++        TextureFormat::R8Unorm => 1,
++        TextureFormat::Rg8Unorm | TextureFormat::R16Float => 2,
++        TextureFormat::Rgba8Unorm |
++        TextureFormat::Rgba8UnormSrgb |
++        TextureFormat::Bgra8Unorm |
++        TextureFormat::Bgra8UnormSrgb |
++        TextureFormat::Rgb10a2Unorm |
++        TextureFormat::Rg11b10Ufloat |
++        TextureFormat::Rg16Float |
++        TextureFormat::R32Float => 4,
++        TextureFormat::Rgba16Float | TextureFormat::Rg32Float => 8,
++        TextureFormat::Rgba32Float => 16,
++        _ => return None,
++    })
++}
++
++/// The part of the picture at `origin`, row after row without gaps. (`flip`: its last row first.)
++/// None for a part that is not within the picture, or a format it has none of.
++pub(crate) fn texels(
++    mut picture: Snapshot,
++    origin: Point2D<u32>,
++    size: Size2D<u32>,
++    flip: bool,
++    premultiplied: bool,
++    format: TextureFormat,
++) -> Option<Vec<u8>> {
++    let texel = texel_size(format)? as usize;
++    let whole = picture.size();
++    if origin.x.checked_add(size.width)? > whole.width ||
++        origin.y.checked_add(size.height)? > whole.height
++    {
++        return None;
++    }
++    if size.is_empty() {
++        return Some(Vec::new());
++    }
++    if size != whole {
++        picture = picture.get_rect(Rect::new(origin, size));
++    }
++    let order = match format {
++        TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb => SnapshotPixelFormat::BGRA,
++        _ => SnapshotPixelFormat::RGBA,
++    };
++    if matches!(picture.alpha_mode(), SnapshotAlphaMode::AsOpaque { .. }) {
++        picture.transform(SnapshotAlphaMode::Opaque, order);
++    }
++    picture.transform(SnapshotAlphaMode::Transparent { premultiplied }, order);
++
++    let bytes = picture.as_raw_bytes();
++    let row = size.width as usize * 4;
++    let mut texels = Vec::with_capacity(size.area() as usize * texel);
++    let mut add = |pixels: &[u8]| {
++        if texel == 4 && matches!(format.components(), 4) && !is_packed(format) {
++            texels.extend_from_slice(pixels);
++            return;
++        }
++        let unit = |byte: u8| byte as f32 / 255.0;
++        for pixel in pixels.chunks_exact(4) {
++            match format {
++                TextureFormat::R8Unorm => texels.push(pixel[0]),
++                TextureFormat::Rg8Unorm => texels.extend_from_slice(&pixel[..2]),
++                TextureFormat::Rgb10a2Unorm => {
++                    let ten = |byte: u8| (byte as u32 * 1023 + 127) / 255;
++                    let two = (pixel[3] as u32 * 3 + 127) / 255;
++                    let packed =
++                        ten(pixel[0]) | ten(pixel[1]) << 10 | ten(pixel[2]) << 20 | two << 30;
++                    texels.extend_from_slice(&packed.to_le_bytes());
++                },
++                TextureFormat::Rg11b10Ufloat => {
++                    // (As in a half float, with fewer bits after the point and no sign.)
++                    let bits = |byte: u8, fewer: u32| {
++                        let half = f16::from_f32(unit(byte)).to_bits() as u32;
++                        (half + (1 << (fewer - 1))) >> fewer
++                    };
++                    let packed =
++                        bits(pixel[0], 4) | bits(pixel[1], 4) << 11 | bits(pixel[2], 5) << 22;
++                    texels.extend_from_slice(&packed.to_le_bytes());
++                },
++                TextureFormat::R16Float | TextureFormat::Rg16Float | TextureFormat::Rgba16Float => {
++                    for byte in &pixel[..texel / 2] {
++                        texels.extend_from_slice(&f16::from_f32(unit(*byte)).to_le_bytes());
++                    }
++                },
++                _ => {
++                    for byte in &pixel[..texel / 4] {
++                        texels.extend_from_slice(&unit(*byte).to_le_bytes());
++                    }
++                },
++            }
++        }
++    };
++    if flip {
++        bytes.chunks_exact(row).rev().for_each(&mut add);
++    } else {
++        add(bytes);
++    }
++    Some(texels)
++}
++
++fn is_packed(format: TextureFormat) -> bool {
++    matches!(format, TextureFormat::Rgb10a2Unorm | TextureFormat::Rg11b10Ufloat)
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpuadapter.rs b/servo-script-webgpu/gpuadapter.rs
+--- a/servo-script-webgpu/gpuadapter.rs
++++ b/servo-script-webgpu/gpuadapter.rs
+@@ -2,6 +2,8 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use std::cell::Cell;
++
+ use dom_struct::dom_struct;
+ use js::jsapi::{HandleObject, Heap, JSObject};
+ use js::realm::CurrentRealm;
+@@ -11,13 +13,11 @@
+ use script_bindings::callback::CallbackContainer;
+ use script_bindings::codegen::GenericBindings::EventHandlerBinding::EventHandlerNonNull;
+ use script_bindings::codegen::GenericBindings::WebGPUBinding::{
+-    GPUAdapterMethods, GPUAdapterWrap, GPUDeviceDescriptor, GPUDeviceLostReason,
++    GPUAdapterMethods, GPUAdapterWrap, GPUDeviceDescriptor,
+ };
+-use script_bindings::domstring::TracedDOMString;
+-use script_bindings::interfaces::{GlobalScopeHelpers, PromiseHelpers};
++use script_bindings::interfaces::PromiseHelpers;
+ use script_bindings::like::Setlike;
+ use script_bindings::reflector::{DomGlobalGeneric, Reflector, reflect_dom_object_with_wrap};
+-use script_bindings::routed_promise::RoutedPromiseListener;
+ use script_bindings::{DomTypes, cformat};
+ use webgpu_traits::{
+     AdapterInfo, DeviceDescriptor, DeviceType, ExperimentalFeatures, Features, Limits, MemoryHints,
+@@ -31,7 +31,7 @@
+ use crate::gpudevice::GPUDevice;
+ use crate::gpusupportedfeatures::{GPUSupportedFeatures, gpu_to_wgt_feature};
+ use crate::gpusupportedlimits::{GPUSupportedLimits, set_limit};
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise, WebGPUPromiseCallbackTrait};
++use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise};
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableGPUAdapter {
+@@ -59,12 +59,13 @@
+ #[dom_struct]
+ pub struct GPUAdapter<D: DomTypes> {
+     reflector_: Reflector,
+-    name: TracedDOMString,
+     #[ignore_malloc_size_of = "mozjs"]
+     extensions: Heap<*mut JSObject>,
+     features: Dom<GPUSupportedFeatures<D>>,
+     limits: Dom<GPUSupportedLimits<D>>,
+     info: Dom<GPUAdapterInfo<D>>,
++    /// (kweb) It has given its device, and gives no other.
++    consumed: Cell<bool>,
+     droppable: DroppableGPUAdapter,
+ }
+ 
+@@ -74,7 +75,6 @@
+ {
+     fn new_inherited(
+         channel: WebGPU,
+-        name: DOMString,
+         features: &GPUSupportedFeatures<D>,
+         limits: &GPUSupportedLimits<D>,
+         info: &GPUAdapterInfo<D>,
+@@ -82,21 +82,20 @@
+     ) -> Self {
+         Self {
+             reflector_: Reflector::new(),
+-            name: name.traced(),
+             extensions: Heap::default(),
+             features: Dom::from_ref(features),
+             limits: Dom::from_ref(limits),
+             info: Dom::from_ref(info),
++            consumed: Cell::new(false),
+             droppable: DroppableGPUAdapter { channel, adapter },
+         }
+     }
+ 
+     #[allow(clippy::too_many_arguments)]
+-    pub fn new(
++    pub(crate) fn new(
+         cx: &mut js::context::JSContext,
+         global: &D::GlobalScope,
+         channel: WebGPU,
+-        name: DOMString,
+         extensions: HandleObject,
+         features: Features,
+         limits: Limits,
+@@ -109,7 +108,7 @@
+         let dom_root = reflect_dom_object_with_wrap::<D, _, _>(
+             cx,
+             Box::new(GPUAdapter::new_inherited(
+-                channel, name, &features, &limits, &info, adapter,
++                channel, &features, &limits, &info, adapter,
+             )),
+             global,
+             GPUAdapterWrap::<D>,
+@@ -212,7 +211,13 @@
+         // Step 2
+         let promise = D::Promise::new_in_realm(cx);
+ 
+-        let callback = promise.callback_promise_dom_manipulation_task_source(self);
++        // (kweb)
++        if self.consumed.get() {
++            let error = "The adapter has already been consumed.".to_string();
++            promise.reject_error(cx, Error::Operation(Some(error)));
++            return promise;
++        }
++
+         let mut required_features = Features::empty();
+         for &ext in descriptor.requiredFeatures.iter() {
+             if let Some(feature) = gpu_to_wgt_feature(ext) {
+@@ -229,12 +234,14 @@
+         let mut required_limits = Limits::default();
+         if let Some(limits) = &descriptor.requiredLimits {
+             for (limit, value) in (*limits).iter() {
+-                if !set_limit(&mut required_limits, &limit.str(), *value) {
+-                    warn!("Unknown GPUDevice limit: {limit}");
+-                    promise.reject_error(
+-                        cx,
+-                        Error::Operation(Some(format!("Unknown GPUDevice limit: {limit}"))),
+-                    );
++                if let Err(error) = set_limit(
++                    &mut required_limits,
++                    self.limits.limits(),
++                    &limit.str(),
++                    *value,
++                ) {
++                    let error = format!("requestDevice: {error}");
++                    promise.reject_error(cx, Error::Operation(Some(error)));
+                     return promise;
+                 }
+             }
+@@ -248,34 +255,16 @@
+             trace: Trace::Off,
+             experimental_features: ExperimentalFeatures::disabled(),
+         };
+-        let device_id = self
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_device_id();
+-        let queue_id = self
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_queue_id();
+-        let pipeline_id = self.global_from_reflector().pipeline_id();
+-        if self
+-            .droppable
+-            .channel
+-            .0
+-            .send(WebGPURequest::RequestDevice {
+-                sender: callback,
+-                adapter_id: self.droppable.adapter,
+-                descriptor: desc,
+-                device_id,
+-                queue_id,
+-                pipeline_id,
+-            })
+-            .is_err()
+-        {
+-            promise.reject_error(
+-                cx,
+-                Error::Operation(Some("Could not Request GPU Device".to_string())),
+-            );
+-        }
++        let ids = self.droppable.channel.ids();
++        let (device_id, queue_id) = (ids.create_device_id(), ids.create_queue_id());
++        let sender = self.global_from_reflector().webgpu_device_callback(self, &promise);
++        let _ = self.droppable.channel.0.send(WebGPURequest::RequestDevice {
++            sender,
++            adapter_id: self.droppable.adapter,
++            descriptor: desc,
++            device_id,
++            queue_id,
++        });
+         // Step 5
+         promise
+     }
+@@ -296,21 +285,24 @@
+     }
+ }
+ 
+-impl<D: Equivalence> RoutedPromiseListener<D, WebGPUDeviceResponse> for GPUAdapter<D>
++impl<D: Equivalence> GPUAdapter<D>
+ where
+     Self: DomGlobalGeneric<D>,
+     EventHandlerNonNull<D>: CallbackContainer,
+ {
+     /// <https://www.w3.org/TR/webgpu/#dom-gpuadapter-requestdevice>
+-    fn handle_response(
++    ///
++    /// (kweb) The answer, or none, with the graphics process gone.
++    pub fn device_found(
+         &self,
+         cx: &mut js::context::JSContext,
+-        response: WebGPUDeviceResponse,
++        response: Option<WebGPUDeviceResponse>,
+         promise: &<D::Promise as PromiseHelpers<D>>::StackRoot,
+     ) {
+-        match response {
++        let error = match response {
+             // 3.1 Let device be a new device with the capabilities described by descriptor.
+-            (device_id, queue_id, Ok(descriptor)) => {
++            Some((device_id, queue_id, Ok(descriptor))) => {
++                self.consumed.set(true);
+                 let device = GPUDevice::<D>::new(
+                     cx,
+                     &self.global_from_reflector(),
+@@ -325,42 +317,22 @@
+                 );
+                 self.global_from_reflector().add_webgpu_device(&device);
+                 promise.resolve_native(cx, &device);
++                return;
+             },
+             // 1. If features are not supported reject promise with a TypeError.
+-            (_, _, Err(RequestDeviceError::UnsupportedFeature(f))) => promise.reject_error(
+-                cx,
+-                Error::Type(cformat!("Unsupported features were requested: {}", f)),
+-            ),
+-            // 2. If limits are not supported reject promise with an OperationError.
+-            (_, _, Err(RequestDeviceError::LimitsExceeded(l))) => {
+-                warn!("{}", l);
+-                promise.reject_error(
+-                    cx,
+-                    Error::Operation(Some("WebGPU Device Limit exceeded".to_string())),
+-                )
++            Some((_, _, Err(RequestDeviceError::UnsupportedFeature(f)))) => {
++                Error::Type(cformat!("Unsupported features were requested: {}", f))
+             },
+-            // 3. user agent otherwise cannot fulfill the request
+-            (device_id, queue_id, Err(RequestDeviceError::Other(e))) => {
+-                // TODO(sagudev): firefox always says operation error,
+-                // meanwhile we create "invalid" device that is not invalid in wgpu
+-                // causing crashes when one tries to use it
+-                // 1. Let device be a new device.
+-                let device = GPUDevice::<D>::new(
+-                    cx,
+-                    &self.global_from_reflector(),
+-                    self.channel(),
+-                    self,
+-                    HandleObject::null(),
+-                    Features::default(),
+-                    Limits::default(),
+-                    device_id,
+-                    queue_id,
+-                    String::new(),
+-                );
+-                // 2. Lose the device(device, "unknown").
+-                device.lose(GPUDeviceLostReason::Unknown, e);
+-                promise.resolve_native(cx, &device);
++            // 2. If limits are not supported reject promise with an OperationError.
++            Some((_, _, Err(RequestDeviceError::LimitsExceeded(limit)))) => {
++                Error::Operation(Some(limit.to_string()))
+             },
+-        }
++            // 3. The user agent otherwise cannot fulfill the request.
++            // (kweb) As Firefox does. (By the standard there is a device then, which is lost.
++            // Servo made one that wgpu did not have, which failed where it was used.)
++            Some((_, _, Err(RequestDeviceError::Other(error)))) => Error::Operation(Some(error)),
++            None => Error::Operation(Some("The graphics process has ended".into())),
++        };
++        promise.reject_error(cx, error);
+     }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpubindgrouplayout.rs b/servo-script-webgpu/gpubindgrouplayout.rs
+--- a/servo-script-webgpu/gpubindgrouplayout.rs
++++ b/servo-script-webgpu/gpubindgrouplayout.rs
+@@ -23,7 +23,7 @@
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::bindings::str::USVString;
+ use crate::gpuconvert::{WebGPUConvert, convert_bind_group_layout_entry};
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise};
++use crate::traits::{Equivalence, WebGPUPromise};
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableGPUBindGroupLayout {
+@@ -126,8 +126,7 @@
+             },
+         };
+ 
+-        let global = device.global_from_reflector();
+-        let bind_group_layout_id = global.global_wgpu_id_hub().create_bind_group_layout_id();
++        let bind_group_layout_id = device.channel().ids().create_bind_group_layout_id();
+         device
+             .channel()
+             .0
+@@ -142,7 +141,7 @@
+ 
+         Ok(GPUBindGroupLayout::new(
+             cx,
+-            &*global,
++            &*device.global_from_reflector(),
+             device.channel(),
+             bgl,
+             descriptor.parent.label.clone(),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpubindgroup.rs b/servo-script-webgpu/gpubindgroup.rs
+--- a/servo-script-webgpu/gpubindgroup.rs
++++ b/servo-script-webgpu/gpubindgroup.rs
+@@ -15,14 +15,15 @@
+     GPUBindGroupDescriptor, GPUBindGroupMethods, GPUBindGroupWrap,
+ };
+ use script_bindings::interfaces::PromiseHelpers;
+-use script_bindings::reflector::{DomGlobalGeneric, Reflector, reflect_dom_object_with_wrap};
++use script_bindings::reflector::{AssociatedMemory, DomGlobalGeneric, Reflector, reflect_dom_object_with_wrap};
+ use webgpu_traits::{BindGroupDescriptor, WebGPU, WebGPUBindGroup, WebGPUDevice, WebGPURequest};
+ 
++use crate::OBJECT_THERE;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::bindings::str::USVString;
+ use crate::gpubindgrouplayout::GPUBindGroupLayout;
+ use crate::gpuconvert::{WebGPUConvert, convert_bind_group_entry};
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise};
++use crate::traits::{Equivalence, WebGPUPromise};
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableGPUBindGroup {
+@@ -49,7 +50,7 @@
+ 
+ #[dom_struct]
+ pub struct GPUBindGroup<D: DomTypes> {
+-    reflector_: Reflector,
++    reflector_: Reflector<AssociatedMemory>,
+     label: DomRefCell<USVString>,
+     #[no_trace]
+     device: WebGPUDevice,
+@@ -86,14 +87,16 @@
+         layout: &GPUBindGroupLayout<D>,
+         label: USVString,
+     ) -> DomRoot<Self> {
+-        reflect_dom_object_with_wrap::<D, _, _>(
++        let object = reflect_dom_object_with_wrap::<D, _, _>(
+             cx,
+             Box::new(GPUBindGroup::new_inherited(
+                 channel, bind_group, device, layout, label,
+             )),
+             global,
+             GPUBindGroupWrap::<D>,
+-        )
++        );
++        object.reflector_.update_memory_size(&*object, OBJECT_THERE);
++        object
+     }
+ }
+ 
+@@ -124,9 +127,7 @@
+             entries: Cow::Owned(entries),
+         };
+ 
+-        let bind_group_id = <D::GPUDevice as DomGlobalGeneric<D>>::global_from_reflector(device)
+-            .global_wgpu_id_hub()
+-            .create_bind_group_id();
++        let bind_group_id = device.channel().ids().create_bind_group_id();
+         device
+             .channel()
+             .0
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpubuffer.rs b/servo-script-webgpu/gpubuffer.rs
+--- a/servo-script-webgpu/gpubuffer.rs
++++ b/servo-script-webgpu/gpubuffer.rs
+@@ -2,7 +2,9 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++use std::cell::Cell;
+ use std::ops::Range;
++use std::rc::Rc;
+ 
+ use dom_struct::dom_struct;
+ use js::context::{JSContext, NoGC};
+@@ -19,7 +21,9 @@
+ };
+ use script_bindings::error::{Error, Fallible};
+ use script_bindings::interfaces::{PromiseHelpers, StackRootPromiseHelpers};
+-use script_bindings::reflector::{DomGlobalGeneric, Reflector, reflect_dom_object_with_wrap};
++use script_bindings::reflector::{
++    AssociatedMemory, DomGlobalGeneric, Reflector, reflect_weak_referenceable_dom_object_with_wrap,
++};
+ use script_bindings::routed_promise::RoutedPromiseListener;
+ use script_bindings::trace::RootedTraceableBox;
+ use servo_base::generic_channel::GenericSharedMemory;
+@@ -28,11 +32,12 @@
+     COPY_BUFFER_ALIGNMENT, HostMap, MAP_ALIGNMENT, Mapping, WebGPU, WebGPUBuffer, WebGPURequest,
+ };
+ 
++use crate::{OBJECT_THERE, holding};
+ use crate::datablock::DataBlock;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::bindings::str::USVString;
+ use crate::gpuconvert::WebGPUConvert;
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise, WebGPUPromiseCallbackTrait};
++use crate::traits::{Equivalence, WebGPUPromise, WebGPUPromiseCallbackTrait};
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
+@@ -109,7 +114,7 @@
+ 
+ #[dom_struct]
+ pub struct GPUBuffer<D: DomTypes> {
+-    reflector_: Reflector,
++    reflector_: Reflector<AssociatedMemory>,
+     droppable: DroppableGPUBuffer,
+     label: DomRefCell<USVString>,
+     device: Dom<D::GPUDevice>,
+@@ -121,6 +126,8 @@
+     pending_map: DomRefCell<Option<<D::Promise as PromiseHelpers<D>>::HeapTraced>>,
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpubuffer-mapping-slot>
+     mapping: DomRefCell<Option<ActiveBufferMapping>>,
++    /// (kweb) Its device has it on the list of those it unmaps.
++    listed: Cell<bool>,
+ }
+ 
+ impl<D> GPUBuffer<D>
+@@ -146,9 +153,19 @@
+             size,
+             usage,
+             mapping: DomRefCell::new(mapping.map(|mapping| *mapping.into_box())),
++            listed: Cell::new(false),
+         }
+     }
+ 
++    pub(crate) fn listed(&self) -> &Cell<bool> {
++        &self.listed
++    }
++
++    /// Neither mapped nor about to be.
++    pub(crate) fn is_unmapped(&self) -> bool {
++        self.mapping.borrow().is_none() && self.pending_map.borrow().is_none()
++    }
++
+     #[expect(clippy::too_many_arguments)]
+     pub(crate) fn new(
+         cx: &mut js::context::JSContext,
+@@ -161,14 +178,16 @@
+         mapping: Option<RootedTraceableBox<ActiveBufferMapping>>,
+         label: USVString,
+     ) -> DomRoot<Self> {
+-        reflect_dom_object_with_wrap::<D, _, _>(
++        let object = reflect_weak_referenceable_dom_object_with_wrap::<D, _, _>(
+             cx,
+-            Box::new(GPUBuffer::new_inherited(
++            Rc::new(GPUBuffer::new_inherited(
+                 channel, buffer, device, size, usage, mapping, label,
+             )),
+             global,
+             GPUBufferWrap::<D>,
+-        )
++        );
++        object.reflector_.update_memory_size(&*object, holding(size));
++        object
+     }
+ }
+ 
+@@ -187,15 +206,18 @@
+         device: &D::GPUDevice,
+         descriptor: &GPUBufferDescriptor,
+     ) -> Fallible<DomRoot<GPUBuffer<D>>> {
++        // (kweb) What a page cannot be given to write in is told it before anything is made. (It
++        // was memory to be had or the end of the tab.)
++        if descriptor.mappedAtCreation && descriptor.size > device.limits().max_buffer_size {
++            return Err(Error::Range(c"Allocation failed".to_owned()));
++        }
+         let desc = BufferDescriptor {
+             label: (&descriptor.parent).convert(),
+             size: descriptor.size as BufferAddress,
+             usage: BufferUsages::from_bits_retain(descriptor.usage),
+             mapped_at_creation: descriptor.mappedAtCreation,
+         };
+-        let id = <D::GPUDevice as DomGlobalGeneric<D>>::global_from_reflector(device)
+-            .global_wgpu_id_hub()
+-            .create_buffer_id();
++        let id = device.channel().ids().create_buffer_id();
+ 
+         device
+             .channel()
+@@ -219,7 +241,7 @@
+         };
+ 
+         let global = <D::GPUDevice as DomGlobalGeneric<D>>::global_from_reflector(device);
+-        Ok(GPUBuffer::new(
++        let buffer = GPUBuffer::new(
+             cx,
+             &*global,
+             device.channel(),
+@@ -229,7 +251,11 @@
+             descriptor.usage,
+             mapping,
+             descriptor.parent.label.clone(),
+-        ))
++        );
++        if descriptor.mappedAtCreation {
++            device.maps(cx, &buffer);
++        }
++        Ok(buffer)
+     }
+ }
+ 
+@@ -285,6 +311,7 @@
+     fn Destroy(&self, cx: &mut JSContext) {
+         // Step 1
+         self.Unmap(cx);
++        self.reflector_.update_memory_size(self, OBJECT_THERE);
+         // Step 2
+         if let Err(e) = self
+             .droppable
+@@ -325,6 +352,7 @@
+         }
+         // Step 4: Set this.[[pending_map]] to p.
+         *self.pending_map.safe_borrow_mut(cx) = Some(p.to_traced());
++        self.device.maps(cx, self);
+         // Step 5: Issue the validation steps on the Device timeline of this.[[device]].
+         let host_map = match mode {
+             GPUMapModeConstants::READ => HostMap::Read,
+@@ -351,7 +379,6 @@
+                 host_map,
+                 offset,
+                 size,
+-                buffer_size: self.size,
+             })
+         {
+             warn!(
+@@ -384,7 +411,7 @@
+             .safe_borrow_mut(cx)
+             .take()
+             .map(RootedTraceableBox::new)
+-            .ok_or(Error::Operation(Some("No active buffer map".into())))?;
++            .ok_or(Error::Operation(Some("Buffer is not mapped".into())))?;
+ 
+         // offset is a multiple of 8.
+         if !(offset.is_multiple_of(MAP_ALIGNMENT)) {
+@@ -393,7 +420,7 @@
+                 .replace(*mapping.into_box());
+ 
+             return Err(Error::Operation(Some(
+-                "`offset` is not a multiple of 8".into(),
++                "GetMappedRange offset is not a multiple of 8".into(),
+             )));
+         }
+ 
+@@ -404,7 +431,7 @@
+                 .replace(*mapping.into_box());
+ 
+             return Err(Error::Operation(Some(
+-                "`rangeSize` is not a multiple of 4".into(),
++                "GetMappedRange size is not a multiple of 4".into(),
+             )));
+         }
+ 
+@@ -415,18 +442,21 @@
+                 .replace(*mapping.into_box());
+ 
+             return Err(Error::Operation(Some(
+-                "`offset` is greater than `[[mapping]].range[0]`".into(),
++                "GetMappedRange offset is before the buffer's mapped range".into(),
+             )));
+         }
+ 
+         // offset + rangeSize ≤ this.[[mapping]].range[1].
+-        if !(offset + range_size <= mapping.range.end) {
++        if !offset
++            .checked_add(range_size)
++            .is_some_and(|end| end <= mapping.range.end)
++        {
+             self.mapping
+                 .safe_borrow_mut(cx)
+                 .replace(*mapping.into_box());
+ 
+             return Err(Error::Operation(Some(
+-                "`offset` + `rangeSize` is less than or equal to `[[mapping]].range[1]`".into(),
++                "GetMappedRange range extends beyond buffer's mapped range".into(),
+             )));
+         }
+ 
+@@ -443,7 +473,7 @@
+             .map(|view| view.array_buffer())
+             .map_err(|()| {
+                 Error::Operation(Some(
+-                    "Mapped range overlaps with others or is out of bounds.".into(),
++                    "GetMappedRange range overlaps with existing buffer view".into(),
+                 ))
+             });
+ 
+@@ -507,7 +537,7 @@
+         // Step 3
+         self.pending_map.safe_borrow_mut(cx).take();
+         // Step 4
+-        let is_lost = self.device.is_lost();
++        let is_lost = self.device.is_lost_or_destroyed();
+         if is_lost {
+             p.reject_error(cx, Error::Abort(Some("GPUDevice is lost".into())));
+         } else {
+@@ -570,4 +600,13 @@
+             Err(_) => self.map_failure(cx, promise),
+         }
+     }
++
++    /// (kweb) The device is lost with its process.
++    fn handle_gone(
++        &self,
++        cx: &mut js::context::JSContext,
++        promise: &<D::Promise as PromiseHelpers<D>>::StackRoot,
++    ) {
++        self.map_failure(cx, promise);
++    }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpucommandbuffer.rs b/servo-script-webgpu/gpucommandbuffer.rs
+--- a/servo-script-webgpu/gpucommandbuffer.rs
++++ b/servo-script-webgpu/gpucommandbuffer.rs
+@@ -14,9 +14,10 @@
+ use script_bindings::codegen::GenericBindings::WebGPUBinding::{
+     GPUCommandBufferMethods, GPUCommandBufferWrap,
+ };
+-use script_bindings::reflector::{Reflector, reflect_dom_object_with_wrap};
++use script_bindings::reflector::{AssociatedMemory, Reflector, reflect_dom_object_with_wrap};
+ use webgpu_traits::{WebGPU, WebGPUCommandBuffer, WebGPURequest};
+ 
++use crate::OBJECT_THERE;
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::bindings::str::USVString;
+ use crate::traits::Equivalence;
+@@ -46,7 +47,7 @@
+ 
+ #[dom_struct]
+ pub struct GPUCommandBuffer<D: DomTypes> {
+-    reflector_: Reflector,
++    reflector_: Reflector<AssociatedMemory>,
+     label: DomRefCell<USVString>,
+     droppable: DroppableGPUCommandBuffer,
+     #[no_trace = "PhantomData does not exist"]
+@@ -77,7 +78,7 @@
+         command_buffer: WebGPUCommandBuffer,
+         label: USVString,
+     ) -> DomRoot<Self> {
+-        reflect_dom_object_with_wrap::<D, _, _>(
++        let object = reflect_dom_object_with_wrap::<D, _, _>(
+             cx,
+             Box::new(GPUCommandBuffer::new_inherited(
+                 channel,
+@@ -86,7 +87,9 @@
+             )),
+             global,
+             GPUCommandBufferWrap::<D>,
+-        )
++        );
++        object.reflector_.update_memory_size(&*object, OBJECT_THERE);
++        object
+     }
+ }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpucommandencoder.rs b/servo-script-webgpu/gpucommandencoder.rs
+--- a/servo-script-webgpu/gpucommandencoder.rs
++++ b/servo-script-webgpu/gpucommandencoder.rs
+@@ -15,7 +15,7 @@
+ };
+ use script_bindings::codegen::GenericUnionTypes::RangeEnforcedUnsignedLongSequenceOrGPUExtent3DDict as GPUExtent3D;
+ use script_bindings::interfaces::PromiseHelpers;
+-use script_bindings::reflector::{DomGlobalGeneric, Reflector, reflect_dom_object_with_wrap};
++use script_bindings::reflector::{AssociatedMemory, DomGlobalGeneric, Reflector, reflect_dom_object_with_wrap};
+ use webgpu_traits::{
+     CommandBufferDescriptor, CommandEncoderCommand, CommandEncoderDescriptor, DebugCommand,
+     PassChannel, RenderPassColorAttachment, RenderPassDepthStencilAttachment, WebGPU,
+@@ -25,6 +25,7 @@
+ 
+ use crate::JSTraceable;
+ use crate::dom::bindings::error::Fallible;
++use crate::OBJECT_THERE;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::bindings::str::USVString;
+ use crate::gpubuffer::GPUBuffer;
+@@ -35,7 +36,7 @@
+ };
+ use crate::gpuqueryset::GPUQuerySet;
+ use crate::gpurenderpassencoder::GPURenderPassEncoder;
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise};
++use crate::traits::{Equivalence, WebGPUPromise};
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableGPUCommandEncoder {
+@@ -47,7 +48,7 @@
+ 
+ #[dom_struct]
+ pub struct GPUCommandEncoder<D: DomTypes> {
+-    reflector_: Reflector,
++    reflector_: Reflector<AssociatedMemory>,
+     droppable: DroppableGPUCommandEncoder,
+     label: DomRefCell<USVString>,
+     device: Dom<D::GPUDevice>,
+@@ -88,14 +89,16 @@
+         encoder: WebGPUCommandEncoder,
+         label: USVString,
+     ) -> DomRoot<Self> {
+-        reflect_dom_object_with_wrap::<D, _, _>(
++        let object = reflect_dom_object_with_wrap::<D, _, _>(
+             cx,
+             Box::new(GPUCommandEncoder::new_inherited(
+                 channel, device, encoder, label,
+             )),
+             global,
+             GPUCommandEncoderWrap::<D>,
+-        )
++        );
++        object.reflector_.update_memory_size(&*object, OBJECT_THERE);
++        object
+     }
+ }
+ 
+@@ -118,10 +121,7 @@
+         device: &D::GPUDevice,
+         descriptor: &GPUCommandEncoderDescriptor,
+     ) -> DomRoot<GPUCommandEncoder<D>> {
+-        let command_encoder_id = device
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_command_encoder_id();
++        let command_encoder_id = device.channel().ids().create_command_encoder_id();
+         device
+             .channel()
+             .0
+@@ -183,10 +183,7 @@
+         cx: &mut JSContext,
+         descriptor: &GPUComputePassDescriptor<D>,
+     ) -> DomRoot<GPUComputePassEncoder<D>> {
+-        let compute_pass_id = self
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_compute_pass_id();
++        let compute_pass_id = self.droppable.channel.ids().create_compute_pass_id();
+ 
+         if let Err(error) = self
+             .droppable
+@@ -250,6 +247,9 @@
+             .colorAttachments
+             .iter()
+             .map(|color| -> Fallible<_> {
++                let Some(color) = color else {
++                    return Ok(None);
++                };
+                 Ok(Some(RenderPassColorAttachment {
+                     resolve_target: color
+                         .resolveTarget
+@@ -266,14 +266,11 @@
+                     ),
+                     store_op: color.storeOp.convert(),
+                     view: convert_texture_for_wgpu_with_cx(cx, &color.view).0,
+-                    depth_slice: None,
++                    depth_slice: color.depthSlice,
+                 }))
+             })
+             .collect::<Fallible<Vec<_>>>()?;
+-        let render_pass_id = self
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_render_pass_id();
++        let render_pass_id = self.droppable.channel.ids().create_render_pass_id();
+ 
+         if let Err(error) = self
+             .droppable
+@@ -289,6 +286,10 @@
+                     .timestampWrites
+                     .as_ref()
+                     .map(WebGPUConvert::convert),
++                occlusion_query_set: descriptor
++                    .occlusionQuerySet
++                    .as_ref()
++                    .map(|query_set| query_set.id().0),
+                 device_id: self.device.id().0,
+             })
+         {
+@@ -309,17 +310,36 @@
+     fn CopyBufferToBuffer(
+         &self,
+         source: &GPUBuffer<D>,
++        destination: &GPUBuffer<D>,
++        size: Option<GPUSize64>,
++    ) {
++        self.CopyBufferToBuffer_(source, 0, destination, 0, size);
++    }
++
++    /// <https://gpuweb.github.io/gpuweb/#dom-gpucommandencoder-clearbuffer>
++    fn ClearBuffer(&self, buffer: &GPUBuffer<D>, offset: GPUSize64, size: Option<GPUSize64>) {
++        self.send_command(CommandEncoderCommand::ClearBuffer {
++            buffer: buffer.id().0,
++            offset,
++            size,
++        });
++    }
++
++    /// <https://gpuweb.github.io/gpuweb/#dom-gpucommandencoder-copybuffertobuffer>
++    fn CopyBufferToBuffer_(
++        &self,
++        source: &GPUBuffer<D>,
+         source_offset: GPUSize64,
+         destination: &GPUBuffer<D>,
+         destination_offset: GPUSize64,
+-        size: GPUSize64,
++        size: Option<GPUSize64>,
+     ) {
+         self.send_command(CommandEncoderCommand::CopyBufferToBuffer {
+             source: source.id().0,
+             source_offset,
+             destination: destination.id().0,
+             destination_offset,
+-            size: Some(size),
++            size,
+         });
+     }
+ 
+@@ -377,10 +397,7 @@
+         cx: &mut JSContext,
+         descriptor: &GPUCommandBufferDescriptor,
+     ) -> DomRoot<GPUCommandBuffer<D>> {
+-        let command_buffer_id = self
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_command_buffer_id();
++        let command_buffer_id = self.droppable.channel.ids().create_command_buffer_id();
+         self.droppable
+             .channel
+             .0
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpucomputepassencoder.rs b/servo-script-webgpu/gpucomputepassencoder.rs
+--- a/servo-script-webgpu/gpucomputepassencoder.rs
++++ b/servo-script-webgpu/gpucomputepassencoder.rs
+@@ -4,6 +4,8 @@
+ 
+ use dom_struct::dom_struct;
+ use js::context::{JSContext, NoGC};
++use js::rust::CustomAutoRooterGuard;
++use js::typedarray::Uint32Array;
+ use log::warn;
+ use malloc_size_of_derive::MallocSizeOf;
+ use script_bindings::DomTypes;
+@@ -14,15 +16,17 @@
+ use script_bindings::interfaces::PromiseHelpers;
+ use script_bindings::reflector::{Reflector, reflect_dom_object_with_wrap};
+ use webgpu_traits::{
+-    ComputePassEncoderCommand, DebugCommand, WebGPU, WebGPUComputePass, WebGPURequest,
++    BindingCommand, ComputePassEncoderCommand, DebugCommand, WebGPU, WebGPUComputePass, WebGPURequest,
+ };
+ 
+ use crate::JSTraceable;
++use crate::dom::bindings::error::Fallible;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::bindings::str::USVString;
+ use crate::gpubindgroup::GPUBindGroup;
+ use crate::gpubuffer::GPUBuffer;
+ use crate::gpucommandencoder::GPUCommandEncoder;
++use crate::gpuconvert::dynamic_offsets;
+ use crate::gpucomputepipeline::GPUComputePipeline;
+ use crate::traits::{Equivalence, WebGPUPromise};
+ 
+@@ -160,14 +164,25 @@
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpuprogrammablepassencoder-setbindgroup>
+-    fn SetBindGroup(&self, index: u32, bind_group: &GPUBindGroup<D>, offsets: Vec<u32>) {
+-        self.send_command(ComputePassEncoderCommand::BindingCommand(
+-            webgpu_traits::BindingCommand::SetBindGroup {
+-                index,
+-                bind_group: Some(bind_group.id().0),
+-                dynamic_offsets: offsets,
+-            },
+-        ));
++    fn SetBindGroup(&self, index: u32, bind_group: Option<&GPUBindGroup<D>>, dynamic_offsets: Vec<u32>) -> Fallible<()> {
++        self.send_command(ComputePassEncoderCommand::BindingCommand(BindingCommand::SetBindGroup {
++            index,
++            bind_group: bind_group.map(|bind_group| bind_group.id().0),
++            dynamic_offsets,
++        }));
++        Ok(())
++    }
++
++    /// <https://gpuweb.github.io/gpuweb/#dom-gpubindingcommandsmixin-setbindgroup-index-bindgroup-dynamicoffsetsdata-dynamicoffsetsdatastart-dynamicoffsetsdatalength>
++    fn SetBindGroup_(
++        &self,
++        index: u32,
++        bind_group: Option<&GPUBindGroup<D>>,
++        data: CustomAutoRooterGuard<Uint32Array>,
++        start: u64,
++        length: u32,
++    ) -> Fallible<()> {
++        self.SetBindGroup(index, bind_group, dynamic_offsets(&data, start, length)?)
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpucomputepassencoder-setpipeline>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpucomputepipeline.rs b/servo-script-webgpu/gpucomputepipeline.rs
+--- a/servo-script-webgpu/gpucomputepipeline.rs
++++ b/servo-script-webgpu/gpucomputepipeline.rs
+@@ -25,7 +25,7 @@
+ use crate::dom::bindings::str::USVString;
+ use crate::gpubindgrouplayout::GPUBindGroupLayout;
+ use crate::gpuconvert::WebGPUConvert;
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise};
++use crate::traits::{Equivalence, WebGPUPromise};
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableGPUComputePipeline {
+@@ -113,10 +113,7 @@
+         descriptor: &GPUComputePipelineDescriptor<D>,
+         async_sender: Option<GenericCallback<WebGPUComputePipelineResponse>>,
+     ) -> WebGPUComputePipeline {
+-        let compute_pipeline_id = device
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_compute_pipeline_id();
++        let compute_pipeline_id = device.channel().ids().create_compute_pipeline_id();
+ 
+         let pipeline_layout = device.get_pipeline_layout_data(&descriptor.parent.layout);
+ 
+@@ -163,10 +160,7 @@
+         cx: &mut JSContext,
+         index: u32,
+     ) -> Fallible<DomRoot<GPUBindGroupLayout<D>>> {
+-        let id = self
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_bind_group_layout_id();
++        let id = self.droppable.channel.ids().create_bind_group_layout_id();
+ 
+         if let Err(e) = self
+             .droppable
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpuconvert.rs b/servo-script-webgpu/gpuconvert.rs
+--- a/servo-script-webgpu/gpuconvert.rs
++++ b/servo-script-webgpu/gpuconvert.rs
+@@ -6,6 +6,7 @@
+ use std::num::NonZeroU64;
+ 
+ use js::context::JSContext;
++use js::typedarray::Uint32Array;
+ use script_bindings::codegen::GenericBindings::CanvasRenderingContext2DBinding::PredefinedColorSpace;
+ use script_bindings::codegen::GenericBindings::WebGPUBinding::{
+     GPUAddressMode, GPUBindGroupEntry, GPUBindGroupLayoutEntry, GPUBindingResource,
+@@ -56,6 +57,21 @@
+     fn try_convert(self) -> Result<T, Self::Error>;
+ }
+ 
++/// (kweb) <https://gpuweb.github.io/gpuweb/#dom-gpubindingcommandsmixin-setbindgroup-index-bindgroup-dynamicoffsetsdata-dynamicoffsetsdatastart-dynamicoffsetsdatalength>
++pub(crate) fn dynamic_offsets(data: &Uint32Array, start: u64, length: u32) -> Fallible<Vec<u32>> {
++    // SAFETY: what is asked for is copied at once, with no script run in between. (Only that: the
++    // array may be one long one a page keeps for all its offsets.)
++    #[expect(deprecated)]
++    let all = unsafe { data.as_slice() }.unwrap_or_default();
++    usize::try_from(start)
++        .ok()
++        .and_then(|start| all.get(start..start.checked_add(length as usize)?))
++        .map(<[u32]>::to_vec)
++        .ok_or_else(|| {
++            Error::Range(c"The dynamic offsets are not within their array".to_owned())
++        })
++}
++
+ impl WebGPUConvert<TextureFormat> for GPUTextureFormat {
+     fn convert(self) -> TextureFormat {
+         match self {
+@@ -367,7 +383,7 @@
+                 GPUCullMode::Front => Some(Face::Front),
+                 GPUCullMode::Back => Some(Face::Back),
+             },
+-            unclipped_depth: self.clampDepth,
++            unclipped_depth: self.unclippedDepth,
+             ..Default::default()
+         }
+     }
+@@ -623,7 +639,8 @@
+     let number_of_provided_bindings = bgle.buffer.is_some() as u8 +
+         bgle.sampler.is_some() as u8 +
+         bgle.storageTexture.is_some() as u8 +
+-        bgle.texture.is_some() as u8;
++        bgle.texture.is_some() as u8 +
++        bgle.externalTexture.is_some() as u8;
+     let ty = if let Some(buffer) = &bgle.buffer {
+         Some(BindingType::Buffer {
+             ty: match buffer.type_ {
+@@ -667,8 +684,8 @@
+             multisampled: texture.multisampled,
+         })
+     } else {
+-        assert_eq!(number_of_provided_bindings, 0);
+-        None
++        // (kweb) (Servo had it an error, though it has external textures.)
++        bgle.externalTexture.as_ref().map(|_| BindingType::ExternalTexture)
+     };
+     // Check for number of bindings should actually be done in device-timeline,
+     // but we do it last on content-timeline to have some visible effect
+@@ -678,7 +695,7 @@
+         ty
+     }
+     .ok_or(webgpu_traits::Error::Validation(
+-        "Exactly on entry type must be provided".to_string(),
++        "Exactly one entry type must be provided".to_string(),
+     ));
+ 
+     Ok(ty.map(|ty| BindGroupLayoutEntry {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpudevice.rs b/servo-script-webgpu/gpudevice.rs
+--- a/servo-script-webgpu/gpudevice.rs
++++ b/servo-script-webgpu/gpudevice.rs
+@@ -18,7 +18,7 @@
+ use script_bindings::codegen::GenericBindings::EventBinding::EventInit;
+ use script_bindings::codegen::GenericBindings::EventHandlerBinding::EventHandlerNonNull;
+ use script_bindings::codegen::GenericBindings::WebGPUBinding::{
+-    GPUBindGroupDescriptor, GPUBindGroupLayoutDescriptor, GPUBufferDescriptor,
++    GPUBindGroupDescriptor, GPUBindGroupLayoutDescriptor, GPUBufferDescriptor, GPUBufferMethods,
+     GPUCommandEncoderDescriptor, GPUComputePipelineDescriptor, GPUDeviceLostReason,
+     GPUDeviceMethods, GPUDeviceWrap, GPUErrorFilter, GPUExternalTextureDescriptor,
+     GPUPipelineErrorReason, GPUPipelineLayoutDescriptor, GPUQuerySetDescriptor,
+@@ -39,7 +39,8 @@
+ use script_bindings::routed_promise::RoutedPromiseListener;
+ use script_bindings::trace::RootedTraceableBox;
+ use script_bindings::traits::{DomEventTrait, DomExceptionTrait};
+-use script_bindings::{DomTypes, cformat, task};
++use script_bindings::weakref::WeakRef;
++use script_bindings::{DomTypes, cformat};
+ use stylo_atoms::atom;
+ use webgpu_traits::{
+     BlendState, ColorTargetState, ColorWrites, DepthBiasState, DepthStencilState, Features,
+@@ -53,7 +54,6 @@
+ use super::gpudevicelostinfo::GPUDeviceLostInfo;
+ use crate::PipelineLayout;
+ use crate::dom::bindings::error::Fallible;
+-use crate::dom::bindings::refcounted::Trusted;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::bindings::str::USVString;
+ use crate::gpuadapter::GPUAdapter;
+@@ -78,7 +78,7 @@
+ use crate::gputexture::GPUTexture;
+ use crate::gpuuncapturederrorevent::GPUUncapturedErrorEvent;
+ use crate::traits::{
+-    Equivalence, EventTargetTrait, WebGPUGlobalTrait, WebGPUPromise, WebGPUPromiseCallbackTrait,
++    Equivalence, EventTargetTrait, WebGPUPromise, WebGPUPromiseCallbackTrait,
+ };
+ 
+ macro_rules! event_handler(
+@@ -145,6 +145,8 @@
+     lost_promise: DomRefCell<<D::Promise as PromiseHelpers<D>>::HeapTraced>,
+     valid: Cell<bool>,
+     droppable: DroppableGPUDevice,
++    /// (kweb) Buffers that are mapped, or were at some time.
++    mapped: DomRefCell<Vec<WeakRef<GPUBuffer<D>>>>,
+ }
+ 
+ impl<D> GPUDevice<D>
+@@ -176,6 +178,7 @@
+             lost_promise: DomRefCell::new(lost_promise.to_traced()),
+             valid: Cell::new(true),
+             droppable: DroppableGPUDevice { channel, device },
++            mapped: DomRefCell::new(Vec::new()),
+         }
+     }
+ 
+@@ -233,6 +236,10 @@
+         self.default_queue.id()
+     }
+ 
++    pub(crate) fn limits(&self) -> &Limits {
++        self.limits.limits()
++    }
++
+     pub(crate) fn dispatch_error(&self, error: webgpu_traits::Error) {
+         if let Err(e) = self.droppable.channel.0.send(WebGPURequest::DispatchError {
+             device_id: self.id().0,
+@@ -243,27 +250,18 @@
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#eventdef-gpudevice-uncapturederror>
+-    pub fn fire_uncaptured_error(&self, error: webgpu_traits::Error) {
+-        let this = Trusted::new(self);
+-
+-        // Queue a global task, using the webgpu task source, to fire an event named
+-        // uncapturederror at a GPUDevice using GPUUncapturedErrorEvent.
+-        self.global_from_reflector().queue_webgpu_task_source(task!(
+-            fire_uncaptured_error: move |cx| {
+-                let this = this.root();
+-
+-                let global = this.global_from_reflector();
+-                let error = GPUError::<D>::from_error(cx, &*global, error);
+-
+-                let dictionary = RootedTraceableBox::new(GPUUncapturedErrorEventInit::<D> {
+-                    parent: EventInit::empty(),
+-                    error: error.as_traced(),
+-                });
+-
+-                let event = GPUUncapturedErrorEvent::new(cx, &*global, atom!("uncapturederror"), &dictionary);
+-                event.upcast::<D::Event>().fire(cx, this.upcast());
+-            }
+-        ));
++    ///
++    /// (kweb) Called from a task of the webgpu task source (Servo queued one more).
++    pub fn fire_uncaptured_error(&self, cx: &mut JSContext, error: webgpu_traits::Error) {
++        let global = self.global_from_reflector();
++        let error = GPUError::<D>::from_error(cx, &*global, error);
++        let dictionary = RootedTraceableBox::new(GPUUncapturedErrorEventInit::<D> {
++            parent: EventInit::empty(),
++            error: error.as_traced(),
++        });
++        let event =
++            GPUUncapturedErrorEvent::new(cx, &*global, atom!("uncapturederror"), &dictionary);
++        event.upcast::<D::Event>().fire(cx, self.upcast());
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#abstract-opdef-validate-texture-format-required-features>
+@@ -315,10 +313,8 @@
+                         .vertex
+                         .buffers
+                         .iter()
+-                        // FIXME: webidl has `sequence<GPUVertexBufferLayout?> buffers`
+-                        // but we get no option here so it must be eaten by codegen
+                         .map(|buffer| {
+-                            Some(VertexBufferLayout {
++                            buffer.as_ref().map(|buffer| VertexBufferLayout {
+                                 array_stride: buffer.arrayStride,
+                                 step_mode: match buffer.stepMode {
+                                     GPUVertexStepMode::Vertex => VertexStepMode::Vertex,
+@@ -351,6 +347,9 @@
+                                 .targets
+                                 .iter()
+                                 .map(|state| {
++                                    let Some(state) = state else {
++                                        return Ok(None);
++                                    };
+                                     self.validate_texture_format_required_features(&state.format)
+                                         .map(|format| {
+                                             Some(ColorTargetState {
+@@ -427,20 +426,40 @@
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#lose-the-device>
+-    pub fn lose(&self, reason: GPUDeviceLostReason, msg: String) {
+-        let this = Trusted::new(self);
++    ///
++    /// (kweb) Called from a task of the webgpu task source (Servo queued one more). Only the
++    /// first loss counts.
++    pub fn lose(&self, cx: &mut JSContext, reason: GPUDeviceLostReason, msg: String) {
++        if self.is_lost() {
++            return;
++        }
++        let global = self.global_from_reflector();
++        let lost = GPUDeviceLostInfo::<D>::new(cx, &*global, msg.into(), reason);
++        let lost_promise = self.lost_promise.borrow().root(cx);
++        lost_promise.resolve_native(cx, &*lost);
++    }
++
++    /// (kweb) A buffer is mapped, or is to be: `destroy()` unmaps it.
++    pub(crate) fn maps(&self, no_gc: &NoGC, buffer: &GPUBuffer<D>) {
++        if buffer.listed().replace(true) {
++            return;
++        }
++        let mut mapped = self.mapped.safe_borrow_mut(no_gc);
++        // (Before the list grows, those that are no more or no longer mapped leave it.)
++        if mapped.len() == mapped.capacity() {
++            mapped.retain(|other| {
++                other.unrooted(no_gc).is_some_and(|other| {
++                    let stays = !other.is_unmapped();
++                    other.listed().set(stays);
++                    stays
++                })
++            });
++        }
++        mapped.push(WeakRef::new(buffer));
++    }
+ 
+-        // Queue a global task, using the webgpu task source, to resolve device.lost
+-        // promise with a new GPUDeviceLostInfo with reason and message.
+-        let global: DomRoot<D::GlobalScope> = self.global_from_reflector();
+-        global.queue_webgpu_task_source(task!(resolve_device_lost: move |cx| {
+-            let this = this.root();
+-
+-            let lost_promise = &(*this.lost_promise.borrow());
+-            let lost =
+-                GPUDeviceLostInfo::<D>::new(cx, &*this.global_from_reflector(), msg.into(), reason);
+-            lost_promise.resolve_native(cx, &*lost);
+-        }));
++    pub(crate) fn is_lost_or_destroyed(&self) -> bool {
++        self.is_lost() || !self.valid.get()
+     }
+ 
+     pub(crate) fn is_lost(&self) -> bool {
+@@ -690,10 +709,19 @@
+     event_handler!(uncapturederror, GetOnuncapturederror, SetOnuncapturederror);
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpudevice-destroy>
+-    fn Destroy(&self) {
++    fn Destroy(&self, cx: &mut JSContext) {
+         if self.valid.get() {
+             self.valid.set(false);
+ 
++            // (kweb) "Unmap all GPUBuffers from this device." (What a page waited for came or
++            // did not, as it happened.)
++            let mapped = std::mem::take(&mut *self.mapped.safe_borrow_mut(cx));
++            for buffer in mapped {
++                if let Some(buffer) = buffer.root() {
++                    buffer.Unmap(cx);
++                }
++            }
++
+             if let Err(e) = self
+                 .droppable
+                 .channel
+@@ -735,6 +763,15 @@
+             },
+         }
+     }
++
++    /// (kweb) The device is lost with its process.
++    fn handle_gone(
++        &self,
++        cx: &mut js::context::JSContext,
++        promise: &<D::Promise as PromiseHelpers<D>>::StackRoot,
++    ) {
++        promise.resolve_native(cx, &None::<Option<GPUError<D>>>)
++    }
+ }
+ 
+ impl<D: Equivalence> RoutedPromiseListener<D, WebGPUComputePipelineResponse> for GPUDevice<D>
+@@ -783,6 +820,23 @@
+             },
+         }
+     }
++
++    /// (kweb) The device is lost with its process, and a lost one makes what is no use.
++    /// <https://gpuweb.github.io/gpuweb/#dom-gpudevice-createcomputepipelineasync>
++    fn handle_gone(
++        &self,
++        cx: &mut js::context::JSContext,
++        promise: &<D::Promise as PromiseHelpers<D>>::StackRoot,
++    ) {
++        let pipeline = GPUComputePipeline::<D>::new(
++            cx,
++            &self.global_from_reflector(),
++            WebGPUComputePipeline(self.channel().ids().create_compute_pipeline_id()),
++            USVString::default(),
++            self,
++        );
++        promise.resolve_native(cx, &pipeline);
++    }
+ }
+ 
+ impl<D: Equivalence> RoutedPromiseListener<D, WebGPURenderPipelineResponse> for GPUDevice<D>
+@@ -832,4 +886,21 @@
+             },
+         }
+     }
++
++    /// (kweb) The device is lost with its process, and a lost one makes what is no use.
++    /// <https://gpuweb.github.io/gpuweb/#dom-gpudevice-createrenderpipelineasync>
++    fn handle_gone(
++        &self,
++        cx: &mut js::context::JSContext,
++        promise: &<D::Promise as PromiseHelpers<D>>::StackRoot,
++    ) {
++        let pipeline = GPURenderPipeline::<D>::new(
++            cx,
++            &self.global_from_reflector(),
++            WebGPURenderPipeline(self.channel().ids().create_render_pipeline_id()),
++            USVString::default(),
++            self,
++        );
++        promise.resolve_native(cx, &pipeline);
++    }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpuexternaltexture.rs b/servo-script-webgpu/gpuexternaltexture.rs
+--- a/servo-script-webgpu/gpuexternaltexture.rs
++++ b/servo-script-webgpu/gpuexternaltexture.rs
+@@ -4,136 +4,85 @@
+ 
+ use std::cell::Cell;
+ use std::marker::PhantomData;
+-use std::rc::Rc;
+ 
+ use dom_struct::dom_struct;
+-use euclid::default::Size2D;
+ use js::context::JSContext;
+ use log::warn;
+ use malloc_size_of_derive::MallocSizeOf;
+ use pixels::Snapshot;
+ use script_bindings::cell::DomRefCell;
++use script_bindings::codegen::GenericBindings::CanvasRenderingContext2DBinding::PredefinedColorSpace;
+ use script_bindings::codegen::GenericBindings::WebGPUBinding::{
+-    GPUDeviceMethods, GPUExternalTextureDescriptor, GPUExternalTextureMethods,
+-    GPUExternalTextureWrap,
++    GPUExternalTextureDescriptor, GPUExternalTextureMethods, GPUExternalTextureWrap,
+ };
+-use script_bindings::error::{Error, Fallible};
++use script_bindings::codegen::GenericUnionTypes::HTMLVideoElementOrVideoFrame;
++use script_bindings::error::Fallible;
+ use script_bindings::interfaces::PromiseHelpers;
+-use script_bindings::reflector::{DomGlobalGeneric, Reflector, reflect_dom_object_with_wrap};
++use script_bindings::reflector::{AssociatedMemory, DomGlobalGeneric, Reflector, reflect_dom_object_with_wrap};
+ use script_bindings::{DomTypes, task};
+ use webgpu_traits::{
+-    Features, WebGPU, WebGPUDevice, WebGPUExternalTexture, WebGPUQueue, WebGPURequest,
+-    WebGPUTexture, WebGPUTextureView,
++    WebGPU, WebGPUDevice, WebGPUExternalTexture, WebGPURequest, WebGPUTexture, WebGPUTextureView,
+ };
+ 
+-use crate::JSTraceable;
++use crate::{JSTraceable, OBJECT_THERE, holding};
+ use crate::dom::bindings::refcounted::Trusted;
+-use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::bindings::str::USVString;
+ use crate::gpudevice::GPUDevice;
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUHTMLVideoTrait, WebGPUPromise};
++use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPictureSource, WebGPUPromise};
+ 
+-/// Backing of GPUExternalTexture
++/// (kweb) What was imported of the picture that a video or a `VideoFrame` shows. The same
++/// picture imported again is the same external texture again, as in Firefox: it is copied once,
++/// and what a page has bound it to is of use again. (Servo had one texture for a video, and
++/// wrote each picture over the one before.)
+ #[derive(JSTraceable, MallocSizeOf)]
+-pub struct PlanarTexture<D: DomTypes> {
+-    #[no_trace]
+-    channel: WebGPU,
+-    #[no_trace]
+-    device_id: WebGPUDevice,
+-    #[no_trace]
+-    queue_id: WebGPUQueue,
+-    #[no_trace]
+-    texture_id: WebGPUTexture,
+-    #[no_trace]
+-    texture_view_id: WebGPUTextureView,
+-    expired: Cell<bool>,
+-    #[no_trace]
+-    size: Size2D<u32>,
+-    #[no_trace = "PhantomData does not exist"]
+-    phantom: PhantomData<D>,
+-}
+-
+-impl<D> PlanarTexture<D>
+-where
+-    D: Equivalence,
+-    <D::Promise as PromiseHelpers<D>>::StackRoot: WebGPUPromise<D>,
+-{
+-    pub fn new(channel: WebGPU, device: &GPUDevice<D>, snapshot: Snapshot) -> Self {
+-        let device_id = device.id();
+-        let queue_id = device.queue_id();
+-        let texture_id = WebGPUTexture(
+-            device
+-                .global_from_reflector()
+-                .global_wgpu_id_hub()
+-                .create_texture_id(),
+-        );
+-        let texture_view_id = WebGPUTextureView(
+-            device
+-                .global_from_reflector()
+-                .global_wgpu_id_hub()
+-                .create_texture_view_id(),
+-        );
+-        let size = snapshot.size();
+-        if let Err(error) = channel.0.send(WebGPURequest::CreatePlanarTexture {
+-            device_id: device_id.0,
+-            texture_id: texture_id.0,
+-            texture_view_id: texture_view_id.0,
+-            size,
+-            format: snapshot.format(),
+-        }) {
+-            warn!("Failed to send CreatePlanarTexture ({error})");
+-        }
+-        let self_ = Self {
+-            channel,
+-            device_id,
+-            queue_id,
+-            texture_id,
+-            texture_view_id,
+-            size,
+-            expired: Cell::new(true),
+-            phantom: PhantomData,
+-        };
+-        self_.update(snapshot);
+-        self_
+-    }
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++pub struct Imports<D: DomTypes>(DomRefCell<Vec<Dom<GPUExternalTexture<D>>>>);
+ 
+-    pub fn size(&self) -> Size2D<u32> {
+-        self.size
++impl<D: DomTypes> Default for Imports<D> {
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    fn default() -> Self {
++        Self(DomRefCell::new(Vec::new()))
+     }
++}
+ 
+-    pub fn update(&self, snapshot: Snapshot) {
+-        if !self.expired.get() {
+-            return;
+-        }
+-        if let Err(error) = self.channel.0.send(WebGPURequest::UpdatePlanarTexture {
+-            device_id: self.device_id.0,
+-            queue_id: self.queue_id.0,
+-            texture_id: self.texture_id.0,
+-            snapshot: snapshot.into_shared(),
+-        }) {
+-            warn!("Failed to send UpdatePlanarTexture ({error})");
++impl<D: DomTypes> Imports<D> {
++    fn find(
++        &self,
++        device: WebGPUDevice,
++        color_space: PredefinedColorSpace,
++    ) -> Option<DomRoot<GPUExternalTexture<D>>> {
++        self.0
++            .borrow()
++            .iter()
++            .find(|texture| texture.device == device && texture.color_space == color_space)
++            .map(|texture| DomRoot::from_ref(&**texture))
++    }
++
++    fn add(&self, texture: &GPUExternalTexture<D>) {
++        self.0.borrow_mut().push(Dom::from_ref(texture));
++    }
++
++    /// The picture is no longer there: the frame is closed, or the video shows another. What
++    /// the graphics card has been told to draw with it still is drawn.
++    pub fn end(&self) {
++        for texture in std::mem::take(&mut *self.0.borrow_mut()) {
++            texture.expire();
++            texture.reflector_.update_memory_size(&*texture, OBJECT_THERE);
++            if let Some(plane) = &texture.droppable.plane {
++                texture.droppable.send(WebGPURequest::DestroyTexture(plane.texture.0));
++            }
+         }
+-        self.expired.set(false);
+-    }
+-
+-    pub(crate) fn expire(&self) {
+-        self.expired.set(true);
+-    }
+-
+-    pub fn is_expired(&self) -> bool {
+-        self.expired.get()
+     }
+ }
+ 
+-impl<D: DomTypes> Drop for PlanarTexture<D> {
+-    fn drop(&mut self) {
+-        if let Err(error) = self.channel.0.send(WebGPURequest::DropPlanarTexture(
+-            self.texture_id.0,
+-            self.texture_view_id.0,
+-        )) {
+-            warn!("Failed to send DropPlanarTexture ({error})");
+-        }
+-    }
++/// (kweb) The texture that an external texture is here.
++#[derive(JSTraceable, MallocSizeOf)]
++struct Plane {
++    #[no_trace]
++    texture: WebGPUTexture,
++    #[no_trace]
++    view: WebGPUTextureView,
+ }
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+@@ -142,154 +91,179 @@
+     channel: WebGPU,
+     #[no_trace]
+     external_texture: WebGPUExternalTexture,
++    /// None for one that is not valid: there was no picture.
++    plane: Option<Plane>,
++}
++
++impl DroppableGPUExternalTexture {
++    fn send(&self, request: WebGPURequest) {
++        if let Err(error) = self.channel.0.send(request) {
++            warn!("The graphics process is not told of an external texture ({error})");
++        }
++    }
+ }
+ 
+ impl Drop for DroppableGPUExternalTexture {
+     fn drop(&mut self) {
+-        if let Err(error) = self
+-            .channel
+-            .0
+-            .send(WebGPURequest::DropExternalTexture(self.external_texture.0))
+-        {
+-            warn!(
+-                "Failed to send DropExternalTexture ({:?}) ({error})",
+-                self.external_texture.0
+-            );
++        self.send(WebGPURequest::DropExternalTexture(self.external_texture.0));
++        if let Some(plane) = &self.plane {
++            self.send(WebGPURequest::DropPlanarTexture(plane.texture.0, plane.view.0));
+         }
+     }
+ }
+ 
+ #[dom_struct]
+ pub struct GPUExternalTexture<D: DomTypes> {
+-    reflector_: Reflector,
++    reflector_: Reflector<AssociatedMemory>,
+     label: DomRefCell<USVString>,
+-    #[conditional_malloc_size_of]
+-    planar_texture: Option<Rc<PlanarTexture<D>>>,
++    #[no_trace]
++    device: WebGPUDevice,
++    color_space: PredefinedColorSpace,
++    /// <https://gpuweb.github.io/gpuweb/#dom-gpuexternaltexture-expired-slot>
++    expired: Cell<bool>,
+     droppable: DroppableGPUExternalTexture,
+     #[no_trace = "PhantomData does not exist"]
+     phantom: PhantomData<D>,
+ }
+ 
++impl<D: DomTypes> GPUExternalTexture<D> {
++    fn expire(&self) {
++        if !self.expired.replace(true) {
++            let id = self.droppable.external_texture.0;
++            self.droppable.send(WebGPURequest::ExpireExternalTexture(id));
++        }
++    }
++
++    fn renew(&self) {
++        if self.expired.replace(false) && let Some(plane) = &self.droppable.plane {
++            self.droppable.send(WebGPURequest::RenewExternalTexture {
++                external_texture_id: self.droppable.external_texture.0,
++                plane0: plane.view.0,
++            });
++        }
++    }
++}
++
+ impl<D> GPUExternalTexture<D>
+ where
+     D: Equivalence,
+     <D::Promise as PromiseHelpers<D>>::StackRoot: WebGPUPromise<D>,
+ {
+-    fn new_inherited(
+-        channel: WebGPU,
+-        external_texture: WebGPUExternalTexture,
+-        label: USVString,
+-        planar_texture: Option<Rc<PlanarTexture<D>>>,
+-    ) -> GPUExternalTexture<D> {
+-        Self {
+-            reflector_: Reflector::new(),
+-            label: DomRefCell::new(label),
+-            droppable: DroppableGPUExternalTexture {
+-                channel,
+-                external_texture,
++    /// <https://www.w3.org/TR/webgpu/#dom-gpudevice-importexternaltexture>
++    pub(crate) fn create(
++        cx: &mut JSContext,
++        device: &GPUDevice<D>,
++        descriptor: &GPUExternalTextureDescriptor<D>,
++    ) -> Fallible<DomRoot<Self>> {
++        match &descriptor.source {
++            HTMLVideoElementOrVideoFrame::HTMLVideoElement(video) => {
++                let result = Self::import(cx, device, descriptor, &**video)?;
++                // "If source is an HTMLVideoElement, queue an automatic expiry task with
++                // device this and the following steps"
++                let this = Trusted::new(&*result);
++                device
++                    .global_from_reflector()
++                    .queue_webgpu_task_source(task!(expire: move || {
++                        this.root().expire();
++                    }));
++                Ok(result)
++            },
++            // (kweb) That one is there until the frame is closed, which ends its `Imports`.
++            HTMLVideoElementOrVideoFrame::VideoFrame(frame) => {
++                Self::import(cx, device, descriptor, &**frame)
+             },
+-            planar_texture,
+-            phantom: PhantomData,
+         }
+     }
+ 
+-    pub(crate) fn new(
++    fn import(
+         cx: &mut JSContext,
+-        global: &D::GlobalScope,
+-        channel: WebGPU,
+-        external_texture: WebGPUExternalTexture,
+-        label: USVString,
+-        planar_texture: Option<Rc<PlanarTexture<D>>>,
+-    ) -> DomRoot<GPUExternalTexture<D>> {
+-        reflect_dom_object_with_wrap::<D, _, _>(
+-            cx,
+-            Box::new(GPUExternalTexture::new_inherited(
+-                channel,
+-                external_texture,
+-                label,
+-                planar_texture,
+-            )),
+-            global,
+-            GPUExternalTextureWrap::<D>,
+-        )
+-    }
+-
+-    pub(crate) fn expire(&self) {
+-        if let Some(planar_texture) = &self.planar_texture {
+-            planar_texture.expire();
++        device: &GPUDevice<D>,
++        descriptor: &GPUExternalTextureDescriptor<D>,
++        source: &impl WebGPUPictureSource<D>,
++    ) -> Fallible<DomRoot<Self>> {
++        let color_space = descriptor.colorSpace;
++        let imports = source.imports()?;
++        if let Some(result) = imports.and_then(|imports| imports.find(device.id(), color_space)) {
++            result.renew();
++            *result.label.borrow_mut() = descriptor.parent.label.clone();
++            return Ok(result);
+         }
+-        if let Err(error) = self
+-            .droppable
+-            .channel
+-            .0
+-            .send(WebGPURequest::DestroyExternalTexture(
+-                self.droppable.external_texture.0,
+-            ))
+-        {
+-            warn!(
+-                "Failed to send DestroyExternalTexture ({:?}) ({error})",
+-                self.droppable.external_texture.0
+-            );
++        // "Let data be the result of converting the current image contents of source into the
++        // color space descriptor.colorSpace with unpremultiplied alpha."
++        let picture = imports
++            .and_then(|_| source.picture_in(color_space))
++            .filter(|picture| !picture.size().is_empty());
++        let result = Self::of_picture(cx, device, descriptor, picture);
++        if let Some(imports) = imports.filter(|_| result.droppable.plane.is_some()) {
++            imports.add(&result);
+         }
++        Ok(result)
+     }
+ 
+-    /// <https://www.w3.org/TR/webgpu/#dom-gpudevice-importexternaltexture>
+-    pub(crate) fn create(
++    /// (Without a picture it is one that is not valid, and the page's device hears of that.)
++    fn of_picture(
+         cx: &mut JSContext,
+         device: &GPUDevice<D>,
+         descriptor: &GPUExternalTextureDescriptor<D>,
+-    ) -> Fallible<DomRoot<GPUExternalTexture<D>>> {
+-        let (size, planar_texture) = if device
+-            .Features()
+-            .wgpu_features()
+-            .contains(Features::EXTERNAL_TEXTURE)
+-        {
+-            // 2.1 - 2.4 inside the method
+-            descriptor.source.planar_video_for_webgpu(device)?
+-        } else {
+-            // spec assumes that this is always supported, but that is not the case in wgpu
+-            return Err(Error::NotSupported(Some(
+-                "ExternalTexture is not supported on this device".to_string(),
+-            )));
+-        };
+-        // 2.5. Let result be a new GPUExternalTexture object wrapping data.
+-        let device_id = device.id().0;
+-        let channel = device.channel();
+-        let external_texture_id = device
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_external_texture_id();
+-
+-        if let Err(error) = channel.0.send(WebGPURequest::ImportExternalTexture {
+-            device_id,
+-            external_texture_id,
+-            size,
+-            label: descriptor.parent.label.to_string(),
+-            plane0: planar_texture
+-                .as_ref()
+-                .map(|planar_texture| planar_texture.texture_view_id.0),
+-        }) {
+-            warn!("Failed to send ImportExternalTexture ({error})");
++        picture: Option<Snapshot>,
++    ) -> DomRoot<Self> {
++        let (channel, device_id) = (device.channel(), device.id());
++        let mut droppable = DroppableGPUExternalTexture {
++            external_texture: WebGPUExternalTexture(channel.ids().create_external_texture_id()),
++            plane: None,
++            channel,
+         };
+-        let result = Self::new(
++        let mut bytes = 0;
++        if let Some(picture) = picture {
++            bytes = u64::from(picture.size().width) * u64::from(picture.size().height) * 4;
++            let ids = droppable.channel.ids();
++            let plane = Plane {
++                texture: WebGPUTexture(ids.create_texture_id()),
++                view: WebGPUTextureView(ids.create_texture_view_id()),
++            };
++            droppable.send(WebGPURequest::CreatePlanarTexture {
++                device_id: device_id.0,
++                texture_id: plane.texture.0,
++                texture_view_id: plane.view.0,
++                size: picture.size(),
++                format: picture.format(),
++                // (The card makes light of the numbers as it takes them.)
++                linear: matches!(
++                    descriptor.colorSpace,
++                    PredefinedColorSpace::Srgb_linear | PredefinedColorSpace::Display_p3_linear
++                ),
++            });
++            droppable.send(WebGPURequest::UpdatePlanarTexture {
++                device_id: device_id.0,
++                queue_id: device.queue_id().0,
++                texture_id: plane.texture.0,
++                snapshot: picture.into_shared(),
++            });
++            droppable.plane = Some(plane);
++        }
++        // (kweb) (Where wgpu has no external textures, the graphics process makes do:
++        // servo-webgpu/external.rs.)
++        droppable.send(WebGPURequest::ImportExternalTexture {
++            device_id: device_id.0,
++            external_texture_id: droppable.external_texture.0,
++            plane0: droppable.plane.as_ref().map(|plane| plane.view.0),
++        });
++        let object = reflect_dom_object_with_wrap::<D, _, _>(
+             cx,
+-            &device.global_from_reflector(),
+-            channel,
+-            WebGPUExternalTexture(external_texture_id),
+-            // 5. Set result.label to descriptor.label.
+-            descriptor.parent.label.clone(),
+-            planar_texture,
++            Box::new(Self {
++                reflector_: Reflector::new(),
++                label: DomRefCell::new(descriptor.parent.label.clone()),
++                device: device_id,
++                color_space: descriptor.colorSpace,
++                expired: Cell::new(false),
++                droppable,
++                phantom: PhantomData,
++            }),
++            &*device.global_from_reflector(),
++            GPUExternalTextureWrap::<D>,
+         );
+-        // 3. If source is an HTMLVideoElement, queue an automatic expiry task with device this and the following steps
+-        let this = Trusted::new(&*result);
+-
+-        device
+-            .global_from_reflector()
+-            .queue_webgpu_task_source(task!(expire:  move || {
+-                this.root().expire();
+-            }));
+-        // 6. Return result.
+-        Ok(result)
++        object.reflector_.update_memory_size(&*object, holding(bytes));
++        object
+     }
+ }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpupipelinelayout.rs b/servo-script-webgpu/gpupipelinelayout.rs
+--- a/servo-script-webgpu/gpupipelinelayout.rs
++++ b/servo-script-webgpu/gpupipelinelayout.rs
+@@ -17,14 +17,14 @@
+ use script_bindings::interfaces::PromiseHelpers;
+ use script_bindings::reflector::{DomGlobalGeneric, Reflector, reflect_dom_object_with_wrap};
+ use webgpu_traits::{
+-    PipelineLayoutDescriptor, WebGPU, WebGPUBindGroupLayout, WebGPUPipelineLayout, WebGPURequest,
++    PipelineLayoutDescriptor, WebGPU, WebGPUPipelineLayout, WebGPURequest,
+ };
+ 
+ use crate::JSTraceable;
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::bindings::str::USVString;
+ use crate::gpuconvert::WebGPUConvert;
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise};
++use crate::traits::{Equivalence, WebGPUPromise};
+ 
+ #[derive(MallocSizeOf)]
+ struct DroppableGPUPipelineLayout {
+@@ -52,8 +52,6 @@
+     reflector_: Reflector,
+     label: DomRefCell<USVString>,
+     #[no_trace]
+-    bind_group_layouts: Vec<WebGPUBindGroupLayout>,
+-    #[no_trace]
+     droppable: DroppableGPUPipelineLayout,
+     #[no_trace = "PhantomData does not exist"]
+     phantom: PhantomData<D>,
+@@ -67,12 +65,10 @@
+         channel: WebGPU,
+         pipeline_layout: WebGPUPipelineLayout,
+         label: USVString,
+-        bgls: Vec<WebGPUBindGroupLayout>,
+     ) -> Self {
+         Self {
+             reflector_: Reflector::new(),
+             label: DomRefCell::new(label),
+-            bind_group_layouts: bgls,
+             droppable: DroppableGPUPipelineLayout {
+                 channel,
+                 pipeline_layout,
+@@ -87,7 +83,6 @@
+         channel: WebGPU,
+         pipeline_layout: WebGPUPipelineLayout,
+         label: USVString,
+-        bgls: Vec<WebGPUBindGroupLayout>,
+     ) -> DomRoot<Self> {
+         reflect_dom_object_with_wrap::<D, _, _>(
+             cx,
+@@ -95,7 +90,6 @@
+                 channel,
+                 pipeline_layout,
+                 label,
+-                bgls,
+             )),
+             global,
+             GPUPipelineLayoutWrap::<D>,
+@@ -112,11 +106,6 @@
+         self.droppable.pipeline_layout
+     }
+ 
+-    #[expect(unused)]
+-    fn bind_group_layouts(&self) -> Vec<WebGPUBindGroupLayout> {
+-        self.bind_group_layouts.clone()
+-    }
+-
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpudevice-createpipelinelayout>
+     pub(crate) fn create(
+         cx: &mut JSContext,
+@@ -126,20 +115,16 @@
+         let bgls = descriptor
+             .bindGroupLayouts
+             .iter()
+-            .map(|each| each.id())
++            .map(|each| each.as_ref().map(|each| each.id().0))
+             .collect::<Vec<_>>();
+ 
+         let desc = PipelineLayoutDescriptor {
+             label: (&descriptor.parent).convert(),
+-            // TODO(sagudev): this needs webidl sync
+-            bind_group_layouts: Cow::Owned(bgls.iter().map(|l| Some(l.0)).collect::<Vec<_>>()),
++            bind_group_layouts: Cow::Owned(bgls),
+             immediate_size: 0,
+         };
+ 
+-        let pipeline_layout_id = device
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_pipeline_layout_id();
++        let pipeline_layout_id = device.channel().ids().create_pipeline_layout_id();
+         device
+             .channel()
+             .0
+@@ -157,7 +142,6 @@
+             device.channel(),
+             pipeline_layout,
+             descriptor.parent.label.clone(),
+-            bgls,
+         )
+     }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpuqueryset.rs b/servo-script-webgpu/gpuqueryset.rs
+--- a/servo-script-webgpu/gpuqueryset.rs
++++ b/servo-script-webgpu/gpuqueryset.rs
+@@ -21,7 +21,7 @@
+ use crate::JSTraceable;
+ use crate::dom::bindings::str::USVString;
+ use crate::gpuconvert::WebGPUConvert;
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise};
++use crate::traits::{Equivalence, WebGPUPromise};
+ 
+ #[derive(MallocSizeOf)]
+ struct DroppableGPUQuerySet {
+@@ -116,10 +116,7 @@
+             ));
+         }
+         // 2. Let q be ! create a new WebGPU object(this, GPUQuerySet, descriptor).
+-        let query_set_id = device
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_query_set_id();
++        let query_set_id = device.channel().ids().create_query_set_id();
+         // 5. Issue the initialization steps on the Device timeline of this.
+         let channel = device.channel();
+         if let Err(error) = channel.0.send(WebGPURequest::CreateQuerySet {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpuqueue.rs b/servo-script-webgpu/gpuqueue.rs
+--- a/servo-script-webgpu/gpuqueue.rs
++++ b/servo-script-webgpu/gpuqueue.rs
+@@ -3,18 +3,13 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use dom_struct::dom_struct;
++use euclid::default::{Point2D, Size2D};
+ use js::context::{JSContext, NoGC};
+ use log::warn;
+ use malloc_size_of_derive::MallocSizeOf;
+-use pixels::{SnapshotAlphaMode, SnapshotPixelFormat};
+ use script_bindings::DomTypes;
+ use script_bindings::buffer_source::get_buffer_source_slice;
+ use script_bindings::cell::DomRefCell;
+-use script_bindings::codegen::GenericBindings::CanvasRenderingContext2DBinding::ImageDataMethods;
+-use script_bindings::codegen::GenericBindings::HTMLCanvasElementBinding::HTMLCanvasElementMethods;
+-use script_bindings::codegen::GenericBindings::HTMLImageElementBinding::HTMLImageElementMethods;
+-use script_bindings::codegen::GenericBindings::HTMLVideoElementBinding::HTMLVideoElementMethods;
+-use script_bindings::codegen::GenericBindings::ImageBitmapBinding::ImageBitmapMethods;
+ use script_bindings::codegen::GenericBindings::OffscreenCanvasBinding::OffscreenCanvasMethods;
+ use script_bindings::codegen::GenericBindings::WebGPUBinding::{
+     GPUCopyExternalImageDestInfo, GPUCopyExternalImageSourceInfo, GPUQueueMethods, GPUQueueWrap,
+@@ -22,7 +17,7 @@
+ };
+ use script_bindings::codegen::GenericUnionTypes::{
+     ArrayBufferViewOrArrayBuffer as BufferSource,
+-    ImageBitmapOrImageDataOrHTMLImageElementOrHTMLVideoElementOrHTMLCanvasElementOrOffscreenCanvas as GPUCopyExternalImageSource,
++    ImageBitmapOrImageDataOrHTMLImageElementOrHTMLVideoElementOrVideoFrameOrHTMLCanvasElementOrOffscreenCanvas as GPUCopyExternalImageSource,
+     RangeEnforcedUnsignedLongSequenceOrGPUExtent3DDict as GPUExtent3D,
+ };
+ use script_bindings::dom::MutNullableDom;
+@@ -31,19 +26,22 @@
+ use script_bindings::reflector::{DomGlobalGeneric, Reflector, reflect_dom_object_with_wrap};
+ use script_bindings::root::DomRoot;
+ use script_bindings::routed_promise::RoutedPromiseListener;
+-use servo_base::generic_channel::GenericSharedMemory;
+-use webgpu_traits::{COPY_BUFFER_ALIGNMENT, TextureFormat, WebGPU, WebGPUQueue, WebGPURequest};
++use webgpu_traits::{
++    COPY_BUFFER_ALIGNMENT, Data, TexelCopyBufferLayout, TextureDimension, TextureUsages, WebGPU,
++    WebGPUQueue, WebGPURequest,
++};
+ 
+ use crate::JSTraceable;
+ use crate::dom::bindings::str::USVString;
++use crate::external_image::{texel_size, texels};
+ use crate::gpubuffer::GPUBuffer;
+ use crate::gpucommandbuffer::GPUCommandBuffer;
+ use crate::gpuconvert::{WebGPUConvert, WebGPUTryConvert};
+ use crate::gpudevice::GPUDevice;
+ use crate::traits::{
+     Equivalence, HtmlCanvasElementTrait, HtmlImageElementTrait, ImageBitmapTrait, ImageDataTrait,
+-    OffscreenCanvasTrait, OriginIsCleanTrait, WebGPUHTMLVideoTrait, WebGPUPromise,
+-    WebGPUPromiseCallbackTrait,
++    OffscreenCanvasTrait, OriginIsCleanTrait, VideoFrameTrait, WebGPUHTMLVideoTrait,
++    WebGPUPromise, WebGPUPromiseCallbackTrait,
+ };
+ 
+ #[dom_struct]
+@@ -98,7 +96,6 @@
+     D: Equivalence,
+     <D::Promise as PromiseHelpers<D>>::StackRoot: WebGPUPromise<D>,
+     D::HTMLImageElement: HtmlImageElementTrait,
+-    D::HTMLVideoElement: WebGPUHTMLVideoTrait<D>,
+     D::OffscreenCanvas: OffscreenCanvasTrait,
+     D::ImageBitmap: ImageBitmapTrait,
+     D::HTMLCanvasElement: HtmlCanvasElementTrait,
+@@ -158,8 +155,11 @@
+                 )))?
+         };
+ 
+-        // Step 4
+-        if !(data_offset + content_size <= data_size as u64) {
++        // Step 4 (kweb: a sum beyond what is counted with ended the tab.)
++        if !data_offset
++            .checked_add(content_size)
++            .is_some_and(|end| end <= data_size as u64)
++        {
+             return Err(Error::Operation(Some(
+                 "`dataOffset` + `contentsSize` is greater than `dataSize`".into(),
+             )));
+@@ -174,7 +174,7 @@
+         // Step 5&6
+         let byte_start = (data_offset as usize) * sizeof_element;
+         let byte_end = ((data_offset + content_size) as usize) * sizeof_element;
+-        let contents = GenericSharedMemory::from_bytes(
++        let contents = Data::of(
+             &get_buffer_source_slice(&data, cx.no_gc())[byte_start..byte_end],
+         );
+         if let Err(e) = self.channel.0.send(WebGPURequest::WriteBuffer {
+@@ -212,9 +212,22 @@
+         }
+ 
+         let texture_cv = destination.try_convert()?;
+-        let texture_layout = data_layout.convert();
++        let mut texture_layout = data_layout.convert();
+         let write_size = (&size).try_convert()?;
+-        let final_data = GenericSharedMemory::from_bytes(bytes);
++        // (kweb) No more of the data than the copy can want: a WebAssembly page gives its whole
++        // memory, with the offset in it.
++        let rows = texture_layout.rows_per_image.unwrap_or(write_size.height) as u64;
++        let most = match texture_layout.bytes_per_row {
++            Some(bytes) => (bytes as u64)
++                .saturating_mul(rows)
++                .saturating_mul(write_size.depth_or_array_layers as u64),
++            // (One row, of blocks of 16 bytes at most.)
++            None => write_size.width as u64 * 16,
++        };
++        let start = data_layout.offset;
++        let end = start.saturating_add(most).min(len);
++        texture_layout.offset = 0;
++        let final_data = Data::of(&bytes[start as usize..end as usize]);
+ 
+         if let Err(e) = self.channel.0.send(WebGPURequest::WriteTexture {
+             device_id: self.device.get().unwrap().id().0,
+@@ -237,11 +250,11 @@
+         Ok(())
+     }
+ 
+-    #[expect(
+-        clippy::nonminimal_bool,
+-        reason = "Following the spec steps more closely"
+-    )]
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpuqueue-copyexternalimagetotexture>
++    ///
++    /// (kweb) The picture is made the texture's texels here and written as `writeTexture`
++    /// writes. (Servo's graphics process was told of the picture and of the texture, and took
++    /// both as they were told.)
+     fn CopyExternalImageToTexture(
+         &self,
+         cx: &mut JSContext,
+@@ -249,78 +262,41 @@
+         destination: &GPUCopyExternalImageDestInfo<D>,
+         copy_size: GPUExtent3D,
+     ) -> Fallible<()> {
+-        // 1. ? validate GPUOrigin2D shape(source.origin).
+-        let source_origin = source.origin.try_convert()?;
+-        // 2. ? validate GPUOrigin3D shape(destination.origin).
+-        let destination_tex_info = destination.parent.try_convert()?;
+-        // 3. ? validate GPUExtent3D shape(copySize).
++        // Steps 1 to 3: the shapes of the origins and of the size.
++        let origin = source.origin.try_convert()?;
++        let texture = destination.parent.try_convert()?;
+         let copy_size = copy_size.try_convert()?;
+-        // 4. Let sourceImage be source.source.
+-        let source_image = &source.source;
+-        // 5. If sourceImage is not origin-clean, throw a SecurityError and return.
+-        let is_origin_clean = match source_image {
++
++        // Step 5: a picture of another site says nothing.
++        let is_origin_clean = match &source.source {
+             GPUCopyExternalImageSource::ImageBitmap(inner) => inner.origin_is_clean(),
+             GPUCopyExternalImageSource::ImageData(_) => true,
++            // (One that is not there yet is of no origin, and is said to be that below.)
+             GPUCopyExternalImageSource::HTMLImageElement(inner) => {
+-                inner.same_origin(&D::GlobalScope::entry().origin())
++                !inner.is_usable()? || inner.same_origin(&D::GlobalScope::entry().origin())
+             },
+             GPUCopyExternalImageSource::HTMLVideoElement(inner) => inner.origin_is_clean(),
++            // (None is made of what is of another origin.)
++            GPUCopyExternalImageSource::VideoFrame(_) => true,
+             GPUCopyExternalImageSource::HTMLCanvasElement(inner) => inner.origin_is_clean(),
+             GPUCopyExternalImageSource::OffscreenCanvas(inner) => inner.origin_is_clean(),
+         };
+         if !is_origin_clean {
+             return Err(Error::Security(Some(
+-                "Image source is not origin clean!".to_string(),
+-            )));
+-        }
+-        // 6. If any of the following requirements are unmet, throw an OperationError and return.
+-        let (source_image_width, source_image_height) = match source_image {
+-            GPUCopyExternalImageSource::ImageBitmap(inner) => (inner.Width(), inner.Height()),
+-            GPUCopyExternalImageSource::ImageData(inner) => (inner.Width(), inner.Height()),
+-            GPUCopyExternalImageSource::HTMLImageElement(inner) => {
+-                (inner.Width(cx), inner.Height(cx))
+-            },
+-            GPUCopyExternalImageSource::HTMLVideoElement(inner) => (inner.Width(), inner.Height()),
+-            GPUCopyExternalImageSource::HTMLCanvasElement(inner) => (inner.Width(), inner.Height()),
+-            GPUCopyExternalImageSource::OffscreenCanvas(inner) => {
+-                (inner.Width() as u32, inner.Height() as u32)
+-            },
+-        };
+-        // source.origin.x + copySize.width must be ≤ the width of sourceImage.
+-        if !(source_origin.x.saturating_add(copy_size.width) <= source_image_width) {
+-            return Err(Error::Operation(Some(
+-                "Source origin x + copy width exceeds source image width".to_string(),
+-            )));
+-        }
+-        // source.origin.y + copySize.height must be ≤ the height of sourceImage.
+-        if !(source_origin.y.saturating_add(copy_size.height) <= source_image_height) {
+-            return Err(Error::Operation(Some(
+-                "Source origin y + copy height exceeds source image height".to_string(),
+-            )));
+-        }
+-        // copySize.depthOrArrayLayers must be ≤ 1.
+-        if !(copy_size.depth_or_array_layers <= 1) {
+-            return Err(Error::Operation(Some(
+-                "Copy depth or array layers must be less than or equal to 1".to_string(),
++                "The image source is of another origin".to_string(),
+             )));
+         }
+-        // 7. Let usability be ? check the usability of the image argument(source).
+-        // with usable variant we also send the snapshot
+-        let usable_snapshot = match source_image {
+-            GPUCopyExternalImageSource::ImageBitmap(bitmap) => {
+-                // If image's [[Detached]] internal slot value is set to true, then throw an "InvalidStateError" DOMException.
+-                Some(bitmap.bitmap_data().clone().ok_or_else(|| {
+-                    Error::InvalidState(Some("ImageBitmap is detached".to_string()))
+-                })?)
+-            },
+-            GPUCopyExternalImageSource::ImageData(data) => {
+-                // If image's [[Detached]] internal slot value is set to true, then throw an "InvalidStateError" DOMException.
+-                if data.is_detached(cx) {
+-                    return Err(Error::InvalidState(Some(
+-                        "ImageData is detached".to_string(),
+-                    )));
++
++        // Step 7, before the sizes of step 6: the picture's own is what counts, not the one an
++        // element is shown at. (Servo compared with that.)
++        let picture = match &source.source {
++            GPUCopyExternalImageSource::ImageBitmap(inner) => inner.bitmap_data().clone(),
++            GPUCopyExternalImageSource::ImageData(inner) => {
++                if inner.is_detached(cx) {
++                    None
++                } else {
++                    Some(inner.get_snapshot(cx.no_gc()))
+                 }
+-                Some(data.get_snapshot(cx.no_gc()))
+             },
+             GPUCopyExternalImageSource::HTMLImageElement(inner) => {
+                 if inner.is_usable()? {
+@@ -336,71 +312,89 @@
+                     None
+                 }
+             },
++            GPUCopyExternalImageSource::VideoFrame(inner) => inner.picture(),
+             GPUCopyExternalImageSource::HTMLCanvasElement(inner) => {
+-                // If image has either a horizontal dimension or a vertical dimension equal to zero, then throw an "InvalidStateError" DOMException.
+                 if inner.is_valid() {
+                     inner.get_image_data()
+                 } else {
+-                    return Err(Error::InvalidState(Some(
+-                        "Canvas has zero area".to_string(),
+-                    )));
++                    None
+                 }
+             },
+             GPUCopyExternalImageSource::OffscreenCanvas(inner) => {
+-                // If image has either a horizontal dimension or a vertical dimension equal to zero, then throw an "InvalidStateError" DOMException.
+                 if inner.Width() == 0 || inner.Height() == 0 {
+-                    return Err(Error::InvalidState(Some(
+-                        "Canvas has zero area".to_string(),
+-                    )));
++                    None
+                 } else {
+                     inner.get_image_data()
+                 }
+             },
+         };
+-        // this is out ouf spec, but we currently do not support more
+-        let texture_descriptor = destination.parent.texture.wgpu_texture_descriptor();
+-        let target_snapshot_format = match texture_descriptor.format {
+-            TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb => SnapshotPixelFormat::BGRA,
+-            TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => SnapshotPixelFormat::RGBA,
+-            _ => {
+-                return Err(Error::Operation(Some(
+-                    "Unsupported texture format for copy".to_string(),
+-                )));
+-            },
++        let Some(picture) = picture else {
++            return Err(Error::InvalidState(Some(
++                "The image source has no picture to copy".to_string(),
++            )));
+         };
+-        let usable_snapshot = usable_snapshot.map(|mut snapshot| {
+-            if source.flipY {
+-                pixels::flip_y_rgba8_image_inplace(snapshot.size(), snapshot.as_raw_bytes_mut());
+-            }
+-            snapshot.transform(
+-                SnapshotAlphaMode::Transparent {
+-                    premultiplied: destination.premultipliedAlpha,
+-                },
+-                target_snapshot_format,
+-            );
+-            snapshot.into_shared()
+-        });
+-        // 8. Issue the subsequent steps on the Device timeline of this.
+-        if let Err(e) = self
+-            .channel
+-            .0
+-            .send(WebGPURequest::CopyExternalImageToTexture {
+-                device_id: self.device.get().unwrap().id().0,
+-                queue_id: self.queue.0,
+-                usable_source: usable_snapshot,
+-                destination: destination_tex_info,
+-                dest_tex_descriptor: texture_descriptor,
+-                copy_size,
+-            })
++
++        // Step 6.
++        let within = |origin: u32, length: u32, whole: u32| {
++            origin.checked_add(length).is_some_and(|end| end <= whole)
++        };
++        if !within(origin.x, copy_size.width, picture.size().width) ||
++            !within(origin.y, copy_size.height, picture.size().height)
+         {
+-            warn!(
+-                "Failed to send CopyExternalImageToTexture({:?}) ({e})",
+-                destination.parent.texture.id().0
+-            );
+             return Err(Error::Operation(Some(
+-                "Failed to copy external image to texture".into(),
++                "The copy is not within the image source".to_string(),
+             )));
+         }
++        if copy_size.depth_or_array_layers > 1 {
++            return Err(Error::Operation(Some(
++                "The copy must have one layer at most".to_string(),
++            )));
++        }
++
++        // The device's steps that say no; the others are those of `writeTexture`.
++        let device = self.device.get().unwrap();
++        let descriptor = destination.parent.texture.wgpu_texture_descriptor();
++        let wrong = if !descriptor
++            .usage
++            .contains(TextureUsages::COPY_DST | TextureUsages::RENDER_ATTACHMENT)
++        {
++            Some("The texture's usage must include COPY_DST and RENDER_ATTACHMENT")
++        } else if descriptor.dimension != TextureDimension::D2 {
++            Some("The texture's dimension must be 2d")
++        } else if descriptor.sample_count != 1 {
++            Some("The texture must have one sample")
++        } else if texel_size(descriptor.format).is_none() {
++            Some("No picture can be copied to a texture of this format")
++        } else {
++            None
++        };
++        if let Some(wrong) = wrong {
++            device.dispatch_error(webgpu_traits::Error::Validation(wrong.to_owned()));
++            return Ok(());
++        }
++        let Some(texels) = texels(
++            picture,
++            Point2D::new(origin.x, origin.y),
++            Size2D::new(copy_size.width, copy_size.height),
++            source.flipY,
++            destination.premultipliedAlpha,
++            descriptor.format,
++        ) else {
++            return Ok(());
++        };
++        let bytes_per_row = texel_size(descriptor.format).unwrap_or(4) * copy_size.width;
++        let _ = self.channel.0.send(WebGPURequest::WriteTexture {
++            device_id: device.id().0,
++            queue_id: self.queue.0,
++            texture_cv: texture,
++            data_layout: TexelCopyBufferLayout {
++                offset: 0,
++                bytes_per_row: Some(bytes_per_row),
++                rows_per_image: None,
++            },
++            size: copy_size,
++            data: Data::of(&texels),
++        });
+         Ok(())
+     }
+ 
+@@ -435,5 +429,14 @@
+         promise: &<D::Promise as PromiseHelpers<D>>::StackRoot,
+     ) {
+         promise.resolve_native(cx, &());
++    }
++
++    /// (kweb) The device is lost with its process.
++    fn handle_gone(
++        &self,
++        cx: &mut js::context::JSContext,
++        promise: &<D::Promise as PromiseHelpers<D>>::StackRoot,
++    ) {
++        promise.resolve_native(cx, &());
+     }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpurenderbundleencoder.rs b/servo-script-webgpu/gpurenderbundleencoder.rs
+--- a/servo-script-webgpu/gpurenderbundleencoder.rs
++++ b/servo-script-webgpu/gpurenderbundleencoder.rs
+@@ -6,6 +6,8 @@
+ 
+ use dom_struct::dom_struct;
+ use js::context::{JSContext, NoGC};
++use js::rust::CustomAutoRooterGuard;
++use js::typedarray::Uint32Array;
+ use log::warn;
+ use malloc_size_of_derive::MallocSizeOf;
+ use script_bindings::DomTypes;
+@@ -28,10 +30,10 @@
+ use crate::dom::bindings::str::USVString;
+ use crate::gpubindgroup::GPUBindGroup;
+ use crate::gpubuffer::GPUBuffer;
+-use crate::gpuconvert::WebGPUConvert;
++use crate::gpuconvert::{WebGPUConvert, dynamic_offsets};
+ use crate::gpurenderbundle::GPURenderBundle;
+ use crate::gpurenderpipeline::GPURenderPipeline;
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise};
++use crate::traits::{Equivalence, WebGPUPromise};
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableGPURenderBundleEncoder {
+@@ -124,9 +126,10 @@
+                     .colorFormats
+                     .iter()
+                     .map(|format| {
+-                        device
+-                            .validate_texture_format_required_features(format)
+-                            .map(Some)
++                        let format = format.as_ref();
++                        format
++                            .map(|format| device.validate_texture_format_required_features(format))
++                            .transpose()
+                     })
+                     .collect::<Fallible<Vec<_>>>()?,
+             ),
+@@ -147,10 +150,7 @@
+             multiview: None,
+         };
+ 
+-        let id = device
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_render_bundle_encoder_id();
++        let id = device.channel().ids().create_render_bundle_encoder_id();
+         let render_bundle_encoder = WebGPURenderBundleEncoder(id);
+ 
+         let channel = device.channel();
+@@ -179,6 +179,14 @@
+     pub(crate) fn id(&self) -> WebGPURenderBundleEncoder {
+         self.droppable.render_bundle_encoder
+     }
++
++    fn send_command(&self, render_command: RenderBundleEncoderCommand) {
++        let _ = self.droppable.channel.0.send(WebGPURequest::RenderBundleEncoderCommand {
++            render_bundle_encoder_id: self.id().0,
++            render_command,
++            device_id: self.device.id().0,
++        });
++    }
+ }
+ 
+ impl<D> GPURenderBundleEncoderMethods<D> for GPURenderBundleEncoder<D>
+@@ -197,49 +205,32 @@
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpuprogrammablepassencoder-setbindgroup>
+-    fn SetBindGroup(&self, index: u32, bind_group: &GPUBindGroup<D>, dynamic_offsets: Vec<u32>) {
+-        if let Err(error) =
+-            self.droppable
+-                .channel
+-                .0
+-                .send(WebGPURequest::RenderBundleEncoderCommand {
+-                    render_bundle_encoder_id: self.droppable.render_bundle_encoder.0,
+-                    render_command: RenderBundleEncoderCommand::BindingCommand(
+-                        BindingCommand::SetBindGroup {
+-                            index,
+-                            bind_group: Some(bind_group.id().0),
+-                            dynamic_offsets,
+-                        },
+-                    ),
+-                    device_id: self.device.id().0,
+-                })
+-        {
+-            warn!(
+-                "Failed to send WebGPURequest::RenderBundleEncoderSetBindGroup({:?}) ({error})",
+-                self.droppable.render_bundle_encoder.0
+-            );
+-        }
++    fn SetBindGroup(&self, index: u32, bind_group: Option<&GPUBindGroup<D>>, dynamic_offsets: Vec<u32>) -> Fallible<()> {
++        self.send_command(RenderBundleEncoderCommand::BindingCommand(BindingCommand::SetBindGroup {
++            index,
++            bind_group: bind_group.map(|bind_group| bind_group.id().0),
++            dynamic_offsets,
++        }));
++        Ok(())
++    }
++
++    /// <https://gpuweb.github.io/gpuweb/#dom-gpubindingcommandsmixin-setbindgroup-index-bindgroup-dynamicoffsetsdata-dynamicoffsetsdatastart-dynamicoffsetsdatalength>
++    fn SetBindGroup_(
++        &self,
++        index: u32,
++        bind_group: Option<&GPUBindGroup<D>>,
++        data: CustomAutoRooterGuard<Uint32Array>,
++        start: u64,
++        length: u32,
++    ) -> Fallible<()> {
++        self.SetBindGroup(index, bind_group, dynamic_offsets(&data, start, length)?)
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpurenderencoderbase-setpipeline>
+     fn SetPipeline(&self, pipeline: &GPURenderPipeline<D>) {
+-        if let Err(error) =
+-            self.droppable
+-                .channel
+-                .0
+-                .send(WebGPURequest::RenderBundleEncoderCommand {
+-                    render_bundle_encoder_id: self.droppable.render_bundle_encoder.0,
+-                    render_command: RenderBundleEncoderCommand::RenderCommand(
+-                        RenderCommand::SetPipeline(pipeline.id().0),
+-                    ),
+-                    device_id: self.device.id().0,
+-                })
+-        {
+-            warn!(
+-                "Failed to send WebGPURequest::RenderBundleEncoderSetPipeline({:?}) ({error})",
+-                self.droppable.render_bundle_encoder.0
+-            );
+-        }
++        self.send_command(RenderBundleEncoderCommand::RenderCommand(
++                RenderCommand::SetPipeline(pipeline.id().0),
++            ));
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpurenderencoderbase-setindexbuffer>
+@@ -248,82 +239,40 @@
+         buffer: &D::GPUBuffer,
+         index_format: GPUIndexFormat,
+         offset: u64,
+-        size: u64,
++        size: Option<u64>,
+     ) {
+-        if let Err(error) =
+-            self.droppable
+-                .channel
+-                .0
+-                .send(WebGPURequest::RenderBundleEncoderCommand {
+-                    render_bundle_encoder_id: self.droppable.render_bundle_encoder.0,
+-                    render_command: RenderBundleEncoderCommand::RenderCommand(
+-                        RenderCommand::SetIndexBuffer {
+-                            buffer: buffer.id().0,
+-                            index_format: index_format.convert(),
+-                            offset,
+-                            size: BufferSize::new(size),
+-                        },
+-                    ),
+-                    device_id: self.device.id().0,
+-                })
+-        {
+-            warn!(
+-                "Failed to send WebGPURequest::RenderBundleEncoderSetIndexBuffer({:?}) ({error})",
+-                self.droppable.render_bundle_encoder.0
+-            );
+-        }
++        self.send_command(RenderBundleEncoderCommand::RenderCommand(
++                RenderCommand::SetIndexBuffer {
++                    buffer: buffer.id().0,
++                    index_format: index_format.convert(),
++                    offset,
++                    size: size.and_then(BufferSize::new),
++                },
++            ));
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpurenderencoderbase-setvertexbuffer>
+-    fn SetVertexBuffer(&self, slot: u32, buffer: Option<&GPUBuffer<D>>, offset: u64, size: u64) {
+-        if let Err(error) =
+-            self.droppable
+-                .channel
+-                .0
+-                .send(WebGPURequest::RenderBundleEncoderCommand {
+-                    render_bundle_encoder_id: self.droppable.render_bundle_encoder.0,
+-                    render_command: RenderBundleEncoderCommand::RenderCommand(
+-                        RenderCommand::SetVertexBuffer {
+-                            slot,
+-                            buffer: buffer.map(|b| b.id().0),
+-                            offset,
+-                            size: BufferSize::new(size),
+-                        },
+-                    ),
+-                    device_id: self.device.id().0,
+-                })
+-        {
+-            warn!(
+-                "Failed to send WebGPURequest::RenderBundleEncoderSetVertexBuffer({:?}) ({error})",
+-                self.droppable.render_bundle_encoder.0
+-            );
+-        }
++    fn SetVertexBuffer(&self, slot: u32, buffer: Option<&GPUBuffer<D>>, offset: u64, size: Option<u64>) {
++        self.send_command(RenderBundleEncoderCommand::RenderCommand(
++                RenderCommand::SetVertexBuffer {
++                    slot,
++                    buffer: buffer.map(|b| b.id().0),
++                    offset,
++                    size: size.and_then(BufferSize::new),
++                },
++            ));
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpurenderencoderbase-draw>
+     fn Draw(&self, vertex_count: u32, instance_count: u32, first_vertex: u32, first_instance: u32) {
+-        if let Err(error) =
+-            self.droppable
+-                .channel
+-                .0
+-                .send(WebGPURequest::RenderBundleEncoderCommand {
+-                    render_bundle_encoder_id: self.droppable.render_bundle_encoder.0,
+-                    render_command: RenderBundleEncoderCommand::RenderCommand(
+-                        RenderCommand::Draw {
+-                            vertex_count,
+-                            instance_count,
+-                            first_vertex,
+-                            first_instance,
+-                        },
+-                    ),
+-                    device_id: self.device.id().0,
+-                })
+-        {
+-            warn!(
+-                "Failed to send WebGPURequest::RenderBundleEncoderDraw({:?}) ({error})",
+-                self.droppable.render_bundle_encoder.0
+-            );
+-        }
++        self.send_command(RenderBundleEncoderCommand::RenderCommand(
++                RenderCommand::Draw {
++                    vertex_count,
++                    instance_count,
++                    first_vertex,
++                    first_instance,
++                },
++            ));
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpurenderencoderbase-drawindexed>
+@@ -335,140 +284,56 @@
+         base_vertex: i32,
+         first_instance: u32,
+     ) {
+-        if let Err(error) =
+-            self.droppable
+-                .channel
+-                .0
+-                .send(WebGPURequest::RenderBundleEncoderCommand {
+-                    render_bundle_encoder_id: self.droppable.render_bundle_encoder.0,
+-                    render_command: RenderBundleEncoderCommand::RenderCommand(
+-                        RenderCommand::DrawIndexed {
+-                            index_count,
+-                            instance_count,
+-                            first_index,
+-                            base_vertex,
+-                            first_instance,
+-                        },
+-                    ),
+-                    device_id: self.device.id().0,
+-                })
+-        {
+-            warn!(
+-                "Failed to send WebGPURequest::RenderBundleEncoderDrawIndexed({:?}) ({error})",
+-                self.droppable.render_bundle_encoder.0
+-            );
+-        }
++        self.send_command(RenderBundleEncoderCommand::RenderCommand(
++                RenderCommand::DrawIndexed {
++                    index_count,
++                    instance_count,
++                    first_index,
++                    base_vertex,
++                    first_instance,
++                },
++            ));
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpurenderencoderbase-drawindirect>
+     fn DrawIndirect(&self, indirect_buffer: &GPUBuffer<D>, indirect_offset: u64) {
+-        if let Err(error) =
+-            self.droppable
+-                .channel
+-                .0
+-                .send(WebGPURequest::RenderBundleEncoderCommand {
+-                    render_bundle_encoder_id: self.droppable.render_bundle_encoder.0,
+-                    render_command: RenderBundleEncoderCommand::RenderCommand(
+-                        RenderCommand::DrawIndirect {
+-                            indirect_buffer: indirect_buffer.id().0,
+-                            indirect_offset,
+-                        },
+-                    ),
+-                    device_id: self.device.id().0,
+-                })
+-        {
+-            warn!(
+-                "Failed to send WebGPURequest::RenderBundleEncoderDrawIndirect({:?}) ({error})",
+-                self.droppable.render_bundle_encoder.0
+-            );
+-        }
++        self.send_command(RenderBundleEncoderCommand::RenderCommand(
++                RenderCommand::DrawIndirect {
++                    indirect_buffer: indirect_buffer.id().0,
++                    indirect_offset,
++                },
++            ));
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpurenderencoderbase-drawindexedindirect>
+     fn DrawIndexedIndirect(&self, indirect_buffer: &GPUBuffer<D>, indirect_offset: u64) {
+-        if let Err(error) =
+-            self.droppable
+-                .channel
+-                .0
+-                .send(WebGPURequest::RenderBundleEncoderCommand {
+-                    render_bundle_encoder_id: self.droppable.render_bundle_encoder.0,
+-                    render_command: RenderBundleEncoderCommand::RenderCommand(
+-                        RenderCommand::DrawIndexedIndirect {
+-                            indirect_buffer: indirect_buffer.id().0,
+-                            indirect_offset,
+-                        },
+-                    ),
+-                    device_id: self.device.id().0,
+-                })
+-        {
+-            warn!(
+-                "Failed to send WebGPURequest::RenderBundleEncoderDrawIndexedIndirect({:?}) ({error})",
+-                self.droppable.render_bundle_encoder.0
+-            );
+-        }
++        self.send_command(RenderBundleEncoderCommand::RenderCommand(
++                RenderCommand::DrawIndexedIndirect {
++                    indirect_buffer: indirect_buffer.id().0,
++                    indirect_offset,
++                },
++            ));
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpudebugcommandsmixin-pushdebuggroup>
+     fn PushDebugGroup(&self, group_label: USVString) {
+-        if let Err(error) =
+-            self.droppable
+-                .channel
+-                .0
+-                .send(WebGPURequest::RenderBundleEncoderCommand {
+-                    render_bundle_encoder_id: self.droppable.render_bundle_encoder.0,
+-                    render_command: RenderBundleEncoderCommand::DebugCommand(
+-                        DebugCommand::PushDebugGroup(group_label.to_string()),
+-                    ),
+-                    device_id: self.device.id().0,
+-                })
+-        {
+-            warn!(
+-                "Failed to send WebGPURequest::RenderBundleEncoderPushDebugGroup({:?}) ({error})",
+-                self.droppable.render_bundle_encoder.0
+-            );
+-        }
++        self.send_command(RenderBundleEncoderCommand::DebugCommand(
++                DebugCommand::PushDebugGroup(group_label.to_string()),
++            ));
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpudebugcommandsmixin-popdebuggroup>
+     fn PopDebugGroup(&self) {
+-        if let Err(error) =
+-            self.droppable
+-                .channel
+-                .0
+-                .send(WebGPURequest::RenderBundleEncoderCommand {
+-                    render_bundle_encoder_id: self.droppable.render_bundle_encoder.0,
+-                    render_command: RenderBundleEncoderCommand::DebugCommand(
+-                        DebugCommand::PopDebugGroup,
+-                    ),
+-                    device_id: self.device.id().0,
+-                })
+-        {
+-            warn!(
+-                "Failed to send WebGPURequest::RenderBundleEncoderPopDebugGroup({:?}) ({error})",
+-                self.id()
+-            );
+-        }
++        self.send_command(RenderBundleEncoderCommand::DebugCommand(
++                DebugCommand::PopDebugGroup,
++            ));
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpudebugcommandsmixin-insertdebugmarker>
+     fn InsertDebugMarker(&self, marker_label: USVString) {
+-        if let Err(error) =
+-            self.droppable
+-                .channel
+-                .0
+-                .send(WebGPURequest::RenderBundleEncoderCommand {
+-                    render_bundle_encoder_id: self.droppable.render_bundle_encoder.0,
+-                    render_command: RenderBundleEncoderCommand::DebugCommand(
+-                        DebugCommand::InsertDebugMarker(marker_label.to_string()),
+-                    ),
+-                    device_id: self.device.id().0,
+-                })
+-        {
+-            warn!(
+-                "Failed to send WebGPURequest::RenderBundleEncoderInsertDebugMarker({:?}) ({error})",
+-                self.id()
+-            );
+-        }
++        self.send_command(RenderBundleEncoderCommand::DebugCommand(
++                DebugCommand::InsertDebugMarker(marker_label.to_string()),
++            ));
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpurenderbundleencoder-finish>
+@@ -480,10 +345,7 @@
+         let desc = RenderBundleDescriptor {
+             label: (&descriptor.parent).convert(),
+         };
+-        let render_bundle_id = self
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_render_bundle_id();
++        let render_bundle_id = self.droppable.channel.ids().create_render_bundle_id();
+ 
+         if let Err(error) =
+             self.droppable
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpurenderpassencoder.rs b/servo-script-webgpu/gpurenderpassencoder.rs
+--- a/servo-script-webgpu/gpurenderpassencoder.rs
++++ b/servo-script-webgpu/gpurenderpassencoder.rs
+@@ -4,6 +4,8 @@
+ 
+ use dom_struct::dom_struct;
+ use js::context::{JSContext, NoGC};
++use js::rust::CustomAutoRooterGuard;
++use js::typedarray::Uint32Array;
+ use log::warn;
+ use malloc_size_of_derive::MallocSizeOf;
+ use script_bindings::DomTypes;
+@@ -28,7 +30,7 @@
+ use crate::gpubindgroup::GPUBindGroup;
+ use crate::gpubuffer::GPUBuffer;
+ use crate::gpucommandencoder::GPUCommandEncoder;
+-use crate::gpuconvert::WebGPUTryConvert;
++use crate::gpuconvert::{WebGPUTryConvert, dynamic_offsets};
+ use crate::gpurenderbundle::GPURenderBundle;
+ use crate::gpurenderpipeline::GPURenderPipeline;
+ use crate::traits::{Equivalence, WebGPUPromise};
+@@ -140,14 +142,25 @@
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpuprogrammablepassencoder-setbindgroup>
+-    fn SetBindGroup(&self, index: u32, bind_group: &GPUBindGroup<D>, offsets: Vec<u32>) {
+-        self.send_render_command(RenderPassEncoderCommand::BindingCommand(
+-            BindingCommand::SetBindGroup {
+-                index,
+-                bind_group: Some(bind_group.id().0),
+-                dynamic_offsets: offsets,
+-            },
+-        ))
++    fn SetBindGroup(&self, index: u32, bind_group: Option<&GPUBindGroup<D>>, dynamic_offsets: Vec<u32>) -> Fallible<()> {
++        self.send_render_command(RenderPassEncoderCommand::BindingCommand(BindingCommand::SetBindGroup {
++            index,
++            bind_group: bind_group.map(|bind_group| bind_group.id().0),
++            dynamic_offsets,
++        }));
++        Ok(())
++    }
++
++    /// <https://gpuweb.github.io/gpuweb/#dom-gpubindingcommandsmixin-setbindgroup-index-bindgroup-dynamicoffsetsdata-dynamicoffsetsdatastart-dynamicoffsetsdatalength>
++    fn SetBindGroup_(
++        &self,
++        index: u32,
++        bind_group: Option<&GPUBindGroup<D>>,
++        data: CustomAutoRooterGuard<Uint32Array>,
++        start: u64,
++        length: u32,
++    ) -> Fallible<()> {
++        self.SetBindGroup(index, bind_group, dynamic_offsets(&data, start, length)?)
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpurenderpassencoder-setviewport>
+@@ -193,6 +206,16 @@
+         self.send_render_command(RenderPassEncoderCommand::SetStencilReference(reference))
+     }
+ 
++    /// <https://gpuweb.github.io/gpuweb/#dom-gpurenderpassencoder-beginocclusionquery>
++    fn BeginOcclusionQuery(&self, query_index: u32) {
++        self.send_render_command(RenderPassEncoderCommand::BeginOcclusionQuery(query_index));
++    }
++
++    /// <https://gpuweb.github.io/gpuweb/#dom-gpurenderpassencoder-endocclusionquery>
++    fn EndOcclusionQuery(&self) {
++        self.send_render_command(RenderPassEncoderCommand::EndOcclusionQuery);
++    }
++
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpurenderpassencoder-end>
+     fn End(&self) {
+         if let Err(e) = self.droppable.channel.0.send(WebGPURequest::EndRenderPass {
+@@ -216,7 +239,7 @@
+         buffer: &GPUBuffer<D>,
+         index_format: GPUIndexFormat,
+         offset: u64,
+-        size: u64,
++        size: Option<u64>,
+     ) {
+         self.send_render_command(RenderPassEncoderCommand::RenderCommand(
+             RenderCommand::SetIndexBuffer {
+@@ -226,19 +249,19 @@
+                     GPUIndexFormat::Uint32 => IndexFormat::Uint32,
+                 },
+                 offset,
+-                size: BufferSize::new(size),
++                size: size.and_then(BufferSize::new),
+             },
+         ))
+     }
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gpurenderencoderbase-setvertexbuffer>
+-    fn SetVertexBuffer(&self, slot: u32, buffer: Option<&GPUBuffer<D>>, offset: u64, size: u64) {
++    fn SetVertexBuffer(&self, slot: u32, buffer: Option<&GPUBuffer<D>>, offset: u64, size: Option<u64>) {
+         self.send_render_command(RenderPassEncoderCommand::RenderCommand(
+             RenderCommand::SetVertexBuffer {
+                 slot,
+                 buffer: buffer.map(|b| b.id().0),
+                 offset,
+-                size: BufferSize::new(size),
++                size: size.and_then(BufferSize::new),
+             },
+         ))
+     }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpurenderpipeline.rs b/servo-script-webgpu/gpurenderpipeline.rs
+--- a/servo-script-webgpu/gpurenderpipeline.rs
++++ b/servo-script-webgpu/gpurenderpipeline.rs
+@@ -25,7 +25,7 @@
+ use crate::dom::bindings::str::USVString;
+ use crate::gpubindgrouplayout::GPUBindGroupLayout;
+ use crate::gpudevice::GPUDevice;
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise};
++use crate::traits::{Equivalence, WebGPUPromise};
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableGPURenderPipeline {
+@@ -113,10 +113,7 @@
+         descriptor: RenderPipelineDescriptor<'static>,
+         async_sender: Option<GenericCallback<WebGPURenderPipelineResponse>>,
+     ) -> Fallible<WebGPURenderPipeline> {
+-        let render_pipeline_id = device
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_render_pipeline_id();
++        let render_pipeline_id = device.channel().ids().create_render_pipeline_id();
+ 
+         device
+             .channel()
+@@ -154,10 +151,7 @@
+         cx: &mut JSContext,
+         index: u32,
+     ) -> Fallible<DomRoot<GPUBindGroupLayout<D>>> {
+-        let id = self
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_bind_group_layout_id();
++        let id = self.droppable.channel.ids().create_bind_group_layout_id();
+ 
+         if let Err(e) = self
+             .droppable
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpu.rs b/servo-script-webgpu/gpu.rs
+--- a/servo-script-webgpu/gpu.rs
++++ b/servo-script-webgpu/gpu.rs
+@@ -9,25 +9,20 @@
+ use js::jsapi::HandleObject;
+ use js::realm::CurrentRealm;
+ use jstraceable_derive::JSTraceable;
+-use log::warn;
+ use malloc_size_of_derive::MallocSizeOf;
+ use script_bindings::DomTypes;
+ use script_bindings::codegen::GenericBindings::WebGPUBinding::{
+     GPUMethods, GPUPowerPreference, GPURequestAdapterOptions, GPUTextureFormat, GPUWrap,
+ };
+ use script_bindings::dom::MutNullableDom;
+-use script_bindings::interfaces::{GlobalScopeHelpers, PromiseHelpers};
++use script_bindings::interfaces::PromiseHelpers;
+ use script_bindings::reflector::{DomGlobalGeneric, Reflector, reflect_dom_object_with_wrap};
+ use script_bindings::root::DomRoot;
+-use script_bindings::routed_promise::RoutedPromiseListener;
+-use script_bindings::str::DOMString;
+-use servo_constellation_traits::ScriptToConstellationMessage;
+-use webgpu_traits::{PowerPreference, RequestAdapterOptions, WebGPUAdapterResponse};
++use webgpu_traits::{Adapter, PowerPreference, RequestAdapterOptions, WebGPU};
+ 
+ use super::wgsllanguagefeatures::WGSLLanguageFeatures;
+-use crate::dom::bindings::error::Error;
+ use crate::gpuadapter::GPUAdapter;
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise, WebGPUPromiseCallbackTrait};
++use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise};
+ 
+ #[dom_struct]
+ pub struct GPU<D: DomTypes> {
+@@ -72,14 +67,12 @@
+         let global = self.global_from_reflector();
+         // 1. Let promise be a new promise.
+         let promise = D::Promise::new_in_realm(cx);
+-        let callback = promise.callback_promise_dom_manipulation_task_source(self);
+ 
+         let power_preference = match options.powerPreference {
+             Some(GPUPowerPreference::Low_power) => PowerPreference::LowPower,
+             Some(GPUPowerPreference::High_performance) => PowerPreference::HighPerformance,
+             None => PowerPreference::default(),
+         };
+-        let ids = global.global_wgpu_id_hub().create_adapter_id();
+ 
+         // 3. Issue the initialization steps on the Device timeline of this
+ 
+@@ -102,27 +95,16 @@
+                 return promise;
+             },
+         }
+-        let script_to_constellation_chan = global.script_to_constellation_chan();
+-        if script_to_constellation_chan
+-            .send(ScriptToConstellationMessage::RequestAdapter(
+-                callback,
+-                RequestAdapterOptions {
+-                    power_preference,
+-                    compatible_surface: None,
+-                    force_fallback_adapter: options.forceFallbackAdapter,
+-                    apply_limit_buckets: false,
+-                },
+-                ids,
+-            ))
+-            .is_err()
+-        {
+-            promise.reject_error(
+-                cx,
+-                Error::Operation(Some(
+-                    "Could not send `requestAdapter` request from script thread to constellation thread".into(),
+-                )),
+-            );
+-        }
++        global.request_webgpu_adapter(
++            self,
++            &promise,
++            RequestAdapterOptions {
++                power_preference,
++                compatible_surface: None,
++                force_fallback_adapter: options.forceFallbackAdapter,
++                apply_limit_buckets: false,
++            },
++        );
+         // 4. Return promise
+         promise
+     }
+@@ -147,42 +129,32 @@
+     }
+ }
+ 
+-impl<D: Equivalence> RoutedPromiseListener<D, WebGPUAdapterResponse> for GPU<D>
++impl<D: Equivalence> GPU<D>
+ where
+     Self: DomGlobalGeneric<D>,
+ {
+-    fn handle_response(
++    /// The answer to `requestAdapter()`: without an adapter, for there may be no graphics card
++    /// or driver, or no graphics process, `null`.
++    pub fn adapter_found(
+         &self,
+-        cx: &mut js::context::JSContext,
+-        response: WebGPUAdapterResponse,
++        cx: &mut JSContext,
++        found: Option<(Adapter, WebGPU)>,
+         promise: &<D::Promise as PromiseHelpers<D>>::StackRoot,
+     ) {
+-        match response {
+-            Some(Ok(adapter)) => {
+-                let adapter = GPUAdapter::<D>::new(
+-                    cx,
+-                    &self.global_from_reflector(),
+-                    adapter.channel,
+-                    DOMString::from(format!(
+-                        "{} ({:?})",
+-                        adapter.adapter_info.name, adapter.adapter_id.0
+-                    )),
+-                    HandleObject::null(),
+-                    adapter.features,
+-                    adapter.limits,
+-                    adapter.adapter_info,
+-                    adapter.adapter_id,
+-                );
+-                promise.resolve_native(cx, &adapter);
+-            },
+-            Some(Err(e)) => {
+-                warn!("Could not get GPUAdapter ({:?})", e);
+-                promise.resolve_native(cx, &None::<GPUAdapter<D>>);
+-            },
+-            None => {
+-                warn!("Couldn't get a response, because WebGPU is disabled");
+-                promise.resolve_native(cx, &None::<GPUAdapter<D>>);
+-            },
+-        }
++        let Some((adapter, channel)) = found else {
++            promise.resolve_native(cx, &None::<GPUAdapter<D>>);
++            return;
++        };
++        let adapter = GPUAdapter::<D>::new(
++            cx,
++            &self.global_from_reflector(),
++            channel,
++            HandleObject::null(),
++            adapter.features,
++            adapter.limits,
++            adapter.adapter_info,
++            adapter.adapter_id,
++        );
++        promise.resolve_native(cx, &adapter);
+     }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpusampler.rs b/servo-script-webgpu/gpusampler.rs
+--- a/servo-script-webgpu/gpusampler.rs
++++ b/servo-script-webgpu/gpusampler.rs
+@@ -21,7 +21,7 @@
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::bindings::str::USVString;
+ use crate::gpuconvert::WebGPUConvert;
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise};
++use crate::traits::{Equivalence, WebGPUPromise};
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableGPUSampler {
+@@ -112,10 +112,7 @@
+         device: &D::GPUDevice,
+         descriptor: &GPUSamplerDescriptor,
+     ) -> DomRoot<GPUSampler<D>> {
+-        let sampler_id = device
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_sampler_id();
++        let sampler_id = device.channel().ids().create_sampler_id();
+         let compare_enable = descriptor.compare.is_some();
+         let desc = SamplerDescriptor {
+             label: (&descriptor.parent).convert(),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpushadermodule.rs b/servo-script-webgpu/gpushadermodule.rs
+--- a/servo-script-webgpu/gpushadermodule.rs
++++ b/servo-script-webgpu/gpushadermodule.rs
+@@ -23,7 +23,7 @@
+ use crate::dom::bindings::root::DomRoot;
+ use crate::dom::bindings::str::USVString;
+ use crate::gpucompilationinfo::GPUCompilationInfo;
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise, WebGPUPromiseCallbackTrait};
++use crate::traits::{Equivalence, WebGPUPromise, WebGPUPromiseCallbackTrait};
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableGPUShaderModule {
+@@ -111,10 +111,7 @@
+         device: &D::GPUDevice,
+         descriptor: &GPUShaderModuleDescriptor,
+     ) -> DomRoot<GPUShaderModule<D>> {
+-        let program_id = device
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_shader_module_id();
++        let program_id = device.channel().ids().create_shader_module_id();
+         let promise = D::Promise::new_in_realm(cx);
+         let shader_module = GPUShaderModule::new(
+             cx,
+@@ -170,4 +167,13 @@
+         let info = GPUCompilationInfo::<D>::from(cx, &self.global_from_reflector(), response);
+         promise.resolve_native(cx, &info);
+     }
++
++    /// (kweb) The device is lost with its process.
++    fn handle_gone(
++        &self,
++        cx: &mut js::context::JSContext,
++        promise: &<D::Promise as PromiseHelpers<D>>::StackRoot,
++    ) {
++        self.handle_response(cx, None, promise);
++    }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpusupportedfeatures.rs b/servo-script-webgpu/gpusupportedfeatures.rs
+--- a/servo-script-webgpu/gpusupportedfeatures.rs
++++ b/servo-script-webgpu/gpusupportedfeatures.rs
+@@ -58,7 +58,9 @@
+         if features.contains(Features::TEXTURE_COMPRESSION_BC) {
+             set.insert(GPUFeatureName::Texture_compression_bc);
+         }
+-        // TODO: texture-compression-bc-sliced-3d when wgpu supports it
++        if features.contains(Features::TEXTURE_COMPRESSION_BC_SLICED_3D) {
++            set.insert(GPUFeatureName::Texture_compression_bc_sliced_3d);
++        }
+         if features.contains(Features::TEXTURE_COMPRESSION_ETC2) {
+             set.insert(GPUFeatureName::Texture_compression_etc2);
+         }
+@@ -71,13 +73,9 @@
+         if features.contains(Features::INDIRECT_FIRST_INSTANCE) {
+             set.insert(GPUFeatureName::Indirect_first_instance);
+         }
+-        // While this feature exists in wgpu, it's not supported by naga yet
+-        // https://github.com/gfx-rs/wgpu/issues/4384
+-        /*
+         if features.contains(Features::SHADER_F16) {
+             set.insert(GPUFeatureName::Shader_f16);
+         }
+-        */
+         if features.contains(Features::RG11B10UFLOAT_RENDERABLE) {
+             set.insert(GPUFeatureName::Rg11b10ufloat_renderable);
+         }
+@@ -87,7 +85,12 @@
+         if features.contains(Features::FLOAT32_FILTERABLE) {
+             set.insert(GPUFeatureName::Float32_filterable);
+         }
+-        // TODO: clip-distances when wgpu supports it
++        if features.contains(Features::FLOAT32_BLENDABLE) {
++            set.insert(GPUFeatureName::Float32_blendable);
++        }
++        if features.contains(Features::CLIP_DISTANCES) {
++            set.insert(GPUFeatureName::Clip_distances);
++        }
+         if features.contains(Features::DUAL_SOURCE_BLENDING) {
+             set.insert(GPUFeatureName::Dual_source_blending);
+         }
+@@ -147,15 +150,16 @@
+         GPUFeatureName::Texture_compression_astc => Some(Features::TEXTURE_COMPRESSION_ASTC),
+         GPUFeatureName::Timestamp_query => Some(Features::TIMESTAMP_QUERY),
+         GPUFeatureName::Indirect_first_instance => Some(Features::INDIRECT_FIRST_INSTANCE),
+-        // While this feature exists in wgpu, it's not supported by naga yet
+-        // https://github.com/gfx-rs/wgpu/issues/4384
+-        GPUFeatureName::Shader_f16 => None,
++        GPUFeatureName::Shader_f16 => Some(Features::SHADER_F16),
+         GPUFeatureName::Rg11b10ufloat_renderable => Some(Features::RG11B10UFLOAT_RENDERABLE),
+         GPUFeatureName::Bgra8unorm_storage => Some(Features::BGRA8UNORM_STORAGE),
+         GPUFeatureName::Float32_filterable => Some(Features::FLOAT32_FILTERABLE),
+         GPUFeatureName::Dual_source_blending => Some(Features::DUAL_SOURCE_BLENDING),
+-        GPUFeatureName::Texture_compression_bc_sliced_3d => None,
+-        GPUFeatureName::Clip_distances => None,
++        GPUFeatureName::Texture_compression_bc_sliced_3d => {
++            Some(Features::TEXTURE_COMPRESSION_BC_SLICED_3D)
++        },
++        GPUFeatureName::Clip_distances => Some(Features::CLIP_DISTANCES),
++        GPUFeatureName::Float32_blendable => Some(Features::FLOAT32_BLENDABLE),
+         // While this feature exists in wgpu, it's not supported by naga yet
+         // https://github.com/gfx-rs/wgpu/issues/5555
+         GPUFeatureName::Subgroups => None,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gpusupportedlimits.rs b/servo-script-webgpu/gpusupportedlimits.rs
+--- a/servo-script-webgpu/gpusupportedlimits.rs
++++ b/servo-script-webgpu/gpusupportedlimits.rs
+@@ -7,7 +7,6 @@
+ use dom_struct::dom_struct;
+ use js::context::JSContext;
+ use malloc_size_of_derive::MallocSizeOf;
+-use num_traits::bounds::UpperBounded;
+ use script_bindings::DomTypes;
+ use script_bindings::codegen::GenericBindings::WebGPUBinding::{
+     GPUSupportedLimitsMethods, GPUSupportedLimitsWrap,
+@@ -39,6 +38,10 @@
+         }
+     }
+ 
++    pub(crate) fn limits(&self) -> &Limits {
++        &self.limits
++    }
++
+     pub(crate) fn new(
+         cx: &mut JSContext,
+         global: &D::GlobalScope,
+@@ -242,141 +245,92 @@
+     }
+ }
+ 
+-/// Returns false if unknown limit or other value error
+-pub(crate) fn set_limit(limits: &mut Limits, limit: &str, value: u64) -> bool {
+-    /// per spec defaults are lower bounds for values
+-    ///
+-    /// <https://www.w3.org/TR/webgpu/#limit-class-maximum>
+-    fn set_maximum<T>(limit: &mut T, value: u64) -> bool
+-    where
+-        T: Ord + Copy + TryFrom<u64> + UpperBounded,
+-    {
+-        if let Ok(value) = T::try_from(value) {
+-            *limit = value.max(*limit);
+-            true
+-        } else {
+-            false
++/// Asks for a limit by its name. (kweb) What is wrong with it is said as Firefox says it, and
++/// all of it here; the adapter's own limits are what can be had.
++pub(crate) fn set_limit(
++    limits: &mut Limits,
++    supported: &Limits,
++    limit: &str,
++    value: u64,
++) -> Result<(), String> {
++    let most = |wanted: &mut dyn FnMut(u64), supported: u64| {
++        if value > supported {
++            return Err(format!(
++                "Request for limit '{limit}' must be <= supported {supported}, was {value}."
++            ));
+         }
+-    }
+-
+-    /// per spec defaults are higher bounds for values
+-    ///
+-    /// <https://www.w3.org/TR/webgpu/#limit-class-alignment>
+-    fn set_alignment<T>(limit: &mut T, value: u64) -> bool
+-    where
+-        T: Ord + Copy + TryFrom<u64> + UpperBounded,
+-    {
++        wanted(value);
++        Ok(())
++    };
++    let alignment = |wanted: &mut u32, supported: u32| {
+         if !value.is_power_of_two() {
+-            return false;
++            return Err(format!(
++                "Request for limit '{limit}' must be a power of two, was {value}."
++            ));
+         }
+-        if let Ok(value) = T::try_from(value) {
+-            *limit = value.min(*limit);
+-            true
+-        } else {
+-            false
++        if value < supported as u64 {
++            return Err(format!(
++                "Request for limit '{limit}' must be >= supported {supported}, was {value}."
++            ));
+         }
+-    }
+-
+-    // Limits are ordered by their declaration in the spec.
++        *wanted = (*wanted).min(u32::try_from(value).unwrap_or(u32::MAX));
++        Ok(())
++    };
++    macro_rules! most {
++        ($field:ident) => {{
++            let wanted = &mut limits.$field;
++            most(
++                &mut |value| *wanted = (*wanted).max(value.try_into().unwrap_or(*wanted)),
++                supported.$field as u64,
++            )
++        }};
++    }
++
++    // Limits are ordered by their declaration in the spec. (wgpu has none of its own for the
++    // vertex and the fragment stage, https://github.com/gfx-rs/wgpu/issues/8748: each stage
++    // gets as many as one of them needs.)
+     match limit {
+-        "maxTextureDimension1D" => set_maximum(&mut limits.max_texture_dimension_1d, value),
+-        "maxTextureDimension2D" => set_maximum(&mut limits.max_texture_dimension_2d, value),
+-        "maxTextureDimension3D" => set_maximum(&mut limits.max_texture_dimension_3d, value),
+-        "maxTextureArrayLayers" => set_maximum(&mut limits.max_texture_array_layers, value),
+-        "maxBindGroups" => set_maximum(&mut limits.max_bind_groups, value),
+-        "maxBindGroupsPlusVertexBuffers" => {
+-            set_maximum(&mut limits.max_bind_groups_plus_vertex_buffers, value)
+-        },
+-        "maxImmediateSize" => set_maximum(&mut limits.max_immediate_size, value),
+-        "maxBindingsPerBindGroup" => set_maximum(&mut limits.max_bindings_per_bind_group, value),
+-        "maxDynamicUniformBuffersPerPipelineLayout" => set_maximum(
+-            &mut limits.max_dynamic_uniform_buffers_per_pipeline_layout,
+-            value,
++        "maxTextureDimension1D" => most!(max_texture_dimension_1d),
++        "maxTextureDimension2D" => most!(max_texture_dimension_2d),
++        "maxTextureDimension3D" => most!(max_texture_dimension_3d),
++        "maxTextureArrayLayers" => most!(max_texture_array_layers),
++        "maxBindGroups" => most!(max_bind_groups),
++        "maxBindGroupsPlusVertexBuffers" => most!(max_bind_groups_plus_vertex_buffers),
++        "maxBindingsPerBindGroup" => most!(max_bindings_per_bind_group),
++        "maxDynamicUniformBuffersPerPipelineLayout" => most!(max_dynamic_uniform_buffers_per_pipeline_layout),
++        "maxDynamicStorageBuffersPerPipelineLayout" => most!(max_dynamic_storage_buffers_per_pipeline_layout),
++        "maxSampledTexturesPerShaderStage" => most!(max_sampled_textures_per_shader_stage),
++        "maxSamplersPerShaderStage" => most!(max_samplers_per_shader_stage),
++        "maxStorageBuffersInVertexStage" |
++        "maxStorageBuffersInFragmentStage" |
++        "maxStorageBuffersPerShaderStage" => most!(max_storage_buffers_per_shader_stage),
++        "maxStorageTexturesInVertexStage" |
++        "maxStorageTexturesInFragmentStage" |
++        "maxStorageTexturesPerShaderStage" => most!(max_storage_textures_per_shader_stage),
++        "maxUniformBuffersPerShaderStage" => most!(max_uniform_buffers_per_shader_stage),
++        "maxUniformBufferBindingSize" => most!(max_uniform_buffer_binding_size),
++        "maxStorageBufferBindingSize" => most!(max_storage_buffer_binding_size),
++        "minUniformBufferOffsetAlignment" => alignment(
++            &mut limits.min_uniform_buffer_offset_alignment,
++            supported.min_uniform_buffer_offset_alignment,
+         ),
+-        "maxDynamicStorageBuffersPerPipelineLayout" => set_maximum(
+-            &mut limits.max_dynamic_storage_buffers_per_pipeline_layout,
+-            value,
++        "minStorageBufferOffsetAlignment" => alignment(
++            &mut limits.min_storage_buffer_offset_alignment,
++            supported.min_storage_buffer_offset_alignment,
+         ),
+-        "maxSampledTexturesPerShaderStage" => {
+-            set_maximum(&mut limits.max_sampled_textures_per_shader_stage, value)
+-        },
+-        "maxSamplersPerShaderStage" => {
+-            set_maximum(&mut limits.max_samplers_per_shader_stage, value)
+-        },
+-        "maxStorageBuffersPerShaderStage" => {
+-            set_maximum(&mut limits.max_storage_buffers_per_shader_stage, value)
+-        },
+-        "maxStorageBuffersInVertexStage" => {
+-            // not in wgpu (https://github.com/gfx-rs/wgpu/issues/8748)
+-            // but we're allowed to give back better limits than requested.
+-            // we use dummy value to still produce value verification
+-            let mut v: u32 = 0;
+-            set_maximum(&mut v, value)
+-        },
+-        "maxStorageBuffersInFragmentStage" => {
+-            // not in wgpu (https://github.com/gfx-rs/wgpu/issues/8748)
+-            // but we're allowed to give back better limits than requested.
+-            // we use dummy value to still produce value verification
+-            let mut v: u32 = 0;
+-            set_maximum(&mut v, value)
+-        },
+-        "maxStorageTexturesPerShaderStage" => {
+-            set_maximum(&mut limits.max_storage_textures_per_shader_stage, value)
+-        },
+-        "maxStorageTexturesInVertexStage" => {
+-            // not in wgpu (https://github.com/gfx-rs/wgpu/issues/8748)
+-            // but we're allowed to give back better limits than requested.
+-            // we use dummy value to still produce value verification
+-            let mut v: u32 = 0;
+-            set_maximum(&mut v, value)
+-        },
+-        "maxStorageTexturesInFragmentStage" => {
+-            // not in wgpu (https://github.com/gfx-rs/wgpu/issues/8748)
+-            // but we're allowed to give back better limits than requested.
+-            // we use dummy value to still produce value verification
+-            let mut v: u32 = 0;
+-            set_maximum(&mut v, value)
+-        },
+-        "maxUniformBuffersPerShaderStage" => {
+-            set_maximum(&mut limits.max_uniform_buffers_per_shader_stage, value)
+-        },
+-        "maxUniformBufferBindingSize" => {
+-            set_maximum(&mut limits.max_uniform_buffer_binding_size, value)
+-        },
+-        "maxStorageBufferBindingSize" => {
+-            set_maximum(&mut limits.max_storage_buffer_binding_size, value)
+-        },
+-        "minUniformBufferOffsetAlignment" => {
+-            set_alignment(&mut limits.min_uniform_buffer_offset_alignment, value)
+-        },
+-        "minStorageBufferOffsetAlignment" => {
+-            set_alignment(&mut limits.min_storage_buffer_offset_alignment, value)
+-        },
+-        "maxVertexBuffers" => set_maximum(&mut limits.max_vertex_buffers, value),
+-        "maxBufferSize" => set_maximum(&mut limits.max_buffer_size, value),
+-        "maxVertexAttributes" => set_maximum(&mut limits.max_vertex_attributes, value),
+-        "maxVertexBufferArrayStride" => {
+-            set_maximum(&mut limits.max_vertex_buffer_array_stride, value)
+-        },
+-        "maxInterStageShaderVariables" => {
+-            set_maximum(&mut limits.max_inter_stage_shader_variables, value)
+-        },
+-        "maxColorAttachments" => set_maximum(&mut limits.max_color_attachments, value),
+-        "maxColorAttachmentBytesPerSample" => {
+-            set_maximum(&mut limits.max_color_attachment_bytes_per_sample, value)
+-        },
+-        "maxComputeWorkgroupStorageSize" => {
+-            set_maximum(&mut limits.max_compute_workgroup_storage_size, value)
+-        },
+-        "maxComputeInvocationsPerWorkgroup" => {
+-            set_maximum(&mut limits.max_compute_invocations_per_workgroup, value)
+-        },
+-        "maxComputeWorkgroupSizeX" => set_maximum(&mut limits.max_compute_workgroup_size_x, value),
+-        "maxComputeWorkgroupSizeY" => set_maximum(&mut limits.max_compute_workgroup_size_y, value),
+-        "maxComputeWorkgroupSizeZ" => set_maximum(&mut limits.max_compute_workgroup_size_z, value),
+-        "maxComputeWorkgroupsPerDimension" => {
+-            set_maximum(&mut limits.max_compute_workgroups_per_dimension, value)
+-        },
+-        _ => false,
++        "maxVertexBuffers" => most!(max_vertex_buffers),
++        "maxBufferSize" => most!(max_buffer_size),
++        "maxVertexAttributes" => most!(max_vertex_attributes),
++        "maxVertexBufferArrayStride" => most!(max_vertex_buffer_array_stride),
++        "maxInterStageShaderVariables" => most!(max_inter_stage_shader_variables),
++        "maxColorAttachments" => most!(max_color_attachments),
++        "maxColorAttachmentBytesPerSample" => most!(max_color_attachment_bytes_per_sample),
++        "maxComputeWorkgroupStorageSize" => most!(max_compute_workgroup_storage_size),
++        "maxComputeInvocationsPerWorkgroup" => most!(max_compute_invocations_per_workgroup),
++        "maxComputeWorkgroupSizeX" => most!(max_compute_workgroup_size_x),
++        "maxComputeWorkgroupSizeY" => most!(max_compute_workgroup_size_y),
++        "maxComputeWorkgroupSizeZ" => most!(max_compute_workgroup_size_z),
++        "maxComputeWorkgroupsPerDimension" => most!(max_compute_workgroups_per_dimension),
++        _ => Err(format!("Limit '{limit}' not recognized.")),
+     }
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gputexture.rs b/servo-script-webgpu/gputexture.rs
+--- a/servo-script-webgpu/gputexture.rs
++++ b/servo-script-webgpu/gputexture.rs
+@@ -14,19 +14,19 @@
+ };
+ use script_bindings::dom::MutNullableDom;
+ use script_bindings::interfaces::PromiseHelpers;
+-use script_bindings::reflector::{DomGlobalGeneric, Reflector, reflect_dom_object_with_wrap};
++use script_bindings::reflector::{AssociatedMemory, DomGlobalGeneric, Reflector, reflect_dom_object_with_wrap};
+ use webgpu_traits::{
+-    Extent3d, ImageSubresourceRange, TextureAspect, TextureDescriptor, TextureUsages,
++    Extent3d, ImageSubresourceRange, TextureAspect, TextureDescriptor, TextureFormat, TextureUsages,
+     TextureViewDescriptor, WebGPU, WebGPURequest, WebGPUTexture, WebGPUTextureView,
+ };
+ 
+-use crate::JSTraceable;
++use crate::{JSTraceable, OBJECT_THERE, holding};
+ use crate::dom::bindings::error::Fallible;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::bindings::str::USVString;
+ use crate::gpuconvert::{WebGPUConvert, convert_texture_descriptor};
+ use crate::gputextureview::GPUTextureView;
+-use crate::traits::{Equivalence, WebGPUGlobalTrait, WebGPUPromise};
++use crate::traits::{Equivalence, WebGPUPromise};
+ 
+ #[derive(JSTraceable, MallocSizeOf)]
+ struct DroppableGPUTexture {
+@@ -53,7 +53,7 @@
+ 
+ #[dom_struct]
+ pub struct GPUTexture<D: DomTypes> {
+-    reflector_: Reflector,
++    reflector_: Reflector<AssociatedMemory>,
+     label: DomRefCell<USVString>,
+     device: Dom<D::GPUDevice>,
+     #[no_trace]
+@@ -112,7 +112,7 @@
+         texture_usage: u32,
+         label: USVString,
+     ) -> DomRoot<Self> {
+-        reflect_dom_object_with_wrap::<D, _, _>(
++        let object = reflect_dom_object_with_wrap::<D, _, _>(
+             cx,
+             Box::new(GPUTexture::new_inherited(
+                 texture,
+@@ -128,7 +128,31 @@
+             )),
+             global,
+             GPUTextureWrap::<D>,
+-        )
++        );
++        object.reflector_.update_memory_size(&*object, holding(object.bytes()));
++        object
++    }
++}
++
++impl<D: Equivalence> GPUTexture<D> {
++    /// (kweb) What it takes on the card, about.
++    fn bytes(&self) -> u64 {
++        let format: TextureFormat = self.format.convert();
++        let (width, height) = format.block_dimensions();
++        let size = self.texture_size;
++        let blocks = [
++            size.width.div_ceil(width),
++            size.height.div_ceil(height),
++            size.depth_or_array_layers,
++            self.sample_count,
++        ];
++        let first = blocks
++            .iter()
++            .fold(u64::from(format.block_copy_size(None).unwrap_or(4)), |bytes, count| {
++                bytes.saturating_mul(u64::from(*count))
++            });
++        // (The smaller ones together have a third of what the first level has.)
++        first.saturating_add(if self.mip_level_count > 1 { first / 3 } else { 0 })
+     }
+ }
+ 
+@@ -160,10 +184,21 @@
+         device: &D::GPUDevice,
+         descriptor: &GPUTextureDescriptor,
+     ) -> Fallible<DomRoot<GPUTexture<D>>> {
+-        let (desc, size) = convert_texture_descriptor::<D>(descriptor, device)?;
++        Self::create_for(cx, device, descriptor, TextureUsages::empty())
++    }
++
++    /// (kweb) With what else it is used for that the page doesn't see: for the texture of a
++    /// canvas, whose picture is taken from it. (Servo had that in what the page sees.)
++    pub fn create_for(
++        cx: &mut JSContext,
++        device: &D::GPUDevice,
++        descriptor: &GPUTextureDescriptor,
++        other_usage: TextureUsages,
++    ) -> Fallible<DomRoot<GPUTexture<D>>> {
++        let (mut desc, size) = convert_texture_descriptor::<D>(descriptor, device)?;
++        desc.usage |= other_usage;
+ 
+-        let global: DomRoot<D::GlobalScope> = device.global_from_reflector();
+-        let texture_id = global.global_wgpu_id_hub().create_texture_id();
++        let texture_id = device.channel().ids().create_texture_id();
+ 
+         device
+             .channel()
+@@ -247,10 +282,7 @@
+             },
+         };
+ 
+-        let texture_view_id = self
+-            .global_from_reflector()
+-            .global_wgpu_id_hub()
+-            .create_texture_view_id();
++        let texture_view_id = self.droppable.channel.ids().create_texture_view_id();
+ 
+         self.droppable
+             .channel
+@@ -277,6 +309,7 @@
+ 
+     /// <https://gpuweb.github.io/gpuweb/#dom-gputexture-destroy>
+     fn Destroy(&self) {
++        self.reflector_.update_memory_size(self, OBJECT_THERE);
+         if let Err(e) = self
+             .droppable
+             .channel
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/gputextureview.rs b/servo-script-webgpu/gputextureview.rs
+--- a/servo-script-webgpu/gputextureview.rs
++++ b/servo-script-webgpu/gputextureview.rs
+@@ -11,10 +11,11 @@
+ use script_bindings::codegen::GenericBindings::WebGPUBinding::{
+     GPUTextureViewMethods, GPUTextureViewWrap,
+ };
+-use script_bindings::reflector::{Reflector, reflect_dom_object_with_wrap};
++use script_bindings::reflector::{AssociatedMemory, Reflector, reflect_dom_object_with_wrap};
+ use webgpu_traits::{WebGPU, WebGPURequest, WebGPUTextureView};
+ 
+ use crate::JSTraceable;
++use crate::OBJECT_THERE;
+ use crate::dom::bindings::root::{Dom, DomRoot};
+ use crate::dom::bindings::str::USVString;
+ use crate::gputexture::GPUTexture;
+@@ -45,7 +46,7 @@
+ 
+ #[dom_struct]
+ pub struct GPUTextureView<D: DomTypes> {
+-    reflector_: Reflector,
++    reflector_: Reflector<AssociatedMemory>,
+     label: DomRefCell<USVString>,
+     texture: Dom<GPUTexture<D>>,
+     droppable: DroppableGPUTextureView,
+@@ -77,7 +78,7 @@
+         texture: &GPUTexture<D>,
+         label: USVString,
+     ) -> DomRoot<GPUTextureView<D>> {
+-        reflect_dom_object_with_wrap::<D, _, _>(
++        let object = reflect_dom_object_with_wrap::<D, _, _>(
+             cx,
+             Box::new(GPUTextureView::new_inherited(
+                 channel,
+@@ -87,7 +88,9 @@
+             )),
+             global,
+             GPUTextureViewWrap::<D>,
+-        )
++        );
++        object.reflector_.update_memory_size(&*object, OBJECT_THERE);
++        object
+     }
+ }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/identityhub.rs b/servo-script-webgpu/identityhub.rs
+--- a/servo-script-webgpu/identityhub.rs
++++ b/servo-script-webgpu/identityhub.rs
+@@ -1,235 +0,0 @@
+-/* This Source Code Form is subject to the terms of the Mozilla Public
+- * License, v. 2.0. If a copy of the MPL was not distributed with this
+- * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+-
+-use webgpu_traits::IdentityManager;
+-use webgpu_traits::id::*;
+-use webgpu_traits::markers::*;
+-
+-#[derive(Debug)]
+-pub struct IdentityHub {
+-    adapters: IdentityManager<Adapter>,
+-    devices: IdentityManager<Device>,
+-    queues: IdentityManager<Queue>,
+-    buffers: IdentityManager<Buffer>,
+-    bind_groups: IdentityManager<BindGroup>,
+-    bind_group_layouts: IdentityManager<BindGroupLayout>,
+-    compute_pipelines: IdentityManager<ComputePipeline>,
+-    pipeline_layouts: IdentityManager<PipelineLayout>,
+-    shader_modules: IdentityManager<ShaderModule>,
+-    command_encoders: IdentityManager<CommandEncoder>,
+-    command_buffers: IdentityManager<CommandBuffer>,
+-    textures: IdentityManager<Texture>,
+-    texture_views: IdentityManager<TextureView>,
+-    samplers: IdentityManager<Sampler>,
+-    render_pipelines: IdentityManager<RenderPipeline>,
+-    render_bundles: IdentityManager<RenderBundle>,
+-    compute_passes: IdentityManager<ComputePassEncoder>,
+-    render_passes: IdentityManager<RenderPassEncoder>,
+-    query_sets: IdentityManager<QuerySet>,
+-    external_textures: IdentityManager<ExternalTexture>,
+-    render_bundle_encoders: IdentityManager<RenderBundleEncoder>,
+-}
+-
+-impl Default for IdentityHub {
+-    fn default() -> Self {
+-        IdentityHub {
+-            adapters: IdentityManager::new(),
+-            devices: IdentityManager::new(),
+-            queues: IdentityManager::new(),
+-            buffers: IdentityManager::new(),
+-            bind_groups: IdentityManager::new(),
+-            bind_group_layouts: IdentityManager::new(),
+-            compute_pipelines: IdentityManager::new(),
+-            pipeline_layouts: IdentityManager::new(),
+-            shader_modules: IdentityManager::new(),
+-            command_encoders: IdentityManager::new(),
+-            command_buffers: IdentityManager::new(),
+-            textures: IdentityManager::new(),
+-            texture_views: IdentityManager::new(),
+-            samplers: IdentityManager::new(),
+-            render_pipelines: IdentityManager::new(),
+-            render_bundles: IdentityManager::new(),
+-            compute_passes: IdentityManager::new(),
+-            render_passes: IdentityManager::new(),
+-            query_sets: IdentityManager::new(),
+-            external_textures: IdentityManager::new(),
+-            render_bundle_encoders: IdentityManager::new(),
+-        }
+-    }
+-}
+-
+-impl IdentityHub {
+-    pub fn create_device_id(&self) -> DeviceId {
+-        self.devices.process()
+-    }
+-
+-    pub fn free_device_id(&self, id: DeviceId) {
+-        self.devices.free(id);
+-    }
+-
+-    pub fn create_queue_id(&self) -> QueueId {
+-        self.queues.process()
+-    }
+-
+-    #[expect(unused)]
+-    fn free_queue_id(&self, id: QueueId) {
+-        self.queues.free(id);
+-    }
+-
+-    pub fn create_adapter_id(&self) -> AdapterId {
+-        self.adapters.process()
+-    }
+-
+-    pub fn free_adapter_id(&self, id: AdapterId) {
+-        self.adapters.free(id);
+-    }
+-
+-    pub fn create_buffer_id(&self) -> BufferId {
+-        self.buffers.process()
+-    }
+-
+-    pub fn free_buffer_id(&self, id: BufferId) {
+-        self.buffers.free(id);
+-    }
+-
+-    pub fn create_bind_group_id(&self) -> BindGroupId {
+-        self.bind_groups.process()
+-    }
+-
+-    pub fn free_bind_group_id(&self, id: BindGroupId) {
+-        self.bind_groups.free(id);
+-    }
+-
+-    pub fn create_bind_group_layout_id(&self) -> BindGroupLayoutId {
+-        self.bind_group_layouts.process()
+-    }
+-
+-    pub fn free_bind_group_layout_id(&self, id: BindGroupLayoutId) {
+-        self.bind_group_layouts.free(id);
+-    }
+-
+-    pub fn create_compute_pipeline_id(&self) -> ComputePipelineId {
+-        self.compute_pipelines.process()
+-    }
+-
+-    pub fn free_compute_pipeline_id(&self, id: ComputePipelineId) {
+-        self.compute_pipelines.free(id);
+-    }
+-
+-    pub fn create_pipeline_layout_id(&self) -> PipelineLayoutId {
+-        self.pipeline_layouts.process()
+-    }
+-
+-    pub fn free_pipeline_layout_id(&self, id: PipelineLayoutId) {
+-        self.pipeline_layouts.free(id);
+-    }
+-
+-    pub fn create_shader_module_id(&self) -> ShaderModuleId {
+-        self.shader_modules.process()
+-    }
+-
+-    pub fn free_shader_module_id(&self, id: ShaderModuleId) {
+-        self.shader_modules.free(id);
+-    }
+-
+-    pub fn create_command_encoder_id(&self) -> CommandEncoderId {
+-        self.command_encoders.process()
+-    }
+-
+-    #[expect(unused)]
+-    fn free_command_encoder_id(&self, id: CommandEncoderId) {
+-        self.command_encoders.free(id);
+-    }
+-
+-    pub fn create_command_buffer_id(&self) -> CommandBufferId {
+-        self.command_buffers.process()
+-    }
+-
+-    pub fn free_command_buffer_id(&self, id: CommandBufferId) {
+-        self.command_buffers.free(id);
+-    }
+-
+-    pub fn create_sampler_id(&self) -> SamplerId {
+-        self.samplers.process()
+-    }
+-
+-    pub fn free_sampler_id(&self, id: SamplerId) {
+-        self.samplers.free(id);
+-    }
+-
+-    pub fn create_render_pipeline_id(&self) -> RenderPipelineId {
+-        self.render_pipelines.process()
+-    }
+-
+-    pub fn free_render_pipeline_id(&self, id: RenderPipelineId) {
+-        self.render_pipelines.free(id);
+-    }
+-
+-    pub fn create_texture_id(&self) -> TextureId {
+-        self.textures.process()
+-    }
+-
+-    pub fn free_texture_id(&self, id: TextureId) {
+-        self.textures.free(id);
+-    }
+-
+-    pub fn create_texture_view_id(&self) -> TextureViewId {
+-        self.texture_views.process()
+-    }
+-
+-    pub fn free_texture_view_id(&self, id: TextureViewId) {
+-        self.texture_views.free(id);
+-    }
+-
+-    pub fn create_render_bundle_id(&self) -> RenderBundleId {
+-        self.render_bundles.process()
+-    }
+-
+-    pub fn free_render_bundle_id(&self, id: RenderBundleId) {
+-        self.render_bundles.free(id);
+-    }
+-
+-    pub fn create_compute_pass_id(&self) -> ComputePassEncoderId {
+-        self.compute_passes.process()
+-    }
+-
+-    pub fn free_compute_pass_id(&self, id: ComputePassEncoderId) {
+-        self.compute_passes.free(id);
+-    }
+-
+-    pub fn create_render_pass_id(&self) -> RenderPassEncoderId {
+-        self.render_passes.process()
+-    }
+-
+-    pub fn free_render_pass_id(&self, id: RenderPassEncoderId) {
+-        self.render_passes.free(id);
+-    }
+-
+-    pub fn create_query_set_id(&self) -> QuerySetId {
+-        self.query_sets.process()
+-    }
+-
+-    #[expect(unused)]
+-    fn free_query_set_id(&self, id: QuerySetId) {
+-        self.query_sets.free(id);
+-    }
+-
+-    pub fn create_external_texture_id(&self) -> ExternalTextureId {
+-        self.external_textures.process()
+-    }
+-
+-    #[expect(unused)]
+-    fn free_external_texture_id(&self, id: ExternalTextureId) {
+-        self.external_textures.free(id);
+-    }
+-
+-    pub fn create_render_bundle_encoder_id(&self) -> RenderBundleEncoderId {
+-        self.render_bundle_encoders.process()
+-    }
+-
+-    #[expect(unused)]
+-    fn free_render_bundle_encoder_id(&self, id: RenderBundleEncoderId) {
+-        self.render_bundle_encoders.free(id);
+-    }
+-}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/lib.rs b/servo-script-webgpu/lib.rs
+--- a/servo-script-webgpu/lib.rs
++++ b/servo-script-webgpu/lib.rs
+@@ -21,6 +21,7 @@
+ pub mod gpucompilationmessage;
+ pub mod gpucomputepassencoder;
+ pub mod gpucomputepipeline;
++mod external_image;
+ pub mod gpuconvert;
+ pub mod gpudevice;
+ pub mod gpudevicelostinfo;
+@@ -47,7 +48,6 @@
+ pub mod gputextureview;
+ pub mod gpuuncapturederrorevent;
+ pub mod gpuvalidationerror;
+-pub mod identityhub;
+ pub mod traits;
+ pub mod wgsllanguagefeatures;
+ 
+@@ -59,6 +59,20 @@
+ 
+ pub(crate) use crate::dom::bindings::inheritance::HasParent;
+ 
++/// (kweb) What an object of the graphics process takes there, about, besides what it is there to
++/// hold. The garbage collection is told of both: it sees some small objects here, and a page that
++/// makes a group or a texture for each frame, and forgets it, filled the graphics process with
++/// them for a quarter of an hour, or the card within seconds, before any was collected.
++pub(crate) const OBJECT_THERE: usize = 1024;
++
++/// (kweb) What is told of one object at most. (A size may be any number, if it is not valid.)
++const MOST_THERE: u64 = 1 << 30;
++
++/// (kweb) An object that holds so many bytes on the card.
++pub(crate) fn holding(bytes: u64) -> usize {
++    OBJECT_THERE + bytes.min(MOST_THERE) as usize
++}
++
+ pub enum PipelineLayout {
+     Implicit,
+     Explicit(PipelineLayoutId),
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/traits.rs b/servo-script-webgpu/traits.rs
+--- a/servo-script-webgpu/traits.rs
++++ b/servo-script-webgpu/traits.rs
+@@ -3,24 +3,22 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+ use std::cell::Ref;
+-use std::rc::Rc;
+-use std::sync::Arc;
+ 
+-use euclid::default::Size2D;
+ use js::context::NoGC;
+ use pixels::Snapshot;
+ use script_bindings::DomTypes;
+ use script_bindings::callback::{CallbackContainer, HasCallbackHolder, RootedCallback};
++use script_bindings::codegen::GenericBindings::CanvasRenderingContext2DBinding::PredefinedColorSpace;
+ use script_bindings::error::{Error, Fallible};
++use script_bindings::interfaces::PromiseHelpers;
+ use script_bindings::reflector::{DomGlobalGeneric, DomObject};
+ use script_bindings::tasks::TaskOnce;
+ use serde_core::Serialize;
+ use servo_base::generic_channel::GenericCallback;
+ use servo_url::MutableOrigin;
+ use webgpu_traits::{
+-    BufferAccessError, Mapping, ShaderCompilationInfo, WebGPUAdapterResponse,
+-    WebGPUComputePipelineResponse, WebGPUDeviceResponse, WebGPUPoppedErrorScopeResponse,
+-    WebGPURenderPipelineResponse,
++    BufferAccessError, DeviceMsg, Mapping, RequestAdapterOptions, ShaderCompilationInfo,
++    WebGPUComputePipelineResponse, WebGPUPoppedErrorScopeResponse, WebGPURenderPipelineResponse,
+ };
+ 
+ use crate::gpu::GPU;
+@@ -40,7 +38,7 @@
+ use crate::gpudevice::GPUDevice;
+ use crate::gpudevicelostinfo::GPUDeviceLostInfo;
+ use crate::gpuerror::GPUError;
+-use crate::gpuexternaltexture::GPUExternalTexture;
++use crate::gpuexternaltexture::{GPUExternalTexture, Imports};
+ use crate::gpuinternalerror::GPUInternalError;
+ use crate::gpumapmode::GPUMapMode;
+ use crate::gpuoutofmemoryerror::GPUOutOfMemoryError;
+@@ -62,7 +60,6 @@
+ use crate::gputextureview::GPUTextureView;
+ use crate::gpuuncapturederrorevent::GPUUncapturedErrorEvent;
+ use crate::gpuvalidationerror::GPUValidationError;
+-use crate::identityhub::IdentityHub;
+ use crate::wgsllanguagefeatures::WGSLLanguageFeatures;
+ 
+ // This trait enforces the equivalence of all local types with the types in DomTypes.
+@@ -119,15 +116,14 @@
+         GPUQueue: DomGlobalGeneric<Self>,
+         GPUTexture: DomGlobalGeneric<Self>,
+         // Other bounds
+-        HTMLVideoElement: WebGPUHTMLVideoTrait<Self>,
++        HTMLVideoElement: WebGPUHTMLVideoTrait + WebGPUPictureSource<Self>,
++        VideoFrame: VideoFrameTrait + WebGPUPictureSource<Self>,
+         // General Bounds
+         GlobalScope: WebGPUGlobalTrait<Self>,
+         EventTarget: EventTargetTrait<Self>>;
+ 
+     pub trait WebGPUPromise<D: DomTypes> =
+-        WebGPUPromiseCallbackTrait<D, GPU<D>, WebGPUAdapterResponse>
+-        + WebGPUPromiseCallbackTrait<D, GPUAdapter<D>, WebGPUDeviceResponse>
+-        + WebGPUPromiseCallbackTrait<D, GPUBuffer<D>, Result<Mapping, BufferAccessError>>
++        WebGPUPromiseCallbackTrait<D, GPUBuffer<D>, Result<Mapping, BufferAccessError>>
+         + WebGPUPromiseCallbackTrait<D, GPUDevice<D>, WebGPUPoppedErrorScopeResponse>
+         + WebGPUPromiseCallbackTrait<D, GPUDevice<D>, WebGPUComputePipelineResponse>
+         + WebGPUPromiseCallbackTrait<D, GPUDevice<D>, WebGPURenderPipelineResponse>
+@@ -142,24 +138,47 @@
+ }
+ 
+ pub trait WebGPUGlobalTrait<D: DomTypes>: Sized + DomObject {
+-    fn global_wgpu_id_hub(&self) -> Arc<IdentityHub>;
+     fn queue_webgpu_task_source(&self, task: impl TaskOnce + 'static);
++    /// (kweb) Asks this page process's graphics process for an adapter, and starts one if
++    /// there is none. `GPU::adapter_found` gets the answer.
++    fn request_webgpu_adapter(
++        &self,
++        gpu: &GPU<D>,
++        promise: &<D::Promise as PromiseHelpers<D>>::StackRoot,
++        options: RequestAdapterOptions,
++    );
++    /// (kweb) Hears of a device: `GPUAdapter::device_found` gets the answer, and the device
++    /// what comes after.
++    fn webgpu_device_callback(
++        &self,
++        adapter: &GPUAdapter<D>,
++        promise: &<D::Promise as PromiseHelpers<D>>::StackRoot,
++    ) -> GenericCallback<DeviceMsg>;
++    /// (kweb) The device is to be found by its id.
+     fn add_webgpu_device(&self, device: &GPUDevice<D>);
+ }
+ 
+-#[expect(clippy::type_complexity)]
+-pub trait WebGPUHTMLVideoTrait<D: DomTypes>: OriginIsCleanTrait {
+-    fn planar_video_for_webgpu(
+-        &self,
+-        device: &GPUDevice<D>,
+-    ) -> Fallible<(
+-        Size2D<u32>,
+-        Option<Rc<crate::gpuexternaltexture::PlanarTexture<D>>>,
+-    )>;
++pub trait WebGPUHTMLVideoTrait: OriginIsCleanTrait {
+     fn is_usable(&self) -> bool;
+     fn get_current_frame_data(&self) -> Option<Snapshot>;
+ }
+ 
++/// (kweb) What `importExternalTexture` takes.
++pub trait WebGPUPictureSource<D: DomTypes> {
++    /// What was imported of the picture it shows now. None: it shows none (yet), which is an
++    /// error for the page's device; others are thrown.
++    fn imports(&self) -> Fallible<Option<&Imports<D>>>;
++    /// That picture, not premultiplied, in sRGB or (the wide ones) Display P3. (The curve is
++    /// that of both, for the linear ones too.)
++    fn picture_in(&self, color_space: PredefinedColorSpace) -> Option<Snapshot>;
++}
++
++/// (kweb) A frame of WebCodecs.
++pub trait VideoFrameTrait {
++    /// As large as it is to be shown. None: it is closed.
++    fn picture(&self) -> Option<Snapshot>;
++}
++
+ pub trait EventTargetTrait<D: DomTypes> {
+     fn new_inherited() -> D::EventTarget;
+     fn get_event_handler_common<T: CallbackContainer>(

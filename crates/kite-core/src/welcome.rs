@@ -58,6 +58,8 @@ pub fn settings_for(level: Level) -> Vec<(&'static str, Value)> {
         // QtWebEngine, as telling it would only make Kite's users easier to pick out.)
         ("web.googleSignIn", json!(!extreme)),
         ("privacy.webrtcPublicOnly", json!(at(High))),
+        // (A subscription is an address a site knows this browser by, until its data is deleted.)
+        ("privacy.push", json!(!extreme)),
         ("privacy.antiFingerprinting", json!(extreme)),
         ("privacy.httpsOnly", json!(at(Medium))),
         ("privacy.dnsOverHttps", json!("off")),

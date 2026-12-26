@@ -14,7 +14,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/from_script_message.rs b/servo-constellation-traits/from_script_message.rs
 --- a/servo-constellation-traits/from_script_message.rs
 +++ b/servo-constellation-traits/from_script_message.rs
-@@ -25,6 +25,8 @@
+@@ -7,6 +7,7 @@
+ use std::collections::HashSet;
+ use std::fmt;
+ use std::sync::Arc;
++use std::thread::JoinHandle;
+ 
+ use content_security_policy::sandboxing_directive::SandboxingFlagSet;
+ #[cfg(feature = "devtools")]
+@@ -21,10 +22,13 @@
+ use fonts_traits::SystemFontServiceProxySender;
+ use http::{HeaderMap, Method};
+ use malloc_size_of_derive::MallocSizeOf;
++use net_traits::image_cache::ImageCacheFactory;
+ use net_traits::policy_container::PolicyContainer;
  use net_traits::request::{
      Destination, InsecureRequestsPolicy, Referrer, RequestBody, UpgradeInsecureNavigations,
  };
@@ -23,7 +36,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  use net_traits::{ReferrerPolicy, ResourceThreads};
  use paint_api::CrossProcessPaintApi;
  use profile_traits::mem::MemoryReportResult;
-@@ -32,6 +34,7 @@
+@@ -32,11 +36,12 @@
  use rustc_hash::FxHashMap;
  use serde::{Deserialize, Serialize};
  use servo_base::Epoch;
@@ -31,7 +44,63 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  use servo_base::generic_channel::{GenericCallback, GenericReceiver, GenericSender, SendResult};
  use servo_base::id::{
      BroadcastChannelRouterId, BrowsingContextId, HistoryStateId, MessagePortId,
-@@ -183,6 +186,21 @@
+-    MessagePortRouterId, PipelineId, ScriptEventLoopId, ServiceWorkerId,
+-    ServiceWorkerRegistrationId, WebViewId, WorkerId,
++    MessagePortRouterId, PipelineId, PipelineNamespaceRequest, ScriptEventLoopId, WebViewId,
++    WorkerId,
+ };
+ use servo_canvas_traits::canvas::{CanvasId, CanvasMsg};
+ #[cfg(feature = "webgl")]
+@@ -46,7 +51,7 @@
+ use storage_traits::webstorage_thread::WebStorageType;
+ use strum::IntoStaticStr;
+ #[cfg(feature = "webgpu")]
+-use webgpu_traits::{WebGPU, WebGPUAdapterResponse};
++use webgpu_traits::{WebGPUMsg, WebGPURequest};
+ 
+ use crate::structured_data::{BroadcastChannelMsg, StructuredSerializedData};
+ use crate::{
+@@ -87,39 +92,6 @@
+     Script(OriginSnapshot),
+ }
+ 
+-/// Messages sent from the service worker manager to the constellation.
+-#[derive(Debug, Deserialize, Serialize)]
+-pub enum ServiceWorkerManagerMsg {
+-    /// <https://w3c.github.io/ServiceWorker/#update-worker-state>
+-    UpdateWorkerState {
+-        /// The identity of the service worker.
+-        worker_id: ServiceWorkerId,
+-        /// The new state of the service worker.
+-        state: ServiceWorkerState,
+-        /// The script url origin.
+-        origin: ImmutableOrigin,
+-    },
+-}
+-
+-/// <https://w3c.github.io/ServiceWorker/#dfn-state>
+-/// A service worker has an associated state, which is one of:
+-#[derive(Clone, Debug, Deserialize, Serialize)]
+-pub enum ServiceWorkerState {
+-    /// "parsed".
+-    /// It is initially "parsed".
+-    Parsed,
+-    /// "installing".
+-    Installing,
+-    /// "installed".
+-    Installed,
+-    /// "activating".
+-    Activating,
+-    /// "activated".
+-    Activated,
+-    /// "redundant".
+-    Redundant,
+-}
+-
+ /// can be passed to `LoadUrl` to load a page with GET/POST
+ /// parameters or headers
+ #[derive(Clone, Debug, Deserialize, Serialize)]
+@@ -183,6 +155,21 @@
      pub container_document_encoding: Option<&'static Encoding>,
      /// If this request is for the initial about:blank document.
      pub is_initial_about_blank: bool,
@@ -53,7 +122,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// <https://html.spec.whatwg.org/multipage/#source-snapshot-params-activation>
      pub has_transient_activation: bool,
  }
-@@ -227,6 +245,9 @@
+@@ -227,6 +214,9 @@
              creation_sandboxing_flag_set,
              container_document_encoding: None,
              is_initial_about_blank: false,
@@ -63,7 +132,257 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              has_transient_activation: false,
          }
      }
-@@ -503,6 +524,8 @@
+@@ -265,233 +255,28 @@
+     Replace,
+ }
+ 
+-/// Entities required to spawn service workers
+-#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+-pub struct ScopeThings {
+-    /// script resource url
+-    pub script_url: ServoUrl,
+-    /// network load origin of the resource
+-    pub worker_load_origin: WorkerScriptLoadOrigin,
+-    /// base resources required to create worker global scopes
++/// (kweb) What a service worker is started with, in the process of its site. (Which there are,
++/// and all that Servo's own manager of them did: `net_traits::service_workers`.)
++#[derive(Deserialize, Serialize)]
++pub struct ServiceWorkerStart {
++    pub begin: Box<net_traits::service_workers::Begin>,
+     pub init: WorkerGlobalScopeInit,
+-    /// the port to receive devtools message from
+-    #[cfg(feature = "devtools")]
+-    pub devtools_chan: Option<GenericCallback<ScriptToDevtoolsControlMsg>>,
+-    /// service worker id
+-    #[cfg(feature = "devtools")]
+-    pub worker_id: WorkerId,
+-    /// the browsing context id of the page that registered the service worker
+-    pub browsing_context_id: BrowsingContextId,
+-    /// the webview id of the page that registered the service worker
++    /// No tab's: what the worker does is known by it, and by the pipeline in `init`.
+     pub webview_id: WebViewId,
+-}
+-
+-/// Message that gets passed to service worker scope on postMessage
+-#[derive(Debug, Deserialize, Serialize)]
+-pub struct DOMMessage {
+-    /// The origin of the message
+-    pub origin: ImmutableOrigin,
+-    pub pipeline_id: PipelineId,
+-    /// The payload of the message
+-    pub data: StructuredSerializedData,
+-}
+-
+-/// Channels to allow service worker manager to communicate with constellation and resource thread
+-#[derive(Deserialize, Serialize)]
+-pub struct SWManagerSenders {
+-    /// Sender of messages to the constellation.
+-    pub constellation_sender: GenericSender<ServiceWorkerManagerMsg>,
+-    /// [`ResourceThreads`] for initating fetches or using i/o.
+-    pub resource_threads: ResourceThreads,
+-    /// [`CrossProcessPaintApi`] for communicating with `Paint`.
+     pub paint_api: CrossProcessPaintApi,
+-    /// The [`SystemFontServiceProxy`] used to communicate with the `SystemFontService`.
+-    pub system_font_service_sender: SystemFontServiceProxySender,
+-    /// Sender of messages to the manager.
+-    pub own_sender: GenericSender<ServiceWorkerMsg>,
+-    /// Receiver of messages from the constellation.
+-    pub receiver: GenericReceiver<ServiceWorkerMsg>,
+-}
+-
+-/// Messages sent to Service Worker Manager thread
+-#[derive(Debug, Deserialize, Serialize)]
+-pub enum ServiceWorkerMsg {
+-    /// Timeout message sent by active service workers
+-    Timeout(ServoUrl),
+-    /// Message sent by constellation to forward to a running service worker
+-    ForwardDOMMessage(DOMMessage, ServoUrl),
+-    ForwardWorkerMessage {
+-        data: StructuredSerializedData,
+-        url: ServoUrl,
+-        source: ServiceWorkerId,
+-        origin: ImmutableOrigin,
+-    },
+-    /// <https://w3c.github.io/ServiceWorker/#algorithms>
+-    HandleAlgorithm(ServiceWorkerAlgorithm),
+-    FinishInstall(ServiceWorkerId),
+-    SetNetworkOnlineState(bool),
+-    /// Exit the service worker manager
+-    Exit,
+-}
+-
+-#[derive(Clone, Debug, Deserialize, MallocSizeOf, PartialEq, Serialize)]
+-/// <https://w3c.github.io/ServiceWorker/#dfn-job-type>
+-pub enum JobType {
+-    /// <https://w3c.github.io/ServiceWorker/#register>
+-    Register,
+-    /// <https://w3c.github.io/ServiceWorker/#unregister-algorithm>
+-    Unregister,
+-    /// <https://w3c.github.io/ServiceWorker/#update-algorithm>
+-    Update,
+-}
+-
+-#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+-/// The kind of error the job promise should be rejected with.
+-pub enum JobError {
+-    /// <https://w3c.github.io/ServiceWorker/#reject-job-promise>
+-    TypeError,
+-    /// <https://w3c.github.io/ServiceWorker/#reject-job-promise>
+-    SecurityError,
+-}
+-
+-#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+-/// Messages sent from Job algorithms steps running in the SW manager,
+-/// in order to resolve or reject the job promise.
+-pub enum JobResult {
+-    /// <https://w3c.github.io/ServiceWorker/#reject-job-promise>
+-    RejectPromise(JobError),
+-    /// <https://w3c.github.io/ServiceWorker/#resolve-job-promise>
+-    ResolvePromise(JobResultValue),
+-}
+-
+-#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+-/// Jobs are resolved with the help of various values.
+-pub enum JobResultValue {
+-    Register(ServiceWorkerRegistrationInfo),
+-    Unregister(bool),
+-}
+-
+-/// <https://w3c.github.io/ServiceWorker/#dfn-service-worker-registration>
+-#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+-pub struct ServiceWorkerRegistrationInfo {
+-    /// The Id of the registration.
+-    pub id: ServiceWorkerRegistrationId,
+-    /// <https://w3c.github.io/ServiceWorker/#dfn-installing-worker>
+-    pub installing_worker: Option<ServiceWorkerId>,
+-    /// <https://w3c.github.io/ServiceWorker/#dfn-waiting-worker>
+-    pub waiting_worker: Option<ServiceWorkerId>,
+-    /// <https://w3c.github.io/ServiceWorker/#dfn-active-worker>
+-    pub active_worker: Option<ServiceWorkerId>,
+-    /// <https://w3c.github.io/ServiceWorker/#service-worker-registration-storage-key>
+-    pub storage_key: ImmutableOrigin,
+-    /// <https://w3c.github.io/ServiceWorker/#dfn-scope-url>
+-    pub scope_url: ServoUrl,
+-    /// <https://w3c.github.io/ServiceWorker/#dfn-job-script-url>
+-    pub script_url: ServoUrl,
+-}
+-
+-/// <https://w3c.github.io/ServiceWorker/#algorithms>
+-#[derive(Debug, Deserialize, Serialize)]
+-pub enum ServiceWorkerAlgorithm {
+-    /// <https://w3c.github.io/ServiceWorker/#start-register>
+-    StartRegister(Job),
+-    /// <https://w3c.github.io/ServiceWorker/#unregister>
+-    Unregister(Job),
+-    /// <https://w3c.github.io/ServiceWorker/#match-service-worker-registration>
+-    MatchServiceWorkerRegistration {
+-        storage_key: ImmutableOrigin,
+-        client_url: ServoUrl,
+-        result_handler: GenericCallback<ServiceWorkerAlgorithmResult>,
+-    },
+-}
+-
+-/// <https://w3c.github.io/ServiceWorker/#algorithms>
+-#[allow(clippy::large_enum_variant)]
+-#[derive(Debug, Deserialize, MallocSizeOf, Serialize)]
+-pub enum ServiceWorkerAlgorithmResult {
+-    /// <https://w3c.github.io/ServiceWorker/#resolve-job-promise-algorithm>
+-    /// <https://w3c.github.io/ServiceWorker/#reject-job-promise-algorithm>
+-    Job(JobResult),
+-
+-    /// <https://w3c.github.io/ServiceWorker/#match-service-worker-registration>
+-    MatchServiceWorkerRegistration(Option<ServiceWorkerRegistrationInfo>),
+-
+-    /// <https://w3c.github.io/ServiceWorker/#dom-client-postmessage-message-options>
+-    /// Note: this is not algorithm; re-using algo channel for convenience.
+-    MessageFromWorker {
+-        message: StructuredSerializedData,
+-        source: ServiceWorkerId,
+-        scope_url: ServoUrl,
+-        script_url: ServoUrl,
+-        origin: ImmutableOrigin,
+-    },
+-}
+-
+-#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+-/// <https://w3c.github.io/ServiceWorker/#dfn-job>
+-pub struct Job {
+-    /// <https://w3c.github.io/ServiceWorker/#dfn-job-type>
+-    pub job_type: JobType,
+-    /// <https://w3c.github.io/ServiceWorker/#dfn-job-scope-url>
+-    pub scope_url: ServoUrl,
+-    /// <https://w3c.github.io/ServiceWorker/#dfn-job-script-url>
+-    pub script_url: ServoUrl,
+-    /// <https://w3c.github.io/ServiceWorker/#dfn-job-client>
+-    pub client: GenericCallback<ServiceWorkerAlgorithmResult>,
+-    /// <https://w3c.github.io/ServiceWorker/#job-referrer>
+-    pub referrer: ServoUrl,
+-    /// Various data needed to process job.
+-    pub scope_things: Option<ScopeThings>,
+-    /// <https://w3c.github.io/ServiceWorker/#job-storage-key>
+-    pub storage_key: ImmutableOrigin,
+-}
+-
+-impl Job {
+-    /// <https://w3c.github.io/ServiceWorker/#create-job-algorithm>
+-    pub fn create_job(
+-        job_type: JobType,
+-        scope_url: ServoUrl,
+-        script_url: ServoUrl,
+-        client: GenericCallback<ServiceWorkerAlgorithmResult>,
+-        referrer: ServoUrl,
+-        scope_things: Option<ScopeThings>,
+-        storage_key: ImmutableOrigin,
+-    ) -> Job {
+-        Job {
+-            job_type,
+-            scope_url,
+-            script_url,
+-            client,
+-            referrer,
+-            scope_things,
+-            storage_key,
+-        }
+-    }
+-}
+-
+-impl PartialEq for Job {
+-    /// Equality criteria as described in <https://w3c.github.io/ServiceWorker/#dfn-job-equivalent>
+-    fn eq(&self, other: &Self) -> bool {
+-        // TODO: match on job type, take worker type and `update_via_cache_mode` into account.
+-        let same_job = self.job_type == other.job_type;
+-        if same_job {
+-            match self.job_type {
+-                JobType::Register | JobType::Update => {
+-                    self.scope_url == other.scope_url && self.script_url == other.script_url
+-                },
+-                JobType::Unregister => self.scope_url == other.scope_url,
+-            }
+-        } else {
+-            false
+-        }
+-    }
++    pub system_font_service: SystemFontServiceProxySender,
++    pub namespaces: GenericSender<PipelineNamespaceRequest>,
++    /// How much the process had been told by then (`kweb_bridge::told_so_far`).
++    pub told: u64,
+ }
+ 
+-/// This trait allows creating a `ServiceWorkerManager` without depending on the `script`
+-/// crate.
++/// This trait allows starting a service worker without depending on the `script` crate.
+ pub trait ServiceWorkerManagerFactory {
+-    /// Create a `ServiceWorkerManager`.
+-    fn create(sw_senders: SWManagerSenders, origin: ImmutableOrigin);
++    /// (kweb) Starts it, in a thread of its own.
++    fn create(
++        start: ServiceWorkerStart,
++        image_cache_factory: Arc<dyn ImageCacheFactory>,
++    ) -> std::io::Result<JoinHandle<()>>;
+ }
+ 
+ /// Specifies the information required to load an auxiliary browsing context.
+@@ -503,6 +288,8 @@
      pub opener_webview_id: WebViewId,
      /// The pipeline opener browsing context.
      pub opener_pipeline_id: PipelineId,
@@ -72,7 +391,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Sender for the constellation’s response to our request.
      pub response_sender: GenericSender<Option<AuxiliaryWebViewCreationResponse>>,
  }
-@@ -624,6 +647,28 @@
+@@ -596,11 +383,13 @@
+     pub webgl_chan: Option<WebGLChan>,
+     /// Whether or not Servo is online.
+     pub online: bool,
++    /// (kweb) Its number as a client of a service worker (`net_traits::service_workers`), if
++    /// it can be one.
++    pub client_number: Option<u64>,
+ }
+ 
+-/// Message delivered to a worker event loop to run animation frame callbacks.
+-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+-pub struct WorkerAnimationFrameTick;
++// (kweb: there, because the painter of canvases sends it too.)
++pub use servo_canvas_traits::canvas::WorkerAnimationFrameTick;
+ 
+ /// Common entities representing a network load origin
+ #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+@@ -624,6 +413,28 @@
      pub type_: WindowSizeType,
  }
  
@@ -101,7 +437,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  /// An enum that describe a type of keyboard scroll.
  #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
  pub enum KeyboardScroll {
-@@ -655,6 +700,19 @@
+@@ -655,6 +466,19 @@
      NoLongerActive,
  }
  
@@ -121,7 +457,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  /// Identifies a category of events/notifications that a pipeline can register
  /// interest in with the constellation. When a pipeline has active listeners for
  /// events in a given category, it registers interest so the constellation only
-@@ -796,12 +854,17 @@
+@@ -668,8 +492,6 @@
+ /// Messages from the script to the constellation.
+ #[derive(Deserialize, IntoStaticStr, Serialize)]
+ pub enum ScriptToConstellationMessage {
+-    ServiceWorkerStateUpdateDone(ServiceWorkerId, PipelineId),
+-    ServiceWorkerAlgorithm(ServiceWorkerAlgorithm),
+     /// Request to complete the transfer of a set of ports to a router.
+     CompleteMessagePortTransfer(MessagePortRouterId, Vec<MessagePortId>),
+     /// The results of attempting to complete the transfer of a batch of ports.
+@@ -722,8 +544,11 @@
+     UnregisterInterest(ConstellationInterest),
+     /// Broadcast a storage event to every same-origin pipeline.
+     /// The strings are key, old value and new value.
++    /// (kweb: with the origin whose storage it is: the address of a frame of `about:blank`
++    /// does not tell it.)
+     BroadcastStorageEvent(
+         WebStorageType,
++        ImmutableOrigin,
+         ServoUrl,
+         Option<String>,
+         Option<String>,
+@@ -796,12 +621,30 @@
      LoadFinished {
          aborted: bool,
          initial_about_blank: bool,
@@ -131,6 +488,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// A new load has been requested, with an option to replace the current entry once loaded
      /// instead of adding a new entry.
      LoadUrl(LoadData, NavigationHistoryBehavior, TargetSnapshotParams),
++    /// (kweb) To send a window elsewhere whose page is in another script thread, another site's
++    /// as a rule: `target="_top"` in a frame, a form sent into one, `parent.location`. The
++    /// constellation says whether the sender's page may, and has that thread do it.
++    KwebNavigateOther(BrowsingContextId, Box<LoadData>, NavigationHistoryBehavior),
++    /// (kweb) The name of the sender's window (`window.name`), for those that look for it and
++    /// for the pages that come after it in a frame.
++    KwebNameWindow(String),
++    /// (kweb) The name of a frame in the sender's page, whose `name` attribute changed after
++    /// it had a window.
++    KwebNameFrame(BrowsingContextId, String),
++    /// (kweb) Which window of that name the sender's page may send elsewhere, where none is
++    /// known in its own script thread: its tab, and the page in it.
++    KwebFindNamed(String, GenericSender<Option<(WebViewId, PipelineId)>>),
      /// Abort loading after sending a LoadUrl message.
      AbortLoadUrl,
 +    /// (kweb) What is loaded for this pipeline was sent on to another site, whose pages are
@@ -139,7 +509,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Post a message to the currently active window of a given browsing context.
      PostMessage {
          /// The target of the posted message.
-@@ -826,6 +889,24 @@
+@@ -826,6 +669,27 @@
      ReplaceHistoryState(HistoryStateId, ServoUrl),
      /// Gets the length of the joint session history from the constellation.
      JointSessionHistoryLength(GenericSender<u32>),
@@ -149,6 +519,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    /// (kweb) This document, a frame's, entered (true) or left full screen: the frame
 +    /// element in the parent document is to do the same.
 +    KwebFrameFullscreen(bool),
++    /// (kweb) Something in this document, a frame's, was scrolled into view in it: the frame
++    /// element in the parent document is to scroll that part of itself into view too.
++    KwebFrameScrollIntoView(FrameScrollIntoView),
 +    /// (kweb) The document in this frame is to leave full screen: its frame element
 +    /// has (<https://fullscreen.spec.whatwg.org/#exit-fullscreen>).
 +    KwebExitFrameFullscreen(BrowsingContextId),
@@ -164,7 +537,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Notification that this iframe should be removed.
      /// Returns a list of pipelines which were closed.
      RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
-@@ -878,6 +959,10 @@
+@@ -847,22 +711,13 @@
+     DiscardTopLevelBrowsingContext,
+     /// Notifies the constellation that this pipeline has exited.
+     PipelineExited,
+-    /// Send messages from postMessage calls from serviceworker
+-    /// to constellation for storing in service worker manager
+-    ForwardDOMMessage(DOMMessage, ServoUrl),
+     /// Notifies the constellation about media session events
+     /// (i.e. when there is metadata for the active media session, playback state changes...).
+     MediaSessionEvent(PipelineId, MediaSessionEvent),
+     #[cfg(feature = "webgpu")]
+-    /// Create a WebGPU Adapter instance
+-    RequestAdapter(
+-        GenericCallback<WebGPUAdapterResponse>,
+-        wgpu_core::instance::RequestAdapterOptions,
+-        wgpu_core::id::AdapterId,
+-    ),
+-    #[cfg(feature = "webgpu")]
+-    /// Get WebGPU channel
+-    GetWebGPUChan(GenericSender<Option<WebGPU>>),
++    /// (kweb) A page asks for WebGPU: a graphics process is to do what comes through the
++    /// first, and to tell the second. If there can be none both are let go of.
++    StartGraphics(GenericReceiver<WebGPURequest>, GenericCallback<Vec<WebGPUMsg>>),
+     /// Notify the constellation of a pipeline's document's title.
+     TitleChanged(PipelineId, String),
+     /// Notify the constellation that the size of some `<iframe>`s has changed.
+@@ -878,6 +733,10 @@
      ForwardKeyboardScroll(PipelineId, KeyboardScroll),
      /// Notify the Constellation of the screenshot readiness of a given pipeline.
      RespondToScreenshotReadinessRequest(ScreenshotReadinessResponse),
@@ -175,10 +574,62 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Request the constellation to force garbage collection in all `ScriptThread`'s.
      TriggerGarbageCollection,
      /// Request to acquire a wake lock of the given type. The constellation will track the
-@@ -937,3 +1022,16 @@
+@@ -937,3 +796,68 @@
      /// [`BrowsingContextId`] as the starting point and in the given direction.
      Sequential(SequentialFocusDirection, Option<BrowsingContextId>),
  }
++
++/// (kweb) In place of a script to evaluate: which documents the view shows. The embedder's alone
++/// (a page's own scripts do not come by there); the constellation answers.
++pub const LIST_FRAMES: &str = "//kweb:frames";
++
++/// (kweb) The number of a frame, the same for as long as it is there, wherever it goes: for
++/// extensions (`frameId`). Whole and exact as a script's number. The page itself is 0 to them, not
++/// this.
++pub fn frame_number(frame: BrowsingContextId) -> f64 {
++    const INDEX_BITS: u32 = 26;
++    let index = u64::from(frame.index.0.get()) & ((1 << INDEX_BITS) - 1);
++    let space = u64::from(frame.namespace_id.0) & ((1 << (53 - INDEX_BITS)) - 1);
++    ((space << INDEX_BITS) | index) as f64
++}
++
++/// (kweb) What a document asks of the page around its frame when it scrolls something into view
++/// (`scrollIntoView()`, `focus()`; <https://drafts.csswg.org/cssom-view/#scroll-a-target-into-view>).
++/// Nothing is told back.
++#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
++pub struct FrameScrollIntoView {
++    /// What to show: left, top, right and bottom in CSS pixels, from the top left corner of the
++    /// document's viewport. (The parent document takes no more of it than its frame has.)
++    pub shown: [f32; 4],
++    pub block: FrameScrollAxis,
++    pub inline: FrameScrollAxis,
++    pub behavior: FrameScrollBehavior,
++}
++
++/// (kweb) See [`FrameScrollIntoView`].
++#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
++pub struct FrameScrollAxis {
++    pub position: FrameScrollPosition,
++    /// Not where it is in view already.
++    pub only_if_hidden: bool,
++}
++
++/// (kweb) `ScrollLogicalPosition`.
++#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
++pub enum FrameScrollPosition {
++    Start,
++    Center,
++    End,
++    Nearest,
++}
++
++/// (kweb) `ScrollBehavior`.
++#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
++pub enum FrameScrollBehavior {
++    Auto,
++    Instant,
++    Smooth,
++}
 +
 +/// (kweb) The session history entries a document shares with the one it is at: those
 +/// made by `pushState()` and fragment navigations in it, and in a document it was
@@ -204,10 +655,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Requests that the constellation instruct script/layout to try to layout again and tick
      /// animations.
      TickAnimation(Vec<WebViewId>),
-@@ -70,6 +72,9 @@
+@@ -69,7 +71,11 @@
+     /// Dispatch a webdriver command
      WebDriverCommand(WebDriverCommandMsg),
      /// Reload a top-level browsing context.
-     Reload(WebViewId),
+-    Reload(WebViewId),
++    /// (kweb: whether past the caches.)
++    Reload(WebViewId, bool),
 +    /// (kweb) The browser's Stop: the navigations of a top-level browsing context that
 +    /// are still waiting for their page are called off.
 +    CallOffNavigations(WebViewId),
@@ -390,8 +844,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  use log::warn;
  use malloc_size_of_derive::MallocSizeOf;
  use rustc_hash::{FxBuildHasher, FxHashMap};
-@@ -59,6 +61,16 @@
+@@ -15,7 +17,7 @@
+ pub use serializable::*;
+ use servo_base::id::{
+     BlobId, CryptoKeyId, DomExceptionId, DomMatrixId, DomPointId, DomQuadId, DomRectId, FileId,
+-    FileListId, ImageBitmapId, ImageDataId, MessagePortId, OffscreenCanvasId, QuotaExceededErrorId,
++    FileListId, ImageBitmapId, ImageDataId, MessagePortId, OffscreenCanvasId, QuotaExceededErrorId, RtcEncodedFrameId,
+ };
+ use strum::IntoEnumIterator;
+ pub use transferable::*;
+@@ -57,8 +59,24 @@
+     pub offscreen_canvases: Option<FxHashMap<OffscreenCanvasId, TransferableOffscreenCanvas>>,
+     /// Serialized image data objects.
      pub image_data: Option<FxHashMap<ImageDataId, SerializableImageData>>,
++    /// (kweb) Serialized pictures and pieces of sound of a call.
++    pub rtc_frames: Option<FxHashMap<RtcEncodedFrameId, SerializableRtcFrame>>,
      /// Serialized crypto key objects.
      pub crypto_keys: Option<FxHashMap<CryptoKeyId, SerializableCryptoKey>>,
 +    /// (kweb) Of a message written for its own process alone: all of its data, and what that
@@ -404,17 +871,107 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    /// the code itself, which the reader's module shares. None goes to another process.
 +    #[ignore_malloc_size_of = "Shared with the modules"]
 +    pub wasm_modules: ForThisProcess,
++    /// (kweb) The message's `VideoFrame`s, `AudioData`s and coded chunks, by their place too:
++    /// the pictures and samples are shared.
++    #[ignore_malloc_size_of = "Shared with the frames"]
++    pub codecs: ForThisProcess,
  }
  
  impl StructuredSerializedData {
-@@ -108,6 +120,7 @@
+@@ -108,6 +126,8 @@
  
          let mut cloned = StructuredSerializedData {
              serialized,
 +            wasm_modules: self.wasm_modules.clone(),
++            codecs: self.codecs.clone(),
              ..Default::default()
          };
  
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/serializable.rs b/servo-constellation-traits/structured_data/serializable.rs
+--- a/servo-constellation-traits/structured_data/serializable.rs
++++ b/servo-constellation-traits/structured_data/serializable.rs
+@@ -18,7 +18,7 @@
+ use serde::{Deserialize, Serialize};
+ use servo_base::id::{
+     BlobId, CryptoKeyId, DomExceptionId, DomMatrixId, DomPointId, DomQuadId, DomRectId, FileId,
+-    FileListId, ImageBitmapId, ImageDataId, QuotaExceededErrorId,
++    FileListId, ImageBitmapId, ImageDataId, QuotaExceededErrorId, RtcEncodedFrameId,
+ };
+ use servo_url::ImmutableOrigin;
+ use strum::EnumIter;
+@@ -76,6 +76,10 @@
+     ImageBitmap,
+     /// The `ImageData` interface.
+     ImageData,
++    /// (kweb) The `RTCEncodedVideoFrame` interface.
++    RtcEncodedVideoFrame,
++    /// (kweb) The `RTCEncodedAudioFrame` interface.
++    RtcEncodedAudioFrame,
+     /// The `CryptoKey` interface.
+     #[cfg(feature = "subtlecrypto")]
+     CryptoKey,
+@@ -114,6 +118,9 @@
+             Serializable::ImageData => {
+                 StructuredSerializedData::clone_all_of_type::<SerializableImageData>
+             },
++            Serializable::RtcEncodedVideoFrame | Serializable::RtcEncodedAudioFrame => {
++                StructuredSerializedData::clone_all_of_type::<SerializableRtcFrame>
++            },
+             #[cfg(feature = "subtlecrypto")]
+             Serializable::CryptoKey => {
+                 StructuredSerializedData::clone_all_of_type::<SerializableCryptoKey>
+@@ -559,6 +566,51 @@
+     }
+ 
+     fn clone_for_broadcast(&self) -> Option<Self> {
++        Some(self.clone())
++    }
++}
++
++/// (kweb) What an `RTCEncodedVideoFrame` or an `RTCEncodedAudioFrame` says of itself.
++#[derive(Clone, Debug, Default, Deserialize, MallocSizeOf, Serialize)]
++pub struct RtcFrameMetadata {
++    pub ssrc: Option<u32>,
++    pub number: Option<u8>,
++    pub sources: Option<Vec<u32>>,
++    pub time: Option<u32>,
++    pub received: Option<f64>,
++    pub mime: Option<String>,
++    pub sequence: Option<i16>,
++    pub level: Option<f64>,
++    pub frame: Option<u64>,
++    pub leans_on: Option<Vec<u64>>,
++    pub width: Option<u16>,
++    pub height: Option<u16>,
++    pub spatial: Option<u32>,
++    pub temporal: Option<u32>,
++    pub timestamp: Option<i64>,
++    /// Whether it is a picture that leans on no other. (None: it is sound.)
++    pub whole: Option<bool>,
++}
++
++/// (kweb) A copy of a picture or a piece of sound of a call.
++#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
++pub struct SerializableRtcFrame {
++    pub data: Vec<u8>,
++    pub metadata: RtcFrameMetadata,
++}
++
++impl BroadcastClone for SerializableRtcFrame {
++    type Id = RtcEncodedFrameId;
++
++    fn source(data: &StructuredSerializedData) -> &Option<FxHashMap<Self::Id, Self>> {
++        &data.rtc_frames
++    }
++
++    fn destination(data: &mut StructuredSerializedData) -> &mut Option<FxHashMap<Self::Id, Self>> {
++        &mut data.rtc_frames
++    }
++
++    fn clone_for_broadcast(&self) -> Option<Self> {
+         Some(self.clone())
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/transferable.rs b/servo-constellation-traits/structured_data/transferable.rs
 --- a/servo-constellation-traits/structured_data/transferable.rs
 +++ b/servo-constellation-traits/structured_data/transferable.rs

@@ -243,7 +243,7 @@ copy_plugins kf6/kwindowsystem
 # many give JPEG), and calls (crates/kweb-rtc: RTP packing, the jitter buffer, G.711; echo cancelling), and a
 # shared screen (PipeWire, from the desktop's portal). Their own libraries are bundled below.
 GST_PLUGINS_FROM=$(pkg-config --variable=pluginsdir gstreamer-1.0 2>/dev/null || echo /usr/lib64/gstreamer-1.0)
-GST_PLUGINS=(coreelements app audioconvert audioresample audiorate audiotestsrc audiobuffersplit
+GST_PLUGINS=(coreelements app audioconvert audiofx audioresample audiorate audiotestsrc audiobuffersplit
     playback typefindfunctions videoconvertscale videorate volume rawparse subparse pbtypes
     opengl ogg opus vorbis flac autodetect pulseaudio matroska isomp4 vpx audioparsers wavparse
     id3demux interleave deinterlace videoparsersbad proxy libav dav1d video4linux2 jpeg

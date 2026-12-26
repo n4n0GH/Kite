@@ -81,7 +81,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  }
  
  impl ScrollableNodeInfo {
-@@ -546,6 +583,16 @@
+@@ -537,6 +574,7 @@
+     pub fn scroll_node_or_ancestor_inner(
+         &mut self,
+         scroll_node_id: ScrollTreeNodeId,
++        from: ExternalScrollId,
+         scroll_location: ScrollLocation,
+         context: ScrollType,
+     ) -> Option<(ExternalScrollId, LayoutVector2D)> {
+@@ -546,11 +584,32 @@
              if result.is_some() {
                  return result;
              }
@@ -95,10 +103,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +                    return None;
 +                }
 +            }
++            // (kweb) A `position: fixed` box hangs beside the page's own scrolling here, not below
++            // it: from a box in it with nothing to scroll (`overflow: auto`, as consent dialogs
++            // and popovers have) the page goes on, as everywhere else. It stood still.
++            if node.parent.is_none() {
++                let viewport = ExternalScrollId(0, from.1);
++                let viewport = self.node_with_external_scroll_node_id(viewport)?;
++                return self
++                    .get_node_mut(viewport)
++                    .scroll(scroll_location, context);
++            }
              node.parent
          };
  
-@@ -688,6 +735,17 @@
+-        parent
+-            .and_then(|parent| self.scroll_node_or_ancestor_inner(parent, scroll_location, context))
++        parent.and_then(|parent| {
++            self.scroll_node_or_ancestor_inner(parent, from, scroll_location, context)
++        })
+     }
+ 
+     fn node_with_external_scroll_node_id(
+@@ -598,7 +657,12 @@
+         context: ScrollType,
+     ) -> Option<(ExternalScrollId, LayoutVector2D)> {
+         let scroll_node_id = self.node_with_external_scroll_node_id(external_id)?;
+-        let result = self.scroll_node_or_ancestor_inner(scroll_node_id, scroll_location, context);
++        let result = self.scroll_node_or_ancestor_inner(
++            scroll_node_id,
++            external_id,
++            scroll_location,
++            context,
++        );
+         if result.is_some() {
+             self.invalidate_cached_transforms();
+         }
+@@ -688,6 +752,17 @@
  
      /// Find a transformation that can convert a point in the node coordinate system to a
      /// point in the root coordinate system.
@@ -116,7 +156,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub fn cumulative_node_to_root_transform(
          &self,
          node_id: ScrollTreeNodeId,
-@@ -1090,6 +1148,7 @@
+@@ -1090,6 +1165,7 @@
                  transform_style: TransformStyle::Flat,
                  transform: FastLayoutTransform::identity(),
                  kind: ReferenceFrameKind::default(),
@@ -124,7 +164,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              }),
          );
          let root_scroll_node_id = scroll_tree.add_scroll_tree_node(
-@@ -1105,6 +1164,8 @@
+@@ -1105,6 +1181,8 @@
                  touch_action: TouchAction::Auto,
                  offset: LayoutVector2D::zero(),
                  offset_changed: Cell::new(false),
@@ -573,7 +613,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub fn viewport(&self, webview_id: WebViewId, description: ViewportDescription) {
          let _ = self.0.send(PaintMessage::Viewport(webview_id, description));
      }
-@@ -701,6 +928,20 @@
+@@ -647,10 +874,13 @@
+         _channel_index: u8,
+         _is_composited: bool,
+     ) -> ExternalImage<'_> {
+-        let handler_type = self
+-            .id_manager()
+-            .get(&key)
+-            .expect("Tried to get unknown external image");
++        // (kweb) One of a graphics process that ended a moment ago.
++        let Some(handler_type) = self.id_manager().get(&key) else {
++            return ExternalImage {
++                uv: TexelRect::new(0.0, 0.0, 0.0, 0.0),
++                source: ExternalImageSource::Invalid,
++            };
++        };
+         match handler_type {
+             WebRenderImageHandlerType::WebGl => {
+                 let (source, size) = self.webgl_handler.as_mut().unwrap().lock(key.0);
+@@ -676,8 +906,9 @@
+             },
+             WebRenderImageHandlerType::WebGpu => {
+                 let (source, size) = self.webgpu_handler.as_mut().unwrap().lock(key.0);
++                // (kweb) (WebGPU has the first row on top, as pictures do.)
+                 ExternalImage {
+-                    uv: TexelRect::new(0.0, size.height as f32, size.width as f32, 0.0),
++                    uv: TexelRect::new(0.0, 0.0, size.width as f32, size.height as f32),
+                     source,
+                 }
+             },
+@@ -687,10 +918,9 @@
+     /// Unlock the external image. The WR should not read the image
+     /// content after this call.
+     fn unlock(&mut self, key: ExternalImageId, _channel_index: u8) {
+-        let handler_type = self
+-            .id_manager()
+-            .get(&key)
+-            .expect("Tried to get unknown external image");
++        let Some(handler_type) = self.id_manager().get(&key) else {
++            return;
++        };
+         match handler_type {
+             WebRenderImageHandlerType::WebGl => self.webgl_handler.as_mut().unwrap().unlock(key.0),
+             WebRenderImageHandlerType::Media => self.media_handler.as_mut().unwrap().unlock(key.0),
+@@ -701,6 +931,20 @@
      }
  }
  
@@ -594,7 +677,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  #[derive(Deserialize, Serialize)]
  /// Serializable image updates that must be performed by WebRender.
  pub enum ImageUpdate {
-@@ -713,6 +954,12 @@
+@@ -713,6 +957,12 @@
      ),
      /// Delete a previously registered image registration.
      DeleteImage(ImageKey),
@@ -607,7 +690,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      /// Update an existing image registration.
      UpdateImage(
          ImageKey,
-@@ -723,6 +970,16 @@
+@@ -723,6 +973,18 @@
      /// Update an [`ImageDescriptor`] for an existing image. This is used primarily
      /// to modify the data offset for image animations.
      UpdateImageForAnimation(ImageKey, ImageDescriptor),
@@ -621,10 +704,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +    /// (kweb) The next frame of an offscreen canvas, for the canvas element that shows it
 +    /// (`pixels::placeholder`): as a video's, without the page's script thread. Of any size.
 +    UpdateCanvasFrame(ImageKey, ImageDescriptor, SerializableImageData),
++    /// (kweb) Nobody draws any more what this canvas showed: no frame waits for it.
++    NoMoreFrames(ImageKey),
  }
  
  impl Debug for ImageUpdate {
-@@ -735,6 +992,13 @@
+@@ -735,6 +997,13 @@
                  .field(is_animated_image)
                  .finish(),
              Self::DeleteImage(image_key) => f.debug_tuple("DeleteImage").field(image_key).finish(),
@@ -638,7 +723,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              Self::UpdateImage(image_key, image_desc, _, epoch) => f
                  .debug_tuple("UpdateImage")
                  .field(image_key)
-@@ -746,6 +1010,21 @@
+@@ -746,6 +1015,24 @@
                  .field(image_key)
                  .field(image_desc)
                  .finish(),
@@ -647,6 +732,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +                .field(image_key)
 +                .field(image_desc)
 +                .finish(),
++            Self::NoMoreFrames(image_key) => {
++                f.debug_tuple("NoMoreFrames").field(image_key).finish()
++            },
 +            Self::UpdateCanvasFrame(image_key, image_desc, _) => f
 +                .debug_tuple("UpdateCanvasFrame")
 +                .field(image_key)

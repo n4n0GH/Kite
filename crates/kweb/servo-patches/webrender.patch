@@ -478,6 +478,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender
              BlendMode::Exclusion => {
                  if features.contains(BatchFeatures::ALPHA_PASS) {
                      self.alpha
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/renderer/upload.rs b/webrender/src/renderer/upload.rs
+--- a/webrender/src/renderer/upload.rs
++++ b/webrender/src/renderer/upload.rs
+@@ -113,7 +113,8 @@
+                             let total_size = width * rect.height();
+                             // WR haven't support RGBAF32 format in texture_cache, so
+                             // we use u8 type here.
+-                            dummy_data = vec![0xFFu8; total_size as usize];
++                            // (kweb) Nothing, where it was white.
++                            dummy_data = vec![0u8; total_size as usize];
+                             &dummy_data
+                         }
+                         ExternalImageSource::NativeTexture(eid) => {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/scene_builder_thread.rs b/webrender/src/scene_builder_thread.rs
 --- a/webrender/src/scene_builder_thread.rs
 +++ b/webrender/src/scene_builder_thread.rs
@@ -497,7 +510,43 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/webrender/src/scene_building.rs b/webrender/src/scene_building.rs
 --- a/webrender/src/scene_building.rs
 +++ b/webrender/src/scene_building.rs
-@@ -4530,6 +4530,11 @@
+@@ -3282,6 +3282,8 @@
+                     widths: border_item.widths.into(),
+                 };
+ 
++                // (kweb) A gradient is as large as the border's area. Its height was taken for
++                // the width, and a border from red to blue ended in red on a wide box.
+                 match border.source {
+                     NinePatchBorderSource::Image(key, rendering) => {
+                         let prim = ImageBorder {
+@@ -3308,7 +3310,7 @@
+                             gradient.end_point,
+                             read_gradient_stops(gradient_stops),
+                             gradient.extend_mode,
+-                            LayoutSize::new(border.height as f32, border.width as f32),
++                            info.rect.size(),
+                             LayoutSize::zero(),
+                             Some(Box::new(nine_patch)),
+                             EdgeMask::all(),
+@@ -3334,7 +3336,7 @@
+                             gradient.radius.width / gradient.radius.height,
+                             read_gradient_stops(gradient_stops),
+                             gradient.extend_mode,
+-                            LayoutSize::new(border.height as f32, border.width as f32),
++                            info.rect.size(),
+                             LayoutSize::zero(),
+                             Some(Box::new(nine_patch)),
+                         );
+@@ -3356,7 +3358,7 @@
+                             gradient.end_offset,
+                             gradient_stops,
+                             gradient.extend_mode,
+-                            LayoutSize::new(border.height as f32, border.width as f32),
++                            info.rect.size(),
+                             LayoutSize::zero(),
+                             Some(Box::new(nine_patch)),
+                         );
+@@ -4530,6 +4532,11 @@
              return false;
          }
  

@@ -33,6 +33,9 @@ pub fn keep_site_answer(host: &str, what: &str, private: bool, answer: i32) {
         log::warn!("A site's permission wasn't kept: {e}");
     }
     let _ = kite_core::sitesettings::clear_if_empty(&db, host);
+    drop(db);
+    #[cfg(feature = "kweb")]
+    crate::push::permissions_changed();
 }
 
 pub fn forget_private_answers() {

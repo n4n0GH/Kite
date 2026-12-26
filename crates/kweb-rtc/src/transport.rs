@@ -134,6 +134,10 @@ pub struct Packet {
     pub ssrc: u32,
     pub payload: Arc<[u8]>,
     pub received: Instant,
+    /// How loud it is, in decibels below the loudest there is, where it says so.
+    pub level: Option<u8>,
+    /// Those whose sound or pictures a server has put together in it.
+    pub sources: Vec<u32>,
 }
 
 /// Who has the sound and the pictures (`media`). Called on the connection's thread: not for long.
@@ -228,6 +232,8 @@ pub enum News {
 pub struct Statistics {
     pub peer: Option<PeerStats>,
     pub comes: HashMap<String, MediaIngressStats>,
+    /// Of what was to come on a line, how much never did.
+    pub lost: HashMap<String, u64>,
     pub goes: HashMap<(String, String), MediaEgressStats>,
     pub local: Vec<Seen>,
     pub remote: Vec<Seen>,
@@ -286,6 +292,9 @@ impl Connection {
             controlling: false,
             ice: Ice::New,
             since: Instant::now(),
+            came: HashMap::new(),
+            handed: HashMap::new(),
+            estimate: 0,
             channels: Vec::new(),
             next_channel: 1 << 24,
             has_data: false,
@@ -392,7 +401,35 @@ struct Worker {
     sequences: HashMap<(Mid, Option<Rid>), u64>,
     wish: (u64, u64),
     statistics: Arc<Mutex<Statistics>>,
+    /// Of each stream that comes: its line, its first and last number, and how many have come.
+    came: HashMap<u32, (Mid, u64, u64, u64)>,
+    /// What goes out on each line.
+    handed: HashMap<(Mid, Option<Rid>), Again>,
+    /// What the line can take, in bits a second.
+    estimate: u64,
     over: bool,
+}
+
+/// How much of a line is sent a second time.
+#[derive(Default)]
+struct Again {
+    /// Bytes handed over to be sent.
+    bytes: u64,
+    /// Those and the ones that were sent, at the last count.
+    last: Option<(u64, u64, Instant)>,
+    /// Bits a second that were sent again.
+    rate: u64,
+}
+
+impl Again {
+    fn count(&mut self, sent: u64, now: Instant) {
+        if let Some((bytes, before, at)) = self.last {
+            let again = sent.saturating_sub(before).saturating_sub(self.bytes - bytes);
+            let long = now.saturating_duration_since(at).as_millis().max(1) as u64;
+            self.rate = again * 8000 / long;
+        }
+        self.last = Some((self.bytes, sent, now));
+    }
 }
 
 impl Worker {
@@ -479,6 +516,7 @@ impl Worker {
                 let mut api = rtc.direct_api();
                 if let Some(stream) = api.stream_tx_by_mid(mid, rid) {
                     let values = ExtensionValues { audio_level: level, voice_activity: level.map(|l| l > -50), ..Default::default() };
+                    self.handed.entry((mid, rid)).or_default().bytes += payload.len() as u64;
                     let packet = RtpWrite::new(number.into(), SeqNo::from(*sequence), time, Instant::now(), payload);
                     stream.write_rtp(packet.marker(marker).nackable(video).ext_vals(values));
                     *sequence += 1;
@@ -557,6 +595,9 @@ impl Worker {
             Event::RtpPacket(p) => {
                 let ssrc = p.header.ssrc;
                 let Some((mid, rid)) = rtc.direct_api().stream_rx(&ssrc).map(|s| (s.mid(), s.rid())) else { return };
+                let sequence = *p.seq_no;
+                let came = self.came.entry(*ssrc).or_insert((mid, sequence, sequence, 0));
+                *came = (mid, came.1.min(sequence), came.2.max(sequence), came.3 + 1);
                 self.media.packet(Packet {
                     mid: mid.to_string(),
                     rid: rid.map(|r| r.to_string()).unwrap_or_default(),
@@ -567,12 +608,17 @@ impl Worker {
                     ssrc: *ssrc,
                     payload: p.payload,
                     received: p.timestamp,
+                    level: p.header.ext_vals.audio_level.map(|level| level.unsigned_abs().min(127)),
+                    sources: p.header.csrc.iter().take(p.header.csrc_count).copied().collect(),
                 });
             }
             Event::KeyframeRequest(r) => {
                 self.media.wants_whole(&r.mid.to_string(), &r.rid.map(|r| r.to_string()).unwrap_or_default());
             }
-            Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => self.media.bandwidth(estimate.as_u64()),
+            Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
+                self.estimate = estimate.as_u64();
+                self.share();
+            }
             Event::ChannelOpen(inner, label) => {
                 let stream = rtc.direct_api().sctp_stream_id_by_channel_id(inner);
                 if let Some(pipe) = self.channels.iter_mut().find(|p| p.inner == Some(inner)) {
@@ -614,14 +660,31 @@ impl Worker {
             }
             Event::PeerStats(s) => self.statistics().peer = Some(s),
             Event::MediaIngressStats(s) => {
-                self.statistics().comes.insert(s.mid.to_string(), s);
+                let lost = self.came.values().filter(|(mid, ..)| *mid == s.mid).map(|(_, first, last, count)| (last - first + 1).saturating_sub(*count)).sum();
+                let mut statistics = self.statistics();
+                statistics.lost.insert(s.mid.to_string(), lost);
+                statistics.comes.insert(s.mid.to_string(), s);
             }
             Event::MediaEgressStats(s) => {
+                if let Some(again) = self.handed.get_mut(&(s.mid, s.rid)) {
+                    let before = again.rate;
+                    again.count(s.bytes, s.timestamp);
+                    if again.rate != before && self.estimate > 0 {
+                        self.share();
+                    }
+                }
                 self.statistics().goes.insert((s.mid.to_string(), s.rid.map(|r| r.to_string()).unwrap_or_default()), s);
             }
             Event::Closed => (self.tell)(News::Closed),
             _ => {}
         }
+    }
+
+    /// Tells how much new sound and pictures may take: what is sent again takes its part of the
+    /// line too (at most half is left to that, as in the other browsers).
+    fn share(&self) {
+        let again: u64 = self.handed.values().map(|line| line.rate).sum();
+        self.media.bandwidth(self.estimate - again.min(self.estimate / 2));
     }
 
     fn set_ice(&mut self, ice: Ice) {
@@ -658,7 +721,9 @@ impl Worker {
                 .set_sctp_max_buffered_amount(1 << 20)
                 .set_sctp_max_message_size(256 * 1024)
                 .set_extension_map(extension_map(&plan))
-                .enable_bwe(Some(Bitrate::kbps(500)));
+                .enable_bwe(Some(Bitrate::kbps(500)))
+                // (The mean of three seconds: a line that got narrow was overrun for as long.)
+                .set_bwe_smoothing(false);
             for codec in &plan.known {
                 add_codec(config.codec_config(), codec);
             }
@@ -702,7 +767,10 @@ impl Worker {
                     if let Some((old, _)) = old {
                         api.remove_stream_tx(old);
                     }
-                    api.declare_stream_tx((*ssrc).into(), again, mid, rid);
+                    let stream = api.declare_stream_tx((*ssrc).into(), again, mid, rid);
+                    // (Up to half may be what is sent again (`share`). Over 15 % all that was asked
+                    // for was dropped, which 5 % loss and packets that overtake others come to.)
+                    stream.set_rtx_cache(1024, Duration::from_secs(3), Some(0.5));
                 }
             }
         }
@@ -1169,6 +1237,12 @@ fn add_codec(config: &mut str0m::format::CodecConfig, codec: &Codec) {
         "VP8" => (C::Vp8, Frequency::NINETY_KHZ),
         "VP9" => (C::Vp9, Frequency::NINETY_KHZ),
         "H264" => (C::H264, Frequency::NINETY_KHZ),
+        "AV1" => (C::Av1, Frequency::NINETY_KHZ),
+        // (It has no word for these with pictures, and lets nothing through that it has none for.
+        // What a packet holds is nothing it looks at here: two that kweb has no use for stand in.)
+        "red" => (C::H266, Frequency::NINETY_KHZ),
+        "ulpfec" => (C::H265, Frequency::NINETY_KHZ),
+        "telephone-event" => (C::Tele, Frequency::EIGHT_KHZ),
         _ => return,
     };
     config.add_config(codec.number.into(), codec.again.map(Into::into), kind, clock, (codec.channels > 1).then_some(codec.channels as u8), format(codec));
@@ -1200,6 +1274,7 @@ fn extension(name: &str) -> Option<Extension> {
         codecs::TRANSPORT_CC => Extension::TransportSequenceNumber,
         codecs::RID => Extension::RtpStreamId,
         codecs::RID_AGAIN => Extension::RepairedRtpStreamId,
+        "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay" => Extension::PlayoutDelay,
         _ => return None,
     })
 }
@@ -1263,9 +1338,7 @@ fn as_offer(plan: &Plan) -> String {
                 common(&mut s, mid);
                 let _ = write!(s, "a=sctp-port:5000\r\na=max-message-size:{largest}\r\n");
             }
-            Line::Media { mid, kind, way, codecs, extensions, comes, layers, sends } => {
-                // (Those it has no word for aren't used either.)
-                let codecs: Vec<&Codec> = codecs.iter().filter(|c| c.name != "telephone-event").collect();
+            Line::Media { mid, kind, way, codecs, extensions, comes, sends } => {
                 let numbers: Vec<String> = codecs.iter().flat_map(|c| [Some(c.number), c.again]).flatten().map(|n| n.to_string()).collect();
                 let _ = write!(s, "m={} 9 UDP/TLS/RTP/SAVPF {}\r\n", kind.name(), numbers.join(" "));
                 common(&mut s, mid);
@@ -1279,9 +1352,14 @@ fn as_offer(plan: &Plan) -> String {
                 for (number, name) in extensions {
                     let _ = write!(s, "a=extmap:{number} {name}\r\n");
                 }
-                for c in &codecs {
+                for c in codecs {
+                    let name = match c.name {
+                        "red" => "H266",
+                        "ulpfec" => "H265",
+                        name => name,
+                    };
                     let channels = if c.channels > 1 { format!("/{}", c.channels) } else { String::new() };
-                    let _ = write!(s, "a=rtpmap:{} {}/{}{channels}\r\na=rtcp-fb:{0} transport-cc\r\n", c.number, c.name, c.clock);
+                    let _ = write!(s, "a=rtpmap:{} {name}/{}{channels}\r\na=rtcp-fb:{0} transport-cc\r\n", c.number, c.clock);
                     if *kind == Kind::Video {
                         let _ = write!(s, "a=rtcp-fb:{0} nack\r\na=rtcp-fb:{0} nack pli\r\na=rtcp-fb:{0} ccm fir\r\n", c.number);
                     }
@@ -1292,15 +1370,11 @@ fn as_offer(plan: &Plan) -> String {
                         let _ = write!(s, "a=rtpmap:{again} rtx/{}\r\na=fmtp:{again} apt={}\r\n", c.clock, c.number);
                     }
                 }
-                let own_layers: Vec<&str> = sends.iter().map(|(rid, ..)| &**rid).filter(|rid| !rid.is_empty()).collect();
-                layers.iter().for_each(|rid| s += &format!("a=rid:{rid} send\r\n"));
-                own_layers.iter().for_each(|rid| s += &format!("a=rid:{rid} recv\r\n"));
-                s += &match (layers.is_empty(), own_layers.is_empty()) {
-                    (true, true) => String::new(),
-                    (false, true) => format!("a=simulcast:send {}\r\n", layers.join(";")),
-                    (true, false) => format!("a=simulcast:recv {}\r\n", own_layers.join(";")),
-                    _ => format!("a=simulcast:send {} recv {}\r\n", layers.join(";"), own_layers.join(";")),
-                };
+                let layers: Vec<&str> = sends.iter().map(|(rid, ..)| &**rid).filter(|rid| !rid.is_empty()).collect();
+                layers.iter().for_each(|rid| s += &format!("a=rid:{rid} recv\r\n"));
+                if !layers.is_empty() {
+                    s += &format!("a=simulcast:recv {}\r\n", layers.join(";"));
+                }
                 for (ssrc, again) in comes {
                     let _ = write!(s, "a=ssrc:{ssrc} cname:x\r\n");
                     if let Some(again) = again {
@@ -1316,6 +1390,23 @@ fn as_offer(plan: &Plan) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_sent_again_is_counted() {
+        let start = Instant::now();
+        let mut line = Again::default();
+        line.bytes = 1000;
+        line.count(1000, start);
+        assert_eq!(line.rate, 0);
+        // 100,000 bytes handed over in a second, 125,000 sent.
+        line.bytes += 100_000;
+        line.count(126_000, start + Duration::from_secs(1));
+        assert_eq!(line.rate, 200_000);
+        // More handed over than has gone out yet.
+        line.bytes += 50_000;
+        line.count(130_000, start + Duration::from_secs(2));
+        assert_eq!(line.rate, 0);
+    }
 
     #[test]
     fn servers() {

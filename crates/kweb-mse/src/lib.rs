@@ -28,7 +28,10 @@ use glib::translate::*;
 use gstreamer as gst;
 use pieces::Pieces;
 
+pub use clean::clean_memory;
+
 mod cdm_video;
+mod clean;
 pub mod decryptor;
 mod pieces;
 
@@ -442,7 +445,15 @@ impl SourceBuffer {
         then.feed(&data);
         let before = pieces.before(&data);
         let data = if before.is_empty() { data } else { [before, &data].concat() };
-        self.append_buffer(gst::Buffer::from_slice(data))?;
+        let mut data = gst::Buffer::from_slice(data);
+        // (The library takes this for an append that failed. By itself it would wait for the rest
+        // of a box that is none, and the page for the end of its append.)
+        if then.is_nonsense() {
+            if let Some(data) = data.get_mut() {
+                data.set_flags(gst::BufferFlags::CORRUPTED);
+            }
+        }
+        self.append_buffer(data)?;
         *pieces = then;
         Ok(())
     }
@@ -469,6 +480,7 @@ impl SourceBuffer {
         // may fill, which `outcome` then takes.
         unsafe { outcome(ffi::kweb_source_buffer_restart_parser(self.raw(), &mut error), error) }?;
         pieces.restarted();
+        pieces.may_leave_out();
         Ok(())
     }
 
@@ -478,6 +490,7 @@ impl SourceBuffer {
         let (Some(start), Some(end)) = (nanoseconds(start), if end == f64::INFINITY { Some(u64::MAX) } else { nanoseconds(end) }) else {
             return Err(Error::Type("not a time".into()));
         };
+        self.1.lock().unwrap().may_leave_out();
         let mut error = std::ptr::null_mut();
         // SAFETY: the library's function, with the C signature declared above; on this object's
         // own GObject, a reference held while `self` lives; `error` is a null `GError` pointer it
@@ -490,6 +503,14 @@ impl SourceBuffer {
         // SAFETY: the library's function, with the C signature declared above; on this object's
         // own GObject, a reference held while `self` lives.
         unsafe { ffi::kweb_source_buffer_get_updating(self.raw()) != glib::ffi::GFALSE }
+    }
+
+    /// Whether whole media came and nothing of it could be read: its header describes sound that
+    /// is none, or its pictures are nonsense. The library's parsers say nothing of that; by
+    /// itself the page would wait for ever.
+    pub fn came_to_nothing(&self) -> bool {
+        let must = self.1.lock().unwrap().must_give_something();
+        must && !self.updating() && self.buffered().is_empty()
     }
 
     /// The stretches of time the buffer has media for, in seconds, in order.
@@ -520,6 +541,7 @@ impl SourceBuffer {
             return Err(Error::Type("not a time".into()));
         }
         let offset = (offset * 1e9).round() as i64;
+        self.1.lock().unwrap().may_leave_out();
         let mut error = std::ptr::null_mut();
         // SAFETY: the library's function, with the C signature declared above; on this object's
         // own GObject, a reference held while `self` lives; `error` is a null `GError` pointer it
@@ -533,6 +555,7 @@ impl SourceBuffer {
         let (Some(start), Some(end)) = (nanoseconds(start), if end == f64::INFINITY { Some(u64::MAX) } else { nanoseconds(end) }) else {
             return Err(Error::Type("not a time".into()));
         };
+        self.1.lock().unwrap().may_leave_out();
         let mut error = std::ptr::null_mut();
         // SAFETY: the library's functions, with the C signatures declared above, on this
         // object's own GObject; each `error` is a null `GError` pointer it may fill, which
@@ -560,6 +583,7 @@ impl SourceBuffer {
 
     pub fn change_type(&self, kind: &str) -> Result<(), Error> {
         let kind = CString::new(kind).map_err(|_| Error::Type("not a type".into()))?;
+        self.1.lock().unwrap().may_leave_out();
         let mut error = std::ptr::null_mut();
         // SAFETY: the library's function, with the C signature declared above; on this object's
         // own GObject, a reference held while `self` lives; `kind` is a NUL-terminated CString

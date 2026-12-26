@@ -152,3 +152,36 @@ kweb_mse_event_queue_push (KwebMseEventQueue * self, GstDataQueueItem * item)
   g_return_val_if_fail (item != NULL, FALSE);
   return gst_data_queue_push (self->queue, item);
 }
+
+static void
+let_go_now (gpointer object, G_GNUC_UNUSED gpointer user_data)
+{
+  g_object_unref (object);
+}
+
+/* kweb: gives back a reference to a source buffer (or what may be the last to hold one)
+ * without being the one that ends it. The end of a source buffer waits for the threads
+ * of its append pipeline, and those take the locks of the media source and of the source
+ * element: so it must not come on such a thread, nor with such a lock held. Both looked
+ * through the media source's source buffers, holding each for a moment, and were the last
+ * to hold it when a page let go of its video in that moment. Where this is the last
+ * reference, a thread of its own gives it back. (No more than g_object_unref does itself
+ * while there are others; nothing here has toggle references.) */
+void
+kweb_mse_let_go (gpointer object)
+{
+  g_return_if_fail (G_IS_OBJECT (object));
+  gint *count = (gint *) & G_OBJECT (object)->ref_count;
+  for (gint before = g_atomic_int_get (count); before > 1;
+      before = g_atomic_int_get (count)) {
+    if (g_atomic_int_compare_and_exchange (count, before, before - 1)) {
+      return;
+    }
+  }
+  static gsize pool = 0;
+  if (g_once_init_enter (&pool)) {
+    g_once_init_leave (&pool, (gsize) g_thread_pool_new (let_go_now, NULL, 1,
+            FALSE, NULL));
+  }
+  g_thread_pool_push ((GThreadPool *) pool, object, NULL);
+}

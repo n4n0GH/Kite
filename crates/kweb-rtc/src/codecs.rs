@@ -1,5 +1,6 @@
 //! Which ways of packing sound and pictures there are, with the numbers Firefox gives them.
 
+use crate::jsep::Way;
 use crate::sdp::{parameter, Format};
 use crate::Kind;
 
@@ -23,7 +24,7 @@ const fn pictures(number: u8, name: &'static str, parameters: &'static str, agai
 }
 
 /// In the order they are preferred.
-pub const ALL: [Codec; 11] = [
+pub const ALL: [Codec; 14] = [
     sound(109, "opus", 48000, 2, "maxplaybackrate=48000;stereo=1;useinbandfec=1"),
     sound(9, "G722", 8000, 1, ""),
     sound(0, "PCMU", 8000, 1, ""),
@@ -35,6 +36,9 @@ pub const ALL: [Codec; 11] = [
     pictures(97, "H264", "profile-level-id=42e01f;level-asymmetry-allowed=1", 98),
     pictures(105, "H264", "profile-level-id=42001f;level-asymmetry-allowed=1;packetization-mode=1", 106),
     pictures(103, "H264", "profile-level-id=42001f;level-asymmetry-allowed=1", 104),
+    pictures(99, "AV1", "profile=0;level-idx=9;tier=0", 100),
+    Codec { again: None, ..pictures(123, "ulpfec", "", 0) },
+    pictures(122, "red", "", 119),
 ];
 
 /// What is sent about what has come, for pictures. (For sound it is the last only.)
@@ -58,8 +62,24 @@ impl Codec {
                 mode(self.parameters) == mode(&format.parameters) && profile(self.parameters) == profile(&format.parameters)
             }
             "VP9" => format.parameter("profile-id").unwrap_or("0") == "0",
+            "AV1" => format.parameter("profile").unwrap_or("0") == "0",
             _ => true,
         }
+    }
+
+    /// Whether it is the same, whatever numbers it has.
+    pub fn is_same(&self, other: &Codec) -> bool {
+        (self.kind, self.name, self.parameters) == (other.kind, other.name, other.parameters)
+    }
+
+    /// Not pictures by itself: what the others are wrapped in, to mend what is lost.
+    pub fn is_wrapping(&self) -> bool {
+        matches!(self.name, "red" | "ulpfec")
+    }
+
+    /// Whether sound or pictures can go as this: it isn't a wrapping, and not the keys of a telephone.
+    pub fn is_whole(&self) -> bool {
+        !self.is_wrapping() && self.name != "telephone-event"
     }
 
     pub fn mime(&self) -> String {
@@ -67,18 +87,32 @@ impl Codec {
     }
 }
 
-/// Header extensions: number, whether only as one that comes, name.
-pub const EXTENSIONS: [(Kind, u8, bool, &str); 8] = [
-    (Kind::Audio, 1, false, "urn:ietf:params:rtp-hdrext:ssrc-audio-level"),
-    (Kind::Audio, 3, false, MID),
-    (Kind::Audio, 7, false, TRANSPORT_CC),
-    (Kind::Video, 3, false, MID),
-    (Kind::Video, 4, false, "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time"),
-    (Kind::Video, 5, false, "urn:ietf:params:rtp-hdrext:toffset"),
-    (Kind::Video, 7, false, TRANSPORT_CC),
-    (Kind::Video, 8, false, "urn:3gpp:video-orientation"),
+/// A header extension: for which kind (none: for both), its number, which ways it is used.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Extension {
+    pub kind: Option<Kind>,
+    pub number: u8,
+    pub way: Way,
+    pub name: &'static str,
+}
+
+const fn extension(kind: Option<Kind>, number: u8, way: Way, name: &'static str) -> Extension {
+    Extension { kind, number, way, name }
+}
+
+/// Those there are from the beginning. (`DEPENDENCIES`, `RID` and `RID_AGAIN` come once they are wanted.)
+pub const EXTENSIONS: [Extension; 8] = [
+    extension(Some(Kind::Audio), 1, Way::Both, "urn:ietf:params:rtp-hdrext:ssrc-audio-level"),
+    extension(Some(Kind::Audio), 2, Way::Receive, "urn:ietf:params:rtp-hdrext:csrc-audio-level"),
+    extension(None, 3, Way::Both, MID),
+    extension(Some(Kind::Video), 4, Way::Both, "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time"),
+    extension(Some(Kind::Video), 5, Way::Both, "urn:ietf:params:rtp-hdrext:toffset"),
+    extension(Some(Kind::Video), 6, Way::Receive, "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"),
+    extension(None, 7, Way::Both, TRANSPORT_CC),
+    extension(Some(Kind::Video), 8, Way::Both, "urn:3gpp:video-orientation"),
 ];
 pub const MID: &str = "urn:ietf:params:rtp-hdrext:sdes:mid";
 pub const TRANSPORT_CC: &str = "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01";
+pub const DEPENDENCIES: &str = "https://aomediacodec.github.io/av1-rtp-spec/#dependency-descriptor-rtp-header-extension";
 pub const RID: &str = "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id";
 pub const RID_AGAIN: &str = "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id";

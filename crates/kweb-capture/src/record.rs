@@ -66,8 +66,9 @@ impl Format {
             None => &[],
         };
         let mux = if format.container == Container::WebM { "webmmux" } else { "oggmux" };
-        let all_there =
-            [mux, "opusenc", "audioconvert", "audioresample", "videoconvert"].iter().chain(elements).all(|name| gst::ElementFactory::find(name).is_some());
+        // (Asked before anything else of GStreamer, it ended the page's process.)
+        let all_there = gst::init().is_ok()
+            && [mux, "opusenc", "audioconvert", "audioresample", "videoconvert"].iter().chain(elements).all(|name| gst::ElementFactory::find(name).is_some());
         all_there.then_some(format)
     }
 

@@ -18,6 +18,7 @@
 
 mod again;
 mod shared_set;
+pub mod talk;
 pub mod theirs;
 mod wire;
 
@@ -161,16 +162,9 @@ impl Door {
     /// number as an argument (see [`enter`]), followed by what [`tell_at_start`] has for it. The door has to stay until it is started,
     /// and to be dropped then: it is by nobody having this end that its end is noticed.
     pub fn hand_to(&self, command: &mut std::process::Command) {
-        use std::os::fd::{AsRawFd, BorrowedFd};
-        use std::os::unix::process::CommandExt;
-        let fd = self.child.as_raw_fd();
-        command.arg(fd.to_string());
+        talk::hand_to(command, &self.child);
         if let Some(more) = *AT_START.read().unwrap_or_else(|e| e.into_inner()) {
             command.args(more(self.number));
-        }
-        // SAFETY: between fork and exec only a system call, on a file descriptor that is open.
-        unsafe {
-            command.pre_exec(move || Ok(rustix::io::fcntl_setfd(BorrowedFd::borrow_raw(fd), rustix::io::FdFlags::empty())?));
         }
     }
 }
@@ -281,6 +275,17 @@ pub fn has_begun(number: u64, system: u32) {
 /// The page processes there are, as the system calls them.
 pub fn in_system() -> Vec<u32> {
     locked(&PAGES).values().filter_map(|page| page.system).collect()
+}
+
+/// Ends the page process that the system calls so, if there is one, for keeping Kite waiting: its
+/// tabs show that it has gone.
+pub fn end_stuck(system: u32) {
+    if let Some((number, _)) = locked(&PAGES).iter().find(|(_, page)| page.system == Some(system)) {
+        log::error!("Page process {number} does not read what it is told, and is ended");
+        if let Some(process) = rustix::process::Pid::from_raw(system as i32) {
+            let _ = rustix::process::kill_process(process, rustix::process::Signal::KILL);
+        }
+    }
 }
 
 /// Whose pages the page process of this number has, if it is still there.

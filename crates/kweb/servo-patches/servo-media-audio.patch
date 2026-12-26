@@ -1037,9 +1037,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/context.rs b/servo-media-audio/context.rs
 --- a/servo-media-audio/context.rs
 +++ b/servo-media-audio/context.rs
-@@ -4,10 +4,12 @@
+@@ -3,11 +3,14 @@
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
  use std::cell::Cell;
++use std::collections::VecDeque;
  use std::sync::mpsc::{self, Sender};
 -use std::sync::{Arc, Mutex};
 +use std::sync::atomic::{AtomicU64, Ordering};
@@ -1051,7 +1053,48 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  use servo_media_traits::{BackendMsg, ClientContextId, MediaInstance, MediaInstanceError};
  
  use crate::AudioBackend;
-@@ -123,8 +125,16 @@
+@@ -17,6 +20,40 @@
+ use crate::render_thread::{AudioRenderThread, AudioRenderThreadMsg, SinkEosCallback};
+ use crate::sink::AudioSinkError;
+ 
++/// (kweb) The files that wait to be decoded, and how many threads are at it. Each had a thread
++/// of its own at once, and its decoder's threads: a page with tens of thousands of files ended
++/// its process, which can't do without the next thread.
++static TO_DECODE: Mutex<(VecDeque<Box<dyn FnOnce() + Send>>, usize)> = Mutex::new((VecDeque::new(), 0));
++/// The most files decoded at the same time.
++const MOST_AT_ONCE: usize = 8;
++
++fn decode_in_turn(file: Box<dyn FnOnce() + Send>) {
++    let next = || {
++        let mut to_decode = TO_DECODE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++        let file = to_decode.0.pop_front();
++        if file.is_none() {
++            to_decode.1 -= 1;
++        }
++        file
++    };
++    let mut to_decode = TO_DECODE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    to_decode.0.push_back(file);
++    if to_decode.1 >= MOST_AT_ONCE {
++        return;
++    }
++    let started = Builder::new().name("AudioDecoder".to_owned()).spawn(move || {
++        while let Some(file) = next() {
++            // (One that panics doesn't take the thread's place away from the others.)
++            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(file));
++        }
++    });
++    match started {
++        Ok(_) => to_decode.1 += 1,
++        // (It waits for one of the others, or the next one's.)
++        Err(error) => log::warn!("kweb: no thread to decode a sound with: {error}"),
++    }
++}
++
+ /// Describes the state of the audio context on the control thread.
+ #[derive(Clone, Copy, Debug, PartialEq, MallocSizeOf)]
+ pub enum ProcessingState {
+@@ -123,8 +160,16 @@
      sender: Sender<AudioRenderThreadMsg>,
      /// State of the audio context on the control thread.
      state: Cell<ProcessingState>,
@@ -1070,7 +1113,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      /// Number of samples that will be played in one second.
      sample_rate: f32,
      /// The identifier of an AudioDestinationNode with a single input
-@@ -135,6 +145,18 @@
+@@ -135,6 +180,18 @@
      make_decoder: Arc<dyn Fn() -> Box<dyn AudioDecoder> + Sync + Send>,
  }
  
@@ -1089,7 +1132,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  #[derive(Debug)]
  pub struct AudioContextError;
  
-@@ -167,6 +189,8 @@
+@@ -167,6 +224,8 @@
          let dest_node = graph.dest_id();
          let listener = graph.listener_id();
  
@@ -1098,7 +1141,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let (init_sender, init_receiver) = mpsc::channel();
          Builder::new()
              .name("AudioRenderThread".to_owned())
-@@ -178,6 +202,7 @@
+@@ -178,6 +237,7 @@
                      graph,
                      options,
                      init_sender,
@@ -1106,7 +1149,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                  )
              })
              .expect("Failed to spawn AudioRenderThread");
-@@ -191,7 +216,9 @@
+@@ -191,7 +251,9 @@
              backend_chan,
              sender,
              state: Cell::new(ProcessingState::Suspended),
@@ -1117,7 +1160,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              sample_rate,
              dest_node,
              listener,
-@@ -212,22 +239,48 @@
+@@ -212,22 +274,48 @@
      }
  
      pub fn current_time(&self) -> f64 {
@@ -1179,6 +1222,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      // Resume audio processing.
+@@ -307,14 +395,11 @@
+             sample_rate: self.sample_rate,
+         };
+         let make_decoder = self.make_decoder.clone();
+-        Builder::new()
+-            .name("AudioDecoder".to_owned())
+-            .spawn(move || {
+-                let audio_decoder = make_decoder();
++        decode_in_turn(Box::new(move || {
++            let audio_decoder = make_decoder();
+ 
+-                audio_decoder.decode(data, callbacks, Some(options));
+-            })
+-            .unwrap();
++            audio_decoder.decode(data, callbacks, Some(options));
++        }));
+     }
+ 
+     pub fn set_eos_callback(&self, callback: SinkEosCallback) {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/convolver_node.rs b/servo-media-audio/convolver_node.rs
 --- a/servo-media-audio/convolver_node.rs
 +++ b/servo-media-audio/convolver_node.rs
@@ -1215,6 +1277,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let input_block = &inputs.blocks[0];
  
          // <https://webaudio.github.io/web-audio-api/#Convolution-channel-configurations>
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/decoder.rs b/servo-media-audio/decoder.rs
+--- a/servo-media-audio/decoder.rs
++++ b/servo-media-audio/decoder.rs
+@@ -43,6 +43,7 @@
+         }
+     }
+ 
++    /// (kweb) `channel` is its number, all channels get as much; it was a mask of its place.
+     pub fn progress(&self, buffer: Box<dyn AsRef<[f32]>>, channel: u32) {
+         if let Some(callback) = self.progress.as_ref() {
+             callback(buffer, channel);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/delay_node/mod.rs b/servo-media-audio/delay_node/mod.rs
 --- a/servo-media-audio/delay_node/mod.rs
 +++ b/servo-media-audio/delay_node/mod.rs
@@ -1883,7 +1956,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      fn remove_by_output(&mut self, output_idx: PortIndex<OutputPort>) {
          self.connections.retain(|i| i.output_idx != output_idx)
      }
-@@ -181,31 +215,82 @@
+@@ -181,31 +215,84 @@
  
  impl AudioGraph {
      pub fn new(channel_count: u8) -> Self {
@@ -1935,8 +2008,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        if id == self.dest_id || id == self.listener_id {
 +            return;
 +        }
-+        if let Some(index) = self.index(id) {
-+            self.graph[index].released.set(true);
++        if let Some(index) = self.index(id) &&
++            let Some(node) = self.graph.node_weight(index)
++        {
++            node.released.set(true);
 +            self.maybe_unheard.push(index);
 +            self.changed = true;
          }
@@ -1977,7 +2052,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              .map(|e| e.id());
          if let Some(e) = edge {
              // .find(|e| e.weight().has_between(out.1, inp.1));
-@@ -219,8 +304,7 @@
+@@ -219,8 +306,7 @@
              w.connections.push(Connection::new(inp.1, out.1))
          } else {
              // add a new edge
@@ -1987,7 +2062,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
      }
  
-@@ -228,9 +312,18 @@
+@@ -228,9 +314,18 @@
      ///
      /// <https://webaudio.github.io/web-audio-api/#dom-audionode-disconnect>
      pub fn disconnect_all_from(&mut self, node: NodeId) {
@@ -2008,7 +2083,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
      }
  
-@@ -238,19 +331,24 @@
+@@ -238,19 +333,24 @@
      ///
      /// <https://webaudio.github.io/web-audio-api/#dom-audionode-disconnect-output>
      pub fn disconnect_output(&mut self, out: PortId<OutputPort>) {
@@ -2035,7 +2110,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              }
          }
      }
-@@ -259,10 +357,14 @@
+@@ -259,10 +359,14 @@
      ///
      /// <https://webaudio.github.io/web-audio-api/#dom-audionode-disconnect-destinationnode>
      pub fn disconnect_between(&mut self, from: NodeId, to: NodeId) {
@@ -2052,7 +2127,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              .map(|e| e.id());
          if let Some(i) = edge {
              self.graph.remove_edge(i);
-@@ -273,10 +375,14 @@
+@@ -273,10 +377,14 @@
      ///
      /// <https://webaudio.github.io/web-audio-api/#dom-audionode-disconnect-destinationnode-output>
      pub fn disconnect_output_between(&mut self, out: PortId<OutputPort>, to: NodeId) {
@@ -2069,7 +2144,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              .map(|e| e.id());
          if let Some(edge) = edge {
              let mut e = self
-@@ -285,7 +391,7 @@
+@@ -285,7 +393,7 @@
                  .expect("Edge index is known to exist");
              e.remove_by_output(out.1);
              if !e.connections.is_empty() {
@@ -2078,7 +2153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              }
          }
      }
-@@ -296,10 +402,14 @@
+@@ -296,10 +404,14 @@
      ///
      /// <https://webaudio.github.io/web-audio-api/#dom-audionode-disconnect-destinationparam>
      pub fn disconnect_to(&mut self, node: NodeId, inp: PortId<InputPort>) {
@@ -2095,7 +2170,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              .map(|e| e.id());
          if let Some(edge) = edge {
              let mut e = self
-@@ -308,7 +418,7 @@
+@@ -308,7 +420,7 @@
                  .expect("Edge index is known to exist");
              e.remove_by_input(inp.1);
              if !e.connections.is_empty() {
@@ -2104,7 +2179,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              }
          }
      }
-@@ -322,10 +432,14 @@
+@@ -322,10 +434,14 @@
          out: PortId<OutputPort>,
          inp: PortId<InputPort>,
      ) {
@@ -2121,7 +2196,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              .map(|e| e.id());
          if let Some(edge) = edge {
              let mut e = self
-@@ -334,7 +448,7 @@
+@@ -334,7 +450,7 @@
                  .expect("Edge index is known to exist");
              e.remove_by_pair(out.1, inp.1);
              if !e.connections.is_empty() {
@@ -2130,7 +2205,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              }
          }
      }
-@@ -349,6 +463,7 @@
+@@ -349,6 +465,7 @@
      /// Add additional terminator nodes
      pub fn add_extra_dest(&mut self, dest: NodeId) {
          self.dests.push(dest);
@@ -2138,7 +2213,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      /// Get the id of the AudioListener in this graph
-@@ -368,27 +483,21 @@
+@@ -368,27 +485,24 @@
      /// <https://webaudio.github.io/web-audio-api/#rendering-loop>
      pub fn process(&mut self, info: &BlockInfo) -> Chunk {
          // Step 4.2. Order the AudioNodes of the BaseAudioContext to be processed.
@@ -2166,16 +2241,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 -            visit.move_to(dest.0);
 -
 -            while let Some(ix) = visit.next(reversed) {
+-                let mut curr = self.graph[ix].node.borrow_mut();
 +        {
 +            for &ix in &self.order {
-                 let mut curr = self.graph[ix].node.borrow_mut();
++                let Some(node) = self.graph.node_weight(ix) else {
++                    continue; // (kweb) See `activity`.
++                };
++                let mut curr = node.node.borrow_mut();
  
 -                if cycle_nodes.contains(&ix) {
 +                if self.cycle_nodes.contains(&ix) {
                      // Step 4.2.7. If nodes contains cycles, mute all the AudioNodes
                      // that are part of this cycle, and remove them from nodes.
                      let chunk = curr.as_mut().mute_node();
-@@ -424,11 +533,10 @@
+@@ -424,11 +538,10 @@
                  for edge in self.graph.edges_directed(ix, Direction::Incoming) {
                      let edge = edge.weight();
                      for connection in &edge.connections {
@@ -2191,7 +2270,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
                          match connection.input_idx {
                              PortIndex::Port(idx) => {
-@@ -488,7 +596,23 @@
+@@ -488,7 +601,23 @@
                  }
  
                  // actually run the node engine
@@ -2215,7 +2294,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
                  assert_eq!(out.len(), curr.output_count() as usize);
                  if curr.output_count() == 0 {
-@@ -534,8 +658,18 @@
+@@ -534,17 +663,223 @@
                  }
              }
          }
@@ -2231,11 +2310,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        }
          // The destination node stores its output on itself, extract it.
 -        self.graph[self.dest_id.0]
-+        self.graph[self.nodes[&self.dest_id]]
-             .node
-             .borrow_mut()
-             .destination_data()
-@@ -543,8 +677,187 @@
+-            .node
+-            .borrow_mut()
+-            .destination_data()
+-            .expect("Destination node should have data cached")
++        // (kweb: it is always there and always computed. Else: silence, and no end of the thread.)
++        self.index(self.dest_id)
++            .and_then(|ix| self.graph.node_weight(ix))
++            .and_then(|node| node.node.borrow_mut().destination_data())
++            .unwrap_or_else(Chunk::explicit_silence)
      }
  
      /// Obtain a mutable reference to a node
@@ -2244,7 +2327,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    ///
 +    /// (kweb) Unless it is gone.
 +    pub(crate) fn node_mut(&self, id: NodeId) -> Option<RefMut<'_, Box<dyn AudioNodeEngine>>> {
-+        Some(self.graph[self.index(id)?].node.borrow_mut())
++        Some(self.graph.node_weight(self.index(id)?)?.node.borrow_mut())
 +    }
 +
 +    /// (kweb) Finds what there is to compute, in which order, and drops what will never be
@@ -2266,16 +2349,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +
 +        self.touched.retain(|ix| self.graph.contains_node(*ix));
 +        self.awake.retain(|ix| self.graph.contains_node(*ix));
-+        let live = self.find_live_nodes(info);
++        let mut live = self.find_live_nodes(info);
 +        self.touched.clear();
 +        self.maybe_unheard
 +            .extend(self.awake.iter().copied().filter(|ix| !live.contains(ix)));
-+        self.awake = live.iter().copied().collect();
 +        self.look_again_at = live
 +            .iter()
-+            .filter_map(|ix| self.graph[*ix].fades_until.get())
++            .filter_map(|ix| self.graph.node_weight(*ix)?.fades_until.get())
 +            .min();
 +        self.drop_unheard_nodes(&live);
++        // (One that hears something but is heard by nobody, such as an analyser the page has let
++        // go of, was live and is gone all the same.)
++        live.retain(|ix| self.graph.contains_node(*ix));
++        self.awake = live.iter().copied().collect();
 +
 +        // Each after what it hears, from those something comes of: the destinations, the
 +        // analysers, the page's scripts, and what plays, heard or not (it is to end in time).
@@ -2286,12 +2372,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            self.activity(*ix) == Activity::Playing ||
 +                matches!(
 +                    self.node_type(*ix),
-+                    AudioNodeType::AnalyserNode | AudioNodeType::AudioWorkletNode
++                    Some(AudioNodeType::AnalyserNode | AudioNodeType::AudioWorkletNode)
 +                )
 +        });
 +        let mut roots: Vec<_> = dests.chain(others).collect();
 +        // (The same order of the same graph each time.)
-+        roots[self.dests.len().min(1)..].sort();
++        if let Some((_, others)) = roots.split_first_mut() {
++            others.sort();
++        }
 +        // (All that another one waits for are among those seen that are not done.)
 +        let (mut stack, mut done, mut cycles) = (Vec::new(), FxHashSet::default(), false);
 +        for root in roots {
@@ -2308,7 +2396,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                stack.push((ix, true));
 +                for edge in self.graph.edges_directed(ix, Direction::Incoming) {
 +                    let source = edge.source();
-+                    if live.contains(&source) || self.graph[source].id == self.listener_id {
++                    if live.contains(&source) || self.index(self.listener_id) == Some(source) {
 +                        cycles |= seen.contains(&source) && !done.contains(&source);
 +                        stack.push((source, false));
 +                    }
@@ -2324,12 +2412,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        };
 +    }
 +
-+    fn node_type(&self, ix: NodeIndex<DefaultIx>) -> AudioNodeType {
-+        self.graph[ix].node.borrow().node_type()
++    fn node_type(&self, ix: NodeIndex<DefaultIx>) -> Option<AudioNodeType> {
++        Some(self.graph.node_weight(ix)?.node.borrow().node_type())
 +    }
 +
++    /// What a node does by itself. One that is gone has ended: nothing here may fall over a place
++    /// that is empty by now, as this is the one thread for all sound of the page's process. (Kite
++    /// 1.1.10 fell over one: see the tests.)
 +    fn activity(&self, ix: NodeIndex<DefaultIx>) -> Activity {
-+        self.graph[ix].node.borrow().activity()
++        (self.graph.node_weight(ix))
++            .map_or(Activity::Finished, |node| node.node.borrow().activity())
 +    }
 +
 +    /// The nodes that sound: what plays, what hears it, and what has heard it until lately.
@@ -2341,7 +2433,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        let mut to_do: Vec<_> = candidates()
 +            .filter(|ix| {
 +                matches!(self.activity(*ix), Activity::Playing | Activity::Always) ||
-+                    self.graph[*ix].fades_until.get().is_some_and(|at| at > now)
++                    self.graph
++                        .node_weight(*ix)
++                        .and_then(|node| node.fades_until.get())
++                        .is_some_and(|at| at > now)
 +            })
 +            .collect();
 +        loop {
@@ -2350,8 +2445,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                    continue;
 +                }
 +                for edge in self.graph.edges(ix) {
-+                    if edge.weight().has_audio() {
-+                        let target = &self.graph[edge.target()];
++                    if edge.weight().has_audio() &&
++                        let Some(target) = self.graph.node_weight(edge.target())
++                    {
 +                        target.fed.set(true);
 +                        target.fades_until.set(None);
 +                        to_do.push(edge.target());
@@ -2359,7 +2455,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                }
 +            }
 +            for ix in candidates() {
-+                let node = &self.graph[ix];
++                let Some(node) = self.graph.node_weight(ix) else {
++                    continue;
++                };
 +                if live.contains(&ix) || !node.fed.replace(false) {
 +                    continue;
 +                }
@@ -2396,7 +2494,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                Activity::Idle | Activity::Finished => true,
 +                Activity::Always => !heard,
 +                // (A script does more with what it hears than to pass it on.)
-+                Activity::Passive if self.node_type(ix) == AudioNodeType::AudioWorkletNode => {
++                Activity::Passive
++                    if self.node_type(ix) == Some(AudioNodeType::AudioWorkletNode) =>
++                {
 +                    !hears && !live.contains(&ix)
 +                },
 +                Activity::Passive => !heard || (!hears && !live.contains(&ix)),
@@ -2425,7 +2525,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      /// Detect cycles in this graph and return the indices of their nodes.
-@@ -622,9 +935,13 @@
+@@ -622,9 +957,13 @@
  }
  
  impl Node {
@@ -2440,6 +2540,479 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          }
      }
  }
+@@ -646,3 +985,472 @@
+         }
+     }
+ }
++
++/// (kweb) Graphs built, played and taken apart at random, beside a model that keeps every node for
++/// good and works each one out from what it hears: what is heard must be the same, and nothing may
++/// fall over. (In Kite 1.1.10 a source playing into an analyser that led nowhere, let go of by the
++/// page, ended the thread, and with it all sound of the page's process: found among what sounds,
++/// dropped as nobody hears it, and asked something right after.)
++#[cfg(test)]
++mod tests {
++    use std::sync::Arc;
++    use std::sync::atomic::{AtomicU64, Ordering};
++
++    use super::*;
++    use crate::audio_node::ChannelInfo;
++
++    const QUANTUM: u64 = 128;
++
++    #[derive(Clone, Copy, Debug, PartialEq)]
++    enum Kind {
++        /// Plays for so many quanta once it is started.
++        Source,
++        /// A stream from elsewhere.
++        Always,
++        Passive,
++        Analyser,
++        /// Sounds on for some quanta when it hears nothing any more.
++        Hold(u64),
++        /// The same, but it says so itself, after each quantum.
++        Script,
++        /// Another destination.
++        Sink,
++    }
++
++    /// What the test and the node in the graph both know.
++    #[derive(Default)]
++    struct Shared {
++        /// Of a source: quanta left, and one more. 0: not started; 1: ended.
++        left: AtomicU64,
++        /// The quantum it was last computed for, and what it heard then.
++        computed: AtomicU64,
++        heard: AtomicU64,
++    }
++
++    #[derive(AudioNodeCommon)]
++    struct TestNode {
++        channel_info: ChannelInfo,
++        id: u64,
++        kind: Kind,
++        ports: (u32, u32),
++        shared: Arc<Shared>,
++        state: State,
++    }
++
++    /// What it remembers: the last it heard, and until when that sounds.
++    #[derive(Clone, Copy, Default)]
++    struct State {
++        last: u64,
++        until: u64,
++        busy: u64,
++    }
++
++    /// What comes of what was heard, at port 0.
++    fn result(kind: Kind, id: u64, state: &mut State, heard: u64, at: u64) -> u64 {
++        let changed = |heard: u64| 1 + (heard * 3 + id) % 101;
++        match kind {
++            Kind::Source | Kind::Always => 1 + id % 7,
++            _ if heard > 0 => {
++                (state.last, state.busy) = (heard, 3);
++                state.until = at + if let Kind::Hold(quanta) = kind { quanta } else { 0 };
++                changed(heard)
++            },
++            Kind::Hold(_) if at <= state.until && state.last > 0 => changed(state.last),
++            Kind::Script if state.busy > 0 => {
++                state.busy -= 1;
++                1 + id % 5
++            },
++            _ => 0,
++        }
++    }
++
++    impl AudioNodeEngine for TestNode {
++        fn node_type(&self) -> AudioNodeType {
++            match self.kind {
++                Kind::Analyser => AudioNodeType::AnalyserNode,
++                Kind::Script => AudioNodeType::AudioWorkletNode,
++                _ => AudioNodeType::GainNode,
++            }
++        }
++
++        fn activity(&self) -> Activity {
++            match (self.kind, self.shared.left.load(Ordering::Relaxed)) {
++                (Kind::Source, 0) => Activity::Idle,
++                (Kind::Source, 1) => Activity::Finished,
++                (Kind::Source, _) => Activity::Playing,
++                (Kind::Always, _) => Activity::Always,
++                (Kind::Script, _) if self.state.busy > 0 => Activity::Playing,
++                _ => Activity::Passive,
++            }
++        }
++
++        fn tail(&self, _: f32) -> Tick {
++            let Kind::Hold(quanta) = self.kind else {
++                return Tick(0);
++            };
++            Tick(quanta * QUANTUM)
++        }
++
++        fn input_count(&self) -> u32 {
++            self.ports.0
++        }
++
++        fn output_count(&self) -> u32 {
++            self.ports.1
++        }
++
++        fn process(&mut self, inputs: Chunk, info: &BlockInfo) -> Chunk {
++            let at = info.frame.0 / QUANTUM;
++            let heard = (inputs.blocks.iter().zip(1..))
++                .map(|(block, port)| block.data_chan_frame(0, 0) as u64 * port)
++                .sum();
++            assert_ne!(self.shared.computed.swap(at, Ordering::Relaxed), at, "twice");
++            self.shared.heard.store(heard, Ordering::Relaxed);
++            if self.kind == Kind::Source {
++                self.shared.left.fetch_sub(1, Ordering::Relaxed);
++            }
++            let result = result(self.kind, self.id, &mut self.state, heard, at);
++            let mut out = Chunk::default();
++            for port in 0..self.ports.1 as u64 {
++                out.blocks.push(if result == 0 {
++                    Block::default()
++                } else {
++                    Block::for_vec(vec![(result + port) as f32; QUANTUM as usize])
++                });
++            }
++            out
++        }
++    }
++
++    struct Model {
++        kind: Kind,
++        ports: (u32, u32),
++        shared: Arc<Shared>,
++        /// What it remembers, and what it will if it is computed now. (What leads nowhere isn't, as
++        /// in Chromium: a delay doesn't fill then.)
++        state: State,
++        next: State,
++        /// The page has it.
++        held: bool,
++    }
++
++    /// From a node's output to a node's input.
++    type Wire = (usize, u32, usize, u32);
++
++    struct Random(u64);
++
++    impl Random {
++        fn below(&mut self, end: usize) -> usize {
++            self.0 ^= self.0 << 13;
++            self.0 ^= self.0 >> 7;
++            self.0 ^= self.0 << 17;
++            (self.0 % end as u64) as usize
++        }
++    }
++
++    struct Test {
++        graph: AudioGraph,
++        /// By their ids. (The first two are the graph's own.)
++        nodes: Vec<Option<Model>>,
++        wires: Vec<Wire>,
++        at: u64,
++        /// Whether there may be cycles, and streams, which never end.
++        wild: bool,
++    }
++
++    impl Test {
++        fn new(wild: bool) -> Self {
++            Test {
++                graph: AudioGraph::new(2),
++                nodes: vec![None, None],
++                wires: Vec::new(),
++                at: 1,
++                wild,
++            }
++        }
++
++        fn add(&mut self, kind: Kind, ports: (u32, u32)) -> usize {
++            let (id, shared) = (self.nodes.len(), Arc::new(Shared::default()));
++            let node = TestNode {
++                channel_info: ChannelInfo::default(),
++                id: id as u64,
++                kind,
++                ports,
++                shared: shared.clone(),
++                state: State::default(),
++            };
++            self.graph.add_node(NodeId(id as u32), Box::new(node));
++            if kind == Kind::Sink {
++                self.graph.add_extra_dest(NodeId(id as u32));
++            }
++            self.nodes.push(Some(Model {
++                kind,
++                ports,
++                shared,
++                state: State::default(),
++                next: State::default(),
++                held: true,
++            }));
++            id
++        }
++
++        fn connect(&mut self, wire @ (from, output, to, input): Wire) {
++            let (from, to) = (NodeId(from as u32), NodeId(to as u32));
++            self.graph.add_edge(from.output(output), to.input(input));
++            if !self.wires.contains(&wire) {
++                self.wires.push(wire);
++            }
++        }
++
++        fn start(&mut self, id: usize, quanta: u64) {
++            let shared = &self.nodes[id].as_ref().unwrap().shared;
++            if shared.left.load(Ordering::Relaxed) == 0 {
++                shared.left.store(quanta + 1, Ordering::Relaxed);
++                self.graph.note_change(NodeId(id as u32));
++            }
++        }
++
++        fn release(&mut self, id: usize) {
++            self.nodes[id].as_mut().unwrap().held = false;
++            self.graph.release(NodeId(id as u32));
++        }
++
++        /// One the page has, if there is one like that.
++        fn some(&self, random: &mut Random, like: impl Fn(&Model) -> bool) -> Option<usize> {
++            let fit =
++                |node: &Option<Model>| node.as_ref().is_some_and(|node| node.held && like(node));
++            let all: Vec<_> = (0..self.nodes.len()).filter(|id| fit(&self.nodes[*id])).collect();
++            (!all.is_empty()).then(|| all[random.below(all.len())])
++        }
++
++        fn do_something(&mut self, random: &mut Random) {
++            let id = |id: usize| NodeId(id as u32);
++            match random.below(20) {
++                0..5 => {
++                    let ports = (1 + random.below(3) as u32, 1 + random.below(2) as u32);
++                    match random.below(if self.wild { 9 } else { 8 }) {
++                        0..3 => self.add(Kind::Source, (0, ports.1)),
++                        3 => self.add(Kind::Analyser, (1, 1)),
++                        4 => self.add(Kind::Hold(random.below(6) as u64), ports),
++                        5 => self.add(Kind::Script, ports),
++                        6 if random.below(4) == 0 => self.add(Kind::Sink, (1, 0)),
++                        8 => self.add(Kind::Always, (0, ports.1)),
++                        _ => self.add(Kind::Passive, ports),
++                    };
++                },
++                5..11 => {
++                    let Some(from) = self.some(random, |node| node.ports.1 > 0) else {
++                        return;
++                    };
++                    let output =
++                        random.below(self.nodes[from].as_ref().unwrap().ports.1 as usize) as u32;
++                    if random.below(4) == 0 {
++                        return self.connect((from, output, 0, 0));
++                    }
++                    let Some(to) = self.some(random, |node| node.ports.0 > 0) else {
++                        return;
++                    };
++                    if self.wild || from < to {
++                        let ports = self.nodes[to].as_ref().unwrap().ports.0;
++                        self.connect((from, output, to, random.below(ports as usize) as u32));
++                    }
++                },
++                11..14 => {
++                    if let Some(source) = self.some(random, |node| node.kind == Kind::Source) {
++                        self.start(source, 1 + random.below(12) as u64);
++                    }
++                },
++                14..17 => {
++                    if let Some(id) = self.some(random, |node| node.kind != Kind::Sink) {
++                        self.release(id);
++                    }
++                },
++                _ => {
++                    // (One that is there, in most cases. The page has both its ends.)
++                    let held = |id: usize| self.nodes[id].as_ref().is_none_or(|node| node.held);
++                    let all: Vec<_> =
++                        self.wires.iter().filter(|wire| held(wire.0) && held(wire.2)).collect();
++                    if all.is_empty() {
++                        return;
++                    }
++                    let (from, output, to, input) = *all[random.below(all.len())];
++                    let (out, inp) = (id(from).output(output), id(to).input(input));
++                    let what = random.below(6);
++                    match what {
++                        0 => self.graph.disconnect_all_from(id(from)),
++                        1 => self.graph.disconnect_output(out),
++                        2 => self.graph.disconnect_between(id(from), id(to)),
++                        3 => self.graph.disconnect_output_between(out, id(to)),
++                        4 => self.graph.disconnect_to(id(from), inp),
++                        _ => self.graph.disconnect_output_between_to(out, inp),
++                    }
++                    self.wires.retain(|wire| {
++                        let stays = [
++                            false,
++                            wire.1 != output,
++                            wire.2 != to,
++                            wire.1 != output || wire.2 != to,
++                            wire.2 != to || wire.3 != input,
++                            wire.1 != output || wire.2 != to || wire.3 != input,
++                        ];
++                        wire.0 != from || stays[what]
++                    });
++                },
++            }
++        }
++
++        /// Whether sound of this node comes back to it.
++        fn in_cycle(&self, id: usize) -> bool {
++            let (mut seen, mut to_do) = (vec![false; self.nodes.len()], vec![id]);
++            while let Some(from) = to_do.pop() {
++                for wire in self.wires.iter().filter(|wire| wire.0 == from) {
++                    if wire.2 == id {
++                        return true;
++                    }
++                    if !std::mem::replace(&mut seen[wire.2], true) {
++                        to_do.push(wire.2);
++                    }
++                }
++            }
++            false
++        }
++
++        /// What a node hears: the model's answer.
++        fn heard(&mut self, id: usize, results: &mut Vec<Option<u64>>) -> u64 {
++            let wires: Vec<_> = self.wires.iter().filter(|wire| wire.2 == id).copied().collect();
++            let mut sum = 0;
++            for (from, output, _, input) in wires {
++                let result = self.result(from, results);
++                if result > 0 {
++                    sum += (result + output as u64) * (input as u64 + 1);
++                }
++            }
++            sum
++        }
++
++        fn result(&mut self, id: usize, results: &mut Vec<Option<u64>>) -> u64 {
++            if let Some(result) = results[id] {
++                return result;
++            }
++            let result = if self.in_cycle(id) {
++                0
++            } else {
++                let heard = self.heard(id, results);
++                let (at, node) = (self.at, self.nodes[id].as_mut().unwrap());
++                node.next = node.state;
++                if node.kind == Kind::Source && node.shared.left.load(Ordering::Relaxed) < 2 {
++                    0
++                } else {
++                    result(node.kind, id as u64, &mut node.next, heard, at)
++                }
++            };
++            results[id] = Some(result);
++            result
++        }
++
++        fn play(&mut self) {
++            // (First the model: the sources in the graph count their quanta.)
++            let mut results = vec![None; self.nodes.len()];
++            let expected = self.heard(0, &mut results);
++            let mut hears = Vec::new();
++            for id in 2..self.nodes.len() {
++                self.result(id, &mut results);
++                if !self.in_cycle(id) {
++                    hears.push((id, self.heard(id, &mut results)));
++                }
++            }
++            let info = BlockInfo { sample_rate: 44100., frame: Tick(self.at * QUANTUM), time: 0. };
++            let out = self.graph.process(&info);
++            assert_eq!(out.blocks[0].data_chan_frame(0, 0) as u64, expected);
++            for (id, heard) in hears {
++                let node = self.nodes[id].as_mut().unwrap();
++                let looks = matches!(node.kind, Kind::Sink | Kind::Script | Kind::Analyser);
++                if node.shared.computed.load(Ordering::Relaxed) == self.at {
++                    assert_eq!(node.shared.heard.load(Ordering::Relaxed), heard, "{id}");
++                    node.state = node.next;
++                } else {
++                    assert!(heard == 0 || !looks || !node.held, "{id} was left out");
++                }
++            }
++            self.at += 1;
++        }
++    }
++
++    #[test]
++    fn a_node_that_hears_and_is_let_go_of() {
++        for kind in [Kind::Analyser, Kind::Passive, Kind::Hold(3), Kind::Script] {
++            let mut test = Test::new(false);
++            let source = test.add(Kind::Source, (0, 1));
++            let node = test.add(kind, (1, 1));
++            test.connect((source, 0, node, 0));
++            test.connect((source, 0, 0, 0));
++            test.start(source, 5);
++            test.play();
++            test.release(node);
++            (0..15).for_each(|_| test.play());
++        }
++    }
++
++    /// Whatever list still names a node that is gone, or that another one has the place of.
++    #[test]
++    fn places_of_nodes_that_are_gone() {
++        for others in [0, 5] {
++            let mut test = Test::new(false);
++            let source = test.add(Kind::Source, (0, 1));
++            let nodes: Vec<_> = (0..4).map(|_| test.add(Kind::Hold(3), (1, 1))).collect();
++            for node in &nodes {
++                test.connect((source, 0, *node, 0));
++                test.connect((*node, 0, 0, 0));
++            }
++            test.start(source, 50);
++            test.play();
++            let graph = &mut test.graph;
++            let gone: Vec<_> =
++                nodes.iter().map(|id| graph.index(NodeId(*id as u32)).unwrap()).collect();
++            gone.iter().for_each(|ix| graph.remove(*ix));
++            // (As if none of that had been noted: the old order is gone through once more.)
++            graph.changed = false;
++            let info = |at| BlockInfo { sample_rate: 44100., frame: Tick(at * QUANTUM), time: 0. };
++            assert_eq!(graph.process(&info(2)).blocks[0].data_chan_frame(0, 0), 0.);
++            (0..others).for_each(|_| _ = test.add(Kind::Analyser, (1, 1)));
++            let graph = &mut test.graph;
++            for list in
++                [&mut graph.awake, &mut graph.touched, &mut graph.maybe_unheard, &mut graph.order]
++            {
++                list.extend(&gone);
++            }
++            graph.cycle_nodes.extend(&gone);
++            graph.changed = true;
++            graph.process(&info(3));
++            assert!(gone.iter().all(|ix| graph.activity(*ix) != Activity::Playing));
++            graph.process(&info(4));
++        }
++    }
++
++    #[test]
++    fn graphs_at_random() {
++        for seed in 1..=600 {
++            let (mut test, mut random) =
++                (Test::new(seed % 2 == 0), Random(0x9E3779B97F4A7C15u64.wrapping_mul(seed)));
++            for _ in 0..120 {
++                for _ in 0..random.below(5) {
++                    test.do_something(&mut random);
++                }
++                test.play();
++            }
++            if test.wild {
++                continue;
++            }
++            // Nothing stays that can't be heard any more.
++            for id in 2..test.nodes.len() {
++                let node = test.nodes[id].as_ref().unwrap();
++                if node.held && node.kind != Kind::Sink {
++                    test.release(id);
++                }
++            }
++            (0..60).for_each(|_| test.play());
++            let sinks = test.nodes.iter().flatten().filter(|node| node.kind == Kind::Sink).count();
++            assert_eq!(test.graph.counts().0, 2 + sinks, "seed {seed}");
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/iir_filter_node.rs b/servo-media-audio/iir_filter_node.rs
 --- a/servo-media-audio/iir_filter_node.rs
 +++ b/servo-media-audio/iir_filter_node.rs
@@ -2525,16 +3098,132 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/media_element_source_node.rs b/servo-media-audio/media_element_source_node.rs
 --- a/servo-media-audio/media_element_source_node.rs
 +++ b/servo-media-audio/media_element_source_node.rs
-@@ -10,7 +10,7 @@
+@@ -2,41 +2,111 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
+-use std::collections::HashMap;
+-use std::collections::hash_map::Entry;
++use std::collections::VecDeque;
+ use std::sync::mpsc::Sender;
+ use std::sync::{Arc, Mutex};
+ 
  use malloc_size_of_derive::MallocSizeOf;
  use player::audio::AudioRenderer;
  
 -use crate::audio_node::{AudioNodeEngine, AudioNodeType, BlockInfo, ChannelInfo};
+-use crate::block::{Block, Chunk, FRAMES_PER_BLOCK};
 +use crate::audio_node::{Activity, AudioNodeEngine, AudioNodeType, BlockInfo, ChannelInfo};
- use crate::block::{Block, Chunk, FRAMES_PER_BLOCK};
++use crate::block::{Block, Chunk, FRAMES_PER_BLOCK_USIZE};
  
  #[derive(Debug, Clone, MallocSizeOf)]
-@@ -54,6 +54,10 @@
+ pub enum MediaElementSourceNodeMessage {
+     GetAudioRenderer(Sender<Arc<Mutex<dyn AudioRenderer>>>),
+ }
+ 
++/// (kweb) How much silence goes before the first sound, in seconds: what the next piece may be
++/// late by.
++const AHEAD: f32 = 0.05;
++
++/// (kweb) How much more than the last piece may wait, in seconds. What is more is late by then:
++/// the player's clock and the sound card's don't run alike.
++const MOST_WAITING: f32 = 0.2;
++
++/// (kweb) The sound a player gave and the graph hasn't played yet.
++///
++/// All a player ever gave was kept here, for as long as the graph was: 1.3 GB an hour. And a graph
++/// that began to take it later played it from the beginning.
++#[derive(MallocSizeOf)]
++struct WaitingSound {
++    /// The samples of all channels for one moment after another.
++    samples: VecDeque<f32>,
++    channels: usize,
++    sample_rate: f32,
++    /// How many moments came since the graph took some.
++    not_taken: usize,
++}
++
++impl WaitingSound {
++    fn moments(&self, seconds: f32) -> usize {
++        (seconds * self.sample_rate) as usize
++    }
++
++    fn put(&mut self, samples: &[f32], channels: usize) {
++        if channels == 0 || samples.is_empty() {
++            return;
++        }
++        let new = samples.len() / channels;
++        let most = new + self.moments(MOST_WAITING);
++        self.not_taken += new;
++        if channels != self.channels || self.not_taken > most {
++            self.samples.clear();
++            self.channels = channels;
++        }
++        if self.samples.is_empty() {
++            let ahead = self.moments(AHEAD) * channels;
++            self.samples.resize(ahead, 0.);
++        }
++        self.samples.extend(&samples[..new * channels]);
++        let waiting = self.samples.len() / channels;
++        if waiting > most {
++            let enough = new + self.moments(AHEAD);
++            self.samples.drain(..(waiting - enough) * channels);
++        }
++    }
++
++    /// The next block. Silence when there is none: the player is paused, or late.
++    fn take(&mut self) -> Block {
++        self.not_taken = 0;
++        if self.samples.is_empty() {
++            return Block::default();
++        }
++        let channels = self.channels;
++        let mut block = Block::for_channels_explicit(channels as u8);
++        let here = (self.samples.len() / channels).min(FRAMES_PER_BLOCK_USIZE);
++        let data = block.data_mut();
++        for (index, sample) in self.samples.drain(..here * channels).enumerate() {
++            data[(index % channels) * FRAMES_PER_BLOCK_USIZE + index / channels] = sample;
++        }
++        block
++    }
++}
++
+ #[derive(AudioNodeCommon)]
+ pub(crate) struct MediaElementSourceNode {
+     channel_info: ChannelInfo,
+     renderer: Arc<Mutex<dyn AudioRenderer>>,
+-    buffers: Arc<Mutex<Vec<Vec<f32>>>>,
+-    playback_offset: usize,
++    waiting: Arc<Mutex<WaitingSound>>,
+ }
+ 
+ impl MediaElementSourceNode {
+-    pub fn new(channel_info: ChannelInfo) -> Self {
+-        let buffers = Arc::new(Mutex::new(Vec::new()));
+-        let renderer = Arc::new(Mutex::new(MediaElementSourceNodeRenderer::new(
+-            buffers.clone(),
+-        )));
++    pub fn new(channel_info: ChannelInfo, sample_rate: f32) -> Self {
++        let waiting = Arc::new(Mutex::new(WaitingSound {
++            samples: VecDeque::new(),
++            channels: 0,
++            sample_rate,
++            not_taken: 0,
++        }));
++        let renderer = Arc::new(Mutex::new(MediaElementSourceNodeRenderer {
++            waiting: waiting.clone(),
++            sample_rate,
++        }));
+         Self {
+             channel_info,
+             renderer,
+-            buffers,
+-            playback_offset: 0,
++            waiting,
+         }
+     }
+ 
+@@ -54,49 +124,13 @@
          AudioNodeType::MediaElementSourceNode
      }
  
@@ -2544,7 +3233,89 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +
      fn process(&mut self, mut inputs: Chunk, _info: &BlockInfo) -> Chunk {
          debug_assert!(inputs.is_empty());
+-
+-        let buffers = self.buffers.lock().unwrap();
+-        let chans = buffers.len() as u8;
+-
+-        if chans == 0 {
+-            inputs.blocks.push(Default::default());
+-            return inputs;
+-        }
+-
+-        let len = buffers[0].len();
+-
+-        let frames_per_block = FRAMES_PER_BLOCK.0 as usize;
+-        let samples_to_copy = if self.playback_offset + frames_per_block > len {
+-            len - self.playback_offset
+-        } else {
+-            frames_per_block
+-        };
+-        let next_offset = self.playback_offset + samples_to_copy;
+-        if samples_to_copy == FRAMES_PER_BLOCK.0 as usize {
+-            // copy entire chan
+-            let mut block = Block::empty();
+-            for chan in 0..chans {
+-                block.push_chan(&buffers[chan as usize][self.playback_offset..next_offset]);
+-            }
+-            inputs.blocks.push(block)
+-        } else {
+-            // silent fill and copy
+-            let mut block = Block::default();
+-            block.repeat(chans);
+-            block.explicit_repeat();
+-            for chan in 0..chans {
+-                let data = block.data_chan_mut(chan);
+-                let (_, data) = data.split_at_mut(0);
+-                let (data, _) = data.split_at_mut(samples_to_copy);
+-                data.copy_from_slice(&buffers[chan as usize][self.playback_offset..next_offset]);
+-            }
+-            inputs.blocks.push(block)
+-        }
+-
+-        self.playback_offset = next_offset;
+-
++        inputs.blocks.push(self.waiting.lock().unwrap().take());
+         inputs
+     }
  
+@@ -110,30 +144,16 @@
+ #[derive(MallocSizeOf)]
+ struct MediaElementSourceNodeRenderer {
+     #[conditional_malloc_size_of]
+-    buffers: Arc<Mutex<Vec<Vec<f32>>>>,
+-    channels: HashMap<u32, usize>,
++    waiting: Arc<Mutex<WaitingSound>>,
++    sample_rate: f32,
+ }
+ 
+-impl MediaElementSourceNodeRenderer {
+-    pub fn new(buffers: Arc<Mutex<Vec<Vec<f32>>>>) -> Self {
+-        Self {
+-            buffers,
+-            channels: HashMap::new(),
+-        }
++impl AudioRenderer for MediaElementSourceNodeRenderer {
++    fn render(&mut self, samples: &[f32], channels: usize) {
++        self.waiting.lock().unwrap().put(samples, channels);
+     }
+-}
+ 
+-impl AudioRenderer for MediaElementSourceNodeRenderer {
+-    fn render(&mut self, sample: Box<dyn AsRef<[f32]>>, channel_pos: u32) {
+-        let channel = match self.channels.entry(channel_pos) {
+-            Entry::Occupied(entry) => *entry.get(),
+-            Entry::Vacant(entry) => {
+-                let mut buffers = self.buffers.lock().unwrap();
+-                let len = buffers.len();
+-                buffers.resize(len + 1, Vec::new());
+-                *entry.insert(buffers.len())
+-            },
+-        };
+-        self.buffers.lock().unwrap()[channel - 1].extend_from_slice((*sample).as_ref());
++    fn sample_rate(&self) -> f32 {
++        self.sample_rate
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-audio/media_stream_source_node.rs b/servo-media-audio/media_stream_source_node.rs
 --- a/servo-media-audio/media_stream_source_node.rs
 +++ b/servo-media-audio/media_stream_source_node.rs
@@ -3957,9 +4728,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              AudioNodeInit::BiquadFilterNode(options) => {
                  Box::new(BiquadFilterNode::new(options, ch, self.sample_rate))
              },
-@@ -251,9 +265,12 @@
+@@ -249,11 +263,16 @@
+             },
+             AudioNodeInit::ChannelSplitterNode => Box::new(ChannelSplitterNode::new(ch)),
              AudioNodeInit::WaveShaperNode(options) => Box::new(WaveShaperNode::new(options, ch)),
-             AudioNodeInit::MediaElementSourceNode => Box::new(MediaElementSourceNode::new(ch)),
+-            AudioNodeInit::MediaElementSourceNode => Box::new(MediaElementSourceNode::new(ch)),
++            AudioNodeInit::MediaElementSourceNode => {
++                Box::new(MediaElementSourceNode::new(ch, self.sample_rate))
++            },
              AudioNodeInit::IIRFilterNode(options) => Box::new(IIRFilterNode::new(options, ch)),
 +            AudioNodeInit::DynamicsCompressionNode(options) => {
 +                Box::new(DynamicsCompressorNode::new(options, ch, self.sample_rate))
@@ -3971,7 +4747,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          if needs_listener {
              let listener = self.graph.listener_id().output(0);
              self.graph.add_edge(listener, id.listener());
-@@ -261,7 +278,7 @@
+@@ -261,7 +280,7 @@
          if is_dest {
              self.graph.add_extra_dest(id);
          }
@@ -3980,7 +4756,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      fn connect_ports(&mut self, output: PortId<OutputPort>, input: PortId<InputPort>) {
-@@ -269,16 +286,18 @@
+@@ -269,16 +288,18 @@
      }
  
      fn process(&mut self) -> Chunk {
@@ -4004,7 +4780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      fn set_mute(&mut self, val: bool) {
-@@ -290,9 +309,13 @@
+@@ -290,9 +311,13 @@
          let handle_msg = move |context: &mut Self, msg: AudioRenderThreadMsg| -> bool {
              let mut break_loop = false;
              match msg {
@@ -4020,7 +4796,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                  AudioRenderThreadMsg::ConnectPorts(output, input) => {
                      context.connect_ports(output, input);
                  },
-@@ -306,11 +329,21 @@
+@@ -306,11 +331,21 @@
                      let _ = tx.send(context.suspend());
                      break_loop = true;
                  },
@@ -4046,7 +4822,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                  },
                  AudioRenderThreadMsg::SinkNeedData => {
                      // Do nothing. This will simply unblock the thread so we
-@@ -356,10 +389,17 @@
+@@ -356,10 +391,17 @@
              } else {
                  // If we have not pushed enough data into the audio sink yet,
                  // we process the control message queue
@@ -4068,7 +4844,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                      break;
                  }
  
-@@ -375,6 +415,8 @@
+@@ -375,6 +417,8 @@
                      // increment current frame by the render quantum size.
                      self.current_frame += FRAMES_PER_BLOCK;
                      self.current_time = self.current_frame / self.sample_rate as f64;

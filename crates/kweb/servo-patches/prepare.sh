@@ -1,9 +1,10 @@
 #!/bin/sh
 # Makes third_party/servo: the Servo crates kweb changes, as published, with kweb's
-# patches (the .patch files beside this script) applied. Cargo takes these crates
-# from there (see [patch.crates-io] in the workspace's Cargo.toml), so this has to run
-# once before the first build, and again whenever a patch changes. It also fetches pdf.js
-# (crates/kweb/pdfjs/prepare.sh), which kweb shows PDF documents with.
+# patches (the .patch files beside this script, and files/ for what isn't text) applied.
+# Cargo takes these crates from there (see [patch.crates-io] in the workspace's
+# Cargo.toml), so this has to run once before the first build, and again whenever a patch
+# changes. It also fetches pdf.js (crates/kweb/pdfjs/prepare.sh), which kweb shows PDF
+# documents with.
 #
 #   crates/kweb/servo-patches/prepare.sh            make third_party/servo
 #   crates/kweb/servo-patches/prepare.sh --pristine <dir>
@@ -43,7 +44,12 @@ grep -v '^#' "$here/crates.txt" | while read -r name version sum; do
     mkdir -p "$out/$name"
     tar -xzf "$file" -C "$out/$name" --strip-components=1
     if [ "$patches" = yes ] && [ -f "$here/$name.patch" ]; then
-        patch -s -f -p2 -d "$out/$name" < "$here/$name.patch"
+        # (-E: a file that the patch empties was taken out.)
+        patch -s -f -E -p2 -d "$out/$name" < "$here/$name.patch"
+        # What a patch can't hold: files that aren't text.
+        if [ -d "$here/files/$name" ]; then
+            cp -R "$here/files/$name/." "$out/$name/"
+        fi
         echo "$name $version: patched"
     else
         echo "$name $version: as published"

@@ -25,10 +25,12 @@ mime_guess = "2.0.5"
 # up at once without it.)
 # ("webgl": WebGL 1 and 2, which every browser has; without it `WebGLRenderingContext`
 # was missing, one of the names bot checks hold against a Firefox user agent.)
+# ("webgpu": WebGPU, on wgpu. What talks to the graphics card is a process of its own,
+# started when a page asks for it: servo-webgpu, docs/kweb.md.)
 # ("aws-lc-rs": the cryptography for TLS, a switch of its own since 0.9.)
 # ("harfrust": what puts text into glyphs, Servo's default since 0.9; "harfbuzz" is the
 # other one.)
-servo = { version = "0.9.0", default-features = false, features = ["aws-lc-rs", "bundled", "gamepad", "harfrust", "js_jit", "multiprocess", "subtlecrypto", "webgl"] }
+servo = { version = "0.9.0", default-features = false, features = ["aws-lc-rs", "bundled", "gamepad", "harfrust", "js_jit", "multiprocess", "subtlecrypto", "webgl", "webgpu"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 # (For the record of visited links, which Servo's own interface has no way to yet.)
 servo-script = { version = "0.9.0", default-features = false }
@@ -55,7 +57,12 @@ kweb-access = { path = "../kweb-access" }
 kweb-sandbox = { path = "../kweb-sandbox" }
 uuid = { version = "1", features = ["v4"] }
 servo-config = "0.9.0"
+servo-constellation-traits = "0.9.0"
+# (For the font of the desktop: set_interface_font.)
+servo-fonts = { version = "0.9.0", default-features = false }
 servo-paint-api = "0.9.0"
+# (WebGPU's process: `page_process.rs`.)
+servo-webgpu = "0.9.0"
 kweb-capture = { path = "../kweb-capture" }
 kweb-sound = { path = "../kweb-sound" }
 # (Pages as PDF files, for printing.)
@@ -63,6 +70,7 @@ kweb-sound = { path = "../kweb-sound" }
 env_logger = "0.11"
 kweb-gamepad = { path = "../kweb-gamepad" }
 kweb-print = { path = "../kweb-print" }
+kweb-push = { path = "../kweb-push" }
 kweb-spelling = { path = "../kweb-spelling" }
 kweb-eme = { path = "../kweb-eme" }
 # (Servo's cookie type, for cookies handed in: set_cookies.)

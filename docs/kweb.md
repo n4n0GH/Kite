@@ -63,7 +63,8 @@ which these are: what can go upstream is a report of each fault with a test page
 | `crates/kweb/examples/shot.rs` | Renders an address to a PNG without Kite, and can run a script in the page and print what it gives: `cargo run -p kweb --example shot -- <url> <file.png> [width height [script [wait-ms]]]` |
 | `crates/kweb/servo-patches/` | kweb's changes to Servo's own crates, and the scripts that apply them |
 | `crates/kweb-mse/` | Media Source Extensions' machinery: GStreamer's Media Source library with kweb's fixes, built in (see "Sound and video" below) |
-| `crates/kweb-rtc/` | Calls and data between browsers (WebRTC): what two sides agree on (JSEP), the connection (by `str0m`), names in place of addresses, sound and pictures packed and unpacked by GStreamer |
+| `crates/kweb-rtc/` | Calls and data between browsers (WebRTC): what two sides agree on (JSEP), the connection (by `str0m`), names in place of addresses, sound and pictures packed and unpacked by GStreamer, a page's worker in between if it wants (`transform.rs`) |
+| `crates/kweb-codecs/` | WebCodecs without the script side: pictures and sound in every pixel and sample format, decoders and encoders worked one step at a time through GStreamer, codec names ("WebCodecs" below) |
 | `crates/kweb-capture/` | The camera and the microphone: which there are, opening one, and what it gives for all who want it at once, by GStreamer |
 | `crates/kweb-print/` | A page's drawing list as a PDF file, for printing, with the krilla library ("Printing" below) |
 | `crates/kweb-bridge/` | What Kite's process and the page processes tell each other ("A process for each site" below) |
@@ -71,6 +72,7 @@ which these are: what can go upstream is a report of each fault with a test page
 | `crates/kweb-sound/` | Sound out of a sandbox: a GStreamer sink in the page process, a pipeline to the sound server in Kite's |
 | `crates/kweb-files/` | Files a page process works on through Kite's: `std::fs`'s functions, for what sites store |
 | `crates/kweb-access/` | What screen readers are told of pages: the list a page sends, the tree made of it, the events that follow from a change and the answers to AT-SPI's questions ("Screen readers" below) |
+| `crates/kweb-push/` | Push messages: the subscriptions with their keys, the desktop's push service (UnifiedPush) over D-Bus, what waits while Kite is closed ("Push messages" below) |
 | `crates/kweb-spelling/` | Which words of a text no dictionary knows, and what they might have been: the system's Hunspell dictionaries, read with the `spellbook` library ("Spelling" below) |
 | `crates/kite/src/kwebview.rs` | kweb for C++: one engine for the process, views as handles, events as JSON, Qt's keys turned into the web's. Hooks up Kite's content blocker and the clipboard. |
 | `crates/kite/cpp/kwebview.h`, `.cpp` | `KwebView`, the Qt Quick item: shows the newest picture, sends pointer, wheel and keys. Its properties and methods carry `WebEngineView`'s names. |
@@ -307,7 +309,8 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
 - More of CSS that pages of today lean on, each checked with a page of its own in
   `target/kite-test/site`:
   - `text-overflow: ellipsis`, `-webkit-line-clamp` and `line-clamp`: a line or a
-    block that is cut short ends with "…" (`ellipsis.html`);
+    block that is cut short ends with "…" (`ellipsis.html`); the lines counted are also those
+    of the blocks in the box (`bg/text/clampdeep.html`, see "Text round" below);
   - container queries: `@container` by size and by name, the `container` properties,
     the `cqw` family of units, also when a container changes size (`container.html`);
   - container queries of the scroll state (`scrollstate1.html`, and
@@ -362,9 +365,10 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   with `CaretPosition`, and `document.caretRangeFromPoint()`.
 - Hyphenation (`hyphens1.html`): a line that ends at a soft hyphen shows a hyphen
   (the one `hyphenate-character` names), `hyphens: none` does not break there, and
-  `hyphens: auto` breaks the words of a language the system has hyphenation patterns
-  for (`/usr/share/hyphen/hyph_*.dic`, as LibreOffice installs them), as
-  `hyphenate-limit-chars` allows.
+  `hyphens: auto` breaks the words of English and German, whose hyphenation patterns are
+  built in, and of any other language the system has patterns for
+  (`/usr/share/hyphen/hyph_*.dic`, as LibreOffice installs them), as
+  `hyphenate-limit-chars` allows. See "Text round" below.
 - Snap events (`snapevent.html`): `scrollsnapchange` when a box that snaps rests at
   another element than before, `scrollsnapchanging` while a scroll is on its way
   there, both as a `SnapEvent`; and `scroll-initial-target`, by which a box begins
@@ -633,6 +637,8 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
     an empty field starts from 0), with `input` and `change` events; not in a field
     that is disabled or read-only. They are always shown, as in Firefox (Chromium
     shows them while the pointer is over the field), and do not repeat while held.
+    `appearance: textfield` takes them away, also as `-moz-appearance`, which is read as
+    another name for `appearance` as in Firefox; no other value does, nor does `none`.
     `kwebt/spin.py` clicks them on `site/spin1.html`.
   What is left: Chromium lays text fields and buttons out with 2px borders that it
   paints as 1px; kweb's are 1px, so an unstyled field is 2px smaller each way. A
@@ -1107,8 +1113,8 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   content didn't grow to it; both now as in Firefox (`site/cardratio1.html`).
   `<meta>` has its `media`, a CSS font face that fails is no unhandled rejection, and
   its descriptors left out read as their initial values (`site/fontdefaults1.html`).
-  Not done: kweb loads every `@font-face` of a page at once, where Firefox loads only
-  those whose `unicode-range` the text needs (14 font files there, against 3).
+  (kweb loaded every `@font-face` of a page at once, 14 font files there against
+  Firefox's 3; since 2026-12-26 only those the text needs, see "Text round" below.)
 - anoma.ly ended the whole browser in the Flatpak (2026-12-17): an MP3 with an ID3 tag
   made GStreamer 1.26's `decodebin3` fail an assertion and abort the process (the host's
   GStreamer 1.28 plays it). kweb mends the stream collection that confused it
@@ -1436,6 +1442,25 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   not done). `clientWaitSync` right after `fenceSync` answers TIMEOUT_EXPIRED (it said
   WAIT_FAILED, on which three.js's asynchronous reads reject: the 3D Tiles example, Google's
   tiles through Cesium Ion, stopped before loading any).
+- Memory of the graphics card's comes to a page empty (2026-12-26). `texStorage2D` and
+  `texStorage3D` of a compressed format gave it as it was (Servo's own code said "TODO"
+  there), with what was in it before; and one driver, in Kite's process, draws the WebGL of all
+  pages: a page of one site found what one of another had let go of.
+  `zero_initialize_compressed` in `webgl_thread.rs`. `bg/glunclean.html` leaves
+  patterns behind and looks for them in everything a page can have made without writing to
+  it: textures of all formats, renderbuffers, buffers, canvases, and behind a buffer's end.
+  Renderbuffers are emptied where they are given their memory, too
+  (`zero_initialize_renderbuffer`). Servo cleared them when a framebuffer was first used, and
+  only what that framebuffer draws to, but took all of them for cleared: a page could read
+  the others (`drawBuffers([NONE])`, a second colour, RASTERIZER_DISCARD), and what it had
+  drawn into one was lost when it added another. `glunclean` does each 25 times: memory is
+  empty often enough by chance for one time to say nothing.
+- A file with a checksum (`integrity`) that is answered without a body (2026-12-26, a crash
+  report of 1.1.10). A 204, or an answer to `HEAD`: Servo took it for impossible, the
+  network's task panicked, and the load never ended. It counts as nothing at all, of
+  which the checksum can be right, as in Firefox and Chromium (`subresource_integrity.rs`).
+  Found with it: a style sheet that broke off was used and "loaded", one answered with a 204
+  an error. `kwebt/srinobody.py`, 75 cases, beside Firefox and Chromium.
 - SVG pictures on canvases, and their `<foreignObject>` (2026-12-16, the user: the three.js
   HTML texture example). `drawImage`, `texImage2D` and `createImageBitmap` of an SVG
   picture drew nothing (Servo had no such source); the picture is now drawn at once at
@@ -1617,6 +1642,53 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   (`fftest.sh less`), and kweb none also when every name asked for was there.
   It is down to the name kweb gives itself: as "kweb, naming Servo" on www.youtube.com
   (Site Settings) the captions are there (2026-12-19).
+- **What a page's tags name is asked for once.** "Visiting zeit.de simply results in an http
+  403" (2026-12-25): the site answers a first visit with a 403 whose page is empty but for a
+  script that looks at the browser and then loads the real page. The script comes with
+  `no-store`, and kweb asked for it twice at once: for the scanner that reads ahead of the
+  parser, and for the element, which found nothing in the cache to use. The server refused
+  the second request (`REFUSED_STREAM`), and that was the element's: nothing ran, the page
+  stayed blank. Every script, sheet and picture with `no-store` was fetched twice like that,
+  and one with `no-cache` checked again, where a script came before it in the page. Now the
+  element takes the scanner's answer, as it takes a `<link rel=preload>`'s; an answer no
+  element comes for is dropped after a minute, and after a failed one the element asks for
+  itself. The scanner also reads `referrerpolicy`, `<meta name=referrer>` and a bare
+  `crossorigin` as the element does. And a request that an HTTP/2 server refuses unread
+  (`REFUSED_STREAM`, `GOAWAY`) is sent again, up to four times within a second, unless its
+  body is a stream. `tls/once.py` (`once.py firefox` asks Firefox the same; it fetches a
+  `no-store` sheet twice where kweb does not).
+- **Six connections for a server, as in Firefox** (2026-12-26). kweb opened one for every
+  request that found none free: 140 pictures, 140 connections at once, which servers answer
+  with an error or by closing them, and the scripts at the end of a page came last. Now an
+  HTTP/1.1 server gets six at a time, for the whole of Kite (`servo-net/src/places.rs`), and
+  who waits comes in Firefox's order: the page, what it cannot be shown without, other scripts
+  and requests, pictures, and what is only fetched ahead. Counted apart, as in Firefox, are the
+  site in the address bar, containers, private windows, and requests without cookies.
+  A page and what script waits for (`XMLHttpRequest` with `async` off) wait behind nothing: up
+  to three of those go beyond the six. WebSockets are not counted. A request that is given up
+  leaves the row, or its connection, at once; the next one goes 10 ms later, so that a page
+  that gives up sixty does not send them all on the way. An `<img>` that is given another
+  address, or none, gives up the picture before if nothing else in the page waits for it
+  (it was loaded to its end). HTTP/2 stays as it was: one connection for everything, and only one is opened until a server has said which it speaks.
+  Six answers that never end (long polls, films paused in the middle) keep a server's others
+  waiting, as in Firefox and Chromium. 140 pictures of 20 to 60 ms take 0.98 s instead of 0.88
+  (Firefox 1.28, Chromium 1.02), with 6 connections instead of 138. Not done: that the tab in
+  front goes before others, and `fetchpriority`. `kwebt/hostlimit.py` (also `firefox`, `chromium`).
+- **Servers with old cipher suites** (2026-12-26). kweb's hello names the suites that Firefox's
+  names, and rustls has not all of them: a server that picked one of the others was a page that
+  could not be loaded ("SelectedUnofferedCipherSuite"). Two are there now, ECDHE with AES-CBC
+  and SHA-1, which are the best a Windows Server 2012 with an RSA certificate has
+  (`servo-net/src/cbc.rs`). Their records are made and opened by AWS-LC's code for them, the
+  same that Chromium uses: how long it takes says nothing about what was wrong with a record
+  (Lucky 13), which is why none of it is kweb's own. They come after all others in what
+  kweb prefers. *Not there, on purpose,* are the four with RSA key exchange. Whoever records
+  such a connection and gets the server's key years later reads all of it, and servers have had
+  holes there time and again (Bleichenbacher's attack, ROBOT). A server that only prefers one
+  of them is asked a second time, with a hello that leaves the four out, and is remembered
+  until Kite ends; one that has nothing else cannot be opened, and Kite says why. (Firefox
+  opens it.) `tls/suites.py` (also `firefox`), with records damaged on their way.
+- **A cookie with an attribute of more than 1024 bytes** is kept without that attribute, as in
+  Firefox and Chromium. `bg/cookieattr.html`.
 - **On YouTube kweb goes by its engine's own name.** YouTube's check (BotGuard) refuses a
   browser that says it is Firefox and is not quite: captions came back empty, and videos
   ended after some 45 seconds for visitors it did not know. Every step towards Firefox
@@ -1634,7 +1706,8 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   property names, classes for SVG's other elements, the device motion events. An `img`
   lacks none now, a style 26 of 1192, a window 186 of 996. Left out on purpose are names
   with nothing behind them, which would send a site down a path that fails: WebRTC,
-  service workers, media keys, WebCodecs, speech, WebTransport, notifications, locks.
+  service workers (there since 2026-12-26, "Service workers" below), media keys, WebCodecs, speech, WebTransport, notifications, locks.
+  (WebCodecs came on 2026-12-26.)
   (`-webkit-text-fill-color` was left out too, with which headings in a gradient would
   have vanished; it came with `background-clip: text` on 2026-12-23, as did text to
   speech.) Found on the way
@@ -1716,10 +1789,73 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
     shown, and pressing one is a `click` which doesn't say which it was, as there.
   - *Frames*: one of another site never shows notifications, and asks for the place only if
     its element says so (`allow="geolocation"`). What the user allows a page was any frame's.
-  - Not there: the Push API and a service worker's notifications
-    (`registration.showNotification()`): they need service workers that run.
+  - *Of a service worker* (2026-12-26; `kept_notices.rs` in servo-script, `site_notices.rs` in
+    `crates/kweb`): `registration.showNotification()` and `getNotifications()`. Kite keeps
+    these, not a page: they stay when the site's last tab is closed, and end with the
+    registration or with Kite. A click starts the worker if need be (`notificationclick`, with
+    the button's `action`), which may then open a page or bring one to the front
+    (`clients.openWindow()`, `client.focus()`; Kite's window too, if it is minimised).
+    `notificationclose` when the user puts one away. At most 50 of a site at a time, the oldest
+    make room. One that was clicked is gone from the desktop, and from `getNotifications()`.
+    Kite takes them all away as it closes. If it crashed, one may be left on the desktop: a
+    click on that does nothing.
+  - *Tags and `navigate`*: one takes the place of another with its tag, whether a page or a
+    worker showed them. With `navigate` (in the options, or a button's) a click opens that
+    address and no event is fired. Both as in Firefox 162.
 
-  `kwebt/asks.py` (and `asks.py private`), with `mock_desk.py` in the desktop's place.
+  A page that asked in its first script, as the first of its tab or loaded again, was never
+  answered: Kite heard that the page had begun only after its question, and took that for the
+  page before's.
+
+  `kwebt/asks.py` (and `asks.py private`), with `mock_desk.py` in the desktop's place;
+  `kwebt/askonload.py`.
+- **Push messages** (2026-12-26; `crates/kweb-push`, `push.rs` and `dom/push/` in servo-script,
+  `push.rs` in `crates/kweb` and `crates/kite`): a site's server reaches its service worker
+  while the site isn't open, mostly to show a notification.
+  - *The way of a message*: the site's server sends it to an address at a push service on the
+    internet; from there it comes to the desktop's distributor (a D-Bus service, KDE's is
+    `kunifiedpush`), which hands it to Kite. That is UnifiedPush. Kite has no connection of its
+    own to a push service. Which one it is, the user chooses in System Settings → Push
+    Notifications. A site's server sees that service's address, and only what is encrypted for
+    this subscription (RFC 8291, `aes128gcm`) goes through it.
+  - *Who may*: the answer about notifications holds for push messages too, as in Firefox. If it
+    is taken back, the subscription ends. A subscription belongs to a registration and ends
+    with it, so also when the site's data is deleted or its container. It is kept in the
+    profile (`push/`), sealed with the cookies' key. A start without that key (the wallet stays
+    closed) has no push messages and leaves all as it is; taken for none, every subscription
+    would be given back. A site may have 50, and ask for 16 at once. In a private window a
+    subscription is only kept in memory, ends with the last such window, and the push service
+    isn't told the site's name; a Kite that is private as a whole has none. A page of another
+    site's in a frame gets none.
+  - *To the worker*: a message is an event of the keeper's ("Service workers" below), which
+    starts the worker for it. If kweb's engine isn't running yet, Kite starts it, without a
+    page. A worker has 60 seconds for a message at most, as in Firefox, may open no window for
+    it, and has at most 50 of them waiting.
+  - *Quiet ones*: a site that sends messages without showing anything loses its subscription
+    after at most 16 of them, fewer the longer the user hasn't been there, and can have a new
+    one after the next visit. Firefox's rule, and its numbers.
+  - *While Kite is closed*: the bus starts Kite with `--keep-push-messages`, for which Kite
+    writes a service file (`~/.local/share/dbus-1/services/io.github.n4n0gh.kite.push….service`)
+    while there are subscriptions. That shows no window and starts no engine. It puts the
+    message, still encrypted, into the profile and ends after ten seconds; Kite reads it at its
+    next start. At most 20 wait for a subscription, for at most 28 days. (While they come so fast
+    that nobody takes them, up to 100 for a moment: whoever knows the address can send without
+    end.) If Kite is in a folder with a backslash or a new line in its name there is no service
+    file: the two buses read those differently.
+  - *Unlike Firefox*: `pushsubscriptionchange` names the new subscription if only the address
+    has changed (the standard; in Firefox the site has to subscribe anew each time).
+  - *Setting*: Settings → Privacy → "Let sites send push messages", on; off at the welcome
+    page's highest level. Turned off, all sites are unsubscribed and find no `PushManager`.
+
+  `kwebt/pushservice.py` (the crate; with `kde` against the real `kunifiedpush-distributor`),
+  `kwebt/pushpage.py` (from a page to the site's server and back), `kwebt/pushkite.py`
+  (Settings, permissions, deleting, a message while Kite is closed), `kwebt/pushsealed.py` (a
+  start without the wallet's key), `kwebt/pushclicks.py` (in Kite from the server to the page a
+  click opens), `kwebt/pushwayland.py` (a click brings Kite to the front, on a KWin of the
+  test's own), `kwebt/pushforged.py` (a page process after another site's). All on private
+  buses, with `mock_push.py` for the distributor, `pushserver.py` for the push service and the
+  site's server and `mock_desk.py` for the desktop. What Firefox does: `bg/pushshape1`,
+  `pushflow1`, `pushwhere1`, `pushnav1`.
 - **Camera and microphone** (2026-12-20; `crates/kweb-capture`, `capture.rs` and
   `dom/media/mediadevices.rs` in servo-script). `getUserMedia()`, `enumerateDevices()` and all
   a track has: its name, `enabled`, `stop()`, `clone()`, settings, `ended`. Servo's own opened
@@ -1759,9 +1895,53 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
     (`tests/negotiation.rs` against what Firefox said), with its numbers for codecs: sites
     take kweb for Firefox. Only what is agreed goes to `str0m`, which does the connection (ICE,
     DTLS, SRTP, SCTP), resends what is lost, and finds how much the line takes.
-  - *Codecs*: Opus, G.722, G.711; VP8, VP9, H.264 (if there is an encoder, openh264 or x264).
-    Sent at the rate the line allows, as large as asked. What comes goes through a jitter
-    buffer; a decoder that has lost its way asks for a whole picture.
+  - *Codecs*: Opus, G.722, G.711; VP8, VP9, H.264 (if there is an encoder, openh264 or x264)
+    and AV1 (libaom; since 2026-12-26), offered in Firefox 162's order and with its numbers.
+    Sent at the rate the line allows, as large as asked. Pictures are cut into packets and
+    put together again here (`packets.rs`, by RFC 7741, 9628, 6184 and AV1's own rules), so that a
+    page can have them in between. What comes goes through a jitter buffer; a decoder that has
+    lost its way asks for a whole picture. `red` and `ulpfec` are agreed on as Firefox does,
+    and what is wrapped in them is taken out; but losses are mended by asking again, not from
+    the packets for that (they go over the header as it was sent, which `str0m` doesn't show).
+  - *Bad lines* (2026-12-26). What is late is waited for as long as the late ones of the last
+    seconds took, 80 to 800 ms (`Patience` in `media.rs`): what is asked for again needs the way
+    there and back, and with 80 ms for all, 5 % loss over 120 ms cost a quarter of the pictures.
+    Sound and pictures wait the same, so that lips and words stay together.
+    A packet missing from a picture is waited for longer still, up to 2 s: with one given up, nothing
+    can be shown until a whole picture has come, which is larger than what is missing.
+    But not what mends others (`ulpfec`, which Chromium sends once something is lost): it isn't sent
+    again, and none of the pictures misses it. Their own numbers tell that, or, as Chromium's VP8 has
+    none, the time from one to the next, in which there is no room for another (`Between` in
+    `packets.rs`). Packets go into
+    GStreamer's jitter buffer with the time they were due (`Arrivals`), not the one they came at:
+    a queue that filled up on the way was a new beginning to it, and later pictures were shown a
+    second too late. What goes out fits the line (`Fitting`): an encoder can't put a picture in
+    which much moves into any number of bits, so what was too much went out all the same, and
+    then all of it was lost. Pictures are left out now while there is no room, made smaller in five
+    steps where that is not enough (not below 320 × 180, and never a shared screen, which is to
+    be read), and larger again after a while with room, as Firefox and Chromium do it. The
+    estimate of the line's room is taken as it comes, not as the mean of three seconds. What is
+    sent again is taken off it, up to half: it needs its part of the line too. (`str0m` drops
+    all that is to be sent again once that is over 15 %, which 5 % loss with packets out of order comes
+    to: half is allowed.)
+    `packetsLost` is counted (it was guessed from the last report). `kwebt/rtcloss.py` has calls
+    with Firefox, Chromium and kweb over a line that loses 5 %, gets narrow, is cut for three
+    seconds and is good again (`hard`: 1280 × 720, all of it moving, over 1.5 Mbit/s for both
+    ways). Right after a sudden loss of most of the line, pictures can stand still for some seconds.
+    `kwebt/callparts.py` is a call within one page, for quick checks: from a canvas and from Web Audio,
+    through workers, with a telephone's keys. `RUST_LOG=kweb_rtc=debug` says what a call does.
+  - *Encoded transforms* (2026-12-26): what goes and what comes passes through a worker of the page
+    (`RTCRtpScriptTransform`, `rtctransform`, `RTCEncodedVideoFrame`/`AudioFrame`,
+    `generateKeyFrame()`, `sendKeyFrameRequest()`), which is how calls are encrypted from end to
+    end. `transform.rs` holds the frames, `dom/webrtc/rtcrtpscripttransformer.rs` is the two
+    streams of the worker. A worker that is slow holds up only its own frames; one that is gone
+    lets nothing through. Compared with Firefox 162 answer by answer (`bg/rtctransform1.html`),
+    and in calls with Firefox and Chromium that both encrypt with AES-GCM
+    (`kwebt/rtccrypt.py`). Where Firefox leaves a promise open for ever once the transform is taken
+    away, kweb rejects it (InvalidStateError); a worker that is gone is an InvalidStateError
+    and not Firefox's own `NS_ERROR_FAILURE`.
+  - *A telephone's keys* (2026-12-26): `RTCRtpSender.dtmf`, sent as RFC 4733 events in place
+    of the sound, and played when the other side presses them, as Firefox and Chromium do.
   - *Addresses*: with "Hide local network addresses from WebRTC" (on by default) the other
     side gets a name (`<random>.local`, answered by multicast DNS as in Firefox and Chromium)
     and only the address the system goes out by is used. Names need multicast DNS let in by
@@ -1777,8 +1957,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
     (`echoCancellation`, `noiseSuppression`, `autoGainControl`, all on unless it says no, as
     in Firefox). Made-up devices are not worked on. `kwebt/rtc.py` measures it on a sound server
     of the test's own: an echo at −17 dB is gone with the canceller (under −90 dB).
-  - Not there: DTMF; encoded transforms; receiving several layers at once
-    (the first that comes is taken); AV1.
+  - Several layers are sent, and one is received, as in Firefox: its answer to an offer with
+    layers says nothing of them (no `a=rid`, no `a=simulcast:recv`), so nobody sends it more.
+  - Not there: identity providers, `RTCDataChannel` in workers.
 
   `kwebt/rtc.py` and `rtc.py kite`.
 - **Sharing the screen** (2026-12-21, work.txt line 19; `kweb-capture/src/screen.rs`).
@@ -1801,7 +1982,13 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   `createMediaStreamDestination()` its sound: both are tracks like a camera's, to be shown,
   recorded or sent in a call, and heard by Web Audio again (`createMediaStreamSource`; its reader
   started without waiting for a first block, which Web Audio's small buffers never made).
-  `kwebt/record.py`, against what Firefox did.
+  `kwebt/record.py`, against what Firefox did. Since 2026-12-26 a canvas's track is Firefox's
+  `CanvasCaptureMediaStream` too, with `requestFrame()` (the next change is taken, for
+  `captureStream(0)`), and a change that comes sooner than the rate allows is taken when its time
+  has come (the last one before a pause was lost). A canvas that has another site's pictures on
+  it gives none any more: `captureStream()` is a SecurityError, and a stream that is running
+  stays at its last picture. Before that such pictures went out through the stream, for the page
+  to read. `bg/canvascapture1.html`, against Firefox.
 - **One page's fault is one tab's.** On pokebonk.com (2026-12-20) WebRender gave up on a box
   that clips a layer turned in space, where the layer holds shapes it draws in tiles: the
   clip is asked for relative to the layer, which lies in it and not the other way around.
@@ -1852,6 +2039,14 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   - A sample that is no number (a filter swept too far) is not kept in filters and
     compressors for good. A muted context goes on, so that its sounds end.
 
+  - A node that hears something, is heard by nobody and has been let go of (the analyser of a
+    level meter that a page makes anew again and again) was dropped while the order still had
+    it: the thread ended, and the page was silent from then on (2026-12-26, `bg/analysergone1.html`).
+    Kite 1.1.10 fell over it on the user's machine ("called `Option::unwrap()` on a `None`
+    value", graph.rs:768). A place that is empty by now is no reason to fall over any more,
+    whichever list names it, and the graph has tests of its own: 600 graphs built, played and
+    taken apart at random, beside a model that keeps every node (`cargo test -p
+    servo-media-audio --lib`; `kwebt/audiogone.py` for a page with five kinds of nodes).
   - `WaveShaperNode` (2026-12-21): the node servo-media had, now with its page side, as Firefox
     has it: a curve may be set again, its copy reads back as the same array, `oversample` can
     change (an unknown value ignored); rendered values Firefox's to the fourth place, oversampled
@@ -1882,6 +2077,295 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   and are found now; others stay refused, as in Firefox. `site/namedframe`,
   `kwebt/namedframe.sh`.
 
+- **What a survey of 114 popular sites turned up** (2026-12-26; Kite, Firefox and Chromium side
+  by side). The pages for it are in `target/kite-test/bg/sites/`, the tools in
+  `target/kite-test/survey/`. By part of the engine:
+  - *Tabs that ended:* text with a vertical `writing-mode` in a flex row whose width is asked
+    for (a float, a table cell; `vertrow`), `MediaRecorder.isTypeSupported()` before
+    anything else (`recsup`), a page that closes, opens or drops its document while the
+    parser is at work (`dw/`), a `<link>` changed while its sheet loads, and restyles lost
+    when a sheet came together with other changes (`sheetdirty`).
+  - *Fonts:* variable web fonts have their weights again (the painter had found the system's
+    FreeType: `wr_glyph_rasterizer` is patched), fonts with faults in tables that other
+    browsers let pass are taken (`fontsan` is patched), a sheet that comes twice keeps its
+    fonts (`fontagain`), `local()` takes the face of that name and not any of the family
+    (`localfont`), a width the family lacks no longer upsets the weight (`fontwidthmatch`),
+    icon fonts on emoji code points aren't coloured (`emojifont`), U+2011 falls back to a
+    hyphen (`hy2`).
+  - *Lines:* `text-wrap: balance` with a clamp or a long word (`balanceclamp`,
+    `balanceword`), `-webkit-line-clamp` only on `-webkit-box` (`clampdisplay`), U+2028 and
+    U+2029 end a line (`trailspace`), `::first-letter { float: left }` is a dropped capital
+    (`dropfloat`).
+  - *Flex, grid, tables:* sizes of items with padding or with pictures in per cent
+    (`flexborderbox`, `compress`, `flexmin`, `gridmin`, `aspectmin`, `ratiofit`), baselines
+    of items without text, and of an inline-block the first baseline of the flex or grid
+    container in it (`flexbaseline`, `lastbaseline`), a subgrid's own gap (`subrowgap`),
+    fixed tables and cells with per cent (`fixpct`, `cellpercent`). Percentages are worked
+    out in sixtieths of a pixel, so that three thirds fit (`uvp`, `calcrow`).
+  - *Pages that move:* `position: sticky` in inline elements and with a transform
+    (`stickyinline`, `sb6` to `sb8`), the height of the page after a box placed absolutely
+    has changed (`shrinkover`), `focus()` on a frame doesn't scroll to it (`framefocus`),
+    hovering follows a page that moves under the pointer (`scrollhover`). Kite's own scroll
+    handles go away with their box (`barstays`).
+  - *SVG:* sprites, `<symbol>`, `var()`, gradients and markers of another drawing (`useuse`,
+    `svgsprite`, `svgvaruse`, `svgmarkers`), `<view>` and `#svgView()` (`svgview`), sizes
+    without a viewBox or in per cent (`svgext`, `svgpct`, `svgresize`, `flexsvg`),
+    clip-path, mask and filter from sheets (`svgcss`), files in UTF-16 or Latin-1 (`svgenc`).
+  - *Network and time:* pictures don't wait behind all else a page has to do (`busyicons`),
+    cookies over 4096 bytes are ignored as in other browsers (flickr.com answered "400 Bad
+    request" from the second page on; `bigcookie`), `document.open()` leaves the window's
+    clock alone (`opentimeline`), and video frames no longer pile up when painting is slow
+    (12 GB on openai.com; `bigvid`).
+- **Back that did nothing, and windows of other sites** (2026-12-26, from the same survey: on
+  heise.de, amazon.de and others Back led nowhere after a search). The tools are again in
+  `target/kite-test/survey/`; what is expected was measured with Firefox and Chromium.
+  - *What makes a history entry.* A navigation a script begins, or a form it sends, replaces
+    the page's entry only while the page is still loading *and* the user has not just done
+    something in it. Servo replaced it whenever the page was not done loading, so a search on
+    a page with a slow advertisement took the place of the page it was typed in
+    (`backloading.py`).
+  - *Entries nobody asked for.* What a page or a frame of it adds without the user having done
+    anything there in the five seconds before (advertisements that load their frames twice,
+    `pushState()` at the start) is passed over by Kite's Back and Forward and is not in the
+    button's list, as in Firefox. `history.back()` and `history.length` count them
+    (`backframes.py`). A frame sent to the address it has replaces its entry.
+  - *`load` that came late or never.* It no longer waits for pictures with `loading="lazy"`
+    that are far away, for frames that turn out to be downloads or empty answers (204), and a
+    document made with `DOMParser` no longer says to Kite that the page has loaded
+    (`loadblock.py`).
+  - *`loading="lazy"`* on pictures and frames is there: they are fetched when they come within
+    600 pixels of what is seen, in boxes that scroll and in frames, too, and before printing.
+    As in Firefox a frame of another site cannot tell from it where it is on the page
+    (`lazyload.py`).
+  - *A picture whose address changes* stays until the new one is there; its box had shrunk to
+    nothing in between, and the page jumped (`imgswap.py`).
+  - *Windows of other sites.* A link with `target="_top"` in another site's frame, a form sent
+    into such a frame (payment and sign-in pages do that), `window.open(address, name)` and
+    `parent.location = …` did nothing: Servo gave up when the page there was in another script
+    thread. Now the constellation is asked (`KwebNavigateOther`), and it says who may:
+    a page may send the frames in it elsewhere, frames of its own origin, and tabs it opened;
+    a frame may send the page around it elsewhere only just after the user has done something
+    in it, and not if its sandbox forbids that. `javascript:` never goes from one site to
+    another. The page that is sent away learns the site it goes to, for `beforeunload`, but
+    not the address nor what a form holds (`told_to_page_that_goes`). Windows are found by
+    name across sites, as far as the one that looks may send them elsewhere (`crossnav.py`,
+    `framename.py`).
+  - A frame's `name` attribute counted only when the frame was put in the page: named later, a
+    form or link sent to it opened a tab. Now it names the frame's window whenever it changes
+    (`KwebNameFrame`), as in Firefox; Chromium does as Servo did. And a frame keeps the name
+    that its page gave itself (`window.name`) when another page comes in it, of another site
+    too, as in both: the constellation has it and tells each new page (`window_names`;
+    `bg/latename.html`, 36 cases, `framename.py`).
+- **What that survey had left in SVG, forms and layout** (2026-12-26). As Firefox has it, and
+  where the two differ, noted. `usvg` is patched from here on (`servo-patches/`). Pages in
+  `target/kite-test/bg/sites/`, held against the other browsers' pictures and numbers by
+  `kwebt/surveyrest.py`:
+  - *`vector-effect: non-scaling-stroke`* (`nonscaling`, `nonscaling2`; hamburg.de's icons were
+    blots, small charts drawn to fit their box had lines as thick as fingers). The renderer
+    knew nothing of it. The parser notes which strokes are such, and before the picture is
+    drawn at a size, `Tree::with_strokes_as_drawn` (`usvg/src/tree/non_scaling.rs`) writes
+    those paths anew: in the pixels they are drawn in, with the width, the dashes and the
+    offset as they were said, in a group that undoes the scaling. It is not done when the copy
+    of the `<svg>` is written, as that doesn't know a picture file's or a background's size,
+    nor what a `viewBox`, a `<use>` and transforms make of it together. Drawings that have no
+    such stroke are left alone and cost nothing; in one whose outlines
+    would have more than eight million points, the strokes after those are drawn as ordinary
+    ones of the right width (a small file of fine dashes took 50 GB). Not honoured within `<pattern>`, `<mask>` and
+    `<marker>`, as in the other browsers, and dashes for a `pathLength` are as long as they
+    would be without scaling, as there. `isPointInStroke()` and the pointer allow for it.
+  - *Markers* point as they do in both others: along the bisector at the start and end of a
+    closed path, to the right on a segment of no length (`svgmarkers2`). Left: an arc that is
+    drawn as several curves has a `marker-mid` between them.
+  - *What a `<use>` shows* (`svgvaruse`, `usematch`) is a shadow tree of the `<use>`, with the
+    element it names on top: a page's rules count in it, but not for what is around the
+    element in the page (`svg path { fill: red }` says nothing of the paths in a `<symbol>`),
+    and `var()` counts where the `<use>` is. Kite wrote the styles that the parts have where
+    they are. Now the rules are matched as in such a tree (`matching_in_a_use`), once for each
+    element that a `<use>` names, and where others match or a `var()` may mean something
+    else, the styles are cascaded anew under the `<use>` (`query_styles_under_use`). What
+    no rule sets for a part it has from the `<use>`. (The pointer still finds a stroke in a
+    `<use>` as wide as it is where the element stands.)
+  - *`currentColor` in a `<use>`* (`usecolor`): an icon in a colour that lets something through
+    (`color: rgba(0,0,0,.5)`) was drawn opaque, and a symbol in the same `<svg>` as its `<use>`
+    didn't take the colour of the `<use>`. Percentages in a symbol go by the symbol's
+    `viewBox`. A marker of another `<svg>` keeps the fill it has there; in an
+    `<svg fill="none">` it was empty.
+  - *A `style` with a transform or an opacity on the `<svg>` itself* counted twice, for its box
+    and in the picture (`nonscaling2`, `cssscale`).
+  - *SVG pictures without a size* are 300 by 150 pixels, or what they say of the two; a
+    percentage is no size, and with a `viewBox` alone they are as large as fits into that, as
+    in Chromium (`svgnosize`). They were as large as their ink. Left: one of 0 by 0 pixels is
+    shown as a broken picture.
+  - *Entities* that an SVG file declares in its doctype (`<!ENTITY ns_svg "…">`, as Illustrator
+    writes) are read (`svgent`). An entity that is not declared is a fault of the file, and one
+    that names itself, or grows too large, is left as text (the others show nothing of such a
+    file). Entities in files of their own are not fetched.
+  - *SVG posters* of videos are drawn (`svgposter`).
+  - *Legends* stand on the border of their fieldset (`fieldlegend`, `fieldlegend2`,
+    `fieldlegend3`; `servo-layout/flow/fieldset.rs`), also where the fieldset is a flex or grid
+    container (`<fieldset class="flex"><legend>`: the legend was one of the items), and a
+    fieldset keeps the margins in it to itself. What is absolutely positioned in a fieldset
+    begins below its legend.
+  - *`appearance: textfield`*, also as `-moz-appearance`, takes the arrows from a number field
+    (`spin2`), as nearly every shop's quantity field asks for.
+  - *Borders of a gradient* (`border-image: linear-gradient(…) 1`) on boxes that aren't square
+    showed only the beginning of it: WebRender took the height for the width (`bordergrad`).
+  - *A grid box with an `aspect-ratio`* grows with contents that are higher (`aspectmin`).
+  - *How far a page scrolls* follows a `transform` that a script changes again and again
+    (`shrinkover`), looked at at most five times a second.
+
+- **Text round** (2026-12-26, from the same survey; `kwebt/textpages.py` compares the pages in
+  `target/kite-test/bg/text/` with the answers of Firefox and Chromium):
+  - *`line-clamp`* counts the lines of all blocks in the box, however deep, puts the "…" in the
+    block that has the last line, and shows nothing of what comes after it (YouTube's Shorts
+    titles, tripadvisor). A block that makes a context of its own (a float, a flex box) is not
+    counted into, as in Firefox. A box with more lines than it may show is laid out twice, which
+    takes about 12 µs for one with 50 words.
+  - *List bullets* are Firefox's: its small font of bullets (`servo-fonts/bullet-font.woff2`,
+    MPL-2.0) draws the disc, circle, square and the two triangles, so that they have its size and
+    distance at any size of text, inside and outside, right to left, and with a `::marker` of
+    another colour or size, always on the baseline of the first line. A marker with a font or `content` of its own is drawn as that says.
+    A bullet outside stands beside the first line of an item that begins with a block, and may
+    make a line of a fixed height half a pixel higher, as Firefox's does by a whole one.
+  - *Web fonts* are fetched when a letter needs them, by `unicode-range`, weight, width and style,
+    as in Firefox and Chromium: kweb fetched all of a page's at once. A font that is on its way is
+    looked up by the character (`PendingFace` in `servo-fonts/font_context.rs`). `font-display` is
+    heeded: text is hidden for up to 3 s with `auto` and `block`, shown at once in another font
+    with `swap`, after 0.1 s with `fallback` and `optional`; a font that comes too late for the
+    latter two is not used on this visit. Text in an `<svg>`, a canvas and a worker asks for its
+    fonts too. On a page with 252 faces of which it needs six, kweb fetched 252 files (163 MiB),
+    and now the same six (3.9 MiB) as Firefox and Chromium (`bg/text/manyfaces.py`).
+    `document.fonts` (`status`, `ready`, `load()`, `check()`, the events) says what Chromium says.
+    Firefox differs from both: it sends no `loading` event for the first fonts, also fetches the
+    font of an element that is empty or has only spaces, and calls an `optional` font that came
+    too late an error.
+    A style sheet with fonts that comes when the text is there already has that text laid out
+    again, so that it asks for them, but only if it names one of the new families
+    (`latefaces.html`: twenty ways for a rule to come late).
+    A file whose rule names no weight or style counts as normal, whatever it says itself.
+    `kwebt/lazyfonts.py`, `bg/text/fontdisplay.py`, `facedefaults.html`, `svgfont.html`.
+  - *Hyphenation* (`hyphens: auto`) has patterns for English and German built in: TeX's
+    `hyph-de-1996` (MIT) and LibreOffice's `hyph_en_US` (a permissive licence of its own, after
+    Knuth's and the TeX Users Group's). `scripts/hyphenation-patterns.py` makes the two files in
+    `servo-layout/flow/inline/hyphenation/`. They are searched as they lie in the program, without
+    being read first, and only a word that doesn't fit its line is looked up. Of 477 words and
+    settings 475 break as in Firefox (`hyphwords.html`).
+  - *Speed:* the layout of 1500 paragraphs of 60 words costs the same number of instructions as
+    before, with and without `hyphens: auto` (`bg/text/longtext.html?kind=…`; times are no measure
+    on a busy machine, `count.py` beside it counts).
+  - *What a page keeps closed*: `hidden=until-found` and the `beforematch` event, and closed
+    `<details>`, which are `content-visibility: hidden` now and no longer `display: none`. Find in
+    page and links to a fragment open them. A page that measures what is in there before it opens
+    it slowly gets the real sizes, and from then on the document's are always laid out; until then
+    they cost nothing and fetch no fonts (`SkippedContents` in `servo-layout/context.rs`). What is
+    in there has no text for `innerText` and a selection, can't have the focus, and is not told of
+    to a screen reader.
+  - *Smaller things found on the way:* `system-ui` is the desktop's font (Kite tells kweb which);
+    spaces of a fixed width take room at a line's end; bidi isolates are placed as wholes;
+    `offsetParent` is also an element with a `transform`, a `filter` or `contain: layout`;
+    addresses in a style sheet that a script constructs are relative to the document's `<base>`,
+    or to the sheet's own `baseURL` (no font of such a sheet was found in a `srcdoc` frame);
+    `scrollHeight` is no longer a pixel more than `clientHeight` for a line of plain text, nor too
+    small in a box of `height: 0`; spaces that hang at the end of a line in a `<span>` don't make a
+    box scroll; the text of a `<details>` is in a selection that goes over it (it was missing from
+    a copied article); a list item in a row with `align-items: baseline` stands there by its text
+    and not by its marker; `getComputedStyle(details, "::details-content")` has values.
+- **White pages, late fonts, and pages with a service worker** (2026-12-26, the survey's third
+  round, with Kite's default settings and at second visits). Tools in
+  `target/kite-test/survey/`, pages in `target/kite-test/site/`.
+  - *What a page asks for while its service worker answers.* Everything the scanner reads ahead
+    (scripts, sheets, `<link rel=preload>`) came out empty when a worker answered: the bytes
+    were not kept for the element that comes for them. ardmediathek.de was blank from the
+    second visit on (`swparser.py`, 33 cases; `again.py` visits a site three times, the last
+    time after Kite was started anew).
+  - *The page before stays until the new one has painted.* Kite showed white from the moment the
+    server answered. Now the old picture is there until the new page has something to show, for four
+    seconds at most, as in Chromium (`servo-paint/old_page.rs`).
+  - *The first painting comes while the page is still loading*, 50 ms after there is something to
+    show and nothing holds it back, not only when the parser is done. Style sheets hold it back
+    only if they apply: not one of a `<link disabled>` (which isn't fetched either), for another
+    medium, or an alternative one nobody has chosen; `blocking="render"` does so too
+    (`paintwait.py`, 98 cases; `linkdisabled.html`). A link that is enabled again has its sheet
+    back at once and tells `load`, so that a page can switch between designs without a flash
+    (`kwebt/sheetchange.py`).
+  - *`image-set()`* in `content` and in `list-style-image` (cnn.com's lead pictures were missing;
+    `contentset.html`).
+  - *Line names in subgrids:* those of the parent grid and those of the subgrid's own list are
+    known to its items, also as areas, through any number of subgrids, and `getComputedStyle()`
+    has them with `repeat()` written out (apple.com's cards lay on each other;
+    `subgridnames.html`). A subgrid whose span is automatic takes one track, as in Firefox
+    and Chromium, though the standard counts its list of names.
+  - *Several CSS animations on one element:* Servo stopped looking after the first that was
+    there already, so that the second never began to run once it was no longer paused; they are
+    also applied in the order of the list now, and one that begins paused tells `animationstart`
+    (`animlist.html`).
+  - `getComputedStyle().textDecoration` leaves out the colour if it is the text's own.
+  - *Sliders* (`<input type="range">`) are laid out as in Firefox and take a page's styles for
+    their parts, `::-moz-range-thumb`, `::-moz-range-track` and `::-moz-range-progress`: price
+    filters and volume bars had Kite's own knob on a bar of its own over the page's
+    (`survey/sliders.py`). The knob stays within the control at both ends. With `appearance: none` there
+    is nothing but the knob, and the control is as low as the page makes it. Rules for
+    `::-webkit-slider-thumb` don't count, as in Firefox. *Check boxes and radio buttons* can be
+    smaller than 13 pixels; the 1 by 1 ones that menus hang on took their room. `width: auto`
+    gives them their own size, and a page's `border` and `padding` for all its fields don't
+    make them larger (`bg/sites/smallcontrols.html`). *Fields without a border* (`border: none`)
+    and with `box-sizing: border-box` are no longer six pixels too wide and high
+    (`fieldborders.html`).
+  - *Grid:* columns in per cent of a container whose width comes from `min-width`
+    (`gridminpct.html`), and rows that items over several of them share (the Guardian's
+    galleries had 120 pixels too much above the headline). `survey/gridfuzz.py` makes
+    grids by chance and lists those where Firefox and Chromium agree and Kite doesn't.
+  - *`font-size: 0`* takes no room, also with letters of a font that has pictures for them, and
+    sizes below one pixel are drawn (`fontsize0.html`).
+  - *Answers packed with zstd in several frames* (Spotify's) are read to the end, not to
+    the end of the first frame (`survey/answers.py`, 169 cases with the other packings).
+  - *Pictures that `content` puts before or after an element* follow its `visibility`
+    (`survey/contentvis.py`).
+  - *A `<use>` with `href` and `xlink:href`* is drawn (`bg/sites/usehrefs.html`; the renderer took neither).
+  - *What changes deep inside an inline `<svg>` is drawn:* a `transform`, `points` or `href`
+    that a script sets, elements that come and go below a `<g>`, other text. Only the
+    `<svg>`'s own children and styles were watched, and Europe's countries stayed grey on
+    european-union.europa.eu (`bg/sites/svgdeep.html`).
+  - *A page's icon:* one is fetched of those it names, chosen a tenth of a second after the last, as
+    in Firefox (a drawing, or the one of the size that is needed; the next best if it can't be had).
+    Kite fetched them all and showed the last. npmjs.com names thirteen, and refused
+    pictures of the page, probably for so many requests at once. ICO files whose PNGs have no alpha channel are read
+    (`survey/pageicons.py`; `pageicons.py kweb` without a display).
+  - *`text-wrap: balance`* also after a float (gov.uk's heading) and beside one
+    (`bg/sites/balancefloat.html`).
+  - *Subgrids within subgrids*, up to sixteen deep, and none is sized by itself in the
+    direction it takes from its parent (figma.com's price table; `subgriddeep.html`).
+  - *`min-height` in per cent of a column whose own height is only known once its contents are
+    laid out* (zdf.de's teasers had their texts at the top), and items of a flex box that
+    leaves exactly nothing over keep their sizes (`colminpct.html`).
+  - *`clip: rect()` and rectangles in `clip-path: polygon()`* also cut off fixed boxes inside
+    (web.de's pictures that stand still while the text scrolls over them; `fixedclip.html`).
+  - *Content-Security-Policy with `'strict-dynamic'`:* an inline script that an allowed script puts
+    in runs, whatever its nonce, as in Firefox and Chromium. Bing's weather chart and its map
+    were missing. A nonce given by `script.nonce = "…"` alone counts too. And the sample of a
+    refused script (`'report-sample'`, trusted types) is cut after forty characters, not
+    bytes: cut within an "ü" it ended the tab (`survey/strictdynamic.py`; `strictdynamic.py kweb`
+    without a display). Kite has its own copy of the crate `content-security-policy` for it.
+  - *A CSS `transform` in the `style` of an element inside an `<svg>`* moves it: with a unit
+    (`translate(40px, 0px)`) it did nothing. And long, thin drawings are drawn as large as they
+    are up to 16384 pixels, not made at 5000 and stretched (`bg/sites/svgstyletransform.html`).
+  - *Resource timing of what the cache gave:* `responseEnd`, `responseStatus` and the sizes, which
+    were 0 (`survey/cachedtiming.py`).
+  - *`upgrade-insecure-requests`* leaves what is on this computer alone (`localhost`, `127.0.0.1`,
+    `[::1]`), as in both others: a page under development with that policy had neither sheets nor
+    pictures (`survey/upgradelocal.py`; `upgradelocal.py kweb` without a display).
+  - *Scripts and sheets with `integrity` whose answer is empty* (a 204 from the cache) are checked
+    like any other. It was a panic in Kite's own process, and the page waited for the script for
+    ever (`survey/integrityempty.py`, no display).
+  - *Filters and sharp edges in inline `<svg>`s:* `color-interpolation-filters="sRGB"`, which drawing programs
+    write for every shadow, and `shape-rendering="crispEdges"` had no effect, because the
+    renderer didn't know the words in the small letters that computed values have: shadows were
+    too light, bars had grey seams. `drop-shadow()` in an element's `filter` wasn't drawn at all, and filter
+    functions are no longer cut off half a shape's size around it (`bg/sites/svgcrisp.html`).
+  - *The wheel over a fixed box* that has nothing to scroll (`overflow: auto`, as consent dialogs, banners and
+    popovers have) moves the page: such a box hangs beside the page's scrolling in the scroll tree, and
+    the search for something to scroll ended there (`survey/fixedwheel.py`).
+
 Written but not checked yet: the hovered link's address and the pointer's shape are
 passed on to Kite.
 
@@ -1904,7 +2388,7 @@ walk through `WebTab.qml`):
 | Context menu entries | Cut, copy, paste, select all, the link and picture addresses, opening in tabs and windows, searching for the selection work. Block Element too, and on a video or sound: Play / Pause, Loop, Show Controls, its address. Undo and Redo (2026-12-21). Saving a link or picture and copying a picture are done by Kite, which fetches them. Servo says that text is selected somewhere in the page, not whether the click was on it. |
 | Downloads | Done (below). Not paused: the response keeps coming. One that broke off is fetched again, the rest alone where the server allows. |
 | Save Page | Done (below): complete, HTML only, MHTML. |
-| Find in page | Done (2026-12-13, work.txt: "there is no find in page search in kweb yet"). The find bar searches the page's text as it is shown: its shadow trees (closed ones too) and the frames of its origin, not what `display: none` or `visibility` hides, nor the text in form controls. A match may run over inline elements (`fo<i>ob</i>ar`), white space is collapsed, and without "Match case" neither case nor diacritics are told apart ("cafe" finds "Café"). Every match is marked yellow and the one the bar is at orange, as in Chromium; the page sees nothing of it (no selection, no `CSS.highlights` entry) until the bar closes, which leaves that match selected and a link it is in focused. Enter and Shift+Enter step through the page's matches and then a frame's, as Chromium goes frame by frame; the match is brought to the middle of the window and of any box that scrolls it; typing on stays where the bar was. The search is in the engine (`dom/findinpage.rs`, drawn with the Custom Highlight API's marks; about 20 ms on a page of 900 KB), the stepping in Kite's script world (`KwebPage.qml`). `kwebt/findpage.py`. Not searched yet: frames of other origins, text fields and text areas. |
+| Find in page | Done (2026-12-13, work.txt: "there is no find in page search in kweb yet"). The find bar searches the page's text as it is shown: its shadow trees (closed ones too) and the frames of its origin, not what `display: none` or `visibility` hides, nor the text in form controls. A match may run over inline elements (`fo<i>ob</i>ar`), white space is collapsed, and without "Match case" neither case nor diacritics are told apart ("cafe" finds "Café"). Every match is marked yellow and the one the bar is at orange, as in Chromium; the page sees nothing of it (no selection, no `CSS.highlights` entry) until the bar closes, which leaves that match selected and a link it is in focused. Enter and Shift+Enter step through the page's matches and then a frame's, as Chromium goes frame by frame; the match is brought to the middle of the window and of any box that scrolls it; typing on stays where the bar was. The search is in the engine (`dom/findinpage.rs`, drawn with the Custom Highlight API's marks; about 20 ms on a page of 900 KB), the stepping in Kite's script world (`KwebPage.qml`). `kwebt/findpage.py`. Since 2026-12-26 also what a page keeps closed but lets be found, as in Firefox: `hidden=until-found` and closed `<details>` count, and are opened when the bar goes to a match in them (`kwebt/finduntil.py`). Not searched yet: frames of other origins, text fields and text areas. |
 | Print | Done (2026-12-21, work.txt), see "Printing" below: Kite's print dialog and "Save Page as PDF", the page's own `print()`. |
 | Spelling | Done (2026-12-21, work.txt), see "Spelling" below: a red line under words that no dictionary knows, and others for them in the page menu. |
 | PDF documents | Shown with pdf.js (below), also in an `<embed>` or `<object>`. A file is opened by QtWebEngine (Kite keeps files with it), with Chromium's viewer. |
@@ -1916,7 +2400,7 @@ walk through `WebTab.qml`):
 | Chromium's developer tools, a debugger | A kweb tab has tools of Kite's own instead (below), without a script debugger or profiler. Servo also speaks Firefox's remote protocol; that is not switched on. |
 | Stop, load progress | Servo cannot stop a load and reports stages, not a fraction. |
 | Private file storage (the origin private file system) | Done (2026-12-21, work.txt: "add support for private file storage (opfs)"). `navigator.storage.getDirectory()` and its handles as Firefox has them (servo-script `dom/opfs/`, the files `opfs.rs`): files and folders made, read (`getFile()`, its type by its name), removed, `resolve()`, `isSameEntry()`, `for await` over a folder (`entries()`, `keys()`, `values()`; the generator learned `[Alias="@@asyncIterator"]` and an iterator interface on `%AsyncIteratorPrototype%`, `KwebAsyncIterator`), `createWritable()` (a WritableStream whose sink is a copy of the file, put in its place at `close()`, thrown away at `abort()`; strings, buffers, Blobs, `write`/`seek`/`truncate` commands) and, in dedicated workers, `createSyncAccessHandle()` (what SQLite's OPFS storage uses), with the spec's locks. Each origin's files are in the profile's `opfs/` (a container's in its own folder), and go when its data is cleared; private windows have none, as in Firefox (`SecurityError`). Not there: handles sent to workers by `postMessage`. Test `kwebt/opfs.py` against Firefox (`shot`: `KWEB_PROFILE`, `KWEB_CLEAR`, `KWEB_CLEAR_SITES`). |
-| The Cache API (`caches`) | Done (2026-12-21, work.txt: "add support for cache api"). All of `CacheStorage` and `Cache` (`match`, `matchAll`, `add`, `addAll`, `put`, `delete`, `keys`; `ignoreSearch`, `ignoreMethod`, `ignoreVary` and `Vary`; `caches.match` with a `cacheName`), in pages and workers, with no service workers: Servo had `open`, `has`, `delete` and a `keys()` of names, behind the service workers' pref. Each origin's caches are kept in the profile (`caches/`, a container's in its own), with a site's data and cleared with it; a private view's are in the engine's private folder and go with the last private view, as Firefox has them in private windows. A deleted cache stays for the `Cache` objects that still have it until the next start, as in Firefox. What the two test pages ask comes out as in Firefox, error texts too. `cache_api.rs` and `dom/serviceworker/cache*.rs` in servo-script. Test `kwebt/cacheapi.py`. |
+| The Cache API (`caches`) | Done (2026-12-21, work.txt: "add support for cache api"). All of `CacheStorage` and `Cache` (`match`, `matchAll`, `add`, `addAll`, `put`, `delete`, `keys`; `ignoreSearch`, `ignoreMethod`, `ignoreVary` and `Vary`; `caches.match` with a `cacheName`), in pages and workers (service workers use the same, since 2026-12-26): Servo had `open`, `has`, `delete` and a `keys()` of names, behind the service workers' pref. Each origin's caches are kept in the profile (`caches/`, a container's in its own), with a site's data and cleared with it; a private view's are in the engine's private folder and go with the last private view, as Firefox has them in private windows. A deleted cache stays for the `Cache` objects that still have it until the next start, as in Firefox. What the two test pages ask comes out as in Firefox, error texts too. `cache_api.rs` and `dom/serviceworker/cache*.rs` in servo-script. Test `kwebt/cacheapi.py`. |
 | `for await` over a ReadableStream | Done (2026-12-21, with the above): `for await (const chunk of response.body)` and `values({preventCancel})`, as Firefox has them (`dom/stream/readablestreamasynciterator.rs`, a read request of its own that lets go of the reader when the stream ends or fails; leaving the loop cancels the stream). The generator also learned to name a method `return`. Test in `kwebt/opfs.py` (`site/rsiter1.html`). |
 | Plain requests from a page of the computer's own | Done (2026-12-21): a page on `http://127.0.0.1` or `localhost` (a router's or a dev server's, say) could open no plain WebSocket and fetch nothing plain from another name, "blocked as mixed content": Servo counts such a page as trustworthy, and so as one whose plain requests are mixed content. Firefox lets them through, and so does kweb now; a page over HTTPS still may not. Why a WebSocket failed is now logged (`net_traits`, debug). Test `kwebt/wsmixed.py`. |
 | Fingerprint protection, local storage turned off, DNS over HTTPS | Done (2026-12-21, work.txt: "make kweb follow fingerprint protection, dns over https and local storage turned off"). Fingerprint protection is the engine's own (servo-script `fingerprint.rs`), not Kite's script for QtWebEngine (`js/fingerprint.js`), whose replaced functions checks for tampering see: for the sites it is on for (by the document's or worker's own host, as the script's `@match`), pictures read from canvases (`getImageData`, `toDataURL`, `toBlob`, `convertToBlob`, WebGL's `readPixels`) and sound from `OfflineAudioContext` and `AnalyserNode` get the script's tiny changes, chosen by place, so a part of a picture reads as the whole's part; the seed is Kite's per site and session (`fingerprintSeed`). WebGL names no maker or card ("Mozilla"), `hardwareConcurrency` is 4 in pages and workers, the usable screen is the whole screen. Local storage off: `localStorage` is `null`, as in Firefox and Chromium with it off; `sessionStorage` stays, as in QtWebEngine. DNS over HTTPS (servo-net `dns.rs`, RFC 8484 by POST over HTTP/2 or 1.1, the system's certificates): "auto" asks the server first and the system when the server fails or knows no such name (so a router's name still works), "secure" only the server; `localhost` stays the computer's and `.local` names the system's. Connections and WebSockets; not yet the names of STUN and TURN servers (WebRTC). Test `kwebt/privset.py` (`dohserver.py`, a test CA in `certs/doh-ca.crt`; `shot`: `KWEB_FINGERPRINT=host:seed,…`, `KWEB_LOCAL_STORAGE=0`, `KWEB_DOH=auto:https://…`, `KWEB_TEST_DOH_CA`). |
@@ -2016,14 +2500,17 @@ walk through `WebTab.qml`):
 | The SVG DOM, and the pointer in an `<svg>` | Done (2026-12-23), after ktiler.org's simulator showed how much was missing. Every SVG element's interface has its members, as Firefox has them: lengths, numbers, angles, enumerations, strings and booleans as `SVGAnimated…` objects, the lists (`SVGLengthList`, `SVGNumberList`, `SVGPointList`, `SVGTransformList`, `SVGStringList`), `SVGTransform` and `SVGMatrix` objects that write the attribute they are of, `preserveAspectRatio`, `getPathData()`/`setPathData()`, `isPointInFill()`, `isPointInStroke()`, the characters of a text, `getCTM()` for nested `<svg>`s, `createSVG…()`, the clock of an `<svg>`. An `<a>` in an `<svg>` is a link (`href` and `xlink:href`, the keyboard, the context menu, `:link`), and `<image>` says `load` and `error`. **The pointer** now reaches what is drawn in an `<svg>`: until then every click, `mouseover` and `:hover` was the `<svg>`'s own, since it is drawn as one picture, so links in it did nothing and charts showed no values. `dom/svg/hit.rs` goes through the shapes from the topmost down: fills and strokes with dashes and corners, text, `<use>`, nested `<svg>`s, transforms, clip paths of shapes, all values of `pointer-events`, and what is drawn outside the box with `overflow: visible`. 3,300 shapes of 100 points each take under a millisecond. Left out: `<script>` in an `<svg>` is not run, `<animate>` and its kin do nothing (their interfaces are there), HTML in a `<foreignObject>` is found as the `<foreignObject>`, `vector-effect: non-scaling-stroke` is known to the pointer but not drawn. Tests against Firefox's answers: `kwebt/svgapi.py` (750 answers, 24 meant to differ), `svghit.py` (forty drawings, 400 points in each), `svglink.py` (links, `:hover`, cursors, tooltips and keys). |
 | Audio worklets (`AudioWorklet`) | Done (2026-12-23, work.txt), with Firefox's names, errors and scope: `context.audioWorklet.addModule()`, `AudioWorkletNode` with its parameters, port and `processorerror`, and in the worklet `registerProcessor`, `AudioWorkletProcessor`, `currentFrame`, `currentTime`, `sampleRate`. Every context has one thread of its own for its processors (`AudioWorkletThread` in `dom/worklet/worklet.rs`), and the context's sound asks it for each 128 samples (`audio_worklet_node.rs` in servo-media-audio; about 5 µs there and back in a debug build, for sound that lasts 2,900). A script that is late makes the context silent for as long, 100 ms at a time, and what the page asks of the context is done in between; in an offline context it has 20 s. A script in a loop without end holds up neither the page nor Kite, and ends with its page. A processor that gives its arrays away gets new ones, as in Chromium; in Firefox it fails. Interfaces of the CSS Typed OM that transforms use stay out of the audio scope, as `DOMMatrix` isn't there. Tests `kwebt/audioworklet.py` (against Firefox's record) and `kwebt/audioworkletlife.py` (loops, 1500 nodes, shared memory, a live context on a sound server of the test's own). Not tried with a real site or heard on real speakers. |
 | `WebAssembly.Module` in messages | Done (2026-12-23), as sound and worker libraries hand their code over: to workers, audio worklets (also in `processorOptions`), through ports and broadcast channels, to other windows, and in `structuredClone`; it was a `DataCloneError`. The reader's module shares the compiled code (`JS::WasmModule`, held by `bindings/wasmmodule.rs`; it relies on the layout of a small C++ class of SpiderMonkey's, to be looked at when mozjs is upgraded; the same in 153.6 and 153.8). History states and IndexedDB refuse one, as in Firefox. Unlike Firefox a frame of another site gets it too, instead of a `messageerror`. Shared memory goes through ports as well now, on isolated pages, to globals of the same origin. A message that came through a port has no `origin`, as the standard has it. Test `kwebt/wasmclone.py`. |
-| Text to speech (`speechSynthesis`) | Done (2026-12-23, work.txt), as Firefox on Linux has it, by speech-dispatcher, the service screen readers speak with. `crates/kweb-speech` speaks its protocol (SSIP) over its socket and starts it if it isn't running; no library is needed, and without the service there are no voices. One utterance at a time is given to it (`dom/speech/` in servo-script). Without a voice of its own an utterance has one for its language, the document's or the user's: a language without a region has the voice of its home ("fr" is fr-FR), "zh" is Mandarin, "no" Bokmål. A muted tab speaks silently (what is being said as it is muted ends), and a page or frame that is left is silent at once. Unlike Firefox: the service lists each voice again with each of a hundred alterations ("Polish+male3"), 14 805 here, and only the 141 plain ones are shown; volume 0 is silence (in Firefox it is half as loud). As in Firefox `pause()` holds back what has not begun but does not stop what is being said (the service goes on to the end of it), and there are no `boundary` or `mark` events. The mark on a tab that plays sound knows nothing of speech. Not heard on real speakers yet: the tests have a silent stand-in (`SPEECHD_ADDRESS`; `kwebt/speech.py` against Firefox's record, `kwebt/speechlife.py`) and the real service with a sound server of its own (`kwebt/spdreal.sh`); there its PulseAudio output, the service's default, never told the end of an utterance (it waits for a delay that a sink without hardware does not report), its PipeWire output did. The Flatpak has `--filesystem=xdg-run/speech-dispatcher:ro` for it (the user, 2026-12-23), as Firefox's has; the service can't be started from the sandbox, so it must run before Kite does, or its socket be on: `systemctl --user enable --now speech-dispatcher.socket`. |
+| Text to speech (`speechSynthesis`) | Done (2026-12-23, work.txt), as Firefox on Linux has it, by speech-dispatcher, the service screen readers speak with. `crates/kweb-speech` speaks its protocol (SSIP) over its socket and starts it if it isn't running; no library is needed, and without the service there are no voices. One utterance at a time is given to it (`dom/speech/` in servo-script). Without a voice of its own an utterance has one for its language, the document's or the user's: a language without a region has the voice of its home ("fr" is fr-FR), "zh" is Mandarin, "no" Bokmål. A muted tab speaks silently (what is being said as it is muted ends), and a page or frame that is left is silent at once. Unlike Firefox: the service lists each voice again with each of a hundred alterations ("Polish+male3"), 14 805 here, and only the 141 plain ones are shown; volume 0 is silence (in Firefox it is half as loud). As in Firefox `pause()` holds back what has not begun but does not stop what is being said (the service goes on to the end of it), and there are no `boundary` or `mark` events. (Firefox's part for the service says so itself: it has no support for the boundaries of words or sentences.) A tab whose page speaks, or a frame in it, has the mark of one that plays sound (2026-12-26, `kwebt/speechmark.py`), not at volume 0. Not heard on real speakers yet: the tests have a silent stand-in (`SPEECHD_ADDRESS`; `kwebt/speech.py` against Firefox's record, `kwebt/speechlife.py`) and the real service with a sound server of its own (`kwebt/spdreal.sh`); there its PulseAudio output, the service's default, never told the end of an utterance (it waits for a delay that a sink without hardware does not report), its PipeWire output did. The Flatpak has `--filesystem=xdg-run/speech-dispatcher:ro` for it (the user, 2026-12-23), as Firefox's has; the service can't be started from the sandbox, so it must run before Kite does, or its socket be on: `systemctl --user enable --now speech-dispatcher.socket`. |
 | Fonts in workers | Done (2026-12-23, after a game of the user's whose worker letters its signs: `self.fonts` was undefined there). A worker has `FontFace`, `FontFaceSet`, `FontFaceSetLoadEvent` and `self.fonts`, with faces of its own: the page's are not seen in it, nor its in the page (`FontContext::new_for_worker`; Servo handed workers the page's). `ready` is there as soon as none of the worker's faces loads. `font` of a worker's canvas is followed, where all its text came out in 10px: `fonts::CanvasFonts` keeps a small stylist with "10px sans-serif" as the style that relative sizes go by, as the HTML standard has it and Chromium does (Firefox ignores such sizes); a window's offscreen canvases go by it too. Fonts are fetched by the worker's own address and `font-src`. What came out in pages while comparing, all as in Firefox and Chromium now: a face taken out of the set with `delete()` or `clear()` draws no more, and `clear()` leaves the style sheets' faces; a face added but not loaded is fetched when text is drawn that it is meant for (`want_unloaded_faces`) and by `document.fonts.load()`, which takes the face of the nearest weight, style and width, and heeds `unicodeRange`; its attributes hold after loading too, `sizeAdjust` is there, and a family name that is no name is taken as a string; a face with a source that is none keeps its attributes; `ready` and `loadingdone` wait for the face's own "loaded"; `document.fonts` lists the faces in the order of the style sheets; `font` of a canvas refuses `inherit` and `var()` and says `oblique`, light weights and widths. And in every page's text: a face that its rule calls bold is not emboldened further whatever its file calls itself, several rules for one file each keep their own weight, style and scale (the first one drawn decided for all), and a variable font goes no further than its rule's range. `kwebt/workerfonts.py`, 719 answers beside Firefox's. Left: service workers don't run in kweb, so their fonts were not tried. |
 | Servo 0.9 | Done (2026-12-24, the user's ask): kweb was built on 0.8. With it come SpiderMonkey 153.8 and the security fixes in the libraries it uses, `random()` in CSS, Servo's own popovers and top layer, and lines of `vertical-rl` that go from right to left. All of `target/kite-test/site` was drawn with the old and the new engine and the pictures compared, and the whole regression set was run; that found what the merge had broken (lists, typed dates, seeking in videos). How it was done, and what to look for the next time: `crates/kweb/servo-patches/README.md`. |
 | Vertical labels and headings (`writing-mode: vertical-rl` in an ordinary page) | Fixed (2026-12-24), found by the comparison above. Such a box had the width of the page for the length of its lines: one line high and as wide as the page, with its text over what came after it. Its lines are as long as its height or its text now, and it is as wide as its lines take, in blocks, inline blocks, floats, positioned boxes, table cells and grids. `site/orthogonal1.html`: 19 boxes with Chromium's sizes, of which the old engine had 3. Left: a flex item with several vertical lines in a container of a fixed height. |
 | Drop-down lists | Since 2026-12-24 a list opens at the press of the button and not when it is let go, as in other browsers (a page can prevent it, for a list of its own); Space, Alt and an arrow, and F4 open it, which no key did; and a click on the element while its list is shown closes it, where it opened again. `kwebt/selopen.py`, the same as in QtWebEngine. Since 2026-12-25 the arrow keys, Home, End, Page Up and Page Down and typed letters choose without the list being open, as in Firefox (`ax/axselkeys.py`: the same after each of 40 keys), and options that a page hides are not in the list. |
 | Screen readers | Done (2026-12-25, work.txt): see "Screen readers" below. |
+| WebGPU | Done (2026-12-26, work.txt), behind a setting that is off: see "WebGPU" below. |
+| `requestVideoFrameCallback()` | Done (2026-12-26), found with WebGPU: three.js's new renderer takes a video's pictures only when it is told of a frame, so its video textures stayed black, on WebGL too. As in Firefox: before the callbacks of `requestAnimationFrame()` and with their time, also for a video that is not in the page or not shown, and not for a frame that was there before the page asked. `kwebt/videoframe.py`, Firefox's answers. |
+| `getVideoPlaybackQuality()` | Done (2026-12-26). `totalVideoFrames` counts the frames of this media that came to be shown; a seek does not begin anew, another file does. `droppedVideoFrames` counts those that came from the player when the time of the next one, and 17 ms more (a picture of the screen), had come. The player shows them all the same, late, where Firefox leaves them out, so what the number says of a machine that is too slow is the same. A frame that the painter never got to, as the next was there already, is not known here and not counted. `kwebt/videoframe.py`. |
 | Links in editable text | Fixed (2026-12-24): a link that can be edited is not followed, and one with `contenteditable=false` is, as in Firefox and Chromium. `site/celink1.html`. |
-| Canvases drawn by a worker (`transferControlToOffscreen()`) | Done (2026-12-24). A page hands a canvas to a worker, which draws it while the page is busy; handing it over threw an InvalidStateError, and even in the page itself such a canvas stayed empty. 2D, WebGL 1 and 2 (which workers did not have at all) and `bitmaprenderer`; not WebGPU, which kweb has not. What a worker draws is a *frame* at its next rendering step, with its `requestAnimationFrame`, and a frame has its size: the element's `width` and `height` follow with it, as in Firefox and Chromium. The page can read the last frame (`drawImage`, `toDataURL`, `createImageBitmap`, a texture). The two sides know each other by a number (`placeholder.rs` in servo-pixels, `dom/canvas/placeholdercanvas.rs` in servo-script), so it doesn't matter through how many workers, ports or frames the canvas went; pixels go to the renderer without a copy, WebGL's stay on the graphics card. Where Firefox and Chromium differ kweb is with Chromium: the last frame stays when the worker has ended, and `captureStream()` works. An `OffscreenCanvas` can be a WebGL texture too. Test `kwebt/workercanvas.py`. |
+| Canvases drawn by a worker (`transferControlToOffscreen()`) | Done (2026-12-24). A page hands a canvas to a worker, which draws it while the page is busy; handing it over threw an InvalidStateError, and even in the page itself such a canvas stayed empty. 2D, WebGL 1 and 2 (which workers did not have at all) and `bitmaprenderer` (and WebGPU, since 2026-12-26). What a worker draws is a *frame* at its next rendering step, with its `requestAnimationFrame`, and a frame has its size: the element's `width` and `height` follow with it, as in Firefox and Chromium. The page can read the last frame (`drawImage`, `toDataURL`, `createImageBitmap`, a texture). The two sides know each other by a number (`placeholder.rs` in servo-pixels, `dom/canvas/placeholdercanvas.rs` in servo-script), so it doesn't matter through how many workers, ports or frames the canvas went; pixels go to the renderer without a copy, WebGL's stay on the graphics card. Where Firefox and Chromium differ kweb is with Chromium: the last frame stays when the worker has ended, and `captureStream()` works. An `OffscreenCanvas` can be a WebGL texture too. Test `kwebt/workercanvas.py`. |
 | Canvas: clips, `clearRect`, `save()` and `restore()`, `alpha: false` | Fixed (2026-12-24), found while comparing the above: of 289 cases, which Firefox and Chromium paint alike but for four, kweb had 200 wrong. Under a clip nothing worked that goes by what the canvas has there: neither `clearRect` nor any `globalCompositeOperation` but the usual one. `clearRect` with a turned rectangle, or under a round clip, could clear the whole canvas, and was put in the wrong place after something was drawn with a transform. `restore()` took the current path along with the transform (`save(); scale(); arc(); restore(); stroke()`, as ellipses are drawn) and dropped the clips of the outer states. An `evenodd` clip was a plain one after the first frame. A context with `alpha: false` was transparent. Tests `kwebt/canvasclips.py`. |
 | Screen Wake Lock (`navigator.wakeLock`) | Done (2026-12-20, work.txt). Servo had `request()`, with no way to release and nothing behind it. The page asks, Kite asks the user as for QtWebEngine's pages ("wants to keep your screen on", remembered for the site until Kite ends), and the desktop keeps the screen on while the page has a lock and is shown: a tab that is hidden or left lets go. For the page and frames of its site. `wakelocks.rs` in servo-script. Test `kwebt/holds.py`. |
 | Pointer lock (`requestPointerLock()`) | Done (2026-12-20, work.txt), on Wayland, where Kite has the desktop hold the pointer (`cpp/pointerlock.cpp`, as for QtWebEngine's pages). In kweb it is the engine's own, not a page script: mouse events go to the element that has it, with `movementX` and `movementY` in whole pixels and `unadjustedMovement`; Esc, another tab or window, the page itself or the element's removal end it. The moves go straight to the page's thread, added up until it takes them. `pointer_lock.rs` and `dom/document/pointerlock.rs` in servo-script. Tests `kwebt/holds.py`, and `wl/steps-holds.sh` under a KWin. |
@@ -2069,9 +2556,31 @@ too.
   `kweb_bridge::catch_up()`.
 - **When one crashes:** the tabs that show a page of that site have crashed, and no others;
   Kite goes on. If only a frame was in it, the frame says so ("This part of the page has
-  crashed.") and the page around it goes on. A page kept for Back is loaded again. The report
-  is in Kite's `crash.txt` ("a process for pages"), with the backtrace, and what the process
+  crashed.") and the page around it goes on. A page kept for Back is loaded again. What the
+  user or an extension asked for before the crash was told is loaded then: writing the report
+  takes a moment (seconds in a debug build), and "crashed" used to stay over the next page
+  (`KwebView::afterCrash`; `kwebt/crashnext.py`). That is done once, as it can be the very
+  address that ends the process. If the process ends under the page that stands for the crashed
+  one, that page is made anew: a second crash in a row left the tab without any page, and it took
+  no address any more. A tab whose very first page was still on its way has no page to put there:
+  the engine says so (`Event::NoPageLeft`), and Reload makes another view (`kwebt/swkite.py`, both).
+  The report is in Kite's `crash.txt` ("a process for pages"), with the backtrace, and what the process
   has to log is in Kite's log.
+- **A frame of another site scrolls the page around it** (2026-12-26), when something in it gets
+  the focus or is scrolled into view, as in Firefox and Chromium; it stopped at the frame's edge
+  before, so a field in an embedded form stayed out of sight. The frame's process sends the
+  rectangle, within its frame, and how it is to stand (`KwebFrameScrollIntoView`), the
+  constellation passes it on from the document that is in the frame to the page around it, and
+  that cuts it to the frame as it has it. So a frame can bring itself into view and nothing
+  else, and hears nothing of where it is or whether anything moved. A place in the page
+  (`#there`) does not go beyond the frame, as in Firefox. `bg/farscroll.html`: the same steps
+  in a frame of the same site and of another.
+- **`storage` events reach frames without an address of their own** (`about:blank`, `srcdoc`),
+  and what those store is heard by the others (2026-12-26). The constellation went by a
+  document's address and knew nothing of the origin these inherit. The event names its origin
+  now; the constellation tells only pages of the process that has the site, and the script
+  thread there only documents of that very origin. The gate holds the sender to its own.
+  `bg/stframes.html`.
 - **What it costs** (optimised build): 73 ms instead of 43 ms until a small page is there that
   needs a new process. Kite needs some 90 more open files for each, and raises its own limit
   for them. The sandbox adds nothing that could be measured. Speedometer 3.1 comes out 1.4 %
@@ -2131,12 +2640,16 @@ What a page needs from outside, Kite's process does for it, asked over `kweb-bri
 | Fonts | Kite looks for the family; the process reads the file | `servo-fonts` |
 | What sites store in files (OPFS, `caches`) | Kite reads and writes, and only in the folders of that process's site | `kweb-files`, `servo-script`: `opfs.rs` |
 | Speech | Kite speaks with Speech Dispatcher | `kweb-speech/src/afar.rs` |
+| Push messages | Kite has the subscriptions and their keys; a process asks for a registration of its own origin only, and what it gets is without the private key | `servo-script`: `push.rs`, `crates/kweb/src/push.rs` |
+| Notifications of service workers | Kite keeps them; a process shows, lists and closes those of its own origin's registrations only | `servo-script`: `kept_notices.rs` |
+| Notifications of pages | Shown in the name of the process's own origins, and only if Kite's own look at the answer says that the user allows them; a page comes to the front once for each click on one, and `clients.openWindow()` needs a click that Kite has seen | `servo-script`: `notices.rs`; `kweb`: `engine.rs` |
 | Widevine | Kite finds or loads it; the process reads its folder | `kweb-eme` |
 
 *The graphics card:* with "Decode video on the graphics card" on, a page process has the card's
 render node, since GStreamer decodes in it. That is the largest hole left: the driver is a lot
 of code. A process of its own for decoding would close it. With the setting off it has no
-device but `/dev/null`.
+device but `/dev/null`. What pages do with the card themselves (WebGPU) happens in yet another
+process, with a sandbox of its own: see "WebGPU" below.
 
 To see what the sandbox would refuse: `KWEB_SANDBOX=log`, each thing once on the standard
 error. `KWEB_SANDBOX=0` leaves it out. *Rules that came out of faults:*
@@ -2169,16 +2682,20 @@ nothing of this is there.)
 | Cookies | Those of its own site, and never `HttpOnly` ones |
 | Responses | No `Set-Cookie`. What another site has not allowed it to read (CORS) only if it can be shown or run, with the headers that takes: HTML, JSON and XML are withheld (`Shield` in `servo-net-traits/src/theirs.rs`; as Chromium's Cross-Origin Read Blocking). The page cannot tell: a picture or a script made of one of these does nothing either way |
 | Pages | Documents of its own site. What is sent on to another site goes on in that site's process, with what has been sent along the way |
-| Requests | In its own name. That the user asked the browser for it only where that is so; that another site led there only if that is known, or was the style sheet naming it; for what a module imports a page may name any (the module's address, or its own `<base>`) |
-| Storage | `localStorage`, IndexedDB, caches, service workers and broadcast channels of its own origins |
+| Requests | In its own name, and for a tab only its own page's or frames' documents in it: as another tab's, or as the tab's own page while it has only a frame there, a request would take that site's first-party cookies, its six places and its sign-in window. That the user asked the browser for it only where that is so; that another site led there only if that is known, or was the style sheet naming it; for what a module imports a page may name any (the module's address, or its own `<base>`) |
+| Storage | `localStorage`, IndexedDB, caches of its own origins; broadcast channels of theirs, each container and the private windows apart |
+| Service workers | To register, look at, speak to and end those of its own origins. What a worker says (an answer to a request, that an event is over) counts only from the process Kite started it in. A request goes to the worker of the page, or of the page's own worker, that asks for it, if both that and the origin asking are the process's own |
 | Tabs and frames | It speaks for its own pages. It may send a frame, the page around it or a window it knows elsewhere, but not into Kite's own pages or the user's files |
+| Another site's window | To send it elsewhere, if the HTML standard lets it; that the user has just clicked in the page is looked up, not believed (`Constellation::may_navigate`) |
 | A frame's load by another site's page | Servo has the page *around* a frame begin what the frame's own page has asked for. That one gets the site it goes to and a number to give back, not the address, the form or what was typed into it (`told_to_page_around`) |
+| WebGPU | A graphics process of its own, which it speaks to without Kite, and nothing if the setting is off. What that process says to Kite is a new frame for a canvas, by a number that cannot be guessed; the size and the memory it names are looked at |
 | Pictures, fonts, canvases, WebGL | Those made for it; the pixels as many as it says there are. WebGL calls that read or write memory have their sizes checked (`servo-webgl/src/pointers.rs`) |
 | The clipboard | After a paste, or the user's word |
 | Camera, microphone, screen, place | After the user's word; until then no names, and numbers for the devices that differ from site to site |
 
 *What is refused* is an error in Kite's log, "page process 3 (example.org) may not …", and is
-not done; an answer that was waited for is "none". It should never happen to a page that has not
+not done; an answer that was waited for is "none", and a request fails (`refuse_request`; a page's
+own `fetch("chrome:…")` or `<img src="ftp:…">` comes to that too, and waited for ever before). It should never happen to a page that has not
 taken over its process: such a line is a fault, in the page or, more likely, here.
 `KWEB_GATE=log` lets it through and only tells of it, and `KWEB_GATE=refuse:<file>` or
 `log:<file>` writes it to a file too, which is how the rules were found to be wide enough (all
@@ -2191,13 +2708,35 @@ pages and drivers). *Rules that came out of faults:*
   sheet of another site is asked for in that sheet's name, and what a module of another site
   imports in the module's.
 
+- What a process hands over in a file is read only if it is one, of a size (`whole` in
+  `kweb-bridge/src/wire.rs`): a pipe that says nothing, or 1 TB of nothing, cost it nothing.
+
+- What comes *over a channel* need not be a message at all. `ipc-channel` was made for processes
+  that trust each other: the start of a message of 2⁶⁰ bytes ended Kite, one whose rest never
+  came stopped the thread that listens to all tabs, and one that was too short made it panic. Its
+  copy here (`third_party/servo/ipc-channel`) takes such a packet as the end of that one channel,
+  makes room only for what has come, waits for the rest of a message without keeping the others,
+  reads 64 messages of one channel at most before it hears the others (a process that sent
+  without a pause was the only one heard), and takes no memory that could shrink while it is read (memfds are sealed). So no two processes
+  may share a channel to Kite: one could close it for the other.
+- An answer that is *not read* fills its channel, and Kite's thread waited there with all tabs'
+  canvases. After ten seconds the channel is closed and the process that made it ended
+  (`PATIENCE` in `page_processes.rs`, `end_stuck` in `kweb-bridge`: "Page process … does not read
+  what it is told"). A script that is only busy is no such thing: what is said to it in ten
+  seconds doesn't fill a channel, and a thread of its process, not script, reads them.
+- A thread that answers all tabs (WebGL, storage) must not take for granted that somebody is still
+  there for the answer (`or_gone` in `servo-base`), nor a number that script would have refused.
+- Messages with messages in them are looked into (what is drawn on a canvas comes in batches).
+
 *Left:* what is dragged over a tab can be read by any process with a page in it. A process can
-crash Kite with a display list or with shared memory that is not what it says it is. Whether a
+crash Kite with a display list that is not what it says it is, or that it changes meanwhile. Whether a
 link was visited can be asked. Text can be put *on* the clipboard without the user having done
 anything. `text/plain` or HTML without any tag passes for a script or a picture, as in Chromium.
 
 Tests: `kwebt/forged.py` (a build for testing with `KWEB_FORGE=1` has a page's process ask for
-another site's things: `servo-script/forge.rs`), `kwebt/redirways.py` and `redirwin.py` (pages
+another site's things: `servo-script/forge.rs`), `kwebt/garbage.py` (what is no message, answers
+nobody reads, drawing on others' canvases, while another site's page goes on beside it; the unit
+tests of `ipc-channel`), `kwebt/redirways.py` and `redirwin.py` (pages
 sent on to other sites: forms, frames, windows, Back; the same with processes and without),
 `kwebt/procgone.py` (a process that is killed leaves nothing behind in Kite's).
 
@@ -2266,6 +2805,16 @@ the page load (a picture, a frame) still goes by the page's policy. Test `kwebt/
   call to `Extensions.call` with the address of the document it came from, as kweb
   reports it, and sends answers and messages back into the world, in the page and
   its frames. Extension pages (background, popup, options, sidebar) stay QtWebEngine's.
+- **Frames** (2026-12-26). `webNavigation.getAllFrames` and `getFrame`, `allFrames` and
+  `frameIds` of `scripting` and of `tabs.executeScript` go by the engine's own list of a tab's
+  documents (`View::list_frames`), so frames without a content script count, too. Which of
+  them an extension may run something in is decided in Rust, for each by its own address
+  (`Runtime::frames_to_inject`; one without an address goes by the page it is in). A frame's
+  number is the same everywhere (`sender.frameId`, `onCommitted`, `parentFrameId`) and stays
+  when the frame goes elsewhere: a world knows its own as `__kwebFrame`. On QtWebEngine's pages
+  the numbers are Kite's, given anew by each page. Also: some window is always the current one
+  for `tabs.query`, the one that had the focus last if none has it. `kwebt/extframes.py`, whose
+  answers are compared with Firefox's.
 - Plugins' messages (`kitePluginSend`) arrive the same way. `WebTab.runInFrames` and
   `runInMainFrame` run in world 1 of the kweb page.
 - The blocker's scripts for a site are made as the site is gone to. kweb doesn't ask
@@ -2321,10 +2870,242 @@ Tests: `kwebt/reqjudge.py` (an extension that does each of these, in either engi
   QtWebEngine's, these loads are held to the page's Content Security Policy.
 - Of `webRequest`, what neither engine has in Kite: blocking in `onHeadersReceived` and the
   later events, `filterResponseData`.
-- `tabs.executeScript` with `allFrames`, as with QtWebEngine: the page only.
 - Frames from another site are not reached by code Kite runs later (`runInFrames`);
   user scripts do run in them.
 - Vim keys' hints for links inside frames.
+
+## Service workers
+
+Since 2026-12-26 (work.txt: "add support for service workers api") a site's service worker runs in
+kweb: it is installed, kept, woken for its pages' requests, and answers them, also with no network.
+Settings → Web Engine → Pages and Scripts → "Service workers" (`engine.kwebServiceWorkers`, on)
+turns them off: pages then have no `navigator.serviceWorker`, as in Firefox with its pref off.
+What is there is kept for when they are turned on again.
+
+**Who does what.**
+
+- *The keeper* (`servo-net-traits/service_workers/keeper.rs`) is a thread in Kite's process that
+  holds everything: the registrations, their workers and scripts, the pages and workers there are
+  (*clients*) and who answers for each, the jobs that wait for each other, the events that are
+  under way, and the requests a worker has been asked. It does what the standard calls "in
+  parallel", one thing after the other, so there are no locks and no races between processes.
+  `store.rs` keeps registrations and scripts in the profile (`kweb/serviceworkers/<origin>/`, a
+  container's in the container's folder). A damaged file loses that origin's workers and no more;
+  the page registers them again.
+- *A worker* is a thread in the process of its site (`servo-script/dom/serviceworker/`), which the
+  constellation starts, if need be with a new process (`servo-constellation/service_workers.rs`).
+  Each time it runs it has a number of its own, by which the keeper knows whether what comes is
+  from it. It ends 30 seconds after its last event, or with its process; the next event starts it
+  again. After three crashes in a row it is left alone for five minutes, and its pages are the
+  server's. No program and no page waits for one to end.
+- *Requests* go to a worker in `servo-net/service_workers.rs`, from the fetch itself: after Kite's
+  blocker, the extensions and the content security policy have judged them, before the HTTP cache
+  and cookies. Pages none of whose origins has a worker pay a look into a set for it.
+
+**What a worker's own requests are to Kite.** The same as a page's: they go through the blocker and
+the extensions' `webRequest` (as those of the page the worker belongs to, `asks_as`), get cookies
+by the same rules (for a worker in another site's frame those of a third party), and use the same
+connection settings. *A request a worker answers from its cache* was judged as the page asked it. So
+what the blocker blocks stays blocked though the worker has it. QtWebEngine doesn't ask Kite about
+such a request at all, and shows it.
+
+**Apart.** By container, private windows (nothing is written down, and all is gone with the last
+such window) and, for a frame of another site, by the site around it: a worker registered in a
+frame answers only within that site's pages, as Firefox and Chromium have it. Caches, IndexedDB and
+`localStorage` are not kept apart that way in kweb, so such a worker shares those with the site's
+own. What pages and workers of a site tell each other through a `BroadcastChannel`, and `storage` events,
+stay within the container and within private windows. (Until 2026-12-26 they did not, and a site open
+in both could tell its private page who the user is in the other; `kwebt/chanapart.py`.) Kite's cookie
+list shows a site's workers with their size and removes them; "Clear history, cookies and cache", a
+site's data and a container's data take them along.
+
+**Nobody's pages.** A document that its server sandboxes (`Content-Security-Policy: sandbox` without
+`allow-same-origin`) has the site's address and is not the site's: it has no worker, none sees it in
+`clients`, and what it loads is not answered by one. Only the page's process learns of that header, so
+it tells the keeper (`NOBODYS`: less than it had is all it can ask for itself), and each request is
+looked at anyway: whose it is must be whose the client is.
+
+**A certificate that was only passed over** is not enough for a worker, as in Chromium: it would answer
+for the site long after, also once the connection is in order again. Its script, and those it imports,
+are then not to be had.
+
+**What there is an end to.** A worker may have five minutes for an event. What it, or another of its
+site's, has a worker do by `postMessage()` is within the time it has left itself, or two of them kept each
+other going for ever with no page open; and with no page open they may have another worker looked for
+three times a day (each new one has its own time to be installed). A page load sent along
+(`navigationPreload`) ends when the event is over and the page has its answer. What pages ask in a loop
+is written down once a second at most, and a process that says much waits after each 256 things until
+the keeper has heard them: one page could keep it from all others. An origin's workers have 1 GiB of
+code together, and there are limits, far above any use, to what else can pile up in Kite's process
+(`MOST_…` in `keeper.rs`).
+
+**Reload past the cache** (Ctrl+Shift+R) also goes past the worker: `Reload` has a kind of its own
+from Kite to the page's load (`NavigationType::ReloadAnew`). The page itself is then fetched past
+the HTTP cache too; what it loads is as fresh as its headers say.
+
+**Different from Firefox on purpose:**
+
+- `matchAll()` never lists a service worker itself (Chromium's way; Firefox does).
+- `Service-Worker-Allowed` with an address of another origin is refused, as in the standard and
+  Chromium.
+- A request with `keepalive` goes to the worker (the standard, Chromium).
+- Firefox unregisters a worker after three page loads it failed. kweb asks the server for such a
+  page, as Firefox does each time, but keeps the worker: a push subscription would go with it.
+- `event.request.signal` is told when the page gives the request up (the standard).
+
+**Left:** a request whose body is a file or a stream goes to the server without asking the worker.
+What a worker sends faster than it is read is held in memory. A page load sent along that the worker
+did nothing with is not what the page gets: the server is asked again. A policy that forbids a worker's
+script stops it but isn't reported. The answer header `Clear-Site-Data` does nothing in kweb, for workers
+as for all else. `cookies` (the CookieStore) of a registration is not there, nor has it a name.
+
+**For Kite's side:** `keeper::fire(registration, name, data, by_user, done)` wakes a worker with an
+event and says how it went: push messages and notifications come that way. `clients.openWindow()` and
+`client.focus()` work while an event with `by_user` is handled; Kite opens the tab
+(`Config::open_tab`, `Browser.serviceWorkerOpens`).
+
+*Rules that came out of faults:*
+
+- The server may answer a page sent along before the worker has started. What comes for a worker
+  that hasn't been asked yet must wait for that, or it waits for ever (every page of a site with
+  Workbox's `navigationPreload` stood still after a restart).
+- A page load sent along that the worker answers with (`respondWith(event.preloadResponse)`) goes on
+  after the event is over: what came of it later than that was dropped, and a page that its server
+  sent in pieces stood still half way.
+- What is wrong with an answer is told without its address if the answer is closed to the page:
+  `cache.add()` said in its error where another site's server had sent the request on to.
+- A request that is sent on as it is keeps the headers the browser gave it: `fetch(event.request)`
+  had lost the `Range` of a video, which then had no length.
+- What a worker says after it was told to end is not a forgery: the last runs are remembered.
+
+**Testing.** `bg/swshape1`, `swlife1`, `swfetch1`, `swfetch2` and `swq` ask Firefox, Chromium and kweb
+the same (`swthree.sh`, `swcmp.py`; `swserve.py` is their server), and `swmedia1` about videos a
+worker answers for; `swborders1` about what a worker or a page is not to be told: closed answers, pages
+that are nobody's. `kwebt/swpages.py` holds kweb to the answers that were compared. `kwebt/swlasting.py` is the engine
+alone over a profile's life: restarts without a server, containers, private windows, clearing,
+frames, damaged files, workers that throw, loop or never answer, updates while pages are open, and
+an event from Kite's side. `kwebt/swkite.py` is the same in Kite with its blocker, the switch and a
+worker that takes its process down (`swkite.py qt`: QtWebEngine), `kwebt/swlimits.py` what there is an
+end to, and `kwebt/swforged.py` a page
+process that has been taken over asking for another site's. With `shot`: `KWEB_INPUT` knows `swlist`,
+`swfire`, `swoff`, `swon`, `forget`, `forgetall` and `reloadanew`; `KWEB_SW_IDLE` and
+`KWEB_SW_PATIENCE` (milliseconds) shorten the waiting.
+
+## WebGPU
+
+Since 2026-12-26 (work.txt: "add support for webgpu") kweb has WebGPU, **off unless the user
+turns it on**: Settings → Web Engine, "Let pages use the graphics card themselves (WebGPU)"
+(`engine.kwebWebGpu`, read when Kite starts). Off, because Firefox 162 on Linux has it off:
+kweb says it is that Firefox, and `navigator.gpu` would say that it is not. The names
+(`navigator.gpu`, `GPUDevice` and the other `GPU…`) are not there then, in windows or workers.
+It also lets every site give work to the driver of the graphics card, which is much code. It
+needs page processes (`engine.kwebProcesses`).
+
+What there is: all of the standard that Firefox 162 has with `dom.webgpu.enabled`, in windows and
+in workers (dedicated, shared and service workers; Firefox has it in service workers where it has
+it on by itself, Windows and macOS), on the page's and on offscreen canvases, and
+`importExternalTexture`, which Firefox has on Windows and macOS only. That takes videos and
+WebCodecs' `VideoFrame`, as `copyExternalImageToTexture` does. The shapes of the names,
+the limits and features, and what 92 calls answer (right ones and wrong ones) were compared with
+Firefox's. Servo's crates do it, with wgpu 30: `servo-script-webgpu` (what a page sees),
+`servo-webgpu-traits` (what the processes say to each other), `servo-webgpu` (the work), much of
+it written anew. kweb was built without them before; why is not recorded.
+
+**The graphics process.** Servo does the work on a thread of the browser. There a fault of the
+driver, or one of the places where wgpu stops with a `panic!`, would end the browser. In kweb each
+page process that uses WebGPU has a process of its own for it (`kite-gpu`; `process.rs` and
+`kite.rs` in servo-webgpu, `be_graphics` in `kweb/src/page_process.rs`):
+
+- It is started when a page asks for an adapter, and not before: neither Vulkan's loader nor a
+  driver is loaded for anybody else. It goes when its page process does, or 10 seconds after the
+  last adapter, device and canvas in it.
+- It hears the page process directly. All that Kite's process hears of it is that a canvas has a
+  new frame or none any more, and what it logs. Which canvas that is it says with a number that
+  cannot be guessed.
+- It is in the page processes' sandbox (`graphics_arguments` in `kweb/src/page_sandbox.rs`), with
+  the card's render node and the driver's files to read, whatever is set for videos, and with
+  nothing to write to. So Mesa keeps no compiled shaders: each visit compiles them anew.
+- It may have 8 GB of memory (or half of what the computer has), files of memory included, which
+  is where Mesa's software renderer has everything (`watch.rs`); and it is the first that the
+  system stops when there is none left. Memory on the card is limited as in Firefox: what would
+  take more than 95 % of it is refused, "out of memory".
+- If it ends, for whatever reason, the pages' devices are lost (`device.lost`, reason
+  "unknown"), the pages go on, and another is started when one asks for an adapter again. After
+  the third such end in one page process there is no adapter any more, and at most three run at
+  the same time.
+- A shader that never ends: the kernel resets the card's queue after some seconds, and the device
+  is lost. *On most cards the desktop gets through that, but not on all: a reset can take every
+  program down that draws on the card, the desktop with them.* No browser can prevent it, which
+  is the other reason for the setting. Mesa's software renderer has nobody to stop it: there kweb
+  ends the process when nothing got done in 30 seconds, or one request took twice that
+  (`watch.rs`, on a thread of its own, as that driver stands in the call meanwhile).
+
+**How a canvas gets on the screen.** A frame is copied, on the card, into one of a few buffers
+that Kite's painter draws from (`shared_image.rs`: a dma-buf; `egl.rs`), and is not read back. The
+page is painted once the card is done with it. Where the painter is on another card than the
+page's adapter, or paints in software, the frame is read back into shared memory (`memory.rs`),
+and so it is after the painter's driver has refused such a buffer. What the graphics process says of a
+buffer (its size, how long the rows are, how much there is) is checked before the painter hears of
+it (`checked` in `kite.rs`): WebRender ends the program for a negative stride. `rgba16float` canvases are drawn
+into eight bits a channel first (`blit.rs`); that is all the painter knows. `toDataURL`, `toBlob`, `drawImage` and textures
+of WebGPU canvases read them back once, when asked.
+
+**What it costs.** Kite's program is 11 MB larger for it (199 MB, without debug information). As
+long as no page asks for an adapter nothing runs and nothing is loaded. A page with one moving
+triangle (800×600) took as much of the processor as with WebGL (a fifth of a thread, all
+processes together), and 30 % where frames are copied from another card. Its graphics process had 46 MB.
+
+**What a site learns of the card:** as in Firefox no name (`adapter.info` is empty), and no limit
+higher than Firefox's. With fingerprint protection on for the site the limits are the standard's
+default ones, as with Firefox's `privacy.resistFingerprinting`.
+
+**Without a card:** with no Vulkan driver `requestAdapter()` gives `null` at once; with Mesa's
+llvmpipe alone it gives that, with `info.isFallbackAdapter`. Both as in Firefox.
+
+**Pictures of videos** (`gpuexternaltexture.rs`). An external texture is a texture of eight bits a
+channel that the picture is copied into, already in the colour space asked for, as wgpu cannot
+take a video's own planes with Vulkan. The same picture imported again, for the same device and
+colour space, is the same object again and is not copied again, as in Firefox. A video's lasts
+until the task is over; imported again while the video still shows that picture, it is of use
+again, and what it was bound to with it. A `VideoFrame`'s lasts until the frame is closed. What was handed
+to the card before still is drawn. A closed frame throws an `InvalidStateError`, as the standard
+has it (Firefox tells the device of it instead).
+
+*Rules that came out of faults:*
+
+- wgpu does not bear names (ids) it does not know, and a page process that is taken over can send
+  any. Such a request is dropped (`try_to_handle`); any other panic ends the graphics process.
+- A page makes thousands of requests for a frame, so they go together, at the end of a task or
+  as soon as something waits for an answer (`requests.rs` in servo-webgpu-traits).
+- What a thread does as it ends must not log or ask: what goes over the bridge needs something
+  of the thread that may be gone, and a panic there ends the process (`wire::pack`).
+- Making an object of an interface puts the interface's name on the global, whether the page may
+  see it or not (Servo's generator): `getContext("webgpu")` on an insecure page gave it
+  `GPUCanvasContext`, which Firefox does not have there. `[SecureContext]` ones are asked now.
+- What must be given back must be given back when something fails, too: a canvas whose frames
+  could not be converted lost a texture for each.
+- The garbage collection has to be told what lies in the graphics process and on the card
+  (`holding` in servo-script-webgpu). It saw a few small objects, and what a page made for each
+  frame and forgot (views, groups; for some pages textures) stayed for minutes: 4 MB a second.
+- gleam has no `glEGLImageTargetTexture2DOES` for desktop GL, though Mesa does.
+- `STRICT_WEBGPU_COMPLIANCE` and `apply_limit_buckets` don't go together in wgpu 30.0.2: no
+  adapter is found.
+
+*Not there, or not as it could be:* the features `subgroups` and `primitive-index` (Firefox has
+neither); `reflect`, `refract`, `faceForward`, `extractBits` and `insertBits` in constant
+expressions of WGSL (naga 30.0.2; they work in shaders, and Firefox's newer naga has them);
+an external texture is a copy of the picture in eight bits, not the picture itself, so what a video
+of ten bits has beyond that is lost.
+
+Tests: `kwebt/webgpu.py` (pages against answers that were compared with Firefox's, pictures in
+both ways of painting, and nothing there with the setting off; on llvmpipe),
+`kwebt/webgpuattack.py` (forged names and sizes, endless shaders, all the memory there is,
+killed processes; on llvmpipe *only*), `kwebt/webgpukite.py` (Kite on a headless KWin),
+`kwebt/videoframe.py` (videos' frames, how many there were). `shot` has it with `KWEB_WEBGPU=1`.
+`KWEB_WEBGPU_LOG=info` (`debug`, `trace`) has wgpu say more, `KWEB_WEBGPU_PATIENCE` is the 30
+seconds from above. `MESA_VK_DEVICE_SELECT=<vendor>:<device>!` picks a card, and
+`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json` llvmpipe. Checks that take the
+card to its limits have to run on llvmpipe: a reset would take the desktop along.
 
 ## Screen readers
 
@@ -2666,6 +3447,284 @@ tells a page, and early jumps, with Firefox's, in 33 cases (`site/msehead1.html`
 `kwebt/earlyjump.py` jumps while the pipeline is being built, once and many times in a row. `cargo run -p kweb-mse --example msetest` plays
 streams through the library alone.
 
+### WebCodecs
+
+Decoders and encoders that a page works itself (2026-12-26, work.txt: "add support for
+webcodecs"): video editors, players that take files apart in the page, calls that pack their
+own pictures. Servo has nothing of it. All that Firefox 162 on Linux has, with its names,
+its order of members and its checks, in windows and dedicated workers of secure
+contexts: `VideoDecoder`, `VideoEncoder`, `AudioDecoder`, `AudioEncoder`, `VideoFrame`,
+`VideoColorSpace`, `AudioData`, `EncodedVideoChunk`, `EncodedAudioChunk`, `ImageDecoder`,
+`ImageTrack`, `ImageTrackList`. (`MediaStreamTrackProcessor` and `VideoTrackGenerator`
+Firefox has not, so kweb has not.) The script side is servo-script's `dom/webcodecs/`, the
+rest `crates/kweb-codecs`, which knows nothing of Servo.
+
+- **How a decoder or encoder works.** Each has a thread of its own, with GStreamer's
+  elements in a row on it (`chain.rs`): what goes in at the front is worked through there and
+  then, and what comes out at the end is collected. There is no pipeline, no clock and no
+  other thread to wait for, so `flush()` is known to be done when the call returns, and an
+  error belongs to the chunk that made it. The page's object keeps the queue and hands the
+  thread four pieces of work at a time (`codec.rs`); the rest stays where `reset()` finds it.
+- **Which codecs.** Decoding: VP8, VP9 (8 and 10 bit, 4:4:4), AV1, H.264, and H.265 where
+  GStreamer has a decoder for it; Opus, AAC, MP3, FLAC, Vorbis, PCM. Encoding: VP8, VP9, AV1,
+  H.264; Opus, Vorbis. `isConfigSupported()` says what is there: for an encoder one is made and
+  asked. Firefox has no H.264 encoder without its downloaded OpenH264; kweb uses x264 or
+  openh264, whichever GStreamer has. All of it is done by the processor: the graphics
+  card's decoders are not used here (`prefer-hardware` is "not supported", as is true). AV1
+  goes through kweb's own copy of GStreamer's `av1parse`, which survives damaged data.
+- **H.264 and its two ways.** With a `description` (avcC) chunks have lengths, without one
+  start codes; an encoder gives either (`avc: { format }`).
+- **Encoders' settings.** Bitrate modes, quantizers, `realtime` and `quality`, key frames
+  where asked, temporal layers (`L1T2`, `L1T3`) for VP8 and VP9. A new bitrate or frame rate
+  is taken over in mid-stream, other changes begin anew with a key frame.
+- **Frames and memory.** A decoded frame is GStreamer's own memory, not copied until somebody
+  wants its pixels; clones and frames posted to workers share it. All pictures of a process
+  are counted. Decoders wait when they come to an eighth of the machine's memory (at least
+  512 MB, at most 4 GB) until some are closed, and have forgotten ones collected; a page that
+  closes none stands still instead of taking the machine down.
+- **Threads.** There are at most 1024 decoders and encoders at work in a process (one more is
+  "not supported"), and with more than 32 of them none gets threads of its own besides: a page had
+  made four thousand threads in three seconds, and those of a user are numbered, Kite's too.
+- **`VideoFrame`** is made of canvases, videos, bitmaps, pictures, other frames and buffers in
+  all of Firefox's pixel formats, and can be drawn, put into WebGL textures and made into bitmaps.
+  `copyTo` converts to RGB, in sRGB or Display P3. Where a site gets altered pixels from
+  canvases (fingerprint protection), a frame of a canvas has them too.
+- **`ImageDecoder`** (servo-pixels `frames.rs`) reads what a file holds from its blocks, also
+  while it comes from a stream, and decodes a frame once its data is all there: PNG, JPEG, GIF,
+  WebP, AVIF, BMP, ICO. Its frames have their colours multiplied with alpha, as Firefox's (not
+  Chromium's). Small animations are kept decoded while there is much room.
+
+- **What isn't the page's.** Pictures, films and canvases of another site make no frames
+  (`SecurityError`), whatever way round they take, nor does protected media. A film counts as
+  another site's as soon as any part of it was (each jump is a request of its own), and with the
+  next film nothing of the last is left: neither its last picture nor one that its player still
+  has under way (`FramesOfPlayer`, `Secrecy` in htmlmediaelement.rs). The same holds for Web Audio
+  (silence) and `captureStream()` of a canvas (`SecurityError`; no more pictures once one is drawn
+  on it). `kwebt/mediaorigin.py` tries them all, also in Firefox.
+- **What a decoder leaves out** of a picture, because its data is damaged or forged that way, is
+  zeros. FFmpeg's H.264 decoder leaves such parts as the memory was, and GStreamer hands out memory
+  as the C library has it: pages saw pieces of another site's film there (2026-12-26). So
+  GStreamer's memory is cleared in processes that decode (`clean.rs` in kweb-mse), for `<video>`
+  and calls too (`kwebt/wcold.py`).
+- **A picture's size is looked at before its memory is asked for** (servo-pixels, `check_size` and
+  `gif_decoder`): what is refused memory ends, so a PNG of a hundred bytes that said 100000 x 100000
+  ended the page's process, and could end Kite, which decodes a picture itself for "Copy Image"
+  and the developer tools' previews (`kwebt/hugepic.py`; damaged pictures of all kinds by the hundred
+  thousand: `kwebt/pixfuzz`).
+
+*Otherwise than in Firefox, on purpose:* frames come in the decoder's own format (I420, NV12)
+where Firefox gives BGRX for some; 4:2:2, 4:4:4 and 10 bit buffers make frames, which Firefox
+declares and then refuses; `alpha: "keep"` is "not supported" for encoders (as in Chromium;
+Firefox says yes and drops the alpha); time stamps may go backwards or be negative when
+encoding H.264; after `flush()` an encoder goes on without a new key frame (the standard, Chromium); a still picture's `repetitionCount` is 0 (the standard, Chromium), not
+Infinity. *Not there:* JPEG XL; the frames of an animated AVIF after the first; sound with more
+than 64 channels (the system's Vorbis decoder crashes over it, as it does over a negative rate).
+What comes as MP3 has to be layer III, which FFmpeg's decoder doesn't insist on: it crashes over
+damaged frames of layer II (`kwebt/oddsound.py`).
+
+Speed, 1080p, milliseconds a frame in a debug build on the machine of "Measured" below: decoding
+H.264 4, VP9 1, AV1 5; decoded and drawn 10; encoding 12 to 14 (`bg/wcspeed1.html`).
+
+*Rules that came out of faults:* `vpxenc` with temporal layers needs
+`temporal-scalability-layer-sync-flags`, or it divides by zero; a key frame asked for in the
+middle of a layers' pattern breaks the lower ones, so the encoder begins anew there;
+`vp8enc` with a `cpu-used` of 0 or more chooses its speed by the clock, so pictures came out worse
+on a busy machine: it gets a negative one (`bg/wcvp8speed.html?noise&at_once` shows how far pictures are off);
+`svtav1enc` may wait for more pictures for ever and is not used; a decoder of pictures may
+panic over a damaged file, so it is called where that can be caught, and `rav1d` (AVIF) is patched
+to let it be caught: a damaged AVIF in any `<img>` had ended the page's process.
+
+Tests: `cargo test -p kweb-codecs`; its examples `decode` (files, whole or damaged) and `encode`;
+`kwebt/webcodecs.py` runs the pages `bg/wc*.html`, in windows and workers, against answers that
+were looked through beside Firefox's, and with `kite` a round trip in a tab. `kwebt/wcabuse.py` does what
+no page should (buffers that go away while they are read, absurd sizes, thousands of decoders), and
+`kwebt/pixfuzz/` gives `ImageDecoder`'s side damaged pictures.
+`kwebt/wcpages.py`
+runs it as sites do, with mp4box.js, mp4-muxer, webm-muxer, Mediabunny and the W3C's samples
+(kept in `target/kite-test/webcodecs-libs/`): films decoded to canvases in a worker, canvases
+encoded, muxed and played in `<video>`. All of it comes out as in Chromium. What does not work:
+encoding AAC and H.265 and decoding H.265 without a decoder for it (nor in Firefox and Chromium on the
+same machine), and two samples that want `MediaStreamTrackProcessor`, which only Chromium has.
+
+### Files with odd headers
+
+A file says itself how many channels, how many pictures a second and how large a picture it
+has, and GStreamer's decoders believe it. A Vorbis file of 200 channels ended the page's process
+(2026-12-26): above 64 channels `vorbisdec` goes on with a description it never filled in, at a
+rate of 2³¹ and more it divides by zero, and a VP9 stream that calls its pictures 65536 wide
+brings down `vavp9dec`. That is so in GStreamer 1.26, 1.28 and its development branch.
+
+So kweb looks at what a stream says before a decoder sees it (`guard.rs` in `kweb-codecs`), in
+the same way for `<video>` and `<audio>`, media source, `decodeAudioData` and WebCodecs: at the
+description that comes with the stream, at Vorbis' own header, and at the size in each VP9
+frame, which may change in mid-stream. Refused are more than 64 channels, more than 768 000
+samples a second, a side of more than 16 384 or more than 134 million dots. Those of rate and
+side are Firefox's limits; Firefox plays Vorbis up to 255 channels, with a decoder of its
+own. The page gets the error it gets of any damaged file.
+
+`decodeAudioData` (`audio_decoder.rs` in servo-media-gstreamer) takes the first sound of any
+file, also of a film, as Firefox does (it had refused files with pictures), up to 32 channels,
+Firefox's limit too. Channels are told apart by their number; it had been by the place of their
+loudspeaker, which sound without places has not, and that ended the process too. Errors
+are `EncodingError`s in Firefox's words, where a page had seen GStreamer's own with paths of its
+source. Sound of fewer than 100 samples a second is refused (Chromium wants 3000, Firefox
+takes less): a small file that says one a second becomes gigabytes at the page's rate. One file may become 4 GB at most. And
+At most eight files are decoded at once, on as many threads; the others wait
+(`decode_in_turn`; it had been a thread and a pipeline for each call: 3000 of them, 4000 threads).
+A file that only *lists* others (HLS, DASH, Smooth Streaming) has no sound: GStreamer's elements
+for such would fetch what it names themselves, past the blocker, CORS and the proxy, and the page got the
+sound of another server's file (`guard::choose`; in a page's sandbox there is no network, so
+that was so only without processes). `<audio>` and `<video>` did the same, and there GStreamer
+chooses its elements itself, so it has only those to choose from that kweb means to use
+(`plugging.rs`): thirteen demuxers by name, none that opens an address, and of the sources of
+addresses only kweb's own four, the others are taken out of the registry. An old way was left: a
+QuickTime film of 100 bytes may say that it is elsewhere (`rmra`), and GstPlay goes there itself,
+also to a file of the disk. kweb's own check for a wrong source ended the process at that, and
+without processes the browser. It is a file that can't be played now, and so are the kinds that no
+other browser plays (RealMedia, MXF, MIDI, IVF, DV, Y4M, and what only libav takes apart). hls.js
+and dash.js use media sources and never needed any of it. `kwebt/medialists.py` tries 44 such
+files with page processes (`1`) and without (`0`). And
+GStreamer can lose a decoder's refusal (`multiqueue`, when the file ends at that moment), for
+which the page's promise waited for ever; so if nothing is heard for half a second, the
+pipeline's pads are asked whether one has given up.
+
+`kwebt/oddmedia.py` puts 700 such files (`bg/oddmake.py`) through all four ways: 51 of 1760
+answers had been the end of a process, now none is. What comes of each is kept beside Firefox's
+and Chromium's answers.
+
+*How long a file is* was not known when `loadedmetadata` came, in four loads of ten: GStreamer's
+player tells of a medium first and asks for its length right after. The page saw a `duration` of
+`Infinity`, as of a live stream, and nothing `seekable`, so a jump made at once was dropped
+without a `seeked`. The length is now asked for before the page is told, except of a media
+source, whose length is the page's to say (`player.rs`;
+`bg/filelength1.html`, part of `oddmedia.py`).
+
+*A video that goes while it is read.* One of those files, through a media source, blocked its
+page for good now and then; every build before had it too. A page that lets go of a video while
+a piece of it is taken apart, or fails, met races in the media source library and in how
+GStreamer's player takes it (crates/kweb-mse, whose README says each): two threads that took two
+locks in opposite order, a parser that went on after its source buffer was freed, a pad's task
+that was let through again just as it was to stop, pads added to an element that had stopped. The
+same task is what a jump waits for, so a jump while a player appends could stop a page as well.
+
+One was GStreamer's own, in `GstPlay`, for any medium: it chooses among a medium's streams on the
+thread that tells of them, for which it takes the pipeline's state lock, while its other thread
+may hold that lock to stop the pipeline and wait for the first. Kite takes the lock before
+GstPlay hears of the streams, and drops the news if the pipeline is being stopped
+(servo-media-gstreamer, `collections.rs`). Another was the engine's, for plain files: a demuxer
+that asks for another place in the file waits for the page's answer, and a page that has let go
+of the video gives none. Nothing is asked any more then.
+
+Players are freed one after another, so one that stood still kept all later ones, decoder and
+all, until the graphics card's driver ended the page's process. A player that has not stopped
+after two seconds is now left to a thread of its own and the next one is freed. GStreamer has at
+least one more such place (`urisourcebin`, with a WebM file dropped just as its streams are
+found), and there that one player stays until the page goes. `kwebt/msegone.py` lets go of videos, takes source buffers out and jumps, each time at
+another moment.
+
+After an append that failed, a page finds what Firefox and Chromium give it: the media source
+closed if nothing could be read from the start, `InvalidStateError` from a further append, and
+an error where an MP4 goes on with something that is no box (kweb had waited for its rest). A
+broken picture is told of also while sound is being appended.
+
+### Speeds, sound for a page's graph, types, and files that come to nothing
+
+Faults that other work on media and a survey of popular websites had found (2026-12-26).
+
+*A speed set at an awkward moment.* A video whose `playbackRate` was set right after `play()`
+stood still at 0 now and then: with a WebM without an index in 23 of 40 loads, now in none of 40.
+GStreamer's player (`GstPlay`) keeps one jump to do, and a new speed is one to it, to wherever
+it thinks it is; so a speed took the place of a jump that hadn't been done yet, or of the start,
+and in a file that can't be sought in it did nothing or stopped it. Place and speed are now told
+together, on GstPlay's own thread, once it can do something with them (`bring_speed`,
+`player.rs`); what can't be sought in gets an event that changes the speed from here on.
+`preservesPitch` is in (it was missing): what keeps the pitch is GstPlay's `scaletempo`, which
+is told nothing of the speed when a page doesn't want that. `kwebt/ratechange.py`: 26 ways to
+set a speed (while it seeks or waits, several at once, `defaultPlaybackRate`, media source) with
+seven files.
+
+*Sound of a media element in a page's graph* (`createMediaElementSource`, visualisers,
+equalisers) was taken for floating point whatever it was: a WAV was silent, Opus gave "not a
+number", which silences a graph for good. All a player ever gave was kept as long as the graph
+was, 1.3 GB an hour, and a graph that began later played it from the beginning. The player now
+converts to what the graph takes, at the graph's rate and with up to six channels, and what
+waits is a fifth of a second more than the last piece at most; what is older is dropped, as the
+player's clock and the sound card's don't run alike. Volume, mute and speed come before the graph.
+A video that was already playing when it got a graph was loaded anew (it stood still at its start,
+`play()` was rejected, a media source was closed); its sound now changes its way between two pieces.
+(`sound.rs` in servo-media-gstreamer; `kwebt/elementsound.py`.)
+
+*Types* (`canPlayType`, `isTypeSupported`, `decodingInfo`) are answered as Firefox 162 does, of
+which 326 were asked (`kwebt/mediatypes.py`; what GStreamer has no decoder for is still "no").
+HLS and DASH are "no", and GStreamer's demuxers for them are taken out of the player's choice. The
+survey had seen vimeo.com's player end with "Player error", and in the log one of those demuxers
+giving up. With this build vimeo's player used its own script and a media source, and played
+without the error; that the demuxer was the cause is likely, not proven.
+
+*Autoplay and `preload`.* `preload="none"` had fetched everything all the same, unless script had
+paused the video first, as many players do: then nothing was fetched, and it never played.
+`autoplay` set on a video that had already loaded did nothing, so a page that sets it once the
+video comes into view got a picture that stands still. As in Firefox now (`kwebt/autoplay.py`,
+58 cases). One difference is left: Firefox lets nothing with sound start by itself unless the user
+has allowed it, kweb does.
+
+*Files that come to nothing.* 45 of `oddmedia.py`'s answers were "nothing": no `error`, and the
+page's `load` never came. A media source to which something was appended that is no media, and
+that ends, now says so (`came_to_nothing`, kweb-mse), and one that ends with nothing in it has
+the length 0. At a few plain files GStreamer itself stands still without a word (65535 channels, 4
+billion samples a second; at some it went on asking itself for a format, at the cost of a whole
+processor); if the file's end has left the source, nothing has moved for ten seconds and still
+nothing is known of what is in it, that is an error now (`watch_for_nothing`, `player.rs`). A
+server may take as long as it likes, and so may a key. `kwebt/mseempty.py`.
+
+*A video drawn into a canvas* (ambient light around a player, face filters) had its colours
+converted pixel by pixel in floating point, then multiplied by an alpha that is always 1: 8 of 10
+instructions a page with a 1080p video used. In whole numbers, and eight pixels at a time where
+the processor can, it is a twentieth of that (172 instructions a pixel, now 8.6, in an optimised
+build; `to_pixels`, `video.rs`). A video that is only shown never went that way: its three planes
+go to the graphics card as they are. Clearing GStreamer's memory (`clean_memory`) costs next to nothing,
+as decoders use the same pictures again: it was measured and left as it is.
+All ways out of a video (2d, ImageBitmap, WebGL, `toDataURL`) are held to the right colours by
+`kwebt/videodraw.py`.
+
+*How soon a file begins* (`reading.rs` in servo-media-gstreamer, `whole_file.rs` in
+servo-media-player). GStreamer's elements go all over a file before they begin: `typefind` to
+the end for tags and to the middle for MP3, `id3demux`, `qtdemux` and `matroskademux` to the
+end. From a server without ranges each such jump was a request for the whole file from its
+start: an MP4 in fragments or a WebM was fetched up to three times and began after 5 to 8 seconds
+at 400 kB/s, a film of 42 MB was sent six times by a quick server. And from servers *with* ranges
+files began after 2 to 4 seconds too, a film of 20 MB with its index at the end after 50. Firefox
+needs 0.1 to 0.5. Now:
+
+* What has come of a file that is sent only whole is kept (`WholeFile`, up to 64 MB of what the
+  player may go back to), and a jump is served from it, or waits for the one answer that is on
+  its way. Only what was let go is asked for anew.
+* From such a server nobody goes to the end before the film has begun who can do without: the last
+  128 bytes (tags, an MP4's `mfro`) read as zeros, and `matroskademux` is not told the length.
+* The type is found out once, from the start, if that says it for sure; `parsebin` had looked
+  again, in the middle and at the end.
+* `downloadbuffer` forgets a jump it is asked for while it makes one of its own, back to what is
+  missing, and who asked waited until the file had come up to there. Who reads waits for a moment now.
+* A film plays when about a second of it is there (64 KB to 1 MB), not five seconds of download;
+  each time it has to stop for more, twice as much is wanted, up to 10 MB (or five seconds of
+  download, `downloadbuffer`'s own limit, which stays).
+* Of a film in fragments `qtdemux` looks at the next fragment's start early, a megabyte ahead.
+  `downloadbuffer` went there and back again. While the film plays, what comes within ten seconds
+  is waited for; not in the three seconds after a jump of the film's, which goes where it wants.
+* `downloadbuffer` counts what is there from who reads to where it *writes*: after a jump into a
+  part that is there, while it loads another, that was nothing, and the film stood until the
+  download came by (more than 9 seconds, now 0.1). What GstPlay hears is put right (`Reading::correct`).
+
+The wanted amount is a property of `downloadbuffer`, which answers with a message at once. It must not be
+set by who gets such a message on its way (a bus's sync handler): `urisourcebin` holds a
+lock meanwhile that it takes again, and the film never went on after its first stop.
+
+`kwebt/norange.py` holds ten files against Firefox: at 400 kB/s and at full speed without ranges,
+and at 400 kB/s with them; how soon each plays, how often it is asked for, and jumps back and
+ahead; how far films get in 25 seconds that need more than the line gives; and jumps to and fro
+while a film is still coming (Firefox's answers are kept in `norange-firefox.json`; `FX=1` asks it again). Left: Ogg
+needs its end for its length, so without ranges it begins when all has come, in Firefox at once.
+
 ## Protected media (EME)
 
 Encrypted Media Extensions as Firefox has them (2026-12-22, work.txt line 14): the same
@@ -2704,8 +3763,12 @@ off ("Widevine EME disabled").
 - **Differences from Firefox:** of a file (which Firefox does not take) `loadedmetadata`
   comes once the first frame is decrypted, not before the key (through a media source it comes
   with the header, as in Firefox); a `MediaKeys` bound to another element
-  is refused with Servo's sentence for a `QuotaExceededError`; Firefox keeps a decrypted
-  video from being drawn into a canvas, kweb does not (Chromium does neither, for Clear Key).
+  is refused with Servo's sentence for a `QuotaExceededError`.
+- **What is protected stays so** (since 2026-12-26, as in Firefox; Chromium lets Clear Key's be
+  read): the pictures of a video with `MediaKeys` are not drawn into a canvas, nor made into a bitmap,
+  a `VideoFrame` or a texture, and its sound does not go into Web Audio. What played with keys
+  remains protected when they are taken away. (Tests look at the picture all the same, in a debug
+  build with `KWEB_READ_PROTECTED=1`.)
 - **Widevine:** Google's CDM (`libwidevinecdm.so`) may not come with Kite. kweb uses the
   newest one that Chromium, Chrome or Firefox downloaded for itself (`~/.config/chromium/
   WidevineCdm`, `~/.config/google-chrome/WidevineCdm`, `/opt/google/chrome/WidevineCdm`,
@@ -3265,7 +4328,7 @@ What is missing, of what pages meet:
 
 - **HTML:** the Navigation API; the
   popover methods and `<button popovertarget>` (there since 2026-12-16); `designMode`, and much of editing in
-  the page; lazy loading of pictures (`loading`); `download` on links; `showPicker()`;
+  the page; `download` on links; `showPicker()`;
   parts of the 2D canvas (`filter`, conic gradients, `isPointInStroke`, the text
   properties `letterSpacing`, `wordSpacing`, `fontKerning` and their like); event handler properties on MathML and some on SVG elements;
   cross-origin isolation (COOP, COEP).
@@ -3315,7 +4378,7 @@ in view transitions, filters of SVG, the objects of animations of the style,
 | Animations of the style as objects | `CSSAnimation` and `CSSTransition`: `getAnimations()` lists the animations and transitions that a style sheet runs, with `animationName` or `transitionProperty`, `playState`, `currentTime`, `startTime`, `effect.target` and its timing, `finished`, `finish` and `cancel` events, `cancel()` and `finish()`, and for an animation `pause()` and `play()` | The times are read and not set (`currentTime`, `startTime`, `playbackRate`, `reverse()`); a transition is not paused; `effect.getKeyframes()` is empty; those of pseudo-elements are not listed. A `CSSAnimation` that a script cancelled stays so until its name leaves the element's style |
 | Scroll snap | `scroll-snap-type`, `-align`, `-stop`, `scroll-margin`, `scroll-padding`: scrolls by scripts, the wheel and the keyboard come to rest at snap positions | Snapping again when content changes; vertical writing modes |
 | Smooth scrolling | `scroll-behavior: smooth` and `behavior: "smooth"`, switched by Kite's "Smooth scrolling" | Scroll promises |
-| Containment | `contain`, `content-visibility`, `contain-intrinsic-size`; query containers have their own formatting context | `content-visibility: auto` skips nothing (it may); overflow of a box with layout containment |
+| Containment | `contain`, `content-visibility`, `contain-intrinsic-size`; query containers have their own formatting context | `content-visibility: auto` skips nothing (it may); `hidden` gets no boxes for what is in it until a script measures that (2026-12-26); overflow of a box with layout containment |
 | Counter styles | `@counter-style` and `CSSCounterStyleRule` | `speak-as`; symbols that are pictures |
 | Second round | `Animation.commitStyles()`, `AnimationTimeline.duration`, `window.viewport`, `pagereveal` and `PageRevealEvent`, `ContentVisibilityAutoStateChangeEvent`; read with no effect: `orphans`, `widows`, `overflow-anchor`, `color-rendering`, `break-before`/`-after` with `column`, `avoid-column`, `avoid-page`, `recto`, `verso`, `forced-color-adjust: preserve-parent-color`, `pointer-events: bounding-box` | Paint worklets (Servo loads them and draws nothing: left off); snap events |
 | Page rules | `@page` with its selectors, `size`, `page-orientation`, the rules for a page's margins (`@top-left` and the like), the `page` property, `CSSPageRule`, `CSSPageDescriptors`, `CSSMarginRule`: read, kept, shown to scripts, and followed on paper ("Printing" below) | `marks`, `bleed`; `page-orientation`; a size or margins for the sheets of a name |
@@ -3324,11 +4387,11 @@ in view transitions, filters of SVG, the objects of animations of the style,
 | View transitions | `document.startViewTransition()` and `ViewTransition` with its three promises, `skipTransition()` and `types`; `document.activeViewTransition`; `view-transition-name`, `view-transition-class`; `:active-view-transition`, `:active-view-transition-type()`; the pseudo-elements `::view-transition`, `-group()`, `-image-pair()`, `-old()`, `-new()`, styled by the page, animated by CSS and by scripts, read with `getComputedStyle`; the standard's default animation; groups within groups (`view-transition-group`, `::view-transition-group-children()`) | `@view-transition` (transitions between documents) and `CSSViewTransitionRule`; animation events of the pseudo-elements; a group does not take up its element's own transform. While a transition runs, text is drawn without subpixel smoothing |
 | Anchor positioning | `anchor-name`, `position-anchor`, `anchor()` and `anchor-size()` in insets, sizes and margins (in `calc()` too, with fallback values), `position-area`, `anchor-center`, `position-try-fallbacks` with `flip-block`, `flip-inline`, `flip-start`, areas and `@position-try` rules, `position-try-order`, `position-visibility`, `anchor-scope`; `CSSPositionTryRule`; boxes follow their anchors through scrolling | A popover's button as its anchor without being named; anchors under a transform; anchors and boxes in different shadow trees |
 | Multi-column layout | Columns that content flows through (it was one column): `column-count`, `column-width`, `column-gap`, `column-fill`, `column-rule` and its three properties, `column-span: all`; `break-before` and `break-after` with `column` and `always`, `break-inside: avoid`, `orphans` and `widows` | Vertical writing modes; breaks within tables, flex and grid containers; `column-span` deeper than a child; `break-before: avoid` and its like between two boxes; `::column` |
-| Subgrids | `grid-template-columns: subgrid` and `grid-template-rows: subgrid` (2026-12-13; Discourse called kweb an unsupported browser for want of them, its check being `CSS.supports("(grid-template-rows: subgrid)")`). Built into Taffy, kweb's grid engine, which had none: the parent grid sizes its tracks with the subgrid's items as its own (those at the subgrid's edges counting its margin, border and padding), then hands the subgrid the tracks of its area, which it lays out on; subgrids in subgrids, in either or both axes, RTL. Firefox's boxes in twelve cases and after changes by script (`cfcheck/site/subgrid1.html`, `subgrid2.html`, `kwebt/subgrid.py`); the resolved value is Firefox's (`subgrid [] [] []`) | The parent's line names are not seen by the subgrid's items, nor is the subgrid's own line-name list used in placing them; a subgrid's own `gap` in a subgridded axis gives way to the parent's; deeper than two subgrids in subgrids their items no longer size the outer grid |
+| Subgrids | `grid-template-columns: subgrid` and `grid-template-rows: subgrid` (2026-12-13; Discourse called kweb an unsupported browser for want of them, its check being `CSS.supports("(grid-template-rows: subgrid)")`). Built into Taffy, kweb's grid engine, which had none: the parent grid sizes its tracks with the subgrid's items as its own (those at the subgrid's edges counting its margin, border and padding), then hands the subgrid the tracks of its area, which it lays out on; subgrids in subgrids, in either or both axes, RTL. Firefox's boxes in twelve cases and after changes by script (`cfcheck/site/subgrid1.html`, `subgrid2.html`, `kwebt/subgrid.py`); the resolved value is Firefox's (`subgrid [] [] []`). Line names, the parent's and its own, since 2026-12-26 (`subgridnames.html`) | A subgrid's own `gap` in a subgridded axis is kept (2026-12-26); deeper than two subgrids in subgrids their items no longer size the outer grid |
 | Scroll state queries | `container-type: scroll-state` (alone or with a size type), `@container scroll-state(…)` with `stuck`, `scrollable`, `snapped` and `scrolled`, their physical and logical values, `none`, the bare name, and `not`, `and`, `or` inside and around; the root element answers for the viewport | The state is noted when the page is drawn, after the layout, and the page laid out once more if a style changes with it (as the standard has it); a script that asks for a style in between gets the state of the last frame. `scrolled` knows the scrolls with a direction: the user's, the keyboard's and `scrollBy()`. `snapped` is the box at the nearest snap position while a box is scrolled (there are no `scrollsnapchanging` events); `block` and `inline` go by the container's writing mode, not its scroller's. `none` is also true of a box that is not sticky, or does not scroll (as in Chromium; the draft says no value is) |
 | Text, third round | `text-emphasis` and its three properties; `text-wrap-style: balance` and `pretty` (and so `text-wrap`); `dominant-baseline`; `alignment-baseline: alphabetic`, `ideographic`, `central`, `mathematical`, `hanging`; `text-box-trim`, `text-box-edge`, `text-box` | Emphasis marks beside text that runs down the page (they are set over it); they take no room, so a tight line may show them in the line above. `balance` is for blocks of two to six lines, and neither it nor `pretty` works beside floats. Of a box set by a baseline other than the alphabetic one only its extent is known, so `mathematical` takes the box's middle line of formulas to be where its parent's is in proportion. `text-box-trim` is for a block whose lines are its own, not for one whose first or last line is in a block within it; the edges `ideographic` and `ideographic-ink` are taken as `text` |
 | Scrolling and counting | `overscroll-behavior` and its four longhands (`contain` and `none` end a scroll at the box; nothing is drawn for an overscroll here, so the two are alike); `sibling-index()`, `sibling-count()`; `CaretPosition`, `document.caretPositionFromPoint()` and `caretRangeFromPoint()` | A box with `position: fixed` hands no scroll on to the page in any case (it is no part of what the page scrolls). |
-| Hyphenation | `hyphens`, `hyphenate-character`, `hyphenate-limit-chars` | `auto` needs the pattern file of the language on the system; a Flatpak's runtime has none, and there `auto` is as `manual` (which the standard allows: no resource, no hyphenation). Patterns that change a word's spelling at the break are not read. A word in two fonts is not broken by `auto` |
+| Hyphenation | `hyphens`, `hyphenate-character`, `hyphenate-limit-chars` | `auto` has patterns of its own for English and German (2026-12-26); another language needs its pattern file on the system. A Flatpak's runtime has none, and there `auto` is as `manual` in those languages (which the standard allows: no resource, no hyphenation). Patterns that change a word's spelling at the break are not read. A word in two fonts is not broken by `auto` |
 | Snap events and the first scroll position | `SnapEvent`, `scrollsnapchange`, `scrollsnapchanging` (with the `on…` attributes), `scroll-initial-target` | Block is down and inline is across, as the snapping itself takes it. What a box rests at before its first scroll is worked out when that scroll comes, so a page whose layout changes between the two may get one event too many or too few |
 | Form controls and masks | `accent-color`; `mask-clip` and `mask-origin` (which were read and not done), with `fill-box`, `stroke-box`, `view-box` and `no-clip` | The tick of a checkbox is black or white, whichever is read better on the colour. Masks of whole elements came on 2026-12-22 (below) |
 | Read, with nothing to do here | `text-size-adjust` (and `-webkit-text-size-adjust`): this browser does not make the text of pages for wide screens larger on a small one. `dynamic-range-limit`: what is drawn is within the standard range in any case | A share of `dynamic-range-limit-mix()` is kept as it computes, `constrained-high` under its newer name `constrained` |
@@ -3355,9 +4418,9 @@ in view transitions, filters of SVG, the objects of animations of the style,
 | Shapes | `shape-outside` (with `path()`), `shape-margin`, `shape-image-threshold` | A gradient as a shape is read and the float keeps its box. The shape is kept in rows two pixels high, and with a `shape-margin` it may reach a few pixels further than a true outline where that is steep. Not in a block whose lines do not run from the top down. A picture from another site must be allowed to be read (CORS), as the standard asks |
 | MathML | `display: math`, `block math` and `inline math`; `font-size: math`, `math-depth`, `math-style`, `math-shift`; the family `math` (the first installed font with a MATH table); MathML Core's style sheet and its layout: `<math>`, `<mrow>` and its like, `<mi>`, `<mn>`, `<mo>` with the operator dictionary (space around operators, stretching across and along the line, large operators, movable limits, `minsize`, `maxsize`), `<mtext>`, `<ms>`, `<mspace>`, `<mfrac>`, `<msqrt>`, `<mroot>`, `<msub>`, `<msup>`, `<msubsup>`, `<munder>`, `<mover>`, `<munderover>`, `<mmultiscripts>`, `<mpadded>`, `<mphantom>`, `<merror>`, `<mtable>` with its rows and cells; the attributes `displaystyle`, `scriptlevel`, `mathcolor`, `mathbackground`, `mathsize`; `MathMLElement` with `style` | Right-to-left formulas (laid out left to right); `width` and `height` set by a page on an element of a formula (but the attributes of `<mspace>` and `<mpadded>`); `calc()` in the lengths of attributes; `columnspan` of `<mtd>`; a font with no MATH table gives the standard's fallback distances and stretches nothing; a stretched operator is not in a text selection |
 | Motion path | `offset-path` with `path()`, `ray()`, `circle()`, `ellipse()`, `inset()`, `rect()`, `xywh()`, `polygon()` and a box alone, in the box of the containing block that the property names; `offset-distance` (a closed path goes round, an open one ends), `offset-rotate`, `offset-anchor`, `offset-position`, the `offset` shorthand; animated like any transform | `shape()` (off in the style engine, as for `clip-path`); the rounded corners of the containing block where only a box is named |
-| Fonts | All of `font-variant-caps`: a font's own small, petite, unicase and titling capitals where it has them (also for `small-caps`, which was always made up), made up of smaller capitals where not; `font-synthesis` and its four properties: a slanted face is made of an upright one (italic text in a family without italics was upright), and that, made-up small capitals and made-up bold can be forbidden; `font-size-adjust` with every measure and `from-font`; `size-adjust` of `@font-face`; `font-variant-emoji`; `FontFace.variant`; `document.fonts.status`, its `loading`, `loadingdone` and `loadingerror` events and `FontFaceSetLoadEvent` | `font-palette`, `palette-mix()`, `@font-palette-values`; `font-synthesis-position` has nothing to forbid (no sub- or superscript glyphs are made up); a load of a font for a style sheet's `@font-face` fires no events of `document.fonts` |
+| Fonts | All of `font-variant-caps`: a font's own small, petite, unicase and titling capitals where it has them (also for `small-caps`, which was always made up), made up of smaller capitals where not; `font-synthesis` and its four properties: a slanted face is made of an upright one (italic text in a family without italics was upright), and that, made-up small capitals and made-up bold can be forbidden; `font-size-adjust` with every measure and `from-font`; `size-adjust` of `@font-face`; `font-variant-emoji`; `FontFace.variant`; `document.fonts.status`, its `loading`, `loadingdone` and `loadingerror` events and `FontFaceSetLoadEvent` | `font-palette`, `palette-mix()`, `@font-palette-values`; `font-synthesis-position` has nothing to forbid (no sub- or superscript glyphs are made up) |
 | Counters | `counter()`, `counters()`, `counter-reset`, `counter-increment`, `counter-set` | `@counter-style` |
-| SVG in a page | `paint-order`, `clip-rule`, markers, `text-anchor`, `stop-color` and their like, as CSS and as attributes (with `var()` too) | `transform` set by CSS on what is in an `<svg>`; `vector-effect` is read and not drawn |
+| SVG in a page | `vector-effect: non-scaling-stroke`, `paint-order`, `clip-rule`, markers, `text-anchor`, `stop-color` and their like, as CSS and as attributes (with `var()` too) | `transform` set by CSS on what is in an `<svg>` |
 | Smaller | `transform-box`; `text-underline-offset`, `text-underline-position: under`; system fonts in `font`; `scrollbar-width` and `scrollbar-color` for Kite's scroll handle; parts of the CSS object model | |
 | No effect here | `forced-color-adjust`, `scrollbar-gutter`, `text-decoration-skip-ink`, `image-orientation: from-image`, alternative text in `content` | |
 | Selectors, 2026-12-14 | `:playing`, `:paused`, `:seeking`, `:buffering`, `:muted` (states the media element keeps), `:volume-locked` (matches nothing: nothing locks the volume here); `:unchecked`; `:heading` and `:heading(1, 3)`; a meter's `:low-value`, `:high-value`, `:optimal-value`; `:local-link` (through `pushState` and changes of `href` or `<base>`); `:lang()` with a list of ranges and wildcards (and a fault of the matching fixed: `"*-CH"` matched `zh-Hant-TW`) | `:stalled`: the engine does not tell when a download stalls. `:heading(2n)` (the draft takes whole numbers) |

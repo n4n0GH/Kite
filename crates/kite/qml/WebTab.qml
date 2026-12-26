@@ -323,6 +323,26 @@ Item {
         frames.forEach((frame, at) => frame.runJavaScript(code, 1, r => { if (each) each(frame, r, at === 0) }))
         return frames.length
     }
+    // The documents of the tab for an extension, the page's first (Runtime.frames_in says
+    // what is in each), and `run(one of them, code, world, then)`.
+    function extFrames(ownWorld, then) {
+        if (shownByKweb) {
+            view.listFrames(list => then(list ? Array.from(list) : [], (f, code, world, done) => view.runInDocument(code, world, f.document, done)))
+            return
+        }
+        const frames = [], list = []
+        const add = (frame, parentAt) => {
+            const at = frames.length
+            frames.push(frame)
+            list.push({url: frame.url.toString(), parentAt: parentAt})
+            for (const c of frame.children) add(c, at)
+        }
+        if (web.mainFrame && !unloaded) add(web.mainFrame, null)
+        const run = (f, code, world, done) => { const frame = frames[list.indexOf(f)]; if (frame.isValid) frame.runJavaScript(code, world, done); else done(undefined) }
+        let left = list.length
+        if (left === 0) then(list, run)
+        for (const f of list) run(f, "globalThis.__kiteCtx", ownWorld, r => { if (typeof r === "string") f.ctx = r; if (--left === 0) then(list, run) })
+    }
     // Runs code in the document that one of an extension's content scripts is in, a frame's
     // as may be: the script is known by `ctx` (content_transport.js) and runs in
     // `ownWorld`. `then` hears the outcome, also where there is no such document any more.
@@ -790,7 +810,7 @@ Item {
         Qt.callLater(() => { if (web.activeFocus) { Qt.inputMethod.reset(); Qt.inputMethod.update(Qt.ImQueryAll) } })
     }
 
-    function activate() { window.setCurrentIndex(window.indexOfTab(tabId)); window.raise(); window.requestActivate() }
+    function activate() { window.setCurrentIndex(window.indexOfTab(tabId)); WindowActivation.bringToFront(window) }
     function close() { window.closeTabById(tabId) }
     function focusLocationBar() {
         Qt.callLater(() => { if (window.currentTab === wt) window.focusLocationBarNow() })

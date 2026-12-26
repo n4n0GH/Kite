@@ -53,7 +53,8 @@ in December 2026 it goes up to 6.10.
   page. Each site's pages run in a sandboxed process of their own. It takes Kite's settings, content
   blocking, extensions (those that block requests, such as uBlock Origin, too), plugins, private
   windows and containers, saved logins, printing, spell checking and permission questions, shows
-  protected video (Widevine) and does calls (WebRTC), can be read with a screen reader (Orca), and has
+  protected video (Widevine) and does calls (WebRTC), can be read with a screen reader (Orca), runs
+  sites' service workers (pages that work offline, notifications and push messages), and has
   its own PDF viewer, WebGL, media controls and developer tools (console with source maps, elements
   with a font viewer, network, storage, sources, performance, rulers and grids, measuring over the
   page as PixelSnap does, device sizes). Sites it can't show yet can be left to QtWebEngine. The two
@@ -479,6 +480,12 @@ against.
 * Google refuses to sign in browsers it doesn't know, so on `accounts.google.com` alone Kite appears as
   Firefox (Settings → Privacy, on by default).
 * kweb is experimental: some sites refuse it or show it wrongly. QtWebEngine stays the default.
+* Push messages (kweb) come through the desktop's own service, UnifiedPush: on Plasma, choose one in
+  System Settings → Push Notifications. Without it sites are told that it can't be done. What comes
+  while Kite is closed is shown when it starts again. Sites whose servers send only to Google's,
+  Mozilla's, Apple's or Microsoft's push hosts don't reach Kite, unless Mozilla's is the one chosen there.
+* WebGPU (kweb) is off unless turned on in Settings → Web Engine: it hands more of the graphics
+  driver to pages than WebGL does.
 * Translation (the Translate plugin) is of selected text only, not whole pages, and needs a
   processor with AVX2.
 * Not available: sync (settings and bookmarks can be exported to files to carry over), card autofill,

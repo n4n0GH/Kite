@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 /// What is longer than this goes in a file of memory that is handed over: a packet has to fit
 /// into the socket's buffer.
 const LONG: usize = 32 * 1024;
+/// And nothing is as long as this.
+const LONGEST: u64 = 2 << 30;
 /// How many file descriptors one packet can have (Linux takes 253).
 const MOST_HANDED: usize = 64;
 
@@ -109,7 +111,9 @@ impl<'de> Deserialize<'de> for Bytes {
 }
 
 pub fn pack<T: Serialize>(topic: &str, value: &T) -> Option<(Vec<u8>, Vec<OwnedFd>)> {
-    let before = HANDED.with(|handed| std::mem::take(&mut *handed.borrow_mut()));
+    // (A thread that ends has none any more, and may still log or panic, which goes over the
+    // bridge: a panic here would then end the whole process.)
+    let before = HANDED.try_with(|handed| std::mem::take(&mut *handed.borrow_mut())).ok()?;
     let bytes = postcard::to_stdvec(value);
     let handed = HANDED.with(|handed| std::mem::replace(&mut *handed.borrow_mut(), before));
     match bytes {
@@ -263,6 +267,19 @@ fn send(socket: &OwnedFd, bytes: &[u8], handed: &[OwnedFd]) -> Result<(), rustix
     }
 }
 
+/// What a file has that a packet came with, unless it is none or larger than any body. (It is
+/// the other side's: a pipe that says nothing, or a file of a size that no memory has, costs it
+/// nothing.)
+fn whole(file: std::fs::File) -> Option<std::io::Result<Vec<u8>>> {
+    let about = file.metadata().ok()?;
+    if !about.is_file() || about.len() > LONGEST {
+        return None;
+    }
+    let mut body = Vec::with_capacity(about.len() as usize);
+    // (It may grow meanwhile.)
+    Some(file.take(about.len()).read_to_end(&mut body).map(|_| body))
+}
+
 /// The next packet; `None` when the other side is gone.
 fn receive(socket: &OwnedFd) -> std::io::Result<Option<Packet>> {
     let mut bytes = vec![0; LONG + 4096];
@@ -291,12 +308,22 @@ fn receive(socket: &OwnedFd) -> std::io::Result<Option<Packet>> {
     let head_length = u32::from_le_bytes(bytes.get(..4).ok_or_else(bad)?.try_into().map_err(|_| bad())?) as usize;
     let head: Head = postcard::from_bytes(bytes.get(4..).and_then(|rest| rest.get(..head_length)).ok_or_else(bad)?).map_err(|_| bad())?;
     let (kind, topic, number, apart) = (head.kind, head.topic.to_owned(), head.number, head.apart);
-    let body = if apart {
-        let mut body = Vec::new();
-        std::fs::File::from(handed.pop().flatten().ok_or_else(bad)?).read_to_end(&mut body)?;
-        body
-    } else {
-        bytes.split_off(4 + head_length)
-    };
+    let body = if apart { whole(std::fs::File::from(handed.pop().flatten().ok_or_else(bad)?)).ok_or_else(bad)?? } else { bytes.split_off(4 + head_length) };
     Ok(Some(Packet { kind, topic, number, body, handed: RefCell::new(handed) }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_handed_over_is_a_file_of_a_size() {
+        assert_eq!(whole(in_memory(b"a body").unwrap().into()).unwrap().unwrap(), b"a body");
+        let endless: std::fs::File = in_memory(b"").unwrap().into();
+        endless.set_len(LONGEST + 1).unwrap();
+        assert!(whole(endless).is_none());
+        // (Nobody ever writes into it: whoever read it would wait for good.)
+        let (read, _write) = std::io::pipe().unwrap();
+        assert!(whole(OwnedFd::from(read).into()).is_none());
+    }
 }
