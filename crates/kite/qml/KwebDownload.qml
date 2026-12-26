@@ -38,14 +38,14 @@ QtObject {
     function accept() {
         if (state !== WebEngineDownloadRequest.DownloadRequested) return
         if (Browser.kwebDownload("accept", kwebId, downloadDirectory + "/" + downloadFileName) !== "1") {
-            interruptReasonString = "The file could not be written"
-            interruptReason = WebEngineDownloadRequest.FileFailed
-            state = WebEngineDownloadRequest.DownloadInterrupted
-            return
+            // (It broke off before it had a place, or has none it can be written to.)
+            _refused = JSON.parse(Browser.kwebDownload("state", kwebId, "")).state === "failed" ? "failed" : "failed_file"
+            if (_refused === "failed_file") Browser.kwebDownload("cancel", kwebId, "")
         }
         state = WebEngineDownloadRequest.DownloadInProgress
         // (What it comes to is told from the timer, not from here: whoever accepts it
-        // listens for that after accepting, as QtWebEngine's are only heard of later.)
+        // listens for that after accepting, as QtWebEngine's are only heard of later. One
+        // that had no place told it here, was heard by nobody, and stayed under way.)
         watch.running = true
     }
     // (Also for one that broke off: what the engine kept of its file goes with it.)
@@ -67,9 +67,12 @@ QtObject {
         watch.running = true
     }
 
+    // Why the engine would not write it where it was to go ("failed", "failed_file"; "": it does).
+    property string _refused: ""
     // How far it is, from the engine.
     function follow() {
         const s = JSON.parse(Browser.kwebDownload("state", kwebId, ""))
+        if (_refused) s.state = _refused
         // (Fetched again from its start, its size may be another, or not known now.)
         totalBytes = s.total
         receivedBytes = s.received

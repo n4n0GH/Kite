@@ -8,6 +8,7 @@
 //! for its own.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
@@ -301,9 +302,77 @@ pub fn caller_may(may: bool, what: impl std::fmt::Display) -> bool {
     may || crate::caller().is_none_or(|(process, _)| !refused(process, what))
 }
 
+// ---- files the user drops ----
+
+/// A drag that was let go over a tab, with its files if it came from another program.
+struct Dropped {
+    view: u64,
+    /// Whose page they fell on, once the release has gone to it.
+    process: Option<u64>,
+    files: Vec<PathBuf>,
+    when: Instant,
+}
+
+/// How long a page may take to ask for what was dropped on it. (It is asked for in `drop`'s
+/// listeners, and a page may be busy.)
+const DROP_LASTS: Duration = Duration::from_secs(60);
+
+static DROPPED: RwLock<Vec<Dropped>> = RwLock::new(Vec::new());
+
+/// The user lets go of these over the tab: before the view is told of the release.
+pub fn dropping(view: u64, files: Vec<PathBuf>) {
+    let mut dropped = DROPPED.write().unwrap_or_else(|e| e.into_inner());
+    dropped.retain(|drop| drop.view != view && drop.when.elapsed() < DROP_LASTS);
+    dropped.push(Dropped { view, process: None, files, when: Instant::now() });
+}
+
+/// The release of the button goes to a page of this process: before it does. (The first only: a
+/// later one is no drop.)
+pub fn released_on(view: u64, process: u64) {
+    let mut dropped = DROPPED.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(drop) = dropped.iter_mut().find(|drop| drop.view == view) {
+        drop.process.get_or_insert(process);
+    }
+}
+
+/// Whether what was dropped on the tab fell on a page of the process: it is told where the files
+/// are, which others in the tab, and pages they are only dragged over, are not.
+pub fn has_drop(process: u64, view: u64) -> bool {
+    let dropped = DROPPED.read().unwrap_or_else(|e| e.into_inner());
+    dropped.iter().any(|drop| drop.view == view && drop.process == Some(process) && drop.when.elapsed() < DROP_LASTS)
+}
+
+/// Whether the user has dropped each of these files on a page of the process, lately.
+pub fn were_dropped_on(process: u64, files: &[PathBuf]) -> bool {
+    let dropped = DROPPED.read().unwrap_or_else(|e| e.into_inner());
+    let theirs = |drop: &&Dropped| drop.process == Some(process) && drop.when.elapsed() < DROP_LASTS;
+    files.iter().all(|file| dropped.iter().filter(theirs).any(|drop| drop.files.contains(file)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_dropped_on_a_page() {
+        let (tab, other_tab) = (packed(0, 501), packed(0, 502));
+        let (file, secret) = (PathBuf::from("/home/me/picture.png"), PathBuf::from("/etc/passwd"));
+        // Let go, and not told to a page yet: nobody's.
+        dropping(tab, vec![file.clone()]);
+        assert!(!has_drop(51, tab) && !were_dropped_on(51, &[file.clone()]));
+        // It fell on a page of 51. The next release is no drop.
+        released_on(other_tab, 53);
+        released_on(tab, 51);
+        released_on(tab, 52);
+        assert!(has_drop(51, tab) && !has_drop(52, tab) && !has_drop(51, other_tab) && !has_drop(53, tab));
+        assert!(were_dropped_on(51, &[file.clone()]) && !were_dropped_on(52, &[file.clone()]));
+        // Not what was not dropped, alone or beside what was; nor by another way of writing it.
+        assert!(!were_dropped_on(51, &[secret.clone()]) && !were_dropped_on(51, &[file.clone(), secret]));
+        assert!(!were_dropped_on(51, &[PathBuf::from("/home/me/../me/picture.png")]));
+        // The next drag over the tab is another, also one of text.
+        dropping(tab, vec![]);
+        assert!(!were_dropped_on(51, &[file]));
+    }
 
     #[test]
     fn pages_and_what_they_make() {

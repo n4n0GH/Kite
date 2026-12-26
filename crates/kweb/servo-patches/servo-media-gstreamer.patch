@@ -2354,16 +2354,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          self.muted.set(muted);
 -        self.player.set_mute(muted);
 +        self.apply_mute();
-         Ok(())
-     }
- 
++        Ok(())
++    }
++
 +    /// (kweb) See the field.
 +    pub fn set_silenced(&mut self, silenced: bool) -> Result<(), PlayerError> {
 +        self.silenced.set(silenced);
 +        self.apply_mute();
-+        Ok(())
-+    }
-+
+         Ok(())
+     }
+ 
 +    fn apply_mute(&self) {
 +        let muted = self.muted.get() ||
 +            // (A page's graph is silenced itself, and goes on showing what it plays.)
@@ -3115,7 +3115,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
              let state = match play_state {
                  gstreamer_play::PlayState::Buffering => Some(PlaybackState::Buffering),
-@@ -739,49 +2016,148 @@
+@@ -739,49 +2016,149 @@
  
          let observer = self.observer.clone();
          // Handle `position-update` signal.
@@ -3244,6 +3244,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                }
 +            }
 +
++            metadata.duration = reading.length(metadata.duration);
 +            reading.begin(metadata.duration);
              let mut inner = inner_clone.lock().unwrap();
 +            inner.note_play_context();
@@ -3282,7 +3283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              }
  
              let new_duration = metadata.duration;
-@@ -817,12 +2193,24 @@
+@@ -817,23 +2194,37 @@
              if send_pause_event {
                  let _ = notify!(observer, PlayerEvent::StateChanged(PlaybackState::Paused));
              }
@@ -3301,6 +3302,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 -        let weak_inner = Arc::downgrade(inner);
 +        let inner_weak = Arc::downgrade(inner);
          let observer = self.observer.clone();
++        let reading = inner.lock().unwrap().reading.clone();
          signal_adapter.connect_duration_changed(move |_, duration| {
 +            let Some(inner_clone) = HeldPlayer::of(&inner_weak) else {
 +                return;
@@ -3308,9 +3310,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let duration = duration.map(|duration| {
                  time::Duration::new(
                      duration.seconds(),
-@@ -830,10 +2218,10 @@
+                     (duration.nseconds() % 1_000_000_000) as u32,
                  )
              });
++            let duration = reading.length(duration);
  
 -            let Some(inner_clone) = weak_inner.upgrade() else {
 -                return;
@@ -3322,7 +3325,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              if let Some(ref mut metadata) = inner.last_metadata &&
                  metadata.duration != duration
              {
-@@ -856,10 +2244,22 @@
+@@ -856,10 +2247,22 @@
                  let observer = self.observer.clone();
                  let weak_video_renderer = Arc::downgrade(&video_renderer);
  
@@ -3346,7 +3349,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
                      match weak_video_renderer.upgrade() {
                          Some(video_renderer) => {
-@@ -885,22 +2285,23 @@
+@@ -885,22 +2288,23 @@
                                  video_sink
                                      .pull_preroll()
                                      .map_err(|_| gstreamer::FlowError::Eos)?,
@@ -3376,7 +3379,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
              let inner = inner.lock().unwrap();
              let pipeline = inner.player.pipeline();
  
-@@ -910,21 +2311,82 @@
+@@ -910,21 +2314,82 @@
              let sender_clone = sender.clone();
              let is_ready_clone = self.is_ready.clone();
              let observer = self.observer.clone();
@@ -3463,7 +3466,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  
                          let sender_clone = sender.clone();
                          let is_ready = is_ready_clone.clone();
-@@ -934,8 +2396,12 @@
+@@ -934,8 +2399,12 @@
                          let weak_servosrc = servosrc.downgrade();
                          let enough_data_ = inner.enough_data.clone();
                          let enough_data__ = inner.enough_data.clone();
@@ -3476,7 +3479,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                          servosrc.set_callbacks(
                              gstreamer_app::AppSrcCallbacks::builder()
                                  .need_data(move |_, _| {
-@@ -949,6 +2415,23 @@
+@@ -949,6 +2418,23 @@
                                      });
  
                                      enough_data_.store(false, Ordering::Relaxed);
@@ -3500,7 +3503,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                                      let _ = notify!(observer_, PlayerEvent::NeedData);
                                  })
                                  .enough_data(move |_| {
-@@ -959,6 +2442,10 @@
+@@ -959,6 +2445,10 @@
                                      let Some(servosrc_) = weak_servosrc.upgrade() else {
                                          return false;
                                      };
@@ -3511,7 +3514,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                                      let (ret, ack_channel) = if servosrc_.set_seek_offset(offset) {
                                          let _ = notify!(
                                              observer___,
-@@ -967,16 +2454,19 @@
+@@ -967,16 +2457,19 @@
                                                  seek_channel.lock().unwrap().sender()
                                              )
                                          );
@@ -3535,7 +3538,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                                      }
                                      ret
                                  })
-@@ -986,9 +2476,10 @@
+@@ -986,9 +2479,10 @@
                          PlayerSource::Seekable(servosrc)
                      },
                      StreamType::Stream => {
@@ -3549,7 +3552,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
                          let sender_clone = sender.clone();
                          is_ready_clone.call_once(|| {
                              let _ = notify!(sender_clone, Ok(()));
-@@ -1077,17 +2568,91 @@
+@@ -1077,17 +2571,102 @@
      inner_player_proxy!(set_mute, muted, bool);
      inner_player_proxy_getter!(muted, bool, DEFAULT_MUTED);
      inner_player_proxy!(set_playback_rate, playback_rate, f64);
@@ -3631,7 +3634,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        }
 +        let inner = self.inner.borrow();
 +        let inner = inner.as_ref().unwrap().lock().unwrap();
-+        inner.seekable()
++        if !inner.reading.is_length_a_guess() ||
++            inner.last_metadata.as_ref().is_none_or(|metadata| !metadata.is_seekable)
++        {
++            return inner.seekable();
++        }
++        // (kweb) How long the film is, nobody knows: there is what was read of it, which is what
++        // GStreamer takes for its length. (Asked for with nothing locked: the pipeline answers.)
++        let pipeline = inner.player.pipeline();
++        drop(inner);
++        let read = pipeline.query_duration::<gstreamer::ClockTime>();
++        let end = read.map_or(0., |read| read.nseconds() as f64 / 1e9);
++        if end > 0. { vec![0.0..end] } else { vec![] }
 +    }
      inner_player_proxy!(set_stream, stream, &MediaStreamId, only_stream, bool);
      inner_player_proxy!(set_audio_track, stream_index, i32, enabled, bool);
@@ -3644,7 +3658,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      fn set_download_buffering_enabled(&self, enable: bool) -> Result<(), PlayerError> {
          // We can't use the default implementation because we need to set the
          // download_buffering_enabled flag before calling setup, which is where
-@@ -1102,6 +2667,153 @@
+@@ -1102,6 +2681,153 @@
      fn render_use_gl(&self) -> bool {
          self.render.lock().unwrap().is_gl()
      }
@@ -3798,7 +3812,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
  }
  
  impl MediaInstance for GStreamerPlayer {
-@@ -1110,7 +2822,14 @@
+@@ -1110,7 +2836,14 @@
      }
  
      fn mute(&self, val: bool) -> Result<(), MediaInstanceError> {
@@ -3814,7 +3828,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      }
  
      fn suspend(&self) -> Result<(), MediaInstanceError> {
-@@ -1129,6 +2848,33 @@
+@@ -1129,6 +2862,33 @@
  impl Drop for GStreamerPlayer {
      fn drop(&mut self) {
          let _ = self.stop();
@@ -3848,7 +3862,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let (tx_ack, rx_ack) = mpsc::channel();
          let _ = self
              .backend_chan
-@@ -1140,41 +2886,5 @@
+@@ -1140,41 +2900,5 @@
                  tx_ack,
              });
          let _ = rx_ack.recv();
@@ -4054,7 +4068,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/reading.rs b/servo-media-gstreamer/reading.rs
 --- a/servo-media-gstreamer/reading.rs
 +++ b/servo-media-gstreamer/reading.rs
-@@ -0,0 +1,727 @@
+@@ -0,0 +1,846 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -4086,7 +4100,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +//! * the last bytes of a file ([`TAIL`]), where tags are and where an MP4 in pieces says where its
 +//!   index is, read as zeros as long as they are far off;
 +//! * `matroskademux`, whose index may be larger, goes there only if it knows how long the file is,
-+//!   and is not told.
++//!   and is not told. A film that doesn't say how long it plays (one that was recorded live) is
++//!   then taken to be as long as what of it was read, and is over before it has begun. So if such a
++//!   file comes within [`A_MOMENT`], that is waited for; else nobody is told a length
++//!   ([`Reading::length`]).
 +//!
 +//! (An MP4's `moov` at the end there is no way without; and `oggdemux` finds out there how long a
 +//! file plays. That these come only once, and not anew for each place the player goes to, is
@@ -4138,6 +4155,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +const AFTER_JUMP: Duration = Duration::from_secs(3);
 +const HAS_STOPPED: Duration = Duration::from_secs(2);
 +
++/// How long to wait for a whole file whose length is only found at its end.
++const A_MOMENT: Duration = Duration::from_secs(1);
++
++/// What of a Matroska file is looked at for its length.
++const HEAD: usize = 4096;
++
 +/// Shorter, and the film did not stop: that is the demuxer looking at another place in the file.
 +const A_STOP: Duration = Duration::from_millis(300);
 +
@@ -4154,6 +4177,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    size: AtomicU64,
 +    /// It is known what is in the file.
 +    has_begun: AtomicBool,
++    /// The length that GStreamer has for the film is that of what was read of it.
++    is_length_a_guess: AtomicBool,
 +    download: Mutex<Download>,
 +}
 +
@@ -4162,6 +4187,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +struct Download {
 +    element: glib::WeakRef<gstreamer::Element>,
 +    come: Vec<Range<u64>>,
++    /// The first [`HEAD`] bytes of the file.
++    head: Vec<u8>,
 +    /// It goes elsewhere in the file until then, and hears nothing.
 +    busy_until: Option<Instant>,
 +    /// What comes now, without a break: since when, how much, the last of it, and up to where.
@@ -4387,6 +4414,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        self.has_no_ranges.load(Ordering::Relaxed) && !self.has_begun.load(Ordering::Relaxed)
 +    }
 +
++    /// Whether all of the file has come.
++    fn is_whole(&self) -> bool {
++        let size = self.size.load(Ordering::Relaxed);
++        size > 0 && self.download().has(0..size)
++    }
++
++    /// Whether `matroskademux` may know how long the file is, and so go to its end.
++    fn may_know_size(&self, is_over: impl Fn() -> bool) -> bool {
++        if !self.avoids_the_end() || self.is_whole() {
++            return true;
++        }
++        if self.is_length_a_guess() || has_length(&self.download().head) {
++            return false;
++        }
++        let end = Instant::now() + A_MOMENT;
++        while Instant::now() < end && !is_over() {
++            if self.is_whole() {
++                return true;
++            }
++            std::thread::sleep(Duration::from_millis(5));
++        }
++        self.is_length_a_guess.store(true, Ordering::Relaxed);
++        false
++    }
++
++    pub(crate) fn is_length_a_guess(&self) -> bool {
++        self.is_length_a_guess.load(Ordering::Relaxed)
++    }
++
++    /// How long the film is, of what GStreamer says about that: nothing, if it can't know.
++    pub(crate) fn length(&self, length: Option<Duration>) -> Option<Duration> {
++        length.filter(|_| !self.is_length_a_guess())
++    }
++
 +    /// How much there is to read from here on, if that is only read in case there is something,
 +    /// and would have to be waited for. (`typefind` reads 4096 bytes wherever it looks.)
 +    fn far_tail(&self, offset: u64) -> Option<usize> {
@@ -4415,6 +4476,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +                (element.static_pad("sink"), element.static_pad("src"))
 +            {
 +                reading.has_begun.store(false, Ordering::Relaxed);
++                reading.is_length_a_guess.store(false, Ordering::Relaxed);
 +                *reading.download() =
 +                    Download { element: element.downgrade(), ..Default::default() };
 +                watch_what_comes(&sink, reading);
@@ -4456,6 +4518,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +            // (What comes while it goes elsewhere is dropped by it.)
 +            if !download.is_busy() {
 +                download.count(buffer.size() as u64, end, Instant::now());
++                let known = download.head.len();
++                if known < HEAD &&
++                    buffer.offset() == known as u64 &&
++                    let Ok(bytes) = buffer.map_readable()
++                {
++                    download.head.extend(bytes.iter().take(HEAD - known));
++                }
 +                let has_met_another = download.add(buffer.offset()..end);
 +                // With the last piece of the file, or of a part that was missing, it goes on to
 +                // what else is missing.
@@ -4560,17 +4629,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    };
 +    let reading = reading.clone();
 +    let asked = gstreamer::PadProbeType::QUERY_UPSTREAM | gstreamer::PadProbeType::PUSH;
-+    sink.add_probe(asked, move |_, info| {
-+        if reading.avoids_the_end() &&
-+            let Some(gstreamer::PadProbeData::Query(query)) = &info.data &&
++    sink.add_probe(asked, move |pad, info| {
++        if let Some(gstreamer::PadProbeData::Query(query)) = &info.data &&
 +            let gstreamer::QueryView::Duration(query) = query.view() &&
-+            query.format() == gstreamer::Format::Bytes
++            query.format() == gstreamer::Format::Bytes &&
++            !reading.may_know_size(|| pad.pad_flags().contains(gstreamer::PadFlags::FLUSHING))
 +        {
 +            // (The answer is that nobody knows.)
 +            return gstreamer::PadProbeReturn::Drop;
 +        }
 +        gstreamer::PadProbeReturn::Ok
 +    });
++}
++
++/// Whether a Matroska file that begins like this says how long it plays, or may do so further on
++/// than is known of it.
++fn has_length(head: &[u8]) -> bool {
++    // `Info`, its size (whose first bit that is set says how many bytes that has), and in it
++    // `Duration`: 4 or 8 bytes.
++    let Some(info) = head.windows(4).position(|id| id == [0x15, 0x49, 0xa9, 0x66]) else {
++        return true;
++    };
++    let rest = &head[info + 4..];
++    let Some(first) = rest.first().filter(|first| **first != 0) else {
++        return true;
++    };
++    let width = first.leading_zeros() as usize + 1;
++    let Some(bytes) = rest.get(..width) else {
++        return true;
++    };
++    let marker = 1_u64 << (7 * width);
++    let size = bytes.iter().fold(0_u64, |size, byte| size << 8 | u64::from(*byte)) & (marker - 1);
++    let Some(info) = usize::try_from(size).ok().and_then(|size| rest[width..].get(..size)) else {
++        return true;
++    };
++    info.windows(3).any(|id| matches!(id, [0x44, 0x89, 0x84 | 0x88]))
 +}
 +
 +#[cfg(test)]
@@ -4591,6 +4684,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +        assert_eq!(download.come, [0..70]);
 +        assert!(!download.add(60..70) && !download.add(5..5));
 +        assert_eq!(download.come, [0..70]);
++    }
++
++    #[test]
++    fn films_that_say_how_long_they_are() {
++        // A header, `Segment` of an unknown size, `Info` with `TimestampScale` and maybe `Duration`.
++        let start = [0x1a, 0x45, 0xdf, 0xa3, 0x80, 0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff];
++        let info = [0x15, 0x49, 0xa9, 0x66];
++        let scale: &[u8] = &[0x2a, 0xd7, 0xb1, 0x83, 0x0f, 0x42, 0x40];
++        let length: &[u8] = &[0x44, 0x89, 0x88, 0x40, 0xd3, 0x88, 0, 0, 0, 0, 0];
++        let file = |size: &[u8], parts: &[&[u8]]| [&start[..], &info, size, &parts.concat()].concat();
++        assert!(has_length(&file(&[0x92], &[scale, length])));
++        assert!(has_length(&file(&[0x40, 18], &[scale, length])));
++        assert!(!has_length(&file(&[0x87], &[scale])));
++        assert!(!has_length(&file(&[0x01, 0, 0, 0, 0, 0, 0, 7], &[scale])));
++        // What looks like it after `Info` is none; and what is not there yet may be one.
++        assert!(!has_length(&file(&[0x87], &[scale, length])));
++        assert!(has_length(&file(&[0x92], &[scale])));
++        assert!(has_length(&start) && has_length(&[]) && has_length(&file(&[], &[])));
++        assert!(has_length(&file(&[0], &[scale])));
++    }
++
++    #[test]
++    fn whose_size_is_told() {
++        let film = [&[0x15, 0x49, 0xa9, 0x66, 0x83][..], &[0; 3]].concat();
++        let (second, never) = (Some(Duration::from_secs(1)), || false);
++        let reading = Reading::default();
++        reading.set_size(1000);
++        // Servers with ranges are asked for the end.
++        assert!(reading.may_know_size(never));
++        reading.set_has_no_ranges(true);
++        // A film that says how long it is: not before it has begun.
++        assert!(!reading.may_know_size(never) && reading.length(second) == second);
++        // One that doesn't: when all of it is there; else nobody knows.
++        reading.download().head = film;
++        reading.download().add(0..1000);
++        assert!(reading.may_know_size(never) && reading.length(second) == second);
++        reading.download().come.clear();
++        assert!(!reading.may_know_size(|| true) && reading.length(second).is_none());
++        reading.download().add(0..1000);
++        assert!(reading.may_know_size(never));
 +    }
 +
 +    #[test]

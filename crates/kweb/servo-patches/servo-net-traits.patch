@@ -412,8 +412,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/filemanager_thread.rs b/servo-net-traits/filemanager_thread.rs
 --- a/servo-net-traits/filemanager_thread.rs
 +++ b/servo-net-traits/filemanager_thread.rs
-@@ -169,6 +169,15 @@
+@@ -63,14 +63,16 @@
+         }
+     }
  
+-    /// Slice the inner sliced range by repositioning
+-    pub fn slice_inner(&self, rel_pos: &RelativePos) -> RelativePos {
++    /// (kweb) This part of what is itself the part `outer` of something, by places in that.
++    /// Both are counted from the start. (Servo's `slice_inner` added up the two ends, which
++    /// gave more than there is of a slice of a slice.)
++    pub fn within(&self, outer: &RelativePos) -> RelativePos {
++        let end = self.end.map(|end| outer.start.saturating_add(end));
+         RelativePos {
+-            start: self.start + rel_pos.start,
+-            end: match (self.end, rel_pos.end) {
+-                (Some(old_end), Some(rel_end)) => Some(old_end + rel_end),
+-                (old, None) => old,
+-                (None, rel) => rel,
++            start: outer.start.saturating_add(self.start),
++            end: match (outer.end, end) {
++                (Some(outer), Some(own)) => Some(min(outer, own)),
++                (outer, own) => outer.or(own),
+             },
+         }
+     }
+@@ -138,10 +140,13 @@
+     PromoteMemory(Uuid, BlobBuf, bool, ImmutableOrigin),
+ 
+     /// Add a sliced entry pointing to the parent FileID, and send back the associated FileID
+-    /// as part of a valid Blob URL
++    /// as part of a valid Blob URL. (kweb) With the type of the slice, and whether it is an
++    /// address (or only to be read by the page).
+     AddSlicedURLEntry(
+         Uuid,
+         RelativePos,
++        String,
++        bool,
+         GenericSender<Result<Uuid, BlobURLStoreError>>,
+         ImmutableOrigin,
+     ),
+@@ -167,8 +172,21 @@
+         GenericSender<Result<(), BlobURLStoreError>>,
+     ),
+ 
++    /// (kweb) A page is gone to at the blob URL of this FileID. What is there is kept for that
++    /// navigation, though the page takes the URL back right after.
++    KeepForNavigation(Uuid),
++
      GetTokenForFile(Uuid, GenericSender<GetTokenForFileReply>),
      RevokeTokenForFile(Uuid, Uuid),
 +
