@@ -396,7 +396,8 @@ fn main() {
                             kweb::DragData::Text { mime: "text/uri-list".into(), data: words.clone() },
                             kweb::DragData::Text { mime: "text/plain".into(), data: words.clone() },
                         ],
-                        _ => vec![kweb::DragData::File(words.clone().into())],
+                        // (Several with "|" between them.)
+                        _ => words.split('|').map(|path| kweb::DragData::File(path.into())).collect(),
                     };
                     view.drag_enter(point.0, point.1, None, item, "copyMove", "");
                 }

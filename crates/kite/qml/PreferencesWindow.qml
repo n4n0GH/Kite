@@ -1767,6 +1767,8 @@ ManagerWindow {
                     currentIndex: Math.max(0, model.findIndex(m => m.k === w.get("privacy.cookies")))
                     onActivated: i => w.set("privacy.cookies", model[i].k)
                 }
+                Check { visible: Browser.kwebAvailable(); enabled: w.get("privacy.cookies") === "noThirdParty"; text: "Allow cookies to a site whose sign-in window you used"; key: "privacy.windowCookies" }
+                Hint { visible: Browser.kwebAvailable(); text: "For “Continue with Google” and the like: a site whose window you clicked in then has its cookies in the page that opened it, for 30 days. kweb only." }
                 Check { id: siteCookies; text: "Use per-site cookie rules"; key: "privacy.siteCookieRules" }
                 Hint { text: "Allow, block, or keep until Kite closes the cookies of single sites, in Site Settings." }
                 QQC2.Button { text: "Manage Cookies…"; icon.name: "preferences-web-browser-cookies"; onClicked: w.pageStack.push(cookiesPage) }

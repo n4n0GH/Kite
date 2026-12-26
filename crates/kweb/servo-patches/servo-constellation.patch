@@ -3369,7 +3369,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/constellation_webview.rs b/servo-constellation/constellation_webview.rs
 --- a/servo-constellation/constellation_webview.rs
 +++ b/servo-constellation/constellation_webview.rs
-@@ -7,9 +7,15 @@
+@@ -7,9 +7,16 @@
  use std::rc::Rc;
  
  use embedder_traits::user_contents::UserContentManagerId;
@@ -3383,10 +3383,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +use kweb_bridge::theirs::{self, Act};
  use log::{debug, warn};
 +use net_traits::theirs::{packed_page, packed_view};
++use net_traits::window_access;
  use paint_api::{PaintMessage, PaintProxy};
  use rustc_hash::{FxHashMap, FxHashSet};
  use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
-@@ -59,6 +65,9 @@
+@@ -59,6 +66,9 @@
      /// The joint session history for this webview.
      pub session_history: JointSessionHistory,
  
@@ -3396,7 +3397,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// <https://html.spec.whatwg.org/multipage/#tn-session-history-traversal-queue>
      ///
      /// A queue of traversals that should be applied sequentially. The next item from
-@@ -91,6 +100,9 @@
+@@ -91,6 +101,9 @@
      /// tracks the frame with focus regardless of system focus state.
      has_system_focus: bool,
  
@@ -3406,7 +3407,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Whether accessibility is active for this webview.
      ///
      /// Set by [`crate::Constellation::set_accessibility_active()`], and forwarded to the
-@@ -106,6 +118,13 @@
+@@ -106,6 +119,13 @@
  }
  
  impl ConstellationWebView {
@@ -3420,7 +3421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      pub(crate) fn new(
          webview_id: WebViewId,
          browsing_context_group: Rc<RefCell<BrowsingContextGroup>>,
-@@ -122,12 +141,14 @@
+@@ -122,12 +142,14 @@
              focused_browsing_context_id,
              hovered_browsing_context_id: None,
              session_history: JointSessionHistory::new(),
@@ -3435,7 +3436,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              accessibility_active: false,
              screenshot_readiness_requests: Default::default(),
          }
-@@ -160,9 +181,15 @@
+@@ -160,9 +182,15 @@
              id: self.webview_id,
              theme: Cell::new(self.theme),
              has_system_focus: Cell::new(self.has_system_focus),
@@ -3451,7 +3452,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Set whether or not this [`ConstellationWebView`] is hidden, returning true if the
      /// value changed.
      pub(crate) fn set_hidden(&mut self, hidden: bool) -> bool {
-@@ -170,6 +197,10 @@
+@@ -170,6 +198,10 @@
          old_hidden != self.hidden
      }
  
@@ -3462,7 +3463,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Set whether or not this [`ConstellationWebView`] has system focus, returning true
      /// if the value changed.
      pub(crate) fn set_has_system_focus(&mut self, has_system_focus: bool) -> bool {
-@@ -216,8 +247,14 @@
+@@ -216,8 +248,14 @@
              return false;
          };
  
@@ -3478,7 +3479,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  let old_hovered_context_id = std::mem::replace(
                      &mut self.hovered_browsing_context_id,
                      newly_hovered_browsing_context_id,
-@@ -225,29 +262,56 @@
+@@ -225,29 +263,56 @@
                  if old_hovered_context_id == newly_hovered_browsing_context_id {
                      return;
                  }
@@ -3555,7 +3556,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              };
  
          if let InputEvent::MouseLeftViewport(_) = &event.event.event {
-@@ -259,6 +323,34 @@
+@@ -259,6 +324,44 @@
              update_hovered_browsing_context(Some(pipeline.browsing_context_id), true);
          }
  
@@ -3576,6 +3577,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +        // process that is in: `autoplay.rs` in script goes by it.
 +        if activates(&event) {
 +            theirs::use_page(packed_page(pipeline_id));
++            // (A window that a page of another site has opened, for signing in perhaps.)
++            let top = |webview_id: WebViewId| pipelines.get(&browsing_contexts.get(&webview_id.into())?.pipeline_id);
++            if let Some(window) = top(self.webview_id) &&
++                let Some(opener) = window
++                    .opener
++                    .and_then(|id| browsing_contexts.get(&id))
++                    .and_then(|context| top(context.webview_id))
++            {
++                window_access::used(window.webview_id, &window.url, opener.webview_id, &opener.url);
++            }
 +            let around = |pipeline: &Pipeline| {
 +                let context = browsing_contexts.get(&pipeline.browsing_context_id)?;
 +                pipelines.get(&context.parent_pipeline_id?)
@@ -3590,7 +3601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          let _ = pipeline
              .event_loop
              .send(ScriptThreadMessage::SendInputEvent(
-@@ -490,6 +582,11 @@
+@@ -490,6 +593,11 @@
              .insert(browsing_context_id, viewport_details);
      }
  
@@ -3602,7 +3613,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      pub(crate) fn take_pending_viewport_details(
          &mut self,
          browsing_context_id: &BrowsingContextId,
-@@ -509,3 +606,57 @@
+@@ -509,3 +617,57 @@
      /// the pipelines are ready or have failed to load.
      pub pipelines_awaiting_activation: FxHashSet<PipelineId>,
  }
@@ -3871,7 +3882,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/gate.rs b/servo-constellation/gate.rs
 --- a/servo-constellation/gate.rs
 +++ b/servo-constellation/gate.rs
-@@ -0,0 +1,1637 @@
+@@ -0,0 +1,1638 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -4448,7 +4459,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +            own_origin(whose, origin)?;
 +            unless(!theirs::were_dropped_on(process, paths), "read files nobody dropped on it")
 +        },
-+        FileManagerThreadMsg::DroppedFolder(path, origin, _) => {
++        FileManagerThreadMsg::DroppedFolder(path, origin, _) |
++        FileManagerThreadMsg::DroppedTree(path, origin, _) => {
 +            own_origin(whose, origin)?;
 +            let path = std::slice::from_ref(path);
 +            unless(!theirs::were_dropped_on(process, path), "read a folder nobody dropped on it")

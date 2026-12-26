@@ -71,6 +71,7 @@ const TOGGLES = [
     {page: "privacy", prefix: "Private windows", text: "Show notifications from pages and downloads", key: "privacy.privateNotifications"},
     {page: "privacy", prefix: "Private windows", text: "Purple chrome", key: "privacy.privateWindowColor"},
     {page: "privacy", prefix: "Private windows", text: "Hide from screenshots and screen recordings", key: "privacy.privateWindowHideFromCapture"},
+    {page: "privacy", text: "Allow cookies to a site whose sign-in window you used", key: "privacy.windowCookies"},
     {page: "privacy", text: "Use per-site cookie rules", key: "privacy.siteCookieRules"},
     {page: "privacy", text: "Send Global Privacy Control", key: "privacy.globalPrivacyControl"},
     {page: "privacy", text: "Send “Do Not Track”", key: "web.doNotTrack"},

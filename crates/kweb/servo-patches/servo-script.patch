@@ -44626,10 +44626,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        blob_state.0.retain(|id, blob_info| {
 +            if kept.contains(id) {
 +                return true;
-+            }
+             }
 +            if let BlobData::File(f) = blob_info.blob_impl.blob_data() {
 +                self.decrement_file_ref(f.get_id());
-             }
++            }
 +            false
          });
      }
@@ -44819,7 +44819,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Send a PromoteMemory message to register a new blob URL entry
-@@ -1837,57 +1837,36 @@
+@@ -1837,57 +1837,44 @@
          id
      }
  
@@ -44899,13 +44899,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            origin,
 +            tx,
          ));
--
--        id
 +        rx.recv().ok()?.into_iter().next()
++    }
+ 
+-        id
++    /// (kweb) All files in a folder the user has dropped on this page, with their places in it.
++    pub(crate) fn dropped_tree(&self, path: &std::path::Path) -> Vec<embedder_traits::SelectedFile> {
++        let origin = self.origin().immutable().clone();
++        let (tx, rx) = profile_generic_channel::channel(self.time_profiler_chan().clone()).unwrap();
++        self.send_to_file_manager(FileManagerThreadMsg::DroppedTree(path.to_owned(), origin, tx));
++        rx.recv().unwrap_or_default()
      }
  
      fn send_to_file_manager(&self, msg: FileManagerThreadMsg) {
-@@ -1906,6 +1885,27 @@
+@@ -1906,6 +1893,27 @@
          GlobalScope::read_msg(recv)
      }
  
@@ -44933,7 +44940,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/FileAPI/#blob-get-stream>
      pub(crate) fn get_blob_stream(
          &self,
-@@ -2323,6 +2323,9 @@
+@@ -2323,6 +2331,9 @@
          if let Some(worker) = self.downcast::<PaintWorkletGlobalScope>() {
              return worker.image_cache();
          }
@@ -44943,7 +44950,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          unreachable!();
      }
  
-@@ -2376,6 +2379,9 @@
+@@ -2376,6 +2387,9 @@
              upgrade_insecure_navigations_set: self.upgrade_insecure_navigations_set().clone(),
              has_trustworthy_ancestor_origin: false,
              network_partition_key: None,
@@ -44953,7 +44960,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2484,7 +2490,20 @@
+@@ -2484,7 +2498,20 @@
              Referrer::Client(url)
          } else {
              // Substep 3."client".3. Otherwise, let referrerSource be environment’s creation URL.
@@ -44975,7 +44982,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2552,12 +2571,41 @@
+@@ -2552,12 +2579,41 @@
          error_info: ErrorInfo,
          value: HandleValue,
      ) {
@@ -45020,7 +45027,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ),
          ));
  
-@@ -2571,6 +2619,9 @@
+@@ -2571,6 +2627,9 @@
              }
          });
  
@@ -45030,7 +45037,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. Let notHandled be true.
          let mut not_handled = true;
  
-@@ -2893,6 +2944,31 @@
+@@ -2893,6 +2952,31 @@
          }
      }
  
@@ -45062,7 +45069,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Returns the ["current"] global object.
      ///
      /// ["current"]: https://html.spec.whatwg.org/multipage/#current
-@@ -2944,6 +3020,7 @@
+@@ -2944,6 +3028,7 @@
              || {
                  EntryType::VARIANTS
                      .iter()
@@ -45070,7 +45077,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .map(|t| DOMString::from(t.as_str()))
                      .collect()
              },
-@@ -2955,6 +3032,120 @@
+@@ -2955,6 +3040,120 @@
          self.inherited_secure_context
      }
  
@@ -45191,7 +45198,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#secure-context>
      pub(crate) fn is_secure_context(&self) -> bool {
          // This differs from the specification, but it seems that
-@@ -3010,68 +3201,6 @@
+@@ -3010,68 +3209,6 @@
          ScriptThread::online()
      }
  
@@ -45260,7 +45267,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn current_group_label(&self) -> Option<DOMString> {
          self.console_group_stack
              .borrow()
-@@ -3120,7 +3249,7 @@
+@@ -3120,7 +3257,7 @@
                  .map(|js| js.get())
                  .collect::<Vec<_>>());
  
@@ -45269,7 +45276,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          structuredclone::read(cx, self, data, retval)?;
  
-@@ -3324,6 +3453,8 @@
+@@ -3324,6 +3461,8 @@
  ) -> DomRoot<GlobalScope> {
      unsafe {
          assert!(!global.is_null());
@@ -45278,7 +45285,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let clasp = get_object_class(global);
          assert_ne!(
              ((*clasp).flags & (JSCLASS_IS_DOMJSCLASS | JSCLASS_IS_GLOBAL)),
-@@ -3337,6 +3468,8 @@
+@@ -3337,6 +3476,8 @@
  #[expect(unsafe_code)]
  unsafe fn global_scope_from_global_static(global: *mut JSObject) -> DomRoot<GlobalScope> {
      assert!(!global.is_null());
@@ -53220,16 +53227,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  use crate::dom::nodelist::NodeList;
  use crate::dom::text_input::EmbedderClipboardProvider;
-@@ -109,6 +114,8 @@
+@@ -109,6 +114,10 @@
  #[dom_struct]
  pub(crate) struct HTMLInputElement {
      htmlelement: HTMLElement,
 +    /// (kweb) `webkitEntries`.
 +    kweb_entries: CachedFrozenArray,
++    /// (kweb) What was dropped on a file field, for it.
++    dropped_entries: DomRefCell<Vec<Dom<FileSystemEntry>>>,
      input_type: DomRefCell<InputType>,
  
      /// Whether or not the [`InputType`] for this [`HTMLInputElement`] renders as
-@@ -136,6 +143,11 @@
+@@ -136,6 +145,11 @@
      form_owner: MutNullableDom<HTMLFormElement>,
      labels_node_list: MutNullableDom<NodeList>,
      validity_state: MutNullableDom<ValidityState>,
@@ -53241,7 +53250,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[no_trace]
      pending_webdriver_response: RefCell<Option<Box<PendingWebDriverResponse>>>,
      /// <https://html.spec.whatwg.org/multipage/#concept-input-value-dirty-flag>
-@@ -160,6 +172,60 @@
+@@ -160,6 +174,60 @@
      // was_mutable is implied: pre-activation would return None if it wasn't
  }
  
@@ -53302,15 +53311,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  static DEFAULT_INPUT_SIZE: u32 = 20;
  static DEFAULT_MAX_LENGTH: i32 = -1;
  static DEFAULT_MIN_LENGTH: i32 = -1;
-@@ -177,6 +243,7 @@
+@@ -177,6 +245,8 @@
              .script_to_embedder_chan()
              .clone();
          HTMLInputElement {
 +            kweb_entries: CachedFrozenArray::new(),
++            dropped_entries: Default::default(),
              htmlelement: HTMLElement::new_inherited_with_state(
                  ElementState::ENABLED | ElementState::READWRITE | ElementState::OPTIONAL_,
                  local_name,
-@@ -207,6 +274,7 @@
+@@ -207,6 +277,7 @@
              form_owner: Default::default(),
              labels_node_list: MutNullableDom::new(None),
              validity_state: Default::default(),
@@ -53318,7 +53328,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              pending_webdriver_response: Default::default(),
              has_scheduled_selectionchange_event: Default::default(),
          }
-@@ -1144,17 +1212,19 @@
+@@ -1144,17 +1215,19 @@
          self.image_button_dimension(&local_name!("vspace"))
      }
  
@@ -53344,7 +53354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              .get_attr_for_layout(&ns!(), name)
              .map(AttrValue::as_dimension)
              .cloned()
-@@ -1218,7 +1288,10 @@
+@@ -1218,7 +1291,10 @@
              let enabled = self.is_textual_or_password() && self.upcast::<Element>().focus_state();
  
              let range_remained_equal = selection_range == text_input.previous_selection_range;
@@ -53356,7 +53366,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return;
              }
  
-@@ -1231,6 +1304,14 @@
+@@ -1231,6 +1307,14 @@
              }
  
              let selection = enabled.then(|| text_input.sorted_selection_character_offsets_range());
@@ -53371,7 +53381,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              text_input.previous_selection_range = selection_range;
              text_input.selection_for_layout = selection;
              selection
-@@ -1247,6 +1328,14 @@
+@@ -1247,6 +1331,14 @@
          }
      }
  
@@ -53386,7 +53396,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn is_password_field(&self) -> bool {
          matches!(*self.input_type(), InputType::Password(_))
      }
-@@ -1256,9 +1345,33 @@
+@@ -1256,9 +1348,33 @@
      }
  
      fn value_text(&self) -> DOMString {
@@ -53420,7 +53430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn is_read_only_or_disabled(&self) -> bool {
          self.is_readonly() || self.is_form_element_disabled()
      }
-@@ -1277,20 +1390,260 @@
+@@ -1277,20 +1393,260 @@
                  self.implicit_submission(cx);
              },
              KeyReaction::DispatchInput(text, input_type) => {
@@ -53682,7 +53692,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // https://html.spec.whatwg.org/multipage/#dom-input-accept
      make_getter!(Accept, "accept");
  
-@@ -1475,6 +1828,11 @@
+@@ -1365,9 +1721,11 @@
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-input-files>
+-    fn SetFiles(&self, _cx: &mut JSContext, files: Option<&FileList>) {
++    fn SetFiles(&self, cx: &mut JSContext, files: Option<&FileList>) {
+         if let Some(files) = files {
+-            self.input_type().as_specific().set_files(files)
++            self.input_type().as_specific().set_files(files);
++            self.set_dropped_entries(vec![]);
++            self.value_changed(cx, false);
+         }
+     }
+ 
+@@ -1475,6 +1833,11 @@
      /// <https://html.spec.whatwg.org/multipage/#dom-input-valueasdate>
      #[expect(unsafe_code)]
      fn GetValueAsDate(&self, cx: &mut JSContext, mut return_value: MutableHandleObject) {
@@ -53694,7 +53718,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(date_time) = self
              .input_type()
              .as_specific()
-@@ -1711,8 +2069,9 @@
+@@ -1711,8 +2074,9 @@
          // https://developer.mozilla.org/en-US/docs/Web/API/HTMLInputElement/webkitEntries
          // https://wicg.github.io/entries-api/#issue-452f97f6
          // https://wicg.github.io/entries-api/#issue-4cc238bb
@@ -53702,11 +53726,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -        to_frozen_array(cx, &entries, retval);
 +        // (kweb: the same one each time, as in Firefox.)
 +        self.kweb_entries
-+            .get_or_init(cx, || Vec::<DomRoot<FileSystemEntry>>::new(), retval);
++            .get_or_init(cx, || self.dropped_entries.borrow().iter().map(|entry| entry.as_rooted()).collect::<Vec<_>>(), retval);
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-input-indeterminate>
-@@ -1912,6 +2271,7 @@
+@@ -1912,6 +2276,7 @@
      /// Steps range from 5.1 to 5.10 (specific to HTMLInputElement)
      pub(crate) fn form_datums(
          &self,
@@ -53714,7 +53738,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          submitter: Option<FormSubmitterElement>,
          encoding: Option<&'static Encoding>,
      ) -> (Vec<FormDatum>, bool) {
-@@ -2007,15 +2367,26 @@
+@@ -2007,15 +2372,26 @@
                  // Step 5.2-5.7
                  let name = self.Name();
  
@@ -53745,7 +53769,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          })
                      },
                      // Step 5.8.2: Otherwise, for each file in selected files, create an entry with name and a File object representing the file, and append it to entry list.
-@@ -2253,7 +2624,10 @@
+@@ -2253,7 +2629,10 @@
              self.upcast::<Element>()
                  .set_placeholder_shown_state(no_gc, false);
          } else {
@@ -53757,7 +53781,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let has_value = !self.text_input.borrow().is_empty();
              self.upcast::<Element>()
                  .set_placeholder_shown_state(no_gc, has_placeholder && !has_value);
-@@ -2367,6 +2741,12 @@
+@@ -2367,6 +2746,12 @@
      }
  
      fn update_related_validity_states(&self, cx: &mut JSContext) {
@@ -53770,7 +53794,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match *self.input_type() {
              InputType::Radio(_) => {
                  perform_radio_group_validation(cx, self, self.radio_group_name().as_ref())
-@@ -2384,11 +2764,60 @@
+@@ -2384,11 +2769,60 @@
              .set(changed_by_user && self.upcast::<Element>().focus_state());
          self.maybe_update_shared_selection();
          self.update_related_validity_states(cx);
@@ -53833,7 +53857,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Fire the events a value change asks for, in spec order.
      ///
      /// Shared function for the "fire `input`, then fire `change`" pair that several input
-@@ -2429,6 +2858,17 @@
+@@ -2429,6 +2863,17 @@
              return;
          }
  
@@ -53851,7 +53875,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 3. Consume user activation given element's relevant global object.
          window.consume_user_activation();
  
-@@ -2453,8 +2893,18 @@
+@@ -2453,18 +2898,63 @@
          cx: &mut JSContext,
          response: Option<RgbColor>,
      ) {
@@ -53872,7 +53896,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2463,8 +2913,16 @@
++    pub(crate) fn is_file_field(&self) -> bool {
++        matches!(*self.input_type(), InputType::File(_))
++    }
++
++    /// (kweb) (`webkitEntries` is of what was dropped, not of what was picked, in each browser.)
++    fn set_dropped_entries(&self, entries: Vec<DomRoot<FileSystemEntry>>) {
++        *self.dropped_entries.borrow_mut() = entries.iter().map(|entry| Dom::from_ref(&**entry)).collect();
++        self.kweb_entries.clear();
++    }
++
++    /// (kweb) The user has dropped files on it, a file field that takes them.
++    pub(crate) fn files_dropped(
++        &self,
++        cx: &mut JSContext,
++        files: Vec<DomRoot<File>>,
++        entries: Vec<DomRoot<FileSystemEntry>>,
++    ) {
++        let files = FileList::new(cx, &self.owner_window(), files);
++        self.input_type().as_specific().set_files(&files);
++        self.set_dropped_entries(entries);
++        self.value_changed(cx, true);
++        self.fire_value_change_events(cx, ValueChangeEvents::Input | ValueChangeEvents::Change);
++    }
++
+     pub(crate) fn handle_file_picker_response(
+         &self,
          cx: &mut JSContext,
          response: Option<Vec<SelectedFile>>,
      ) {
@@ -53887,11 +53936,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            _ => false,
 +        };
 +        if changed {
++            self.set_dropped_entries(vec![]);
++            // (Its name is shown. It stayed at "No file chosen".)
++            self.value_changed(cx, true);
 +            self.fire_value_change_events(cx, ValueChangeEvents::Input | ValueChangeEvents::Change);
          }
      }
  
-@@ -2475,7 +2933,11 @@
+@@ -2475,7 +2965,11 @@
          // This hides the control if the input element has lost focus, but doesn't do this for
          // file selection dialogs, which are often modal dialogs that may be represented as
          // separate windows.
@@ -53904,7 +53956,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              document
                  .embedder_controls()
                  .hide_embedder_control_for_element(self.upcast());
-@@ -2687,9 +3149,7 @@
+@@ -2687,9 +3181,7 @@
                  }
  
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -53915,7 +53967,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  self.validity_state(cx)
                      .perform_validation_and_update(cx, ValidationFlags::all());
-@@ -2712,6 +3172,25 @@
+@@ -2712,6 +3204,25 @@
                      .set_content(value);
                  self.update_placeholder_shown_state(cx.no_gc());
              },
@@ -53941,7 +53993,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              local_name!("maxlength") if self.does_minmaxlength_apply() => match *attr.value() {
                  AttrValue::Int(_, value) => {
                      let mut text_input = self.text_input.safe_borrow_mut(cx.no_gc());
-@@ -2746,9 +3225,7 @@
+@@ -2746,9 +3257,7 @@
                      }
                  }
                  self.update_placeholder_shown_state(cx.no_gc());
@@ -53952,7 +54004,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              local_name!("readonly") => {
                  if self.input_type().is_textual() {
-@@ -2839,6 +3316,13 @@
+@@ -2839,6 +3348,13 @@
              .as_specific()
              .unbind_from_tree(cx, self, form_owner, context);
  
@@ -53966,7 +54018,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.validity_state(cx)
              .perform_validation_and_update(cx, ValidationFlags::all());
      }
-@@ -2858,6 +3342,8 @@
+@@ -2858,6 +3374,8 @@
              .input_type()
              .as_specific()
              .handle_event(cx, self, event);
@@ -53975,7 +54027,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if event.is::<InputEvent>() {
              self.value_changed(cx, event.IsTrusted());
-@@ -2898,6 +3384,7 @@
+@@ -2898,6 +3416,7 @@
      fn attribute_affects_presentational_hints(&self, attr: AttrRef<'_>) -> bool {
          match attr.local_name() {
              &local_name!("type") => true,
@@ -53983,7 +54035,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              &local_name!("width") |
              &local_name!("height") |
              &local_name!("hspace") |
-@@ -2938,8 +3425,13 @@
+@@ -2938,8 +3457,13 @@
      }
  
      fn validity_state(&self, cx: &mut JSContext) -> DomRoot<ValidityState> {
@@ -53999,7 +54051,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn satisfies_constraints(&self) -> bool {
-@@ -2949,6 +3441,12 @@
+@@ -2949,6 +3473,12 @@
          validity_state.invalid_flags().is_empty()
      }
  
@@ -126279,7 +126331,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/drag/dnd.rs b/servo-script/drag/dnd.rs
 --- a/servo-script/drag/dnd.rs
 +++ b/servo-script/drag/dnd.rs
-@@ -0,0 +1,878 @@
+@@ -0,0 +1,945 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -126344,12 +126396,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use style::Atom;
 +use style_traits::CSSPixel;
 +
++use crate::dom::bindings::codegen::Bindings::HTMLInputElementBinding::HTMLInputElementMethods;
 +use crate::dom::bindings::refcounted::Trusted;
 +use crate::dom::bindings::root::MutNullableDom;
++use crate::dom::bindings::str::USVString;
 +use crate::dom::datatransfer::DataTransfer;
 +use crate::dom::document::editing::EditingContext;
 +use crate::dom::dragevent::DragEvent;
 +use crate::dom::event::{Event, EventCancelable};
++use crate::dom::globalscope::GlobalScope;
++use crate::dom::filesystem::FileSystem;
++use crate::dom::filesystemdirectoryentry::FileSystemDirectoryEntry;
 +use crate::dom::html::htmlimageelement::HTMLImageElement;
 +use crate::dom::inputevent::HitTestResult;
 +use crate::dom::iterators::ShadowIncluding;
@@ -126844,6 +126901,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let Some(store) = store.as_ref() else {
 +            return (DragOperation::None, DefaultDrop::Nothing);
 +        };
++        // (Files on a field for them, as every browser takes them. One that can't have these is
++        // no reason to open them in the page's place.)
++        if let Some(field) = file_field(target) && store.iter_item_list().any(Kind::is_file) {
++            return match takes(&field, store) {
++                true if DragOperation::Copy.allowed_by(store.allowed_effects_state()) => {
++                    (DragOperation::Copy, DefaultDrop::Nothing)
++                },
++                true => (offered, DefaultDrop::Nothing),
++                false => (DragOperation::None, DefaultDrop::Nothing),
++            };
++        }
 +        // > If the current target element is a text control (e.g., textarea, or an input
 +        // > element whose type attribute is in the Text state) […] and the drag data store
 +        // > item list has an item with the drag data item type string "text/plain" and the
@@ -126975,6 +127043,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                );
 +                if !not_canceled {
 +                    done = DragOperation::from_drop_effect(&drop_effect);
++                } else if let Some(field) = file_field(&target) {
++                    // (Also when it was the page that let the drop through: a field nobody sees,
++                    // over the place to drop files on.)
++                    if self.drop_on_field(cx, window, &field) {
++                        done = operation;
++                    }
 +                } else if let Some(text) = text {
 +                    let hit = window
 +                        .hit_test_from_point_in_viewport(
@@ -127002,6 +127076,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +        self.clear_target();
 +        drags::drop_finished(window.webview_id(), over.generation, done.as_str());
++    }
++
++    /// The files that are dropped become the field's. Whether it has taken any.
++    fn drop_on_field(&self, cx: &mut JSContext, window: &Window, field: &HTMLInputElement) -> bool {
++        let global = window.upcast::<GlobalScope>();
++        let (mut files, mut entries) = (vec![], vec![]);
++        {
++            let store = self.target_store.borrow();
++            let Some(store) = store.as_ref().filter(|store| takes(field, store)) else {
++                return false;
++            };
++            let root = FileSystemDirectoryEntry::new(cx, global, USVString::default(), USVString::from("/".to_owned()));
++            let name = USVString::from(uuid::Uuid::new_v4().to_string());
++            let filesystem = FileSystem::new(cx, global, name, &root);
++            root.set_filesystem(&filesystem);
++            for item in store.iter_item_list().filter(|item| item.is_file()) {
++                files.extend(item.for_field(cx, global, field.Webkitdirectory()));
++                if let Some(entry) = item.as_entry(cx, global) {
++                    entry.set_filesystem(&filesystem);
++                    entries.push(entry);
++                }
++            }
++        }
++        if files.is_empty() {
++            return false;
++        }
++        field.files_dropped(cx, files, entries);
++        true
 +    }
 +
 +    fn clear_target(&self) {
@@ -127090,6 +127192,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +        (not_canceled, drop_effect)
 +    }
++}
++
++/// The file field that `target` is, or is the inside of.
++fn file_field(target: &Element) -> Option<DomRoot<HTMLInputElement>> {
++    target
++        .upcast::<Node>()
++        .inclusive_ancestors(ShadowIncluding::Yes)
++        .take_while(|node| node.is_in_ua_widget() || node.is::<HTMLInputElement>())
++        .find_map(|node| DomRoot::downcast::<HTMLInputElement>(node))
++        .filter(|input| input.is_file_field())
++}
++
++/// Whether a file field takes what is dragged over it: one file, or any number if it is
++/// `multiple`; a folder if it is for those (Firefox's `CanDropTheseFiles`).
++fn takes(field: &HTMLInputElement, store: &DragDataStore) -> bool {
++    let files = store.iter_item_list().filter(|item| item.is_file()).count();
++    !field.is_form_element_disabled() && files > 0 && (files == 1 || field.Multiple())
 +}
 +
 +/// What a press on `node` would drag: its nearest ancestor that is draggable
@@ -127284,7 +127403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -60,7 +79,32 @@
+@@ -60,6 +79,45 @@
                  name.clone(),
                  None,
              )),
@@ -127308,16 +127427,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            let full_path = USVString::from(format!("/{name}"));
 +            let entry = FileSystemDirectoryEntry::of_folder(cx, global, name.into(), full_path, folder);
 +            return Some(DomRoot::upcast(entry));
-         }
++        }
 +        let file = self.as_file(cx, global)?;
 +        let name = file.Name().to_string();
 +        let full_path = USVString::from(format!("/{name}"));
 +        let entry = FileSystemFileEntry::new(cx, global, name.into(), full_path, &file);
 +        Some(DomRoot::upcast(entry))
++    }
++
++    /// (kweb) What a file field gets when this is dropped on it: a file, or, if it is one for
++    /// folders, all that are in a folder.
++    pub(crate) fn for_field(&self, cx: &mut JSContext, global: &GlobalScope, folders: bool) -> Vec<DomRoot<File>> {
++        match self {
++            Kind::Dropped { folder: true, .. } if !folders => vec![],
++            Kind::Dropped { path, folder: true, .. } => global
++                .dropped_tree(path)
++                .into_iter()
++                .map(|file| File::new_from_selected(cx, global.as_window(), file))
++                .collect(),
++            _ => self.as_file(cx, global).into_iter().collect(),
+         }
      }
  
-     fn text_type_matches(&self, text_type: &DOMString) -> bool {
-@@ -68,7 +112,7 @@
+@@ -68,7 +126,7 @@
      }
  
      pub(crate) fn is_file(&self) -> bool {
@@ -127326,7 +127458,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  }
  
-@@ -121,6 +165,17 @@
+@@ -121,6 +179,17 @@
          }
      }
  
@@ -127344,7 +127476,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Get the drag data store mode
      pub(crate) fn mode(&self) -> Mode {
          self.mode
-@@ -131,6 +186,16 @@
+@@ -131,6 +200,16 @@
          self.mode = mode;
      }
  
@@ -127361,7 +127493,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_bitmap(&mut self, image: Option<Arc<RasterImage>>, x: i32, y: i32) {
          self.bitmap = Some(Bitmap { image, x, y });
      }
-@@ -144,7 +209,7 @@
+@@ -144,7 +223,7 @@
              // add an entry to L consisting of the item's type string.
              match item {
                  Kind::Text { type_, .. } => types.push(type_.clone()),
@@ -131780,7 +131912,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/forge.rs b/servo-script/forge.rs
 --- a/servo-script/forge.rs
 +++ b/servo-script/forge.rs
-@@ -0,0 +1,661 @@
+@@ -0,0 +1,665 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -132121,6 +132253,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    let ask = FileManagerThreadMsg::DroppedFolder("/etc".into(), own.clone(), sender);
 +    let _ = core.send(CoreResourceMsg::ToFileManager(ask));
 +    tell("a folder nobody dropped", answered(receiver));
++    let (sender, receiver) = generic_channel::channel().unwrap();
++    let ask = FileManagerThreadMsg::DroppedTree("/etc".into(), own.clone(), sender);
++    let _ = core.send(CoreResourceMsg::ToFileManager(ask));
++    tell("all files of a folder nobody dropped", answered(receiver));
 +
 +    let fetch = |what: &str, change: &dyn Fn(RequestBuilder) -> RequestBuilder| {
 +        let url = UrlWithBlobClaim::from_url_without_having_claimed_blob(other.clone());

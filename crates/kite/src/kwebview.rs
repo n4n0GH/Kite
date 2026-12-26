@@ -492,6 +492,7 @@ fn engine() -> &'static kweb::Engine {
                 || (host.contains(':') && kite_core::certs::accepted(&db, &format!("[{host}]"), fingerprint, now))
         }));
         kweb::set_send_referer(a.send_referer.load(std::sync::atomic::Ordering::Relaxed));
+        kweb::set_window_cookies(a.shared.settings().get_bool("privacy.windowCookies"));
         safe_search_changed();
         languages_changed();
         kweb::set_scripts_enabled(a.shared.settings().get_bool("web.javascript"));

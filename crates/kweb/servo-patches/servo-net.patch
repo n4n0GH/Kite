@@ -2491,7 +2491,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              },
              FileManagerThreadMsg::DecRef(id, origin, sender) => {
                  let _ = sender.send(self.store.dec_ref(&id, &origin));
-@@ -187,6 +245,23 @@
+@@ -187,6 +245,33 @@
              FileManagerThreadMsg::ActivateBlobURL(id, sender, origin) => {
                  let _ = sender.send(self.store.set_blob_url_validity(true, &id, &origin));
              },
@@ -2505,6 +2505,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            FileManagerThreadMsg::DroppedFolder(path, origin, sender) => {
 +                let _ = sender.send(path.is_dir().then(|| self.store.add_folder(path, origin)));
 +            },
++            FileManagerThreadMsg::DroppedTree(path, origin, sender) => {
++                let store = self.store.clone();
++                spawn_task(async move {
++                    let mut files = Vec::new();
++                    if let Err(error) = store.create_entries(&path, origin, &mut files) {
++                        warn!("A dropped folder can't be read: {error:?}");
++                    }
++                    let _ = sender.send(files);
++                });
++            },
 +            FileManagerThreadMsg::ReadFolder(id, origin, sender) => {
 +                let store = self.store.clone();
 +                spawn_task(async move {
@@ -2515,7 +2525,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              FileManagerThreadMsg::GetTokenForFile(id, sender) => {
                  let token = match self.get_token_for_file(&id, false) {
                      FileTokenCheck::Required(token) => Some(token),
-@@ -278,144 +353,111 @@
+@@ -278,144 +363,111 @@
          id: &Uuid,
          file_token: &FileTokenCheck,
          origin_in: &ImmutableOrigin,
@@ -2732,7 +2742,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
      }
  
-@@ -448,54 +490,48 @@
+@@ -448,54 +500,48 @@
      }
  
      fn invalidate_token(&self, token: &FileTokenCheck, file_id: &Uuid) {
@@ -2807,19 +2817,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 -            let token = Uuid::new_v4();
 -            entry.outstanding_tokens.insert(token);
 -            return FileTokenCheck::Required(token);
--        }
--        FileTokenCheck::ShouldFail
 +        if !allow_revoked && !entry.is_valid_url.load(Ordering::Acquire) {
 +            log::warn!("Refusing to grant token for revoked blob url: {file_id:?}");
 +            return FileTokenCheck::ShouldFail;
-+        }
+         }
+-        FileTokenCheck::ShouldFail
 +        let token = Uuid::new_v4();
 +        entry.outstanding_tokens.insert(token);
 +        FileTokenCheck::Required(token)
      }
  
      fn insert(&self, id: Uuid, entry: FileStoreEntry) {
-@@ -524,6 +560,8 @@
+@@ -524,6 +570,8 @@
          &self,
          parent_id: Uuid,
          rel_pos: RelativePos,
@@ -2828,7 +2837,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          sender: GenericSender<Result<Uuid, BlobURLStoreError>>,
          origin_in: ImmutableOrigin,
      ) {
-@@ -534,11 +572,9 @@
+@@ -534,11 +582,9 @@
                      new_id,
                      FileStoreEntry {
                          origin: origin_in,
@@ -2842,7 +2851,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                          outstanding_tokens: Default::default(),
                      },
                  );
-@@ -628,11 +664,46 @@
+@@ -628,11 +674,46 @@
              let relative_path = Path::new(root_name).join(relative_path);
              // Paths in the entries API always use "/" as separator.
              let relative_path = relative_path.to_string_lossy().replace('\\', "/");
@@ -2890,7 +2899,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      fn create_entry(
          &self,
          file_path: &Path,
-@@ -673,13 +744,15 @@
+@@ -673,13 +754,15 @@
  
          let filename_path = Path::new(file_name);
          let type_string = match mime_guess::from_path(filename_path).first() {
@@ -2909,7 +2918,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              modified,
              size: file_size,
              type_string,
-@@ -747,7 +820,7 @@
+@@ -747,7 +830,7 @@
                      Err(BlobURLStoreError::InvalidEntry)
                  }
              },
@@ -2918,7 +2927,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  // Next time we don't need to check validity since
                  // we have already done that for requesting URL if necessary
                  Box::pin(self.get_blob_buf(
-@@ -755,7 +828,7 @@
+@@ -755,7 +838,7 @@
                      &parent_id,
                      file_token,
                      origin_in,
@@ -2927,7 +2936,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  ))
                  .await
              },
-@@ -780,6 +853,11 @@
+@@ -780,6 +863,11 @@
      }
  
      fn dec_ref(&self, id: &Uuid, origin_in: &ImmutableOrigin) -> Result<(), BlobURLStoreError> {
@@ -2939,7 +2948,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          let (do_remove, opt_parent_id) = match self.entries.read().get(id) {
              Some(entry) => {
                  if entry.origin == *origin_in {
-@@ -799,7 +877,7 @@
+@@ -799,7 +887,7 @@
                          // Can we remove this file?
                          let do_remove = !is_valid && no_outstanding_tokens;
  
@@ -2948,7 +2957,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                              (do_remove, Some(*parent_id))
                          } else {
                              (do_remove, None)
-@@ -868,7 +946,7 @@
+@@ -868,7 +956,7 @@
                          // Can we remove this file?
                          let do_remove = zero_refs && no_outstanding_tokens;
  
@@ -2957,7 +2966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                              (do_remove, Some(*parent_id), Ok(()))
                          } else {
                              (do_remove, None, Ok(()))
-@@ -944,14 +1022,17 @@
+@@ -944,14 +1032,17 @@
  fn set_blob_response_headers(
      headers: &mut HeaderMap,
      content_length: u64,

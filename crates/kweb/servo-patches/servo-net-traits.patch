@@ -104,7 +104,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    })
 +}
 +
-+fn site_of_host(host: &str) -> String {
++pub(crate) fn site_of_host(host: &str) -> String {
 +    match crate::pub_domains::reg_suffix(host) {
 +        "" => host.to_owned(),
 +        site => site.to_owned(),
@@ -451,7 +451,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          GenericSender<Result<Uuid, BlobURLStoreError>>,
          ImmutableOrigin,
      ),
-@@ -167,8 +172,45 @@
+@@ -167,8 +172,53 @@
          GenericSender<Result<(), BlobURLStoreError>>,
      ),
  
@@ -477,6 +477,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        std::path::PathBuf,
 +        ImmutableOrigin,
 +        GenericSender<Option<Uuid>>,
++    ),
++
++    /// (kweb) The same, dropped on a field for folders: all files in it, as for one picked in a
++    /// dialog.
++    DroppedTree(
++        std::path::PathBuf,
++        ImmutableOrigin,
++        GenericSender<Vec<embedder_traits::SelectedFile>>,
 +    ),
 +
 +    /// (kweb) What is in such a folder, or in one that was found in one: none if it can't be
@@ -618,7 +626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  pub mod fetch;
  pub mod filemanager_thread;
  pub mod http_status;
-@@ -64,9 +65,14 @@
+@@ -64,9 +65,15 @@
  pub mod request;
  pub(crate) mod resource_fetch_timing;
  pub mod response;
@@ -626,6 +634,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +pub mod site_rules;
 +pub mod theirs;
 +pub mod user_agents;
++pub mod window_access;
  pub use resource_fetch_timing::{
      RedirectEndValue, RedirectStartValue, ResourceAttribute, ResourceFetchTiming,
 -    ResourceFetchTimingContainer, ResourceTimeValue, ResourceTimingType,
@@ -634,7 +643,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  };
  
  /// <https://fetch.spec.whatwg.org/#document-accept-header-value>
-@@ -546,8 +552,10 @@
+@@ -546,8 +553,10 @@
  
  impl FetchTaskTarget for ProfileGenericCallback<WebSocketNetworkEvent> {
      fn process_request_body(&mut self, _: &Request) {}
@@ -646,7 +655,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              let _ = self.send(WebSocketNetworkEvent::Fail);
          }
      }
-@@ -582,6 +590,34 @@
+@@ -582,6 +591,34 @@
  /// Handle to a resource thread
  pub type CoreResourceThread = GenericSender<CoreResourceMsg>;
  
@@ -681,7 +690,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  // FIXME: Originally we will construct an Arc<ResourceThread> from ResourceThread
  // in script_thread to avoid some performance pitfall. Now we decide to deal with
  // the "Arc" hack implicitly in future.
-@@ -625,6 +661,26 @@
+@@ -625,6 +662,26 @@
          receiver.recv().unwrap()
      }
  
@@ -708,7 +717,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      pub fn clear_cookies_for_sites(&self, sites: &[&str]) {
          let sites = sites.iter().map(|site| site.to_string()).collect();
          let (sender, receiver) = generic_channel::channel().unwrap();
-@@ -809,15 +865,15 @@
+@@ -809,15 +866,15 @@
          Option<GenericSender<()>>,
      ),
      /// Store a set of cookies for a given originating URL
@@ -727,7 +736,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Retrieve the stored cookies as a vector for the given URL.
      /// The response is sent via the provided sender.
      GetCookiesForUrl(
-@@ -840,8 +896,8 @@
+@@ -840,8 +897,8 @@
      EmbedderClearCookies(CookieOperationId),
      /// Clear session cookies on behalf of the embedder. The response is sent via NetToEmbedderMsg.
      EmbedderClearSessionCookies(CookieOperationId),
@@ -738,7 +747,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      DeleteCookiesForSites(Vec<String>, GenericSender<()>),
      /// This currently is used by unit tests and WebDriver only.
      /// When url is `None`, this clears cookies across all origins.
-@@ -853,9 +909,15 @@
+@@ -853,9 +910,15 @@
          CookieStoreId,
          GenericCallback<CookieAsyncResponse>,
          ServoUrl,
@@ -754,7 +763,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Get a history state by a given history state id
      GetHistoryState(HistoryStateId, GenericSender<Option<Vec<u8>>>),
      /// Set a history state for a given history state id
-@@ -892,6 +954,22 @@
+@@ -892,6 +955,22 @@
      pub new_token_sender: GenericSender<Uuid>,
  }
  
@@ -777,7 +786,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  #[derive(Clone, Debug, Deserialize, Serialize)]
  pub struct SiteDescriptor {
      pub name: String,
-@@ -1251,6 +1329,29 @@
+@@ -1251,6 +1330,29 @@
      }
  }
  
@@ -807,7 +816,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  /// The creator of a given cookie
  #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
  pub enum CookieSource {
-@@ -1258,6 +1359,68 @@
+@@ -1258,6 +1360,68 @@
      HTTP,
      /// A non-HTTP API
      NonHTTP,
@@ -876,7 +885,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  #[derive(Clone, Debug, Deserialize, Serialize)]
-@@ -1396,7 +1559,21 @@
+@@ -1396,7 +1560,21 @@
      }
  
      pub fn from_hyper_error(error: &HyperError, certificate: Option<CertificateDer>) -> Self {
@@ -899,7 +908,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          match certificate {
              Some(certificate) => NetworkError::SslValidation(error_string, certificate.to_vec()),
              _ => NetworkError::HttpError(error_string),
-@@ -1458,6 +1635,11 @@
+@@ -1458,6 +1636,11 @@
          return;
      }
  
@@ -5638,7 +5647,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_rules.rs b/servo-net-traits/site_rules.rs
 --- a/servo-net-traits/site_rules.rs
 +++ b/servo-net-traits/site_rules.rs
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,306 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -5758,14 +5767,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    };
 +    let host = url.host_str().unwrap_or("");
 +    let top = webview.and_then(|webview| TOP_HOSTS.read().unwrap().get(&webview).cloned());
-+    let third_party = top.is_some_and(|top| {
-+        crate::pub_domains::reg_suffix(&top) != crate::pub_domains::reg_suffix(host)
++    let third_party = top.as_ref().is_some_and(|top| {
++        crate::pub_domains::reg_suffix(top) != crate::pub_domains::reg_suffix(host)
 +    });
-+    filter(host, third_party)
++    if filter(host, third_party) {
++        return true;
++    }
++    // (Not where the user refuses all cookies, or this site's.)
++    third_party &&
++        webview.zip(top).is_some_and(|(view, top)| crate::window_access::has(view, &top, host)) &&
++        filter(host, false)
 +}
 +
 +static COOKIES_ALLOWED: Question<(Option<WebViewId>, ServoUrl), bool> =
-+    Question::with("cookies allowed", |(webview, url)| cookies_allowed(webview, &url));
++    Question::with("cookies allowed", |(webview, url)| cookies_allowed(webview, &url))
++        .only(|(webview, url)| crate::theirs::caller_is_in(*webview, &url.origin().ascii_serialization()));
 +
 +/// Whether requests send the `Referer` header (the embedder's setting; on by default).
 +pub fn set_send_referer(send: bool) {
@@ -6798,4 +6814,177 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +/// whether the page is shown what only Firefox has).
 +pub fn names_firefox(user_agent: &str) -> bool {
 +    user_agent.contains("Firefox/") && !user_agent.contains("Servo/")
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/window_access.rs b/servo-net-traits/window_access.rs
+--- a/servo-net-traits/window_access.rs
++++ b/servo-net-traits/window_access.rs
+@@ -0,0 +1,169 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Which sites have their cookies in the pages of which others although those of third
++//! parties are refused: a site whose window the page opened, once the user has clicked or typed
++//! in that window. Pages with "Continue with …" open one for signing in, and the frame that site
++//! has in the page finds out there who that was; without its cookies it says nobody. Firefox has
++//! the same exception, for as long, and for no window the user has not used either
++//! (<https://developer.mozilla.org/docs/Web/Privacy/Guides/State_Partitioning>, "Storage access
++//! heuristics").
++//!
++//! All of this is Kite's process's: who has opened what the constellation knows, and what the
++//! user does it hears before any page.
++
++use std::path::{Path, PathBuf};
++use std::sync::RwLock;
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::time::{SystemTime, UNIX_EPOCH};
++
++use log::warn;
++use servo_base::id::WebViewId;
++use servo_url::ServoUrl;
++
++use crate::cookie_sites::site_of_host;
++use crate::site_rules;
++
++const DAYS: u64 = 30;
++/// The file they are kept in, in the profile.
++pub const FILE: &str = "window-access.tsv";
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++struct Access {
++    /// The container, or empty.
++    container: String,
++    private: bool,
++    /// The site of the page at the top, and the one that has its cookies there.
++    top: String,
++    site: String,
++    /// In seconds since 1970.
++    until: u64,
++}
++
++struct Kept {
++    all: Vec<Access>,
++    file: Option<PathBuf>,
++}
++
++static KEPT: RwLock<Kept> = RwLock::new(Kept { all: Vec::new(), file: None });
++static ON: AtomicBool = AtomicBool::new(true);
++
++fn now() -> u64 {
++    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
++}
++
++/// The embedder's setting; on by default. What was granted counts again when it is on again.
++pub fn set_on(on: bool) {
++    ON.store(on, Ordering::Relaxed);
++}
++
++/// Those granted earlier, from the profile's folder, and later ones kept there.
++pub fn keep_in(profile: &Path) {
++    let file = profile.join(FILE);
++    let text = std::fs::read_to_string(&file).unwrap_or_default();
++    let now = now();
++    let read = |line: &str| {
++        let mut fields = line.split('\t').map(str::to_owned);
++        let until = fields.next()?.parse().ok()?;
++        let (container, top, site) = (fields.next()?, fields.next()?, fields.next()?);
++        (now < until && until <= now + DAYS * 86400 && !top.is_empty() && !site.is_empty())
++            .then_some(Access { container, private: false, top, site, until })
++    };
++    let mut kept = KEPT.write().unwrap_or_else(|e| e.into_inner());
++    kept.all = text.lines().filter_map(read).collect();
++    kept.file = Some(file);
++}
++
++impl Kept {
++    fn save(&self) {
++        let Some(file) = &self.file else { return };
++        let text: String = self
++            .all
++            .iter()
++            .filter(|access| !access.private && !access.container.contains(['\t', '\n']))
++            .map(|Access { until, container, top, site, .. }| format!("{until}\t{container}\t{top}\t{site}\n"))
++            .collect();
++        let written = if text.is_empty() {
++            std::fs::remove_file(file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
++        } else {
++            let new = file.with_extension("new");
++            std::fs::write(&new, text).and_then(|()| std::fs::rename(&new, file))
++        };
++        if let Err(error) = written {
++            warn!("Which sites have their cookies where could not be kept: {error}");
++        }
++    }
++}
++
++/// The user has clicked or typed in `window`, which a page of `opener` has opened and which
++/// shows `url`.
++pub fn used(window: WebViewId, url: &ServoUrl, opener: WebViewId, opener_url: &ServoUrl) {
++    if !ON.load(Ordering::Relaxed) || ![url, opener_url].iter().all(|url| matches!(url.scheme(), "http" | "https")) {
++        return;
++    }
++    let Some((top, site)) = opener_url.host_str().map(site_of_host).zip(url.host_str().map(site_of_host)) else {
++        return;
++    };
++    // (Not while either is on its way to another site: that one the user hasn't seen.)
++    let shows = |view, site: &String| site_rules::top_host_here(view).is_some_and(|host| site_of_host(&host) == *site);
++    if top == site || top.is_empty() || site.is_empty() || !shows(window, &site) || !shows(opener, &top) {
++        return;
++    }
++    let container = site_rules::container_of_webview(opener).unwrap_or_default();
++    let private = site_rules::is_private_webview(opener);
++    if container != site_rules::container_of_webview(window).unwrap_or_default() || private != site_rules::is_private_webview(window) {
++        return;
++    }
++    let now = now();
++    let mut kept = KEPT.write().unwrap_or_else(|e| e.into_inner());
++    let same = |access: &Access| access.container == container && access.private == private && access.top == top && access.site == site;
++    if let Some(access) = kept.all.iter_mut().find(|access| same(access)) {
++        // (Written once a day, not at each key.)
++        if access.until > now + (DAYS - 1) * 86400 {
++            return;
++        }
++        access.until = now + DAYS * 86400;
++    } else {
++        kept.all.push(Access { container, private, top, site, until: now + DAYS * 86400 });
++    }
++    kept.all.retain(|access| now < access.until);
++    if !private {
++        kept.save();
++    }
++}
++
++/// Whether `host` has its cookies in the page of `top` that `webview` shows.
++pub(crate) fn has(webview: WebViewId, top: &str, host: &str) -> bool {
++    if !ON.load(Ordering::Relaxed) {
++        return false;
++    }
++    let kept = KEPT.read().unwrap_or_else(|e| e.into_inner());
++    if kept.all.is_empty() {
++        return false;
++    }
++    let (top, site, now) = (site_of_host(top), site_of_host(host), now());
++    let private = site_rules::is_private_webview(webview);
++    let container = site_rules::container_of_webview(webview).unwrap_or_default();
++    kept.all.iter().any(|access| {
++        access.top == top && access.site == site && access.private == private && access.container == container && now < access.until
++    })
++}
++
++/// Cookies are cleared, and with them this: a container's, or what is in none (private windows'
++/// too); of sites that `which` names, else of all.
++pub fn forget(container: Option<&str>, which: Option<&dyn Fn(&str) -> bool>) {
++    let mut kept = KEPT.write().unwrap_or_else(|e| e.into_inner());
++    let before = kept.all.len();
++    kept.all.retain(|access| {
++        access.container != container.unwrap_or("") || which.is_some_and(|which| !which(&access.top) && !which(&access.site))
++    });
++    if kept.all.len() != before {
++        kept.save();
++    }
++}
++
++/// The last private window is closed.
++pub fn forget_private() {
++    KEPT.write().unwrap_or_else(|e| e.into_inner()).all.retain(|access| !access.private);
 +}

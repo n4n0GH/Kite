@@ -1504,6 +1504,13 @@ pub fn set_send_referer(send: bool) {
     net_traits::site_rules::set_send_referer(send);
 }
 
+/// Whether a site whose window a page opened, and in which the user then clicked or typed, has its
+/// cookies in that page for the next 30 days, although `Config::cookie_filter` refuses third
+/// parties'. On by default.
+pub fn set_window_cookies(on: bool) {
+    net_traits::window_access::set_on(on);
+}
+
 /// Whether sites can subscribe to push messages, for the pages opened from now on: without
 /// it they find no `PushManager` and the like. (Off as it starts.)
 pub fn set_push(on: bool) {
@@ -1738,6 +1745,7 @@ impl Engine {
             (true, true) => &[
                 "cookie_jar.json",
                 "cookie_jar.json.sealed",
+                net_traits::window_access::FILE,
                 "localstorage.json",
                 "webstorage",
                 "clientstorage",
@@ -1750,9 +1758,17 @@ impl Engine {
                 "caches",
                 "serviceworkers",
             ],
-            (true, false) => {
-                &["cookie_jar.json", "cookie_jar.json.sealed", "localstorage.json", "webstorage", "clientstorage", "opfs", "caches", "serviceworkers"]
-            }
+            (true, false) => &[
+                "cookie_jar.json",
+                "cookie_jar.json.sealed",
+                net_traits::window_access::FILE,
+                "localstorage.json",
+                "webstorage",
+                "clientstorage",
+                "opfs",
+                "caches",
+                "serviceworkers",
+            ],
             (false, true) => &["cachestorage", "http-cache.sqlite3", "http-cache.sqlite3-wal", "http-cache.sqlite3-shm"],
             (false, false) => &[],
         };

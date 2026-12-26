@@ -309,6 +309,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // Downloads (`downloads.rs`), on their way in the profile's folder for them.
     if let Some(profile) = &config.profile_dir {
         crate::downloads::set_folder(profile.join("downloads-on-their-way"));
+        net_traits::window_access::keep_in(profile);
     }
     script::downloads::set_download_sink(Box::new(crate::downloads::sink));
     // Tooltips: told to the view only when its text changes (the script thread tells
@@ -607,6 +608,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                 Cmd::ClearData => {
                     let sites = servo.site_data_manager();
                     sites.clear_cookies(None);
+                    net_traits::window_access::forget(None, None);
                     let all = StorageType::all();
                     let names: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -618,6 +620,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     let sites = servo.site_data_manager();
                     if cookies_and_storage {
                         sites.clear_cookies(None);
+                        net_traits::window_access::forget(None, None);
                         let all = StorageType::all();
                         let names: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
                         let names: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -632,6 +635,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                 Cmd::ClearContainer { name, cookies_and_storage, cache } => {
                     if cookies_and_storage {
                         script::opfs::clear(Some(&name));
+                        net_traits::window_access::forget(Some(&name), None);
                         service_workers::clear(Some(&name));
                     }
                     if !servo.site_data_manager().clear_container(&name, cookies_and_storage, cache) {
@@ -671,6 +675,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     // (The origin private file system's files, by the same sites.)
                     let is_of_them = |host: &str| matches(net_traits::pub_domains::reg_suffix(host)) || matches(host);
                     script::opfs::clear_sites(&is_of_them);
+                    net_traits::window_access::forget(None, Some(&is_of_them));
                     service_workers::clear_sites(move |host: &str| of_site(&hosts, net_traits::pub_domains::reg_suffix(host)) || of_site(&hosts, host));
                 }
                 Cmd::NewView { id, shared, width, height, scale, url, dark, private, container, foreign } => {
@@ -695,6 +700,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         // The last private view: what private browsing kept goes with it.
                         if page.private && !core.pages.borrow().values().any(|other| other.private) {
                             servo.site_data_manager().clear_private_data();
+                            net_traits::window_access::forget_private();
                             service_workers::clear_private();
                             script::opfs::clear_private();
                         }

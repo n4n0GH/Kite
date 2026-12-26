@@ -142,13 +142,13 @@ in December 2026 it goes up to 6.10.
   history and cookies. The address bar's site popup lists only what the site is allowed or is using.
 * **Cookies and certificates:** stored cookies to look through and remove, by site; certificate
   exceptions to accept one certificate for good, and to take that back (Settings → Privacy).
-* **Privacy:** third-party cookies blocked by default, Global Privacy Control, tracking
-  parameters removed from addresses, link pings dropped, a common user agent (or another
-  browser's, for all sites or one, with matching page properties and no client hints), WebRTC limited
-  to public addresses, HTTPS-only mode, DNS over HTTPS, a proxy (SOCKS5/HTTP), container
-  tabs (whose data can be cleared one by one), per-site cookie rules and fingerprint protection;
-  each can be switched separately. Cookies are kept encrypted on disk, with the key in KDE Wallet,
-  and each profile has a cache of its own.
+* **Privacy:** third-party cookies blocked by default (a site whose sign-in window you used
+  excepted), Global Privacy Control, tracking parameters removed from addresses, link pings dropped,
+  a common user agent (or another browser's, for all sites or one, with matching page properties and
+  no client hints), WebRTC limited to public addresses, HTTPS-only mode, DNS over HTTPS, a proxy
+  (SOCKS5/HTTP), container tabs (whose data can be cleared one by one), per-site cookie rules and
+  fingerprint protection; each can be switched separately. Cookies are kept encrypted on disk, with
+  the key in KDE Wallet, and each profile has a cache of its own.
 * **Dangerous-site warnings (opt-in, off by default):** pages and downloads checked against
   Google Safe Browsing (with your own API key; only hash prefixes leave the computer) or the
   open malware-filter phishing/URLhaus lists (checked entirely locally). With `kite --debug`, the

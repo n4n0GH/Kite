@@ -1284,6 +1284,8 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
             #[cfg(feature = "kweb")]
             kweb::set_send_referer(v.as_bool().unwrap_or(true));
         }
+        #[cfg(feature = "kweb")]
+        "privacy.windowCookies" => kweb::set_window_cookies(v.as_bool().unwrap_or(true)),
         "privacy.cookies" => a.cookie_policy.store(crate::state::cookie_policy(v.as_str().unwrap_or("all")), std::sync::atomic::Ordering::Relaxed),
         "privacy.dnsOverHttps" | "privacy.dnsServer" => crate::ffi::apply_dns(),
         "browsing.safeBrowsing" | "browsing.safeBrowsingKey" => crate::state::safe_browsing_changed(),
