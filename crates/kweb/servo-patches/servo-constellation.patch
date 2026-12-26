@@ -2005,11 +2005,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      fn handle_pipeline_exited(&mut self, pipeline_id: PipelineId, exit_source: PipelineExitSource) {
          debug!("{}: Exited", pipeline_id);
          self.remove_worker_animation_frame_providers_for_pipeline(pipeline_id);
-@@ -3105,8 +3437,11 @@
+@@ -3105,8 +3437,12 @@
          let Some(pipeline) = self.pipelines.remove(&pipeline_id) else {
              return;
          };
 +        kweb_bridge::theirs::page_gone(packed_page(pipeline_id));
++        kweb_bridge::theirs::frame_gone(packed_page(pipeline_id));
 +        net_traits::theirs::load_is_over(pipeline_id);
 +        net_traits::cookie_sites::page_has_gone(pipeline_id);
  
@@ -2018,7 +2019,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          // Let the embedding layer release resources it is holding on this pipeline's behalf.
          self.constellation_to_embedder_proxy
-@@ -3173,8 +3508,28 @@
+@@ -3173,8 +3509,28 @@
              }
          }
  
@@ -2048,7 +2049,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          }
  
          for pipeline_id in crashed_pipelines {
-@@ -3185,6 +3540,129 @@
+@@ -3185,6 +3541,129 @@
              // confirmation from the event loop.
              self.handle_pipeline_exited(pipeline_id, PipelineExitSource::all());
          }
@@ -2178,7 +2179,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      }
  
      fn handle_panic_in_webview(
-@@ -3206,11 +3684,24 @@
+@@ -3206,11 +3685,24 @@
          };
          let viewport_details = browsing_context.viewport_details;
          let pipeline_id = browsing_context.pipeline_id;
@@ -2203,7 +2204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          let old_pipeline_id = pipeline_id;
          let Some(old_load_data) = self.refresh_load_data(pipeline_id) else {
-@@ -3223,10 +3714,15 @@
+@@ -3223,10 +3715,15 @@
              DiscardBrowsingContext::No,
          );
  
@@ -2220,7 +2221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          warn!("creating replacement pipeline for crash page");
  
          let new_pipeline_id = PipelineId::new();
-@@ -3241,7 +3737,7 @@
+@@ -3241,7 +3738,7 @@
              ..old_load_data.clone()
          };
  
@@ -2229,7 +2230,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          self.new_pipeline(
              new_pipeline_id,
              browsing_context_id,
-@@ -3259,6 +3755,7 @@
+@@ -3259,6 +3756,7 @@
              return warn!("Adding pending change to unknown WebView: {webview_id:?}");
          };
          webview.add_pending_change(SessionHistoryChange {
@@ -2237,7 +2238,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              webview_id,
              browsing_context_id,
              new_pipeline_id,
-@@ -3433,6 +3930,17 @@
+@@ -3433,6 +3931,17 @@
              self.update_active_keybord_modifiers(event);
          }
  
@@ -2255,7 +2256,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          // The constellation tracks the state of pressed mouse buttons and keyboard
          // modifiers and updates the event here to reflect the current state.
          let pressed_mouse_buttons = self.pressed_mouse_buttons;
-@@ -3486,7 +3994,8 @@
+@@ -3486,7 +3995,8 @@
          let pipeline_id = PipelineId::new();
          let browsing_context_id = BrowsingContextId::from(webview_id);
          let load_data = LoadData::new_for_new_unrelated_webview(url);
@@ -2265,7 +2266,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          // Register this new top-level browsing context id as a webview and set
          // its focused browsing context to be itself.
-@@ -3498,6 +4007,7 @@
+@@ -3498,6 +4008,7 @@
              user_content_manager_id,
          );
          new_webview.add_pending_change(SessionHistoryChange {
@@ -2273,7 +2274,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              webview_id,
              browsing_context_id,
              new_pipeline_id: pipeline_id,
-@@ -3532,6 +4042,8 @@
+@@ -3532,6 +4043,8 @@
      #[servo_tracing::instrument(skip_all)]
      /// <https://html.spec.whatwg.org/multipage/#destroy-a-top-level-traversable>
      fn handle_close_top_level_browsing_context(&mut self, webview_id: WebViewId) {
@@ -2282,7 +2283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          debug!("{webview_id}: Closing");
  
          self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
-@@ -3587,6 +4099,7 @@
+@@ -3587,6 +4100,7 @@
          evaluation_id: JavaScriptEvaluationId,
          result: Result<JSValue, JavaScriptEvaluationError>,
      ) {
@@ -2290,7 +2291,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          self.constellation_to_embedder_proxy.send(
              ConstellationToEmbedderMsg::FinishJavaScriptEvaluation(evaluation_id, result),
          );
-@@ -3598,6 +4111,7 @@
+@@ -3598,6 +4112,7 @@
          pipeline_id: PipelineId,
          aborted: bool,
          initial_about_blank: bool,
@@ -2298,7 +2299,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      ) {
          let browsing_context_id = match self.pipelines.get(&pipeline_id) {
              Some(pipeline) => pipeline.browsing_context_id,
-@@ -3621,6 +4135,7 @@
+@@ -3621,6 +4136,7 @@
              child: pipeline_id,
              aborted,
              initial_about_blank,
@@ -2306,7 +2307,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          };
  
          let result = match self.pipelines.get(&parent_pipeline_id) {
-@@ -3663,7 +4178,13 @@
+@@ -3663,7 +4179,13 @@
          // Replacement enabled also takes into account whether the document is "completely loaded",
          // see https://html.spec.whatwg.org/multipage/#the-iframe-element:completely-loaded
          if let Some(old_pipeline) = old_pipeline {
@@ -2321,7 +2322,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  history_handling = NavigationHistoryBehavior::Replace;
              }
              debug!(
-@@ -3713,6 +4234,12 @@
+@@ -3713,6 +4235,12 @@
          let browsing_context_size = browsing_context.viewport_details;
          debug_assert_eq!(browsing_context_size, load_info.viewport_details);
  
@@ -2334,7 +2335,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          // Create the new pipeline, attached to the parent and push to pending changes
          self.new_pipeline(
              new_pipeline_id,
-@@ -3739,6 +4266,7 @@
+@@ -3739,6 +4267,7 @@
          let superseded_pending_changes =
              webview.remove_pending_changes_for_browsing_context_id(browsing_context_id);
          webview.add_pending_change(SessionHistoryChange {
@@ -2342,7 +2343,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              webview_id,
              browsing_context_id,
              new_pipeline_id,
-@@ -3760,8 +4288,13 @@
+@@ -3760,8 +4289,13 @@
              browsing_context_id,
              webview_id,
              is_private,
@@ -2356,7 +2357,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          let (script_sender, parent_browsing_context_id) =
              match self.pipelines.get(&parent_pipeline_id) {
-@@ -3793,6 +4326,14 @@
+@@ -3793,6 +4327,15 @@
              .get(&webview_id)
              .is_none_or(|webview| webview.hidden());
          let is_private = is_private || is_parent_private;
@@ -2368,10 +2369,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +            false,
 +            &load_info.load_data,
 +        );
++        theirs::page_is_within(packed_page(new_pipeline_id), packed_page(parent_pipeline_id));
          let pipeline = Pipeline::new_already_spawned(
              new_pipeline_id,
              browsing_context_id,
-@@ -3806,6 +4347,7 @@
+@@ -3806,6 +4349,7 @@
  
          assert!(!self.pipelines.contains_key(&new_pipeline_id));
          self.pipelines.insert(new_pipeline_id, pipeline);
@@ -2379,7 +2381,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          // Per <https://html.spec.whatwg.org/multipage/#initialize-the-navigable>
          // we want to set the session history entry directly instead of adding
-@@ -3828,6 +4370,7 @@
+@@ -3828,6 +4372,7 @@
              load_data,
              opener_webview_id,
              opener_pipeline_id,
@@ -2387,7 +2389,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              response_sender,
          } = load_info;
  
-@@ -3887,11 +4430,21 @@
+@@ -3887,11 +4432,21 @@
                  },
              };
          let new_pipeline_id = PipelineId::new();
@@ -2410,7 +2412,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              script_sender,
              self.paint_proxy.clone(),
              // New auxiliary WebViews start out as visible. The embedder can still
-@@ -4158,7 +4711,7 @@
+@@ -4158,7 +4713,7 @@
                  debug!("Skipping pending rendering opportunity: worker={worker_id:?}");
                  return;
              }
@@ -2419,7 +2421,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  send_failed = true;
              } else {
                  debug!("Delivered rendering opportunity: worker={worker_id:?}");
-@@ -4268,11 +4821,17 @@
+@@ -4268,11 +4823,17 @@
              self.handle_allow_navigation_response(source_id, true);
          } else {
              // Allow the embedder to handle the url itself
@@ -2437,7 +2439,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  ),
              );
          }
-@@ -4340,6 +4899,14 @@
+@@ -4340,6 +4901,14 @@
          history_handling: NavigationHistoryBehavior,
          target_snapshot_params: TargetSnapshotParams,
      ) -> Option<PipelineId> {
@@ -2452,7 +2454,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          debug!(
              "{}: Loading ({}replacing): {}",
              source_id,
-@@ -4402,6 +4969,9 @@
+@@ -4402,6 +4971,9 @@
  
          match parent_pipeline_id {
              Some(parent_pipeline_id) => {
@@ -2462,7 +2464,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  // Find the script thread for the pipeline containing the iframe
                  // and issue an iframe load through there.
                  let msg = ScriptThreadMessage::NavigateIframe(
-@@ -4472,6 +5042,7 @@
+@@ -4472,6 +5044,7 @@
  
                  if let Some(webview) = self.webviews.get_mut(&webview_id) {
                      webview.add_pending_change(SessionHistoryChange {
@@ -2470,7 +2472,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                          webview_id,
                          browsing_context_id,
                          new_pipeline_id,
-@@ -4490,6 +5061,223 @@
+@@ -4490,6 +5063,223 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -2694,7 +2696,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      fn handle_abort_load_url_msg(&mut self, webview_id: WebViewId, new_pipeline_id: PipelineId) {
          let Some(change) = self
              .webviews
-@@ -4498,6 +5286,21 @@
+@@ -4498,6 +5288,21 @@
          else {
              return;
          };
@@ -2716,7 +2718,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          self.close_pipeline(new_pipeline_id, DiscardBrowsingContext::No);
  
-@@ -4522,6 +5325,7 @@
+@@ -4522,6 +5327,7 @@
          pipeline_id: PipelineId,
          aborted: bool,
          initial_about_blank: bool,
@@ -2724,7 +2726,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      ) {
          debug!("Load finished in {pipeline_id:?} aborted={aborted}");
  
-@@ -4550,7 +5354,7 @@
+@@ -4550,7 +5356,7 @@
                  );
              }
          } else {
@@ -2733,7 +2735,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          }
      }
  
-@@ -4561,10 +5365,19 @@
+@@ -4561,10 +5367,19 @@
          new_url: ServoUrl,
          history_handling: NavigationHistoryBehavior,
      ) {
@@ -2755,7 +2757,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              },
              None => {
                  return warn!("{}: Navigated to fragment after closure", pipeline_id);
-@@ -4579,6 +5392,7 @@
+@@ -4579,6 +5394,7 @@
              NavigationHistoryBehavior::Replace => {},
              _ => {
                  let diff = SessionHistoryDiff::Hash {
@@ -2763,7 +2765,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                      pipeline_reloader: NeedsToReload::No(pipeline_id),
                      new_url,
                      old_url,
-@@ -4628,6 +5442,14 @@
+@@ -4628,6 +5444,14 @@
              FxHashMap::<PipelineId, (Option<HistoryStateId>, ServoUrl)>::default();
          let mut url_to_load = FxHashMap::<PipelineId, ServoUrl>::default();
          let webview_id = traversal_request.webview_id;
@@ -2778,7 +2780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          {
              let Some(webview) = self.webviews.get_mut(&webview_id) else {
-@@ -4635,7 +5457,26 @@
+@@ -4635,7 +5459,26 @@
                  return Some(traversal_request);
              };
  
@@ -2806,7 +2808,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  TraversalDirection::Forward(forward) => {
                      let future_length = webview.session_history.future.len();
                      if future_length < forward {
-@@ -4753,6 +5594,27 @@
+@@ -4753,6 +5596,27 @@
              }
          }
  
@@ -2834,7 +2836,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          let pipelines_awaiting_activation: FxHashSet<_> = browsing_context_changes
              .drain()
              .filter_map(|(browsing_context_id, mut pipeline_reloader)| {
-@@ -4929,6 +5791,8 @@
+@@ -4929,6 +5793,8 @@
                      None => None,
                  };
                  let new_pipeline_id = PipelineId::new();
@@ -2843,7 +2845,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  if parent_pipeline_id.is_none() {
                      // Report the navigation before creating the pipeline.
                      self.send_webdriver_load_status(
-@@ -4957,6 +5821,7 @@
+@@ -4957,6 +5823,7 @@
                      .get_mut(&webview_id)
                      .expect("WebView for history traversal should always exist at this point");
                  webview.add_pending_change(SessionHistoryChange {
@@ -2851,7 +2853,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                      webview_id,
                      browsing_context_id,
                      new_pipeline_id,
-@@ -5052,6 +5917,66 @@
+@@ -5052,6 +5919,66 @@
          self.send_message_to_pipeline(pipeline_id, msg, "History state updated after closure");
      }
  
@@ -2918,7 +2920,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      #[servo_tracing::instrument(skip_all)]
      fn handle_joint_session_history_length(
          &self,
-@@ -5073,12 +5998,19 @@
+@@ -5073,12 +6000,19 @@
          history_state_id: HistoryStateId,
          url: ServoUrl,
      ) {
@@ -2940,7 +2942,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              },
              None => {
                  return warn!(
-@@ -5093,6 +6025,7 @@
+@@ -5093,6 +6027,7 @@
          };
  
          let diff = SessionHistoryDiff::Pipeline {
@@ -2948,7 +2950,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              pipeline_reloader: NeedsToReload::No(pipeline_id),
              new_history_state_id: history_state_id,
              new_url: url,
-@@ -5110,6 +6043,11 @@
+@@ -5110,6 +6045,11 @@
          history_state_id: HistoryStateId,
          url: ServoUrl,
      ) {
@@ -2960,7 +2962,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          let webview_id = match self.pipelines.get_mut(&pipeline_id) {
              Some(pipeline) => {
                  pipeline.history_state_id = Some(history_state_id);
-@@ -5135,7 +6073,7 @@
+@@ -5135,7 +6075,7 @@
      }
  
      #[servo_tracing::instrument(skip_all)]
@@ -2969,7 +2971,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          let browsing_context_id = BrowsingContextId::from(webview_id);
          let pipeline_id = match self.browsing_contexts.get(&browsing_context_id) {
              Some(browsing_context) => browsing_context.pipeline_id,
-@@ -5147,7 +6085,7 @@
+@@ -5147,7 +6087,7 @@
          self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStart);
          if !self.send_message_to_pipeline(
              pipeline_id,
@@ -2978,7 +2980,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              "Got reload event after closure",
          ) {
              self.send_webdriver_load_status(webview_id, WebDriverLoadStatus::NavigationStop);
-@@ -5441,9 +6379,25 @@
+@@ -5441,9 +6381,25 @@
          response_sender: GenericSender<Option<(GenericSender<CanvasMsg>, CanvasId)>>,
      ) {
          let (canvas_data_sender, canvas_data_receiver) = unbounded();
@@ -3005,7 +3007,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          let response = if let Err(e) = canvas_sender.send(ConstellationCanvasMsg::Create {
              sender: canvas_data_sender,
-@@ -5453,7 +6407,12 @@
+@@ -5453,7 +6409,12 @@
              None
          } else {
              match canvas_data_receiver.recv() {
@@ -3019,7 +3021,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                  Ok(None) => None,
                  Err(e) => {
                      warn!("Create canvas paint thread id response failed ({})", e);
-@@ -5586,6 +6545,17 @@
+@@ -5586,6 +6547,17 @@
          let Some(browsing_context) = self.browsing_contexts.get(&browsing_context_id) else {
              return warn!("notify_history_changed error after top-level browsing context closed.");
          };
@@ -3037,7 +3039,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          let current_url = match self.pipelines.get(&browsing_context.pipeline_id) {
              Some(pipeline) => pipeline.url.clone(),
-@@ -5674,6 +6644,24 @@
+@@ -5674,6 +6646,24 @@
                  .rev()
                  .scan(current_url, &resolve_url_future),
          );
@@ -3062,7 +3064,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          self.constellation_to_embedder_proxy
              .send(ConstellationToEmbedderMsg::HistoryChanged(
                  webview_id,
-@@ -5684,6 +6672,26 @@
+@@ -5684,6 +6674,26 @@
  
      #[servo_tracing::instrument(skip_all)]
      fn change_session_history(&mut self, change: SessionHistoryChange) {
@@ -3089,7 +3091,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          debug!(
              "{}: Setting to {}",
              change.browsing_context_id, change.new_pipeline_id
-@@ -5717,6 +6725,21 @@
+@@ -5717,6 +6727,21 @@
              self.unload_document(old_pipeline_id);
          }
  
@@ -3111,7 +3113,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          let Some(webview) = self.webviews.get_mut(&change.webview_id) else {
              return warn!("Ignoring history change in non-existent WebView ({webview_id:?}).");
          };
-@@ -5746,10 +6769,20 @@
+@@ -5746,10 +6771,20 @@
                  let (pipelines_to_close, states_to_close) = if let Some(replace_reloader) =
                      change.replace
                  {
@@ -3136,7 +3138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
                      match replace_reloader {
                          NeedsToReload::No(pipeline_id) => (Some(vec![pipeline_id]), None),
-@@ -5757,6 +6790,7 @@
+@@ -5757,6 +6792,7 @@
                      }
                  } else {
                      let diff = SessionHistoryDiff::BrowsingContext {
@@ -3144,7 +3146,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
                          browsing_context_id: change.browsing_context_id,
                          new_reloader: NeedsToReload::No(change.new_pipeline_id),
                          old_reloader: NeedsToReload::No(old_pipeline_id),
-@@ -5925,11 +6959,120 @@
+@@ -5925,11 +6961,120 @@
                      .replace_reloader(NeedsToReload::No(alive_id), dead);
              }
          };
@@ -3265,7 +3267,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          // Find the pending change whose new pipeline id is pipeline_id. If it is found, remove
          // it from the pending changes, and make it the active document of its frame.
-@@ -5959,12 +7102,22 @@
+@@ -5959,12 +7104,22 @@
          if let Some(parent_pipeline_id) = parent_pipeline_id &&
              let Some(parent_pipeline) = self.pipelines.get(&parent_pipeline_id)
          {
@@ -3289,7 +3291,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              );
              let _ = parent_pipeline.event_loop.send(msg);
          }
-@@ -6122,6 +7275,20 @@
+@@ -6122,6 +7277,20 @@
  
      /// Handle theme change events from the embedder and forward them to all appropriate `ScriptThread`s.
      #[servo_tracing::instrument(skip_all)]
@@ -3310,7 +3312,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      fn handle_theme_change(&mut self, webview_id: WebViewId, theme: Theme) {
          let Some(webview) = self.webviews.get_mut(&webview_id) else {
              warn!("Received theme change request for unknown WebViewId: {webview_id:?}");
-@@ -6165,6 +7332,8 @@
+@@ -6165,6 +7334,8 @@
          browsing_context_id: BrowsingContextId,
      ) -> Option<BrowsingContext> {
          debug!("{}: Closing", browsing_context_id);
@@ -3319,7 +3321,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          self.close_browsing_context_children(
              webview_id,
-@@ -6529,7 +7698,11 @@
+@@ -6529,7 +7700,11 @@
  
      fn create_canvas_paint_thread(
          &self,
@@ -3332,7 +3334,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          CanvasPaintThread::start(
              self.paint_proxy.cross_process_paint_api.clone(),
              self.mem_profiler_chan.clone(),
-@@ -6547,6 +7720,16 @@
+@@ -6547,6 +7722,16 @@
              return;
          };
  
@@ -3349,7 +3351,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          if let Err(error) = pipeline
              .event_loop
              .send(ScriptThreadMessage::EmbedderControlResponse(id, response))
-@@ -6622,12 +7805,7 @@
+@@ -6622,12 +7807,7 @@
              }
          }
  
@@ -3374,13 +3376,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 -use embedder_traits::{InputEvent, MouseLeftViewportEvent, Theme, ViewportDetails};
 +use embedder_traits::{
 +    ClipboardAction, InputEvent, MouseButton, MouseButtonAction, MouseLeftViewportEvent, Theme,
-+    ViewportDetails,
++    TouchEventType, ViewportDetails,
 +};
  use euclid::Size2D;
 +use keyboard_types::{Key, Modifiers, NamedKey};
 +use kweb_bridge::theirs::{self, Act};
  use log::{debug, warn};
-+use net_traits::theirs::packed_view;
++use net_traits::theirs::{packed_page, packed_view};
  use paint_api::{PaintMessage, PaintProxy};
  use rustc_hash::{FxHashMap, FxHashSet};
  use script_traits::{ConstellationInputEvent, ScriptThreadMessage, WebViewState};
@@ -3553,7 +3555,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              };
  
          if let InputEvent::MouseLeftViewport(_) = &event.event.event {
-@@ -259,6 +323,19 @@
+@@ -259,6 +323,34 @@
              update_hovered_browsing_context(Some(pipeline.browsing_context_id), true);
          }
  
@@ -3570,10 +3572,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +            }
 +        }
 +
++        // (kweb) What the user clicks or types in is activated, and all around it, whatever
++        // process that is in: `autoplay.rs` in script goes by it.
++        if activates(&event) {
++            theirs::use_page(packed_page(pipeline_id));
++            let around = |pipeline: &Pipeline| {
++                let context = browsing_contexts.get(&pipeline.browsing_context_id)?;
++                pipelines.get(&context.parent_pipeline_id?)
++            };
++            for pipeline in std::iter::successors(around(pipeline), |inner| around(inner)) {
++                let _ = pipeline
++                    .event_loop
++                    .send(ScriptThreadMessage::UsedInAFrame(pipeline.id));
++            }
++        }
++
          let _ = pipeline
              .event_loop
              .send(ScriptThreadMessage::SendInputEvent(
-@@ -490,6 +567,11 @@
+@@ -490,6 +582,11 @@
              .insert(browsing_context_id, viewport_details);
      }
  
@@ -3585,10 +3602,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      pub(crate) fn take_pending_viewport_details(
          &mut self,
          browsing_context_id: &BrowsingContextId,
-@@ -509,3 +591,29 @@
+@@ -509,3 +606,57 @@
      /// the pipelines are ready or have failed to load.
      pub pipelines_awaiting_activation: FxHashSet<PipelineId>,
  }
++
++/// (kweb) <https://html.spec.whatwg.org/multipage/#activation-triggering-input-event>
++fn activates(event: &ConstellationInputEvent) -> bool {
++    match &event.event.event {
++        // (The keys as in script's `Event::is_an_activation_triggering_input_event`.)
++        InputEvent::Keyboard(key) => {
++            key.event.state.is_down() &&
++                !matches!(
++                    key.event.key,
++                    Key::Named(
++                        NamedKey::Escape |
++                            NamedKey::Alt |
++                            NamedKey::AltGraph |
++                            NamedKey::CapsLock |
++                            NamedKey::Control |
++                            NamedKey::Fn |
++                            NamedKey::Meta |
++                            NamedKey::NumLock |
++                            NamedKey::ScrollLock |
++                            NamedKey::Shift,
++                    )
++                )
++        },
++        InputEvent::MouseButton(button) => button.action == MouseButtonAction::Down,
++        InputEvent::Touch(touch) => matches!(touch.event_type, TouchEventType::Up),
++        _ => false,
++    }
++}
 +
 +/// (kweb) What the user does with this.
 +fn acts_of(event: &ConstellationInputEvent) -> Vec<Act> {
@@ -3826,7 +3871,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/gate.rs b/servo-constellation/gate.rs
 --- a/servo-constellation/gate.rs
 +++ b/servo-constellation/gate.rs
-@@ -0,0 +1,1630 @@
+@@ -0,0 +1,1637 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -4403,6 +4448,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +            own_origin(whose, origin)?;
 +            unless(!theirs::were_dropped_on(process, paths), "read files nobody dropped on it")
 +        },
++        FileManagerThreadMsg::DroppedFolder(path, origin, _) => {
++            own_origin(whose, origin)?;
++            let path = std::slice::from_ref(path);
++            unless(!theirs::were_dropped_on(process, path), "read a folder nobody dropped on it")
++        },
++        // (By a number got for one that was, or for what is in it: `filemanager_thread.rs`.)
++        FileManagerThreadMsg::ReadFolder(_, origin, _) => own_origin(whose, origin),
 +        // (By numbers that cannot be guessed.)
 +        FileManagerThreadMsg::KeepForNavigation(..) |
 +        FileManagerThreadMsg::GetTokenForFile(..) |
@@ -5817,7 +5869,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              new_pipeline_info.new_pipeline_id,
              new_pipeline_info.browsing_context_id,
              new_pipeline_info.webview_state.id,
-@@ -109,7 +115,54 @@
+@@ -109,7 +115,57 @@
              constellation.paint_proxy.clone(),
              webview_hidden,
              new_pipeline_info.load_data,
@@ -5841,6 +5893,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    pub(crate) fn give_to(event_loop: &EventLoop, info: NewPipelineInfo) -> Result<(), SendError> {
 +        let id: webrender_api::PipelineId = info.new_pipeline_id.into();
 +        let told = event_loop.page_process.map_or(0, kweb_bridge::told_so_far);
++        if let Some(around) = info.parent_info {
++            theirs::page_is_within(packed_page(info.new_pipeline_id), packed_page(around));
++        }
 +        // (kweb) Whose it is, and what it is given to load: `gate.rs` goes by it.
 +        if let Some(process) = event_loop.page_process {
 +            Self::is_of(process, info.new_pipeline_id, info.webview_state.id, info.parent_info.is_none());
@@ -5873,7 +5928,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      }
  
      /// Creates a new `Pipeline`, after it has been spawned in its [`EventLoop`].
-@@ -124,6 +177,9 @@
+@@ -124,6 +180,9 @@
          webview_hidden: bool,
          load_data: LoadData,
      ) -> Self {
@@ -5883,7 +5938,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          let pipeline = Self {
              id,
              browsing_context_id,
-@@ -138,6 +194,8 @@
+@@ -138,6 +197,8 @@
              worker_callbacks_active: FxHashSet::default(),
              last_callbacks_active_sent_to_paint: false,
              load_data,

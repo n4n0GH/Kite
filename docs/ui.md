@@ -112,7 +112,7 @@ separately**. A new command needs adding to each one where it belongs.
 | What the user sees | Defined as |
 |---|---|
 | Suggestions under the address | `popup` |
-| Security icon: site info, "Your connection to this site is encrypted", View Certificate, the permissions the site is allowed or is using, All Permissions and Page Info | `siteInfo` |
+| Security icon: site info, "Your connection to this site is encrypted", View Certificate, the permissions the site is allowed or is using (and "Autoplay" where something was kept from playing by itself), All Permissions and Page Info | `siteInfo` |
 | Key icon: saved logins | `keyMenu` |
 | Shield icon: content blocker | `shieldMenu` |
 | Star: add or edit a bookmark | `bookmarkPopup` |

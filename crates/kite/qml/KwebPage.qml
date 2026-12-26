@@ -620,7 +620,7 @@ KwebView {
     // pages), given a request of the shape QtWebEngine's has.
     onFileDialogRequested: request => {
         const files = {
-            mode: request.multiple ? FileDialogRequest.FileModeOpenMultiple : FileDialogRequest.FileModeOpen,
+            mode: request.folder ? FileDialogRequest.FileModeUploadFolder : request.multiple ? FileDialogRequest.FileModeOpenMultiple : FileDialogRequest.FileModeOpen,
             acceptedMimeTypes: request.accept || [],
             defaultFileName: "",
             dialogAccept: paths => page.answerFiles(request.id, paths),

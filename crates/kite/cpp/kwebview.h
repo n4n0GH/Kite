@@ -41,6 +41,8 @@ class KwebView : public QQuickItem
     Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY canGoBackChanged)
     // The page is being told where the user is, or waits for that.
     Q_PROPERTY(bool locating READ locating NOTIFY locatingChanged)
+    // Something in the page would have played of itself and may not ("web.autoplay").
+    Q_PROPERTY(bool autoplayBlocked READ autoplayBlocked NOTIFY autoplayBlockedChanged)
     // What the page has open: "camera", "microphone", "both", "" for none.
     Q_PROPERTY(QString capturing READ capturing NOTIFY capturingChanged)
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY canGoForwardChanged)
@@ -103,6 +105,7 @@ public:
     QUrl navigatingUrl() const { return m_navigatingUrl; }
     bool canGoBack() const { return m_canGoBack; }
     bool locating() const { return m_locating; }
+    bool autoplayBlocked() const { return m_autoplayBlocked; }
     QString capturing() const { return m_capturing; }
     bool canGoForward() const { return m_canGoForward; }
     qreal zoomFactor() const { return m_zoom; }
@@ -279,6 +282,7 @@ Q_SIGNALS:
     // page or a frame it lets have it). Comes for each time it asks.
     void lacksWidevine(const QString &origin);
     void locatingChanged();
+    void autoplayBlockedChanged();
     void capturingChanged();
     // The page was let know where the user is, and the system can't say: 1 its location
     // service refused Kite, 2 there is none.
@@ -449,8 +453,10 @@ private:
     int m_progress = 0;
     bool m_canGoBack = false;
     bool m_locating = false;
+    bool m_autoplayBlocked = false;
     QString m_capturing;
     void setCapturing(const QString &what);
+    void setAutoplayBlocked(bool on);
     void setLocating(bool on);
     // Notifications that are shown, with the files of their icons.
     QHash<QString, QString> m_notices;

@@ -98,7 +98,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Notifies the script that the document associated with this pipeline should 'unload'.
      UnloadDocument(PipelineId),
      /// Notifies the script that a pipeline should be closed.
-@@ -197,16 +210,6 @@
+@@ -191,22 +204,16 @@
+     ExitScriptThread,
+     /// Sends a DOM event.
+     SendInputEvent(WebViewId, PipelineId, ConstellationInputEvent),
++    /// (kweb) The user clicks or types in a frame of this page's, or in one inside that: told
++    /// before the frame hears of it. The page is activated as well
++    /// (<https://html.spec.whatwg.org/multipage/#activation-notification>), wherever the frame is.
++    UsedInAFrame(PipelineId),
+     /// Request that the given pipeline refresh the cursor by doing a hit test at the most
+     /// recently hovered cursor position and resetting the cursor. This happens after a
+     /// display list update is rendered.
      RefreshCursor(PipelineId),
      /// Requests that the script thread immediately send the constellation the title of a pipeline.
      GetTitle(PipelineId),
@@ -115,7 +125,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Notifies script thread of a change to one of its document's activity
      SetDocumentActivity(PipelineId, DocumentActivity),
      /// Set whether to use less resources by running timers at a heavily limited rate.
-@@ -220,6 +223,9 @@
+@@ -220,6 +227,9 @@
          NavigationHistoryBehavior,
          TargetSnapshotParams,
      ),
@@ -125,7 +135,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Post a message to a given window.
      PostMessage {
          /// The target of the message.
-@@ -289,12 +295,16 @@
+@@ -289,12 +299,16 @@
          aborted: bool,
          /// Whether the document that loaded was the initial about:blank.
          initial_about_blank: bool,
@@ -142,7 +152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ServoUrl,
          Option<String>,
          Option<String>,
-@@ -304,14 +314,12 @@
+@@ -304,14 +318,12 @@
      #[cfg(feature = "devtools")]
      ReportCSSError(PipelineId, String, u32, u32, String),
      /// Reload the given page.

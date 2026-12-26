@@ -50,6 +50,9 @@ pub struct SiteSettings {
     pub midi: i64,
     /// Web MIDI with SysEx, which can change a device's settings and firmware.
     pub midi_sysex: i64,
+    /// What may play of itself: 0 = as on other sites ("web.autoplay"), 1 = all, 2 = only what
+    /// is silent, 3 = nothing.
+    pub autoplay: i64,
     /// The user agent the site is sent and its pages see, empty = the one
     /// other sites get (`util::QTWEBENGINE_USER_AGENT` stands for Kite's own).
     pub user_agent: String,
@@ -68,7 +71,8 @@ pub fn get(db: &Connection, host: &str) -> anyhow::Result<SiteSettings> {
     Ok(db
         .query_row(
             "SELECT zoom_level, allow_cookies, wa_js_enabled, wa_autoload_images, f_notifications, f_geolocation,
-                    wa_force_dark_mode, kite_css, kite_js, kite_fp, kite_midi, kite_midi_sysex, kite_ua, kite_handlers
+                    wa_force_dark_mode, kite_css, kite_js, kite_fp, kite_midi, kite_midi_sysex, kite_ua, kite_handlers,
+                    kite_autoplay
              FROM site_settings WHERE server = ?1",
             [host],
             |r| {
@@ -87,6 +91,7 @@ pub fn get(db: &Connection, host: &str) -> anyhow::Result<SiteSettings> {
                     midi_sysex: r.get::<_, Option<i64>>(11)?.unwrap_or_default(),
                     user_agent: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
                     handlers: r.get::<_, Option<String>>(13)?.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default(),
+                    autoplay: r.get::<_, Option<i64>>(14)?.unwrap_or_default(),
                 })
             },
         )
@@ -105,6 +110,7 @@ const COLUMNS: &[(&str, &str)] = &[
     ("fingerprint", "kite_fp"),
     ("midi", "kite_midi"),
     ("midiSysex", "kite_midi_sysex"),
+    ("autoplay", "kite_autoplay"),
 ];
 
 const TEXT_COLUMNS: &[(&str, &str)] = &[("css", "kite_css"), ("js", "kite_js"), ("userAgent", "kite_ua")];
@@ -137,6 +143,7 @@ pub fn store(db: &Connection, host: &str, s: &SiteSettings) -> anyhow::Result<()
         ("fingerprint", s.fingerprint),
         ("midi", s.midi),
         ("midiSysex", s.midi_sysex),
+        ("autoplay", s.autoplay),
     ] {
         set(db, host, key, value)?;
     }

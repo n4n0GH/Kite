@@ -1320,6 +1320,16 @@ ManagerWindow {
             Hint { text: "When a page stops the menu without showing one of its own, Kite opens its menu anyway, and finds pictures under see-through covers. Shift+right-click always opens Kite's menu." }
             Check { text: "Don't let pages block selecting and copying text"; key: "web.unblockSelection" }
             Hint { text: "Dragging across a page's text or double-clicking a word selects it, and copying it copies what you selected, even where the page tries to stop that or to change what's copied. Fields, editors and apps' own controls are left as they are." }
+            // What plays of itself ("web.autoplay"; a site's own: Site Settings, Page Info).
+            QQC2.ComboBox {
+                id: autoplay
+                Kirigami.FormData.label: "Autoplay:"
+                model: [{k: "all", t: "Allow sound and video"}, {k: "silent", t: "Block sound"}, {k: "none", t: "Block sound and video"}]
+                textRole: "t"
+                currentIndex: Math.max(0, model.findIndex(m => m.k === w.get("web.autoplay")))
+                onActivated: i => w.set("web.autoplay", model[i].k)
+            }
+            Hint { text: "What may start by itself when a page opens. After you click or type in the page, anything may play until you leave it. A site can have its own choice in Site Settings, or from the icon beside its address." }
             // Where a page's file picker opens (upload buttons; Main.fileFolder).
             QQC2.ComboBox {
                 id: filePicker
@@ -2464,6 +2474,7 @@ ManagerWindow {
                 if (s.cookies === 2) parts.push("Cookies blocked")
                 if (s.cookies === 3) parts.push("Cookies until Kite closes")
                 if (s.fingerprint === 1) parts.push("Fingerprint protection")
+                if (s.autoplay) parts.push(["Autoplay allowed", "Autoplay without sound", "Autoplay blocked"][s.autoplay - 1])
                 if (s.user_agent) parts.push("Own user agent")
                 if (s.css && w.app.siteCodeOn()) parts.push("Custom CSS")
                 if (s.js && w.app.siteCodeOn()) parts.push("Custom JavaScript")
@@ -2576,6 +2587,7 @@ ManagerWindow {
                     darkMode.currentIndex = site.dark_mode || 0
                     cookieRule.currentIndex = site.cookies || 0
                     fingerprint.checked = site.fingerprint === 1
+                    siteAutoplay.currentIndex = site.autoplay || 0
                     uaChoice.load(site.user_agent || "")
                     for (let i = 0; i < siteSections.count; ++i) {
                         const item = siteSections.itemAt(i).item
@@ -2592,13 +2604,14 @@ ManagerWindow {
                     return false
                 }
                 readonly property bool changed: (zoomCustom.checked ? zoomValue.value : -1) !== (site.zoom > 0 ? site.zoom : -1)
-                    || darkMode.currentIndex !== (site.dark_mode || 0) || cookieRule.currentIndex !== (site.cookies || 0) || fingerprint.checked !== (site.fingerprint === 1) || uaChoice.value !== (site.user_agent || "") || sectionsChanged()
+                    || darkMode.currentIndex !== (site.dark_mode || 0) || cookieRule.currentIndex !== (site.cookies || 0) || fingerprint.checked !== (site.fingerprint === 1) || siteAutoplay.currentIndex !== (site.autoplay || 0) || uaChoice.value !== (site.user_agent || "") || sectionsChanged()
                 function save() {
                     const h = sitePage.host
                     Browser.setSiteSetting(h, "zoom", zoomCustom.checked ? zoomValue.value : -1)
                     Browser.setSiteSetting(h, "darkMode", darkMode.currentIndex)
                     Browser.setSiteSetting(h, "cookies", cookieRule.currentIndex)
                     Browser.setSiteSetting(h, "fingerprint", fingerprint.checked ? 1 : 0)
+                    Browser.setSiteSetting(h, "autoplay", siteAutoplay.currentIndex)
                     for (let i = 0; i < siteSections.count; ++i) {
                         const item = siteSections.itemAt(i).item
                         if (item) item.save(h)
@@ -2621,6 +2634,14 @@ ManagerWindow {
                         id: darkMode
                         Kirigami.FormData.label: "Dark mode:"
                         model: [(w.get("appearance.forceDarkMode") ? "Like other sites (forced dark)" : "Like other sites (as designed)"), "Always force dark", "Always force light"]
+                    }
+                }
+                SectionHeader { text: "Sound and Video" }
+                Form {
+                    QQC2.ComboBox {
+                        id: siteAutoplay
+                        Kirigami.FormData.label: "Autoplay:"
+                        model: ["Like other sites", "Allow sound and video", "Block sound", "Block sound and video"]
                     }
                 }
                 SectionHeader { text: "Privacy and Identity" }
@@ -2668,7 +2689,7 @@ ManagerWindow {
                         onLoaded: item.load(editor.site)
                     }
                 }
-                Hint { Layout.maximumWidth: -1; text: "Zoom and forced dark apply to open tabs right away; forced light" + (w.app.siteCodeOn() ? ", the user agent, custom CSS and JavaScript" : " and the user agent") + " when the site's pages are next loaded." }
+                Hint { Layout.maximumWidth: -1; text: "Zoom, autoplay and forced dark apply to open tabs right away; forced light" + (w.app.siteCodeOn() ? ", the user agent, custom CSS and JavaScript" : " and the user agent") + " when the site's pages are next loaded." }
             }
             }
         }

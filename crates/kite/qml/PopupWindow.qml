@@ -59,6 +59,7 @@ Window {
             // (WebTab.qml): a page could else open one to be rid of it.
             settings.javascriptEnabled: w.app.liveSettings["web.javascript"]
             settings.autoLoadImages: w.app.liveSettings["web.autoloadImages"]
+            settings.playbackRequiresUserGesture: w.app.liveSettings["web.autoplay"] !== "all"
             settings.localStorageEnabled: w.app.liveSettings["web.localStorage"]
             settings.dnsPrefetchEnabled: w.app.liveSettings["web.dnsPrefetch"]
             settings.webRTCPublicInterfacesOnly: !!w.app.liveSettings["privacy.webrtcPublicOnly"]

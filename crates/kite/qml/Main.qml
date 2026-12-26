@@ -400,7 +400,7 @@ QtObject {
     // (e.g. liveSettings["web.javascript"]) and profile settings are
     // re-applied, so a change in Preferences reaches open tabs and windows
     // right away.
-    readonly property var liveKeys: ["web.javascript", "web.autoloadImages", "web.localStorage",
+    readonly property var liveKeys: ["web.javascript", "web.autoplay", "web.autoloadImages", "web.localStorage",
         "web.spatialNavigation", "web.smoothScrolling", "web.dnsPrefetch", "web.printBackgrounds", "web.pdfViewer", "appearance.forceDarkMode",
         "appearance.showBookmarksToolbar", "appearance.showStatusBar", "appearance.showMenuBar", "appearance.panelAnimations", "appearance.retroErrorScreens", "toolbar.items", "extensions.enabled", "extensions.unpinned", "tabs.position", "tabs.hideWhenSingle", "tabs.fillWidth", "tabs.styleDrawn", "tabs.tree", "shortcuts", "privacy.webrtcPublicOnly", "privacy.blockPings", "privacy.privateWindowColor", "privacy.privateWindowHideFromCapture", "privacy.containers", "privacy.containerList", "privacy.siteCookieRules", "privacy.antiFingerprinting", "tabs.unloadInactive", "general.homepageMode", "general.newTabPageMode", "startpage.home.file", "startpage.home.copy", "startpage.newtab.file", "startpage.newtab.copy"]
     readonly property var profileKeys: ["web.userAgent", "web.languages", "web.spellcheck", "web.spellcheckLanguages", "downloads.directory"]

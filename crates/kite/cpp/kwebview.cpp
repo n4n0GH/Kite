@@ -783,6 +783,13 @@ void KwebView::stopCapturing()
     if (m_view) kweb_view_set(m_view, 5, 1);
 }
 
+void KwebView::setAutoplayBlocked(bool on)
+{
+    if (on == m_autoplayBlocked) return;
+    m_autoplayBlocked = on;
+    Q_EMIT autoplayBlockedChanged();
+}
+
 void KwebView::setLocating(bool on)
 {
     if (on == m_locating) return;
@@ -1226,6 +1233,7 @@ void KwebView::pump()
                 if (loading() != wasLoading) Q_EMIT loadingChanged();
                 // (The page before's icon is not this one's: it says so if it has one.)
                 if (busy) m_icon = QUrl();
+                if (busy) setAutoplayBlocked(false);
                 if (busy) Q_EMIT loadStarted(m_url);
                 else Q_EMIT loadFinished(m_url);
                 // (The load that failed is that of the engine's page for it, which has
@@ -1300,6 +1308,8 @@ void KwebView::pump()
             setCapturing(e.value(QLatin1String("what")).toString());
         } else if (t == QLatin1String("locating")) {
             setLocating(e.value(QLatin1String("on")).toBool());
+        } else if (t == QLatin1String("autoplayBlocked")) {
+            setAutoplayBlocked(true);
         } else if (t == QLatin1String("lacksWidevine")) {
             Q_EMIT lacksWidevine(e.value(QLatin1String("origin")).toString());
         } else if (t == QLatin1String("noPlace")) {

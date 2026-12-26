@@ -65,6 +65,7 @@ pub fn defaults() -> Map<String, Value> {
         "web.javascript": true,
         "web.autoloadImages": true,
         "web.localStorage": true,
+        "web.autoplay": "silent",             // what plays of itself: "all" | "silent" (muted or without sound) | "none"
         "web.pointerLock": true,              // pages may lock the mouse pointer (games; cpp/pointerlock.cpp)
         "web.spatialNavigation": false,
         "web.smoothScrolling": true,

@@ -833,9 +833,12 @@ Item {
 
     // Per-site zoom and dark mode (Site Settings) for the current host.
     property int siteDarkMode: 0
+    // The site's own choice of what plays of itself, 0: like other sites ("web.autoplay").
+    property int siteAutoplay: 0
     function applySiteSettings() {
         const s = JSON.parse(Browser.siteSettings(lastHost))
         siteDarkMode = s.dark_mode || 0
+        siteAutoplay = Browser.siteAnswer(lastHost, "autoplay", !!(window && window.privateMode))
         view.zoomFactor = s.zoom > 0 ? s.zoom / 100 : app.setting("appearance.defaultZoom") / 100
     }
     Connections {
@@ -1261,6 +1264,8 @@ Item {
 
                 settings.javascriptEnabled: wt.app.liveSettings["web.javascript"]
                 settings.autoLoadImages: wt.app.liveSettings["web.autoloadImages"]
+                // (The engine only knows two ways: what is muted plays all the same.)
+                settings.playbackRequiresUserGesture: !wt.isExtensionPage && (wt.siteAutoplay ? wt.siteAutoplay !== 1 : wt.app.liveSettings["web.autoplay"] !== "all")
                 settings.localStorageEnabled: wt.app.liveSettings["web.localStorage"]
                 settings.spatialNavigationEnabled: wt.app.liveSettings["web.spatialNavigation"]
                 // Animated (smooth) scrolling with the mouse wheel and keys.
@@ -1881,6 +1886,8 @@ Item {
         list.push({name: "Keep screen on", icon: "video-display", wakeLock: true, key: (window.privateMode ? "private:" : "") + site})
         list.push({name: "MIDI devices", icon: "audio-midi", midi: true, sysex: false, site: site})
         list.push({name: "Full control of MIDI devices", icon: "audio-midi", midi: true, sysex: true, site: site})
+        list.push({name: "Autoplay", icon: "media-playback-start", what: "autoplay", site: site,
+            choices: ["Like other sites", "Allow sound and video", "Block sound", "Block sound and video"]})
         const handlers = window.privateMode ? {} : JSON.parse(Browser.siteSettings(site)).handlers || {}
         for (const scheme of Object.keys(handlers).sort()) list.push({name: "Open all " + scheme + ": links", icon: "insert-link", handler: true, scheme: scheme, url: handlers[scheme].url})
         return list
@@ -1900,8 +1907,15 @@ Item {
         if (p.midi) { setMidiChoice(p.site, p.sysex, i); return }
         if (p.handler) { answerLinkHandler(p.scheme, p.url, i); return }
         if (p.what) Browser.keepSiteAnswer(p.site, p.what, window.privateMode, i)
+        if (p.what === "autoplay") app.siteSettingsEdited(p.site)
         if (!p.perm) return
         if (i === 1) p.perm.grant(); else if (i === 2) p.perm.deny(); else p.perm.reset()
+    }
+    // Whether it is worth a line in the site's popup (LocationBar), and what there is to say.
+    function permissionShown(p) { return p.what === "autoplay" ? permissionState(p) !== 0 || permissionNote(p) !== "" : permissionState(p) === 1 || permissionInUse(p) }
+    function permissionNote(p) {
+        if (p.what === "autoplay") return shownByKweb && view.autoplayBlocked === true ? "Blocked here" : ""
+        return permissionInUse(p) ? "In use" : ""
     }
     // Whether the page makes use of it right now, as far as Kite is the one to know.
     function permissionInUse(p) {

@@ -2597,6 +2597,7 @@ walk through `WebTab.qml`):
 | Isolation, in frames | 2026-12-26. The check on 4chan is a frame that asks for cross-origin isolation in a page that does not. kweb said `crossOriginIsolated` there, with `SharedArrayBuffer` and a clock in steps of 20 µs; a browser says no. A frame's document is isolated now only if it asks and the page around it is, one without an address of its own is as the page that made it, and workers are as their document. What is around a document is said by the page around it when the frame loads (`LoadData::kweb_apart_around`). `Origin-Agent-Cluster` is followed: `originAgentCluster` says so, and `document.domain` cannot be changed there. `timeOrigin` has the same steps as the clock. `kwebt/contexts.py`. |
 | Cookies that say `Partitioned` | 2026-12-26. A site shown in a frame may keep such a cookie even where cookies of third parties are refused (Settings → Privacy), since it is kept for the page at the top alone: the same frame in another site's page does not get it. kweb took them for ordinary ones, so none was kept in frames of other sites, and with third-party cookies allowed they went everywhere. Now as Firefox 162: they must be `Secure`, are kept by the site of the page at the top (`ServoCookie::partition`, `net_traits::CookiePlace`), for requests, `document.cookie` and web sockets alike, and a frame of a page's own site within another site's has its own. Deleting a site's cookies deletes those kept under it, too. Those in jars of before stay valid on their own site until the site sets them again (`kwebt/oldjar.py`). Not as Firefox: cookies of third parties without the word are ordinary ones here, kept or refused by the setting; Firefox keeps them by the page at the top. `kwebt/partcookie.py`. |
 | Two sites in frames of one another | 2026-12-26. A page with a frame of another site that has a frame of the first could hang both: each process asked the other for its document's origin and those around it, and waited. The constellation knows them now, told by each document when it begins (`KwebDocumentOriginDetails`, checked by the gate: a process can only say its own), and no page asks another. |
+| Files and folders for uploads | 2026-12-26, the user: uploading to a QNAP failed with "file.relativePath is undefined". The page takes `File.webkitRelativePath` apart, which every browser has ("" for a file chosen alone); Servo has it, and with it the File and Directory Entries API, behind a switch that was off. On now (`dom_entries_api_enabled`), with what was missing: a field with `webkitdirectory` opens Kite's folder dialog, which asks before a site gets all of a folder; a folder dropped on a page is one for `webkitGetAsEntry()`, read folder by folder as the page asks (`FileManagerThreadMsg::DroppedFolder`, `ReadFolder`: the page has numbers, no paths, and only for what the user dropped on it; links are left out, as in Firefox). A chosen file whose name is no UTF-8 took all others with it. `kwebt/entries.py` (shapes and answers beside Firefox's, a QNAP's steps, a folder chosen and dropped), `kwebt/entrieskite.py`. |
 | Blobs and their addresses | 2026-12-26, the user: "Save the theme file" on a page began a download of unknown size that never ended. The page takes the address back at once (`a.click(); URL.revokeObjectURL(a.href)`), as many do, and kweb looked it up later: nothing was saved, and frames, new tabs and the page itself went nowhere that way either. What is at the address is kept now when a page goes to it (`KeepForNavigation`, half a minute at most). Kite's list showed a download that breaks off before it has a place as coming for ever (`KwebDownload.qml`); it is shown as failed. Found with it, all as old as the engine: an address of a part of a blob (`blob.slice()`) led nowhere, and parts of parts had the wrong bytes and sizes; a tab ended when a page had only the part and the whole was collected, and when a page gone back to used a blob it had; two addresses of one blob were the same after the first; a blob without a type said `text/plain`; blobs that once had an address or were read stayed in memory as long as the page, their addresses for ever. Each address has an entry of its own now that goes with the page or worker that made it. `bg/blobgone.html` (27 uses of an address taken back at once) and `bg/blobcut.html` (133 of 139 as Firefox or Chromium; left: what XMLHttpRequest calls a blob without a type, `document.contentType` of text without a type, types that are none), `kwebt/blobmem.py` (memory and lifetimes), `kwebt/dlblob.py` (in Kite). |
 | Names that came up by themselves | 2026-12-26. An interface not meant for a page (its switch is off, or it is not Firefox's under that name) appeared on `window` once the engine made an object of it. No longer. |
 | Reload after a check, and smaller things | 2026-12-26, all as Firefox: `location.reload()` says again where the page came from, also if the page's own policy keeps quiet about itself to others; empty, `srcdoc` and `blob:` frames have the cookies of the page; `storage-access` in `navigator.permissions`; a frame of another site, and its workers, are told "denied" for what they cannot ask for; `globalPrivacyControl` in workers; the words of the errors for storage, cookies and the private file system in a document without an origin, and for `fetch` of what is no address. |
@@ -3748,8 +3749,36 @@ without the error; that the demuxer was the cause is likely, not proven.
 paused the video first, as many players do: then nothing was fetched, and it never played.
 `autoplay` set on a video that had already loaded did nothing, so a page that sets it once the
 video comes into view got a picture that stands still. As in Firefox now (`kwebt/autoplay.py`,
-58 cases). One difference is left: Firefox lets nothing with sound start by itself unless the user
-has allowed it, kweb does.
+58 cases).
+
+*What may play of itself* (2026-12-26). Servo let everything. As in Firefox now
+(`servo-script/autoplay.rs`): until the user has clicked or typed in the page at the top of the
+tab, or in any frame of it, the embedder says for the site what may (`Config::autoplay`): all,
+only what is silent (muted, volume 0, or known to have no sound), or nothing; afterwards all
+may, in frames too, until the page is left. An `AudioContext` is never silent. Always allowed
+are a film opened by itself, extensions' pages, and pages that have the camera or the
+microphone. What may not: `play()` is refused with `NotAllowedError`, `autoplay` does nothing,
+an `AudioContext` stays suspended until `resume()`, or until something is started in it once it
+may; what plays because it is muted is paused as it is turned up.
+`navigator.getAutoplayPolicy()` tells the page. The console has Firefox's words for it.
+
+A frame of another site is in another process, so Kite's process keeps which pages have been
+used (`theirs::use_page`, with the frames around each page: `page_is_within`), from the clicks
+and keys themselves as it hands them on: it is known before the page can have sent the frame a
+message ("play" to YouTube's player), and no process can claim it. All pages around the frame
+are activated by it too (`ScriptThreadMessage::UsedInAFrame`), as in the standard: Servo left
+out those in other processes, so that a page told of the click by its frame could not go to full
+screen, say. The page's menu, the small window and the desktop's media keys
+(`__kwebMediaAction()`) count as the user too.
+
+In Kite it is Settings → Browsing → Autoplay (`web.autoplay`: "silent" as it comes, "all",
+"none"), with a choice per site (Site Settings, Page Info, and the site's popup in the address
+bar, which lists it where something was blocked: `Event::AutoplayBlocked`); a choice made in a
+private window is forgotten with it. QtWebEngine's tabs follow it as far as they can: it knows
+only "all" and "what is muted", and doesn't hold Web Audio back. `kwebt/autoblock.py` (Firefox's
+own answers, 69 cases: before a click and after, in frames, on the page gone to next),
+`kwebt/autoplaykite.py` (in Kite, with QtWebEngine beside it), `kwebt/autoplaylook.py` (the
+choice made in the popup, in Settings and in a private window).
 
 *Files that come to nothing.* 45 of `oddmedia.py`'s answers were "nothing": no `error`, and the
 page's `load` never came. A media source to which something was appended that is no media, and

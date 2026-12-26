@@ -63,6 +63,7 @@ fn upgrade(conn: &Connection) -> anyhow::Result<()> {
         ("kite_midi_sysex", "INTEGER DEFAULT 0"),
         ("kite_ua", "TEXT DEFAULT ''"),
         ("kite_handlers", "TEXT DEFAULT ''"),
+        ("kite_autoplay", "INTEGER DEFAULT 0"),
     ] {
         if !has("site_settings", col)? {
             conn.execute_batch(&format!("ALTER TABLE site_settings ADD COLUMN {col} {kind}"))?;
@@ -101,7 +102,7 @@ mod tests {
         };
         let db = super::open(&path).unwrap();
         let have = columns(&db);
-        for col in ["kite_css", "kite_js", "kite_fp", "kite_midi", "kite_midi_sysex", "kite_ua", "kite_handlers"] {
+        for col in ["kite_css", "kite_js", "kite_fp", "kite_midi", "kite_midi_sysex", "kite_ua", "kite_handlers", "kite_autoplay"] {
             assert!(have.iter().any(|c| c == col), "{col} added");
         }
         let (zoom, ua): (i64, String) =

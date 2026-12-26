@@ -1316,7 +1316,7 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         #[cfg(feature = "kweb")]
         "privacy.push" => crate::push::setting_changed(),
         // ("web.userAgent" counts in kweb from the next start, and so for this as well.)
-        k if k.starts_with("privacy.") || k == "engine.kwebOwnNameOnYouTube" => a.privacy.apply(k, v),
+        k if k.starts_with("privacy.") || k == "engine.kwebOwnNameOnYouTube" || k == "web.autoplay" => a.privacy.apply(k, v),
         _ => {}
     }
 }

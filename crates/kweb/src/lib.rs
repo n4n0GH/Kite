@@ -99,6 +99,9 @@ pub enum Permission {
     CameraAndMicrophone,
 }
 
+/// What may play of itself ([`Config::autoplay`]).
+pub use script::autoplay::Rule as Autoplay;
+
 /// Whether the user has answered a site before ([`Config::permissions`]).
 pub struct PermissionQuestion<'a> {
     /// The page shown, whatever frame of it asks.
@@ -262,6 +265,10 @@ pub struct Config {
     /// it is asked ([`Event::Permission`]), and the answer is to be kept before it is given.
     /// Called on a page's thread.
     pub permissions: Option<Arc<dyn Fn(&PermissionQuestion) -> Option<bool> + Send + Sync>>,
+    /// What may play of itself on a site: told the page shown (its origin) and whether it is a
+    /// private view's. Asked each time something would play, until the user has clicked or typed
+    /// in the page: from then on all may. None: all may always.
+    pub autoplay: Option<Arc<dyn Fn(&str, bool) -> Autoplay + Send + Sync>>,
     /// Push messages for sites. Without it pages get no subscription ([`set_push`]).
     pub push: Option<kweb_push::Service>,
     /// Asked for every request, on the engine's thread.
@@ -444,6 +451,8 @@ pub enum Event {
     Locating(Option<bool>),
     /// It could not be told, for what `place_teller` was given.
     NoPlace,
+    /// Something in the page would have played of itself, and may not ([`Config::autoplay`]).
+    AutoplayBlocked,
     /// A question of [`Event::Permission`]'s is no longer open: its page is gone.
     PermissionWithdrawn(u64),
     /// What the view's pages have open now. ([`View::stop_capturing`] takes it away.)
@@ -820,6 +829,9 @@ pub struct FilesRequest {
     pub id: u64,
     /// Several files can be picked.
     pub multiple: bool,
+    /// A folder is to be picked (`webkitdirectory`): the page gets all files in it and in the
+    /// folders inside it.
+    pub folder: bool,
     /// The kinds of file the input takes (its `accept`): extensions without the dot, and
     /// MIME types (`text/plain`); empty for any.
     pub extensions: Vec<String>,

@@ -457,6 +457,11 @@ fn engine() -> &'static kweb::Engine {
             })),
             request_filter: Some(filter),
             permissions: Some(Arc::new(|asked| site_permission(asked.page, asked.what, asked.private))),
+            autoplay: Some(Arc::new(|page, private| match crate::siteanswers::autoplay(&kite_core::util::host_of(page), private) {
+                1 => kweb::Autoplay::All,
+                3 => kweb::Autoplay::Nothing,
+                _ => kweb::Autoplay::Silent,
+            })),
             push,
             clipboard: Some(Arc::new(DesktopClipboard)),
             acid3_rules,
@@ -1174,6 +1179,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                         (false, true) => "microphone",
                         _ => "",
                     }}),
+                    kweb::Event::AutoplayBlocked => json!({"t": "autoplayBlocked"}),
                     kweb::Event::Locating(exact) => {
                         h.locate(exact);
                         json!({"t": "locating", "on": exact.is_some()})
@@ -1289,7 +1295,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                         "misspelled": m.misspelled.unwrap_or_default(), "suggestions": m.suggestions}),
                     kweb::Event::Select(s) => json!({"t": "select", "id": s.id.to_string(), "x": s.x, "y": s.y, "width": s.width, "height": s.height, "multiple": s.multiple,
                         "rows": s.rows.iter().map(|r| json!({"label": r.label, "option": r.option.map_or(-1, |o| o as i64), "disabled": r.disabled, "selected": r.selected, "grouped": r.grouped})).collect::<Vec<_>>()}),
-                    kweb::Event::Files(f) => json!({"t": "files", "id": f.id.to_string(), "multiple": f.multiple,
+                    kweb::Event::Files(f) => json!({"t": "files", "id": f.id.to_string(), "multiple": f.multiple, "folder": f.folder,
                         // (An extension, or a MIME type kept as one: see servo-script's file_input_type.rs.)
                         "accept": f.extensions.iter().map(|e| if e.contains('/') { e.clone() } else { format!(".{e}") }).collect::<Vec<_>>()}),
                     kweb::Event::Pick(p) => json!({"t": "pick", "id": p.id.to_string(), "x": p.x, "y": p.y, "width": p.width, "height": p.height,

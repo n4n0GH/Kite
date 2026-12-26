@@ -4,7 +4,7 @@
 use kite_core::adblock::AdBlock;
 use kite_core::shared::Shared;
 use kite_core::webext::runtime::Runtime;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 pub struct App {
@@ -189,6 +189,15 @@ fn init_app(profile: &str, initial_urls: Vec<String>, private: bool) -> anyhow::
     Ok(())
 }
 
+/// "web.autoplay" value → what may play of itself: 1 = all, 2 = what is silent, 3 = nothing.
+pub fn autoplay_rule(setting: &str) -> u8 {
+    match setting {
+        "all" => 1,
+        "none" => 3,
+        _ => 2,
+    }
+}
+
 /// "privacy.cookies" value → policy for the cookie filter (glue.cpp).
 pub fn cookie_policy(setting: &str) -> u8 {
     match setting {
@@ -263,6 +272,9 @@ pub struct Privacy {
     /// Host → rule (1 = allow, 2 = block, 3 = allow until Kite closes), read
     /// by the cookie filter on Chromium's network thread.
     pub cookie_rules: std::sync::RwLock<std::collections::HashMap<String, u8>>,
+    /// "web.autoplay" as [`autoplay_rule`], and host → the site's own (Site Settings).
+    pub autoplay: AtomicU8,
+    pub autoplay_rules: std::sync::RwLock<std::collections::HashMap<String, u8>>,
     /// Host → the user agent chosen for it (Site Settings), as stored.
     pub site_user_agents: std::sync::RwLock<std::collections::HashMap<String, String>>,
     /// "engine.kwebOwnNameOnYouTube": kweb goes by its engine's name on YouTube.
@@ -277,13 +289,14 @@ pub struct Privacy {
 }
 
 impl Privacy {
-    pub const KEYS: [&'static str; 6] = [
+    pub const KEYS: [&'static str; 7] = [
         "privacy.globalPrivacyControl",
         "privacy.stripTrackingParams",
         "privacy.httpsOnly",
         "privacy.siteCookieRules",
         "engine.kwebOwnNameOnYouTube",
         "web.userAgent",
+        "web.autoplay",
     ];
 
     /// Follow a setting change (unknown keys are ignored).
@@ -295,6 +308,7 @@ impl Privacy {
             "privacy.httpsOnly" => self.https_only.store(on, Relaxed),
             "privacy.siteCookieRules" => self.site_cookie_rules.store(on, Relaxed),
             "engine.kwebOwnNameOnYouTube" => self.own_name_on_youtube.store(on, Relaxed),
+            "web.autoplay" => self.autoplay.store(autoplay_rule(v.as_str().unwrap_or("")), Relaxed),
             "web.userAgent" => {
                 let chosen = v.as_str().unwrap_or("").trim();
                 self.own_user_agent.store(chosen.is_empty() || chosen == kite_core::util::QTWEBENGINE_USER_AGENT, Relaxed);
@@ -328,13 +342,12 @@ impl Privacy {
     /// Reload the sites' cookie rules and user agents (after a site setting changed).
     pub fn load_site_rules(&self, shared: &Shared) {
         *self.site_user_agents.write().unwrap_or_else(|e| e.into_inner()) = kite_core::sitesettings::user_agents(&shared.db()).unwrap_or_default();
-        let rules = kite_core::sitesettings::all(&shared.db())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(_, s)| (1..=3).contains(&s.cookies))
-            .map(|(h, s)| (h, s.cookies as u8))
-            .collect();
-        *self.cookie_rules.write().unwrap_or_else(|e| e.into_inner()) = rules;
+        let sites = kite_core::sitesettings::all(&shared.db()).unwrap_or_default();
+        let of = |rule: fn(&kite_core::sitesettings::SiteSettings) -> i64| {
+            sites.iter().map(|(host, s)| (host.clone(), rule(s))).filter(|(_, rule)| (1..=3).contains(rule)).map(|(host, rule)| (host, rule as u8)).collect()
+        };
+        *self.cookie_rules.write().unwrap_or_else(|e| e.into_inner()) = of(|s| s.cookies);
+        *self.autoplay_rules.write().unwrap_or_else(|e| e.into_inner()) = of(|s| s.autoplay);
     }
 
     /// The user agent kweb has for `host` alone, if any: the one chosen for it, else its

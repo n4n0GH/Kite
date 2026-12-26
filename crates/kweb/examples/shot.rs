@@ -186,6 +186,15 @@ fn main() {
             std::sync::Arc::new(move |question: &kweb::PermissionQuestion| Some(answer == "yes" && question.page.contains(&to)))
                 as std::sync::Arc<dyn Fn(&kweb::PermissionQuestion) -> Option<bool> + Send + Sync>
         }),
+        // (KWEB_AUTOPLAY=sound: what is to be heard doesn't play of itself, as in Kite and
+        // Firefox; "all": nothing does. Without it all does.)
+        autoplay: std::env::var("KWEB_AUTOPLAY").ok().map(|blocks| {
+            std::sync::Arc::new(move |_: &str, _: bool| match blocks.as_str() {
+                "sound" => kweb::Autoplay::Silent,
+                "all" => kweb::Autoplay::Nothing,
+                _ => kweb::Autoplay::All,
+            }) as std::sync::Arc<dyn Fn(&str, bool) -> kweb::Autoplay + Send + Sync>
+        }),
         push,
         // (What a service worker opens is only told.)
         open_tab: Some(std::sync::Arc::new(|url: &str, container: &str, private: bool| println!("           opens {url} in {container:?}, private {private}"))),
@@ -349,6 +358,11 @@ fn main() {
     let mut sign_ins = 0;
     let mut video_pictures = 0;
     let mut leaving = None;
+    // (KWEB_POPUPS=1: the views that the page opens stay; else they are closed at once.)
+    let mut popups = std::env::var_os("KWEB_POPUPS").map(|_| Vec::new());
+    // (KWEB_CLICK_WHEN=<script>: a click at the place it gives as "x,y", once it gives one.)
+    let mut click_when = std::env::var("KWEB_CLICK_WHEN").ok();
+    let mut click_asked = (Instant::now(), None);
     loop {
         let _ = rx.recv_timeout(Duration::from_millis(50));
         while input.last().is_some_and(|(at, _, _, _)| *at <= started.elapsed().as_millis()) {
@@ -639,6 +653,12 @@ fn main() {
                 }
                 kweb::Event::TextField(field) => println!("{at:>6} ms  field    {field:?}"),
                 // (A page's read of the clipboard: allowed, unless KWEB_PASTE=no.)
+                kweb::Event::Files(files) => {
+                    // (KWEB_FILES=<paths, a comma between them>: what the file dialog gives; without it, none.)
+                    println!("{at:>6} ms  files    folder {}, multiple {}, {:?}", files.folder, files.multiple, files.extensions);
+                    let paths = std::env::var("KWEB_FILES").ok().map(|paths| paths.split(',').map(Into::into).collect());
+                    view.answer_files(files.id, paths);
+                }
                 kweb::Event::ClipboardRead(id) => {
                     let yes = std::env::var("KWEB_PASTE").as_deref() != Ok("no");
                     println!("{at:>6} ms  pasteask {}", if yes { "yes" } else { "no" });
@@ -701,6 +721,23 @@ fn main() {
                     }
                 }
                 kweb::Event::Evaluated { id, .. } if Some(id) == first_id => {}
+                kweb::Event::Evaluated { id, result } if Some(id) == click_asked.1 => {
+                    click_asked.1 = None;
+                    let place: Vec<f32> = result.unwrap_or_default().trim_matches('"').split(',').filter_map(|n| n.parse().ok()).collect();
+                    if let [x, y] = place[..] {
+                        println!("{at:>6} ms  clicks   {x},{y}");
+                        click_when = None;
+                        view.mouse_move(x, y);
+                        view.mouse_button(x, y, kweb::Button::Left, true);
+                        view.mouse_button(x, y, kweb::Button::Left, false);
+                    }
+                }
+                kweb::Event::Opened { view, .. } => {
+                    if let Some(popups) = &mut popups {
+                        popups.push(view);
+                    }
+                }
+                kweb::Event::AutoplayBlocked => println!("{at:>6} ms  autoplay blocked"),
                 kweb::Event::Evaluated { id, result } if Some(id) == until_id => {
                     until_id = None;
                     until_true |= result.is_ok_and(|value| value == "true");
@@ -758,6 +795,11 @@ fn main() {
                     }
                 }
                 _ => {}
+            }
+        }
+        if let (Some(script), None) = (&click_when, click_asked.1) {
+            if finished.is_some() && click_asked.0.elapsed() > Duration::from_millis(250) {
+                click_asked = (Instant::now(), Some(view.evaluate(script)));
             }
         }
         // A little time after the load for late pictures and fonts.

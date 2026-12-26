@@ -8041,7 +8041,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  };
  
  // https://html.spec.whatwg.org/multipage/#navigatorlanguage
-@@ -72,6 +93,11 @@
+@@ -72,11 +93,35 @@
    readonly attribute unsigned long long hardwareConcurrency;
  };
  
@@ -8053,7 +8053,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  // https://w3c.github.io/clipboard-apis/#navigator-interface
  partial interface Navigator {
    [SecureContext, SameObject, Pref="dom_async_clipboard_enabled"] readonly attribute Clipboard clipboard;
-@@ -85,5 +111,5 @@
+ };
+ 
++// (kweb) https://w3c.github.io/autoplay/#autoplay-policy
++enum AutoplayPolicy {
++  "allowed",
++  "allowed-muted",
++  "disallowed"
++};
++
++enum AutoplayPolicyMediaType {
++  "mediaelement",
++  "audiocontext"
++};
++
++// (kweb) https://w3c.github.io/autoplay/#autoplay-detection-methods
++partial interface Navigator {
++  AutoplayPolicy getAutoplayPolicy(AutoplayPolicyMediaType type);
++  AutoplayPolicy getAutoplayPolicy(HTMLMediaElement element);
++  AutoplayPolicy getAutoplayPolicy(AudioContext context);
++};
++
+ // https://w3c.github.io/beacon/#sendbeacon-method
+ partial interface Navigator {
+   [Throws] boolean sendBeacon(USVString url, optional BodyInit? data = null);
+@@ -85,5 +130,5 @@
  // https://html.spec.whatwg.org/multipage/#custom-handlers
  interface mixin NavigatorContentUtils {
    [Throws, SecureContext, Pref="dom_navigator_protocol_handlers_enabled"] undefined registerProtocolHandler(DOMString scheme, USVString url);

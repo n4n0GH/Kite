@@ -129,9 +129,10 @@ in December 2026 it goes up to 6.10.
   that mention what you type and opens one at the first match; the command palette finds the
   same settings.
 * **Site settings:** per-site zoom, forced dark mode, custom CSS and JavaScript (a plugin, on by
-  default, so it can be turned off), cookie rules, fingerprint protection and user agent, from
-  Settings or the address bar. A zoom back at the
-  default isn't kept as a site's own.
+  default, so it can be turned off), autoplay, cookie rules, fingerprint protection and user agent,
+  from Settings or the address bar. A zoom back at the default isn't kept as a site's own.
+* **Autoplay:** videos and music with sound don't start until you click or type in the page (muted
+  ones do); Settings → Browsing allows everything or nothing instead, and a site can have its own choice.
 * **Links for a site:** a site that asks to open links of a kind (a webmail for `mailto:`, say) is
   allowed or blocked once, and that is kept: such links then go to it, until you change the answer
   in Page Info.

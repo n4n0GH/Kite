@@ -222,6 +222,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
     // `navigator.clipboard`'s readText and writeText, as Firefox has them: after the user
     // did something, and reading only once the user says so (`Event::ClipboardRead`).
     preferences.dom_async_clipboard_enabled = true;
+    // Whole folders for file inputs and drops, and with it `File.webkitRelativePath`, which every
+    // file has: a QNAP's upload page takes it apart.
+    preferences.dom_entries_api_enabled = true;
     // `navigator.registerProtocolHandler`, told to the browser (`Event::ProtocolHandler`).
     preferences.dom_navigator_protocol_handlers_enabled = true;
     preferences.dom_wakelock_enabled = true;
@@ -456,6 +459,14 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             permissions(&crate::PermissionQuestion { page, what: crate::Permission::MidiSysex, private })
         }));
     }
+    if let Some(autoplay) = config.autoplay.clone() {
+        script::autoplay::set_lookup(Box::new(move |view, page| autoplay(page, net_traits::site_rules::is_private_webview(view))));
+    }
+    script::autoplay::set_blocked_sink(Box::new(|id| {
+        if let Some(shared) = crate::downloads::view(id) {
+            shared.push(Event::AutoplayBlocked);
+        }
+    }));
     crate::small_window::install();
     script::pointer_lock::set_wish_sink(Box::new(|id, wish| {
         if let Some(shared) = crate::downloads::view(id) {
@@ -1087,7 +1098,8 @@ fn view_command(webview: &WebView, context: &Rc<dyn RenderingContext>, shared: &
                     crate::DragData::Text { mime, data } => script::drags::DragItem::Text { type_: mime, data },
                     crate::DragData::File(path) => script::drags::DragItem::File {
                         name: path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
-                        type_: mime_guess::from_path(&path).first().map(|mime| mime.to_string()).unwrap_or_default(),
+                        type_: mime_guess::from_path(&path).first().filter(|_| !path.is_dir()).map(|mime| mime.to_string()).unwrap_or_default(),
+                        folder: path.is_dir(),
                         path,
                     },
                 })
@@ -1892,6 +1904,7 @@ impl WebViewDelegate for Delegate {
             EmbedderControl::FilePicker(picker) => Event::Files(FilesRequest {
                 id,
                 multiple: picker.allow_select_multiple(),
+                folder: picker.select_directory(),
                 extensions: picker.filter_patterns().iter().map(|pattern| pattern.0.clone()).collect(),
             }),
             EmbedderControl::ColorPicker(picker) => {

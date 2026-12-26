@@ -451,7 +451,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          GenericSender<Result<Uuid, BlobURLStoreError>>,
          ImmutableOrigin,
      ),
-@@ -167,8 +172,21 @@
+@@ -167,8 +172,45 @@
          GenericSender<Result<(), BlobURLStoreError>>,
      ),
  
@@ -470,6 +470,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        ImmutableOrigin,
 +        GenericSender<Vec<embedder_traits::SelectedFile>>,
 +    ),
++
++    /// (kweb) A folder the user dropped on a page of the origin. It gets a number, as a file
++    /// has, by which what is in it can be asked for (and which `DecRef` gives back).
++    DroppedFolder(
++        std::path::PathBuf,
++        ImmutableOrigin,
++        GenericSender<Option<Uuid>>,
++    ),
++
++    /// (kweb) What is in such a folder, or in one that was found in one: none if it can't be
++    /// read. Links are left out, as in Firefox.
++    ReadFolder(
++        Uuid,
++        ImmutableOrigin,
++        GenericSender<Option<Vec<InFolder>>>,
++    ),
++}
++
++/// (kweb) Something in a folder.
++#[derive(Debug, Deserialize, Serialize)]
++pub enum InFolder {
++    File(embedder_traits::SelectedFile),
++    /// Its number and its name.
++    Folder(Uuid, String),
  }
  
  #[derive(Debug, Deserialize, Serialize)]

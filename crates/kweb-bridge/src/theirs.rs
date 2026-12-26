@@ -7,7 +7,7 @@
 //! one process, so a page that a process has made itself, and tells of a moment later, is known
 //! for its own.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
@@ -87,6 +87,56 @@ pub fn page_gone(id: u64) {
     if let Some(page) = known.pages.remove(&id) {
         known.went(id, page);
     }
+}
+
+// ---- frames, and pages the user has used ----
+
+/// The page each frame's page is in; and the pages at the top of a tab that the user has clicked
+/// or typed in, or in a frame of theirs. (Also where all pages are in Kite's own process.)
+#[derive(Default)]
+struct Frames {
+    within: HashMap<u64, u64>,
+    used: HashSet<u64>,
+}
+
+impl Frames {
+    fn top_over(&self, page: u64) -> u64 {
+        let mut at = page;
+        // (No page is in itself; but this must end whatever is told.)
+        for _ in 0..64 {
+            match self.within.get(&at) {
+                Some(around) => at = *around,
+                None => break,
+            }
+        }
+        at
+    }
+}
+
+static FRAMES: LazyLock<RwLock<Frames>> = LazyLock::new(Default::default);
+
+/// The page is in a frame of the other: before it is heard of.
+pub fn page_is_within(id: u64, around: u64) {
+    FRAMES.write().unwrap_or_else(|e| e.into_inner()).within.insert(id, around);
+}
+
+pub fn frame_gone(id: u64) {
+    let mut frames = FRAMES.write().unwrap_or_else(|e| e.into_inner());
+    frames.within.remove(&id);
+    frames.used.remove(&id);
+}
+
+/// The user has clicked or typed in the page: the one at the top of its tab counts as used.
+pub fn use_page(id: u64) {
+    let mut frames = FRAMES.write().unwrap_or_else(|e| e.into_inner());
+    let top = frames.top_over(id);
+    frames.used.insert(top);
+}
+
+/// Whether the user has clicked or typed anywhere in the page at the top of this one's tab.
+pub fn is_used(id: u64) -> bool {
+    let frames = FRAMES.read().unwrap_or_else(|e| e.into_inner());
+    frames.used.contains(&frames.top_over(id))
 }
 
 /// Whether the process made this number.
@@ -372,6 +422,24 @@ mod tests {
         // The next drag over the tab is another, also one of text.
         dropping(tab, vec![]);
         assert!(!were_dropped_on(51, &[file]));
+    }
+
+    #[test]
+    fn a_click_in_a_frame_counts_for_the_page_around_it() {
+        let (top, frame, inner, other) = (packed(911, 1), packed(912, 1), packed(913, 1), packed(911, 2));
+        page_is_within(frame, top);
+        page_is_within(inner, frame);
+        assert!(!is_used(top) && !is_used(inner));
+        use_page(inner);
+        assert!(is_used(top) && is_used(frame) && is_used(inner) && !is_used(other));
+        // Another page in the frame is in the same page still.
+        let next = packed(914, 1);
+        frame_gone(frame);
+        page_is_within(next, top);
+        assert!(is_used(next));
+        // The page that comes next in the tab has not been used.
+        frame_gone(top);
+        assert!(!is_used(top) && !is_used(other));
     }
 
     #[test]

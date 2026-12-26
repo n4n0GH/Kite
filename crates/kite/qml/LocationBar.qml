@@ -495,7 +495,7 @@ QQC2.TextField {
             const t = field.tab
             const all = t ? t.sitePermissions() : []
             hasPermissions = all.length > 0
-            permissions = all.filter(p => t.permissionState(p) === 1 || t.permissionInUse(p))
+            permissions = all.filter(p => t.permissionShown(p))
         }
         contentItem: ColumnLayout {
             Kirigami.Heading { level: 4; textFormat: Text.PlainText; text: field.extName !== "" ? field.extName : Browser.hostOf(field.tab ? field.tab.url : ""); elide: Text.ElideRight; Layout.fillWidth: true }
@@ -538,9 +538,9 @@ QQC2.TextField {
                     spacing: Kirigami.Units.smallSpacing
                     Kirigami.Icon { source: modelData.icon; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
                     QQC2.Label { text: modelData.name; Layout.fillWidth: true; elide: Text.ElideRight }
-                    QQC2.Label { text: "In use"; visible: field.tab && field.tab.permissionInUse(modelData); font: Kirigami.Theme.smallFont; opacity: 0.75 }
+                    QQC2.Label { text: field.tab ? field.tab.permissionNote(modelData) : ""; visible: text !== ""; font: Kirigami.Theme.smallFont; opacity: 0.75 }
                     QQC2.ComboBox {
-                        model: ["Ask", "Allow", "Block"]
+                        model: modelData.choices || ["Ask", "Allow", "Block"]
                         currentIndex: field.tab.permissionState(modelData)
                         onActivated: i => field.tab.setPermissionState(modelData, i)
                     }

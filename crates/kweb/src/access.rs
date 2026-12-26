@@ -173,6 +173,8 @@ pub fn answer(view: u64, at: Ref, interface: &str, member: &str, args: &[Arg], p
         let page = known.pages.get(&number)?;
         let (id, process) = (page.id, page.process);
         drop(known);
+        // (As a click there.)
+        kweb_bridge::theirs::use_page(net_traits::theirs::packed_page(id));
         match process {
             Some(process) => DONE.give_to(process, (id, what)),
             None => DONE.give((id, what)),

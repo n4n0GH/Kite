@@ -191,9 +191,9 @@ ManagerWindow {
         spacing: Kirigami.Units.smallSpacing
         Kirigami.Icon { source: row.modelData.icon; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
         QQC2.Label { text: row.modelData.name; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight }
-        QQC2.Label { text: "In use"; visible: !!w.tab && w.tab.permissionInUse(row.modelData); font: Kirigami.Theme.smallFont; opacity: 0.75 }
+        QQC2.Label { text: w.tab ? w.tab.permissionNote(row.modelData) : ""; visible: text !== ""; font: Kirigami.Theme.smallFont; opacity: 0.75 }
         QQC2.ComboBox {
-            model: ["Ask", "Allow", "Block"]
+            model: row.modelData.choices || ["Ask", "Allow", "Block"]
             currentIndex: w.tab ? w.tab.permissionState(row.modelData) : 0
             onActivated: i => { if (w.tab) w.tab.setPermissionState(row.modelData, i) }
         }
