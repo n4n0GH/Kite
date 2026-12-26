@@ -6,6 +6,9 @@
 //! KWEB_THEN: one more script, asked KWEB_THEN_MS (3000) after the script's answer and
 //! printed too: the script clicks, this one looks at what came of it (a page that
 //! reloads itself first, as behind a bot check, loses what a first script set up).
+//! KWEB_WATCH: "x,y,w,h;…", boxes of the picture. Of each frame painted it is printed which of
+//! them (counted from 0) look other than in the frame before: "812 ms  watched  3 (17,140 40x12)",
+//! with the place in the picture that changed. For what flickers.
 //! KWEB_UNTIL: a script asked once a second; when it gives true, `wait-ms` is over.
 
 use std::sync::mpsc::channel;
@@ -34,6 +37,35 @@ impl kweb::Clipboard for FolderClipboard {
         for (kind, bytes) in items {
             let _ = std::fs::write(self.0.join(kind.replace('/', "_")), bytes);
         }
+    }
+}
+
+/// The boxes of KWEB_WATCH, and how each looked in the last frame.
+struct Watched(Vec<([usize; 4], Vec<u8>)>);
+
+impl Watched {
+    fn asked() -> Self {
+        let asked = std::env::var("KWEB_WATCH").unwrap_or_default();
+        let boxes = asked.split(';').filter_map(|one| <[usize; 4]>::try_from(one.split(',').filter_map(|n| n.trim().parse().ok()).collect::<Vec<_>>()).ok());
+        Self(boxes.map(|one| (one, vec![])).collect())
+    }
+
+    fn changes(&mut self, frame: &kweb::Frame) -> Vec<(usize, String)> {
+        let (width, height) = (frame.width as usize, frame.height as usize);
+        let mut changes = vec![];
+        for (n, ([x, y, w, h], before)) in self.0.iter_mut().enumerate() {
+            let (x, y) = ((*x).min(width), (*y).min(height));
+            let (w, h) = ((*w).min(width - x), (*h).min(height - y));
+            let now: Vec<u8> = (y..y + h).flat_map(|row| &frame.pixels[(row * width + x) * 4..(row * width + x + w) * 4]).copied().collect();
+            if before.len() == now.len() && *before != now {
+                let other: Vec<(usize, usize)> = (0..w * h).filter(|i| before[i * 4..i * 4 + 4] != now[i * 4..i * 4 + 4]).map(|i| (i % w, i / w)).collect();
+                let (left, right) = (other.iter().map(|at| at.0).min().unwrap_or(0), other.iter().map(|at| at.0).max().unwrap_or(0));
+                let (top, bottom) = (other.iter().map(|at| at.1).min().unwrap_or(0), other.iter().map(|at| at.1).max().unwrap_or(0));
+                changes.push((n, format!("({},{} {}x{})", x + left, y + top, right - left + 1, bottom - top + 1)));
+            }
+            *before = now;
+        }
+        changes
     }
 }
 
@@ -313,6 +345,7 @@ fn main() {
     let mut last = None;
     let mut downloads: Vec<u64> = Vec::new();
     let mut frames = 0;
+    let mut watched = Watched::asked();
     let mut sign_ins = 0;
     let mut video_pictures = 0;
     let mut leaving = None;
@@ -537,6 +570,9 @@ fn main() {
                         // (KWEB_FRAMES: each painted frame's time, to see the frame rate.)
                         if std::env::var_os("KWEB_FRAMES").is_some() {
                             println!("{at:>6} ms  frame");
+                        }
+                        for (n, change) in watched.changes(&frame) {
+                            println!("{at:>6} ms  watched  {n} {change}");
                         }
                         last = Some(frame);
                     }

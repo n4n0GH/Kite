@@ -60,7 +60,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
  use crate::structured_data::{BroadcastChannelMsg, StructuredSerializedData};
  use crate::{
-@@ -87,39 +92,6 @@
+@@ -87,37 +92,14 @@
      Script(OriginSnapshot),
  }
  
@@ -95,12 +95,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 -    Activated,
 -    /// "redundant".
 -    Redundant,
--}
--
++/// (kweb) How a document is set apart from others.
++#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
++pub struct SetApart {
++    /// <https://html.spec.whatwg.org/multipage/#concept-settings-object-cross-origin-isolated-capability>
++    pub isolated: bool,
++    /// <https://html.spec.whatwg.org/multipage/#is-origin-keyed>: it is isolated, or has asked
++    /// to be apart from its site's other origins (`Origin-Agent-Cluster: ?1`).
++    pub origin_keyed: bool,
+ }
+ 
  /// can be passed to `LoadUrl` to load a page with GET/POST
- /// parameters or headers
- #[derive(Clone, Debug, Deserialize, Serialize)]
-@@ -183,6 +155,21 @@
+@@ -183,6 +165,23 @@
      pub container_document_encoding: Option<&'static Encoding>,
      /// If this request is for the initial about:blank document.
      pub is_initial_about_blank: bool,
@@ -115,24 +121,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    /// microphone in this container, as its frame element has them (`allow` naming
 +    /// `geolocation`, `camera`, `microphone`); None: any. The document compares its own,
 +    /// whatever the load was sent on to.
-+    pub kweb_features_allowed: [Option<Vec<ImmutableOrigin>>; 5],
++    pub kweb_features_allowed: [Option<Vec<ImmutableOrigin>>; 6],
 +    /// (kweb) For a frame's document, the origin of the page it is in: that of the top-level
 +    /// document, which another site's thread cannot reach.
 +    pub kweb_page_origin: Option<ImmutableOrigin>,
++    /// (kweb) For a frame's document, how the document its frame element is in is set apart.
++    pub kweb_apart_around: SetApart,
      /// <https://html.spec.whatwg.org/multipage/#source-snapshot-params-activation>
      pub has_transient_activation: bool,
  }
-@@ -227,6 +214,9 @@
+@@ -227,6 +226,10 @@
              creation_sandboxing_flag_set,
              container_document_encoding: None,
              is_initial_about_blank: false,
 +            kweb_fullscreen_allowed: true,
 +            kweb_features_allowed: Default::default(),
 +            kweb_page_origin: None,
++            kweb_apart_around: SetApart::default(),
              has_transient_activation: false,
          }
      }
-@@ -265,233 +255,28 @@
+@@ -265,233 +268,28 @@
      Replace,
  }
  
@@ -344,8 +353,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 -            storage_key,
 -        }
 -    }
--}
--
++    pub system_font_service: SystemFontServiceProxySender,
++    pub namespaces: GenericSender<PipelineNamespaceRequest>,
++    /// How much the process had been told by then (`kweb_bridge::told_so_far`).
++    pub told: u64,
+ }
+ 
 -impl PartialEq for Job {
 -    /// Equality criteria as described in <https://w3c.github.io/ServiceWorker/#dfn-job-equivalent>
 -    fn eq(&self, other: &Self) -> bool {
@@ -362,12 +375,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 -            false
 -        }
 -    }
-+    pub system_font_service: SystemFontServiceProxySender,
-+    pub namespaces: GenericSender<PipelineNamespaceRequest>,
-+    /// How much the process had been told by then (`kweb_bridge::told_so_far`).
-+    pub told: u64,
- }
- 
+-}
+-
 -/// This trait allows creating a `ServiceWorkerManager` without depending on the `script`
 -/// crate.
 +/// This trait allows starting a service worker without depending on the `script` crate.
@@ -382,7 +391,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  }
  
  /// Specifies the information required to load an auxiliary browsing context.
-@@ -503,6 +288,8 @@
+@@ -503,6 +301,8 @@
      pub opener_webview_id: WebViewId,
      /// The pipeline opener browsing context.
      pub opener_pipeline_id: PipelineId,
@@ -391,7 +400,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Sender for the constellation’s response to our request.
      pub response_sender: GenericSender<Option<AuxiliaryWebViewCreationResponse>>,
  }
-@@ -596,11 +383,13 @@
+@@ -596,11 +396,13 @@
      pub webgl_chan: Option<WebGLChan>,
      /// Whether or not Servo is online.
      pub online: bool,
@@ -408,7 +417,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
  /// Common entities representing a network load origin
  #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
-@@ -624,6 +413,28 @@
+@@ -624,6 +426,28 @@
      pub type_: WindowSizeType,
  }
  
@@ -437,7 +446,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  /// An enum that describe a type of keyboard scroll.
  #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
  pub enum KeyboardScroll {
-@@ -655,6 +466,19 @@
+@@ -655,6 +479,19 @@
      NoLongerActive,
  }
  
@@ -457,7 +466,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  /// Identifies a category of events/notifications that a pipeline can register
  /// interest in with the constellation. When a pipeline has active listeners for
  /// events in a given category, it registers interest so the constellation only
-@@ -668,8 +492,6 @@
+@@ -668,8 +505,6 @@
  /// Messages from the script to the constellation.
  #[derive(Deserialize, IntoStaticStr, Serialize)]
  pub enum ScriptToConstellationMessage {
@@ -466,7 +475,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Request to complete the transfer of a set of ports to a router.
      CompleteMessagePortTransfer(MessagePortRouterId, Vec<MessagePortId>),
      /// The results of attempting to complete the transfer of a batch of ports.
-@@ -722,8 +544,11 @@
+@@ -722,8 +557,11 @@
      UnregisterInterest(ConstellationInterest),
      /// Broadcast a storage event to every same-origin pipeline.
      /// The strings are key, old value and new value.
@@ -478,7 +487,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          ServoUrl,
          Option<String>,
          Option<String>,
-@@ -796,12 +621,30 @@
+@@ -780,8 +618,6 @@
+         usize,
+         GenericSender<Option<BrowsingContextId>>,
+     ),
+-    /// Get the origin of the document corresponding to the given pipeline
+-    GetDocumentOrigin(PipelineId, GenericSender<Option<OriginSnapshot>>),
+     /// If the document corresponding to the given pipeline is fully active
+     IsCurrentlyFullyActive(PipelineId, GenericSender<bool>),
+     /// Get the origin and internal ancestor origin objects list of the `Document`
+@@ -790,18 +626,41 @@
+         PipelineId,
+         GenericSender<Option<(OriginSnapshot, Vec<ImmutableOrigin>)>>,
+     ),
++    /// (kweb) These, of the sender's document, as soon as it has them: the constellation answers
++    /// for it. (It handed the question on to the document's own thread, and that one may be
++    /// waiting for the same answer about a frame of the thread that asks: two sites with frames
++    /// in one another stood still for ever.)
++    KwebDocumentOriginDetails(OriginSnapshot, Vec<ImmutableOrigin>),
+     /// Inform the constellation that this pipeline's pending loads are finished, either because
+     /// they were completed or because the load has been aborted. In the case it has not been
+     /// aborted this indicates that the pipeline's `load` event has already been dispatched.
      LoadFinished {
          aborted: bool,
          initial_about_blank: bool,
@@ -509,7 +538,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Post a message to the currently active window of a given browsing context.
      PostMessage {
          /// The target of the posted message.
-@@ -826,6 +669,27 @@
+@@ -826,6 +685,27 @@
      ReplaceHistoryState(HistoryStateId, ServoUrl),
      /// Gets the length of the joint session history from the constellation.
      JointSessionHistoryLength(GenericSender<u32>),
@@ -537,7 +566,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Notification that this iframe should be removed.
      /// Returns a list of pipelines which were closed.
      RemoveIFrame(BrowsingContextId, GenericSender<Vec<PipelineId>>),
-@@ -847,22 +711,13 @@
+@@ -847,22 +727,13 @@
      DiscardTopLevelBrowsingContext,
      /// Notifies the constellation that this pipeline has exited.
      PipelineExited,
@@ -563,7 +592,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Notify the constellation of a pipeline's document's title.
      TitleChanged(PipelineId, String),
      /// Notify the constellation that the size of some `<iframe>`s has changed.
-@@ -878,6 +733,10 @@
+@@ -878,6 +749,10 @@
      ForwardKeyboardScroll(PipelineId, KeyboardScroll),
      /// Notify the Constellation of the screenshot readiness of a given pipeline.
      RespondToScreenshotReadinessRequest(ScreenshotReadinessResponse),
@@ -574,7 +603,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Request the constellation to force garbage collection in all `ScriptThread`'s.
      TriggerGarbageCollection,
      /// Request to acquire a wake lock of the given type. The constellation will track the
-@@ -937,3 +796,68 @@
+@@ -937,3 +812,68 @@
      /// [`BrowsingContextId`] as the starting point and in the given direction.
      Sequential(SequentialFocusDirection, Option<BrowsingContextId>),
  }

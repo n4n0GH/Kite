@@ -32,7 +32,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/cookie_sites.rs b/servo-net-traits/cookie_sites.rs
 --- a/servo-net-traits/cookie_sites.rs
 +++ b/servo-net-traits/cookie_sites.rs
-@@ -0,0 +1,300 @@
+@@ -0,0 +1,376 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -48,21 +48,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +//! led there first.
 +//!
 +//! What is around a page, and who led there, the constellation notes here, in Kite's process.
++//!
++//! And where a cookie is kept that is `Partitioned`: for the page at the top it was set under
++//! (`place`).
 +
 +use std::collections::HashMap;
 +use std::sync::{LazyLock, RwLock};
 +use std::time::{Duration, Instant};
 +
 +use kweb_bridge::{Known, Question};
-+use servo_base::id::PipelineId;
++use servo_base::id::{PipelineId, WebViewId};
 +use servo_url::{Host, ImmutableOrigin, ServoUrl};
 +
-+use crate::CookieSource;
++use crate::{CookiePlace, CookieSource};
 +use crate::request::{Origin, Request, RequestBuilder, RequestMode, UserNavigation};
 +
 +/// What a page process has of this.
 +pub fn known(known: &mut Known) {
-+    known.heard.push(&ALL_AROUND as &dyn kweb_bridge::AnyHeard);
++    known.heard.push(&OF_SCRIPTS as &dyn kweb_bridge::AnyHeard);
 +}
 +
 +/// The pages around one.
@@ -91,17 +94,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +/// How long a page that is gone is still known: for its last words.
 +const KNOWN_FOR: Duration = Duration::from_secs(60);
 +
-+fn site_of(origin: &ImmutableOrigin) -> Option<String> {
++pub(crate) fn site_of(origin: &ImmutableOrigin) -> Option<String> {
 +    let ImmutableOrigin::Tuple(_, host, _) = origin else {
 +        return None;
 +    };
 +    Some(match host {
-+        Host::Domain(domain) => match crate::pub_domains::reg_suffix(domain) {
-+            "" => domain.clone(),
-+            site => site.to_owned(),
-+        },
++        Host::Domain(domain) => site_of_host(domain),
 +        address => address.to_string(),
 +    })
++}
++
++fn site_of_host(host: &str) -> String {
++    match crate::pub_domains::reg_suffix(host) {
++        "" => host.to_owned(),
++        site => site.to_owned(),
++    }
 +}
 +
 +/// What the constellation knows of a page it is about to have loaded.
@@ -201,17 +208,53 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    })
 +}
 +
-+static ALL_AROUND: Question<(PipelineId, ServoUrl), bool> =
-+    Question::with("all around are of its site", |(id, url): (PipelineId, ServoUrl)| {
-+        all_around(id, &url).unwrap_or(true)
++static OF_SCRIPTS: Question<(PipelineId, WebViewId, ServoUrl), CookiePlace> =
++    Question::with("which cookies its scripts have", |(id, webview, url): (PipelineId, WebViewId, ServoUrl)| {
++        let own = all_around(id, &url).unwrap_or(true);
++        let source = match own {
++            true => CookieSource::NonHTTP,
++            false => CookieSource::CrossSiteNonHTTP,
++        };
++        place(source, Some(webview), &url, own)
 +    })
-+    .only(|(id, _)| crate::theirs::caller_has_page(*id));
++    .only(|(id, webview, _)| {
++        crate::theirs::caller_has_page(*id) && crate::theirs::caller_has_view(*webview)
++    });
 +
 +/// Which cookies a script of this page has and may set.
-+pub fn of_scripts(id: PipelineId, url: &ServoUrl) -> CookieSource {
-+    match ALL_AROUND.ask((id, url.clone())) {
-+        Some(true) => CookieSource::NonHTTP,
-+        _ => CookieSource::CrossSiteNonHTTP,
++pub fn of_scripts(id: PipelineId, webview: WebViewId, url: &ServoUrl) -> CookiePlace {
++    // (As by whoever is asked and does not answer: none.)
++    let none = || CookiePlace {
++        source: CookieSource::CrossSiteNonHTTP,
++        ordinary: false,
++        partition: None,
++    };
++    OF_SCRIPTS.ask((id, webview, url.clone())).unwrap_or_else(none)
++}
++
++/// Which of a site's cookies there are at a place: those it keeps for itself wherever it is
++/// shown, if the user's rule for cookies lets it have them there, and those it keeps for this
++/// place only (`Partitioned`, <https://datatracker.ietf.org/doc/draft-cutler-httpbis-partitioned-cookies/>).
++/// The latter do not tell the page around it who the user is elsewhere, so a rule against
++/// cookies of third parties is not against them, as in Firefox and Chromium; one against all
++/// cookies, or those of this site, is. `own`: the page at the top, and all others around what
++/// asks, are of this site too.
++fn place(source: CookieSource, webview: Option<WebViewId>, url: &ServoUrl, own: bool) -> CookiePlace {
++    let partition = if !crate::site_rules::cookies_allowed(None, url) {
++        None
++    } else if own {
++        site_of(&url.origin())
++    } else {
++        webview.and_then(crate::site_rules::top_host_here).map(|top| {
++            let top = site_of_host(&top);
++            // (Its own page, but with another site's between: not the same place.)
++            if Some(&top) == site_of(&url.origin()).as_ref() { top + "^" } else { top }
++        })
++    };
++    CookiePlace {
++        source,
++        ordinary: crate::site_rules::cookies_allowed(webview, url),
++        partition,
 +    }
 +}
 +
@@ -226,6 +269,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    safe: bool,
 +    in_frame: bool,
 +    third_party: bool,
++    webview: Option<WebViewId>,
 +}
 +
 +impl<'a> From<&'a Request> for Asked<'a> {
@@ -251,6 +295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +                request.target_webview_id,
 +                &request.current_url(),
 +            ),
++            webview: request.target_webview_id,
 +        }
 +    }
 +}
@@ -273,6 +318,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +                request.target_webview_id,
 +                &request.url.url(),
 +            ),
++            webview: request.target_webview_id,
 +        }
 +    }
 +}
@@ -306,8 +352,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            .unwrap_or(!self.third_party)
 +    }
 +
++    /// Whether the page at the top, those between and the one that asks are all of this site. (Of
++    /// a frame's own load: those around the frame.)
++    fn is_at_home(&self, url: &ServoUrl) -> bool {
++        if self.navigates && !self.in_frame {
++            return true;
++        }
++        if self.third_party {
++            return false;
++        }
++        let pages = PAGES.read().unwrap_or_else(|e| e.into_inner());
++        let Some(page) = self.page.and_then(|id| pages.get(&id)) else {
++            return true;
++        };
++        let site = site_of(&url.origin());
++        let around = match &page.around {
++            Around::Nothing => true,
++            Around::Site(around) => Some(around) == site.as_ref(),
++            Around::Several => false,
++        };
++        around && (self.navigates || page.site == site)
++    }
++
 +    /// Which cookies go with it to this address, which it came to by way of these.
-+    pub fn sends<'u>(&self, url: &ServoUrl, mut way: impl Iterator<Item = &'u ServoUrl>) -> CookieSource {
++    pub fn sends<'u>(&self, url: &ServoUrl, way: impl Iterator<Item = &'u ServoUrl>) -> CookiePlace {
++        place(self.source_to_send(url, way), self.webview, url, self.is_at_home(url))
++    }
++
++    /// Which cookies the answer from this address may set.
++    pub fn may_set(&self, url: &ServoUrl) -> CookiePlace {
++        place(self.source_to_set(url), self.webview, url, self.is_at_home(url))
++    }
++
++    fn source_to_send<'u>(&self, url: &ServoUrl, mut way: impl Iterator<Item = &'u ServoUrl>) -> CookieSource {
 +        let site = site_of(&url.origin());
 +        let own = self.is_of(url) && way.all(|by| site_of(&by.origin()) == site);
 +        if self.navigates && !self.in_frame {
@@ -323,9 +400,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        }
 +    }
 +
-+    /// Which cookies the answer from this address may set. (By way of what it came there does
-+    /// not matter.)
-+    pub fn may_set(&self, url: &ServoUrl) -> CookieSource {
++    /// (By way of what it came there does not matter.)
++    fn source_to_set(&self, url: &ServoUrl) -> CookieSource {
 +        if self.navigates && !self.in_frame || self.is_of(url) && self.all_around_are_of(url) {
 +            CookieSource::HTTP
 +        } else {
@@ -409,7 +485,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      ) -> RasterizationResult;
  
      /// Adds a new listener to be notified once the given `image_id` has been rasterized at
-@@ -262,6 +292,30 @@
+@@ -262,8 +292,40 @@
      );
  
      /// Removes the rasterized image from the image_cache, identified by the id of the SVG
@@ -439,8 +515,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +
      fn evict_rasterized_image(&self, svg_id: &Uuid);
  
++    /// (kweb) The drawing of an `<svg>` element, whose address (`url`) holds `source`, is made
++    /// ready on the calling thread if it is a small one and there is time: it can then be laid
++    /// out and drawn in this very frame. Otherwise nothing happens, and it is loaded as others are.
++    /// Whether it is ready.
++    fn load_drawing_now(&self, _url: &ServoUrl, _origin: &ImmutableOrigin, _source: &str) -> bool {
++        false
++    }
++
      /// Removes the completed image from the image_cache, identified by url, origin, and cors
-@@ -280,6 +334,11 @@
+     fn evict_completed_image(
+         &self,
+@@ -280,6 +342,11 @@
      /// the responder will still receive the expected response.
      fn add_listener(&self, listener: ImageLoadListener);
  
@@ -553,18 +639,41 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      pub fn clear_cookies_for_sites(&self, sites: &[&str]) {
          let sites = sites.iter().map(|site| site.to_string()).collect();
          let (sender, receiver) = generic_channel::channel().unwrap();
+@@ -809,15 +865,15 @@
+         Option<GenericSender<()>>,
+     ),
+     /// Store a set of cookies for a given originating URL
+-    SetCookiesForUrl(ServoUrl, Vec<Serde<Cookie<'static>>>, CookieSource),
++    SetCookiesForUrl(ServoUrl, Vec<Serde<Cookie<'static>>>, CookiePlace),
+     SetCookieForUrlAsync(
+         CookieStoreId,
+         ServoUrl,
+         Serde<Cookie<'static>>,
+-        CookieSource,
++        CookiePlace,
+     ),
+     /// Retrieve the stored cookies as a header string for a given URL.
+-    GetCookieStringForUrl(ServoUrl, GenericSender<Option<String>>, CookieSource),
++    GetCookieStringForUrl(ServoUrl, GenericSender<Option<String>>, CookiePlace),
+     /// Retrieve the stored cookies as a vector for the given URL.
+     /// The response is sent via the provided sender.
+     GetCookiesForUrl(
 @@ -840,8 +896,8 @@
      EmbedderClearCookies(CookieOperationId),
      /// Clear session cookies on behalf of the embedder. The response is sent via NetToEmbedderMsg.
      EmbedderClearSessionCookies(CookieOperationId),
 -    GetCookieDataForUrlAsync(CookieStoreId, ServoUrl, Option<String>),
 -    GetAllCookieDataForUrlAsync(CookieStoreId, ServoUrl, Option<String>),
-+    GetCookieDataForUrlAsync(CookieStoreId, ServoUrl, Option<String>, CookieSource),
-+    GetAllCookieDataForUrlAsync(CookieStoreId, ServoUrl, Option<String>, CookieSource),
++    GetCookieDataForUrlAsync(CookieStoreId, ServoUrl, Option<String>, CookiePlace),
++    GetAllCookieDataForUrlAsync(CookieStoreId, ServoUrl, Option<String>, CookiePlace),
      DeleteCookiesForSites(Vec<String>, GenericSender<()>),
      /// This currently is used by unit tests and WebDriver only.
      /// When url is `None`, this clears cookies across all origins.
-@@ -856,6 +912,11 @@
+@@ -853,9 +909,15 @@
+         CookieStoreId,
+         GenericCallback<CookieAsyncResponse>,
+         ServoUrl,
++        CookiePlace,
      ),
      RemoveCookieListener(CookieStoreId),
      ListCookies(GenericSender<Vec<SiteDescriptor>>),
@@ -576,7 +685,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Get a history state by a given history state id
      GetHistoryState(HistoryStateId, GenericSender<Option<Vec<u8>>>),
      /// Set a history state for a given history state id
-@@ -892,6 +953,22 @@
+@@ -892,6 +954,22 @@
      pub new_token_sender: GenericSender<Uuid>,
  }
  
@@ -599,7 +708,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  #[derive(Clone, Debug, Deserialize, Serialize)]
  pub struct SiteDescriptor {
      pub name: String,
-@@ -1251,6 +1328,29 @@
+@@ -1251,6 +1329,29 @@
      }
  }
  
@@ -629,7 +738,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  /// The creator of a given cookie
  #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
  pub enum CookieSource {
-@@ -1258,6 +1358,32 @@
+@@ -1258,6 +1359,68 @@
      HTTP,
      /// A non-HTTP API
      NonHTTP,
@@ -659,10 +768,46 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            },
 +        }
 +    }
++}
++
++/// (kweb) Which of an address's cookies are meant: whose doing it is, and where
++/// ([`cookie_sites`] says).
++#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
++pub struct CookiePlace {
++    pub source: CookieSource,
++    /// Those that go with the site wherever it is shown.
++    pub ordinary: bool,
++    /// Those that say `Partitioned`, and which: the ones set under this page at the top.
++    pub partition: Option<String>,
++}
++
++impl CookiePlace {
++    /// As in a page of the address itself: for what the embedder asks for.
++    pub fn at_the_top(url: &ServoUrl, source: CookieSource) -> Self {
++        Self {
++            source,
++            ordinary: true,
++            partition: cookie_sites::site_of(&url.origin()),
++        }
++    }
++
++    /// Whether there are none at all.
++    pub fn is_without(&self) -> bool {
++        !self.ordinary && self.partition.is_none()
++    }
++
++    /// Whether a cookie kept for this page at the top (or, None, for the site wherever it is
++    /// shown) is one of them.
++    pub fn has(&self, partition: Option<&str>) -> bool {
++        match partition {
++            None => self.ordinary,
++            Some(_) => self.partition.as_deref() == partition,
++        }
++    }
  }
  
  #[derive(Clone, Debug, Deserialize, Serialize)]
-@@ -1396,7 +1522,21 @@
+@@ -1396,7 +1559,21 @@
      }
  
      pub fn from_hyper_error(error: &HyperError, certificate: Option<CertificateDer>) -> Self {
@@ -685,7 +830,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          match certificate {
              Some(certificate) => NetworkError::SslValidation(error_string, certificate.to_vec()),
              _ => NetworkError::HttpError(error_string),
-@@ -1458,6 +1598,11 @@
+@@ -1458,6 +1635,11 @@
          return;
      }
  
@@ -5424,7 +5569,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_rules.rs b/servo-net-traits/site_rules.rs
 --- a/servo-net-traits/site_rules.rs
 +++ b/servo-net-traits/site_rules.rs
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,299 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -5515,6 +5660,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +/// That host, if one is known.
 +pub fn top_level_host(webview: WebViewId) -> Option<String> {
 +    TOP_HOST.ask(webview).flatten()
++}
++
++/// (In Kite's process.)
++pub(crate) fn top_host_here(webview: WebViewId) -> Option<String> {
++    TOP_HOSTS.read().unwrap().get(&webview).cloned()
 +}
 +
 +static TOP_HOST: Question<WebViewId, Option<String>> =

@@ -156,7 +156,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub fn cumulative_node_to_root_transform(
          &self,
          node_id: ScrollTreeNodeId,
-@@ -1090,6 +1165,7 @@
+@@ -1068,6 +1143,13 @@
+     /// If this display list contains a blinking caret, this value will be filled with its animation
+     /// key and original color value so that the painter can animate the caret.
+     pub caret_property_binding: Option<(PropertyBindingKey<ColorF>, ColorF)>,
++
++    /// (kweb) Where that caret is: it is seen, and blinks anew, when it has moved.
++    pub caret_rect: Option<LayoutRect>,
++
++    /// (kweb) The boxes that script scrolled since the display list before: where they are in
++    /// `scroll_tree` is where they are to be, and not where the renderer has them.
++    pub scrolled_by_script: Vec<ExternalScrollId>,
+ }
+ 
+ impl PaintDisplayListInfo {
+@@ -1090,6 +1172,7 @@
                  transform_style: TransformStyle::Flat,
                  transform: FastLayoutTransform::identity(),
                  kind: ReferenceFrameKind::default(),
@@ -164,7 +178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              }),
          );
          let root_scroll_node_id = scroll_tree.add_scroll_tree_node(
-@@ -1105,6 +1181,8 @@
+@@ -1105,6 +1188,8 @@
                  touch_action: TouchAction::Auto,
                  offset: LayoutVector2D::zero(),
                  offset_changed: Cell::new(false),
@@ -172,6 +186,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 +                keeps_scroll_y: false,
              }),
          );
+ 
+@@ -1123,6 +1208,8 @@
+             paint_timing_report: PaintTimingReport::default(),
+             paint_timing_info: PaintTimingInfo::now(),
+             caret_property_binding: Default::default(),
++            caret_rect: Default::default(),
++            scrolled_by_script: Default::default(),
+         }
+     }
  
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint-api/left_behind.rs b/servo-paint-api/left_behind.rs
 --- a/servo-paint-api/left_behind.rs

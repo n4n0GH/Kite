@@ -1101,7 +1101,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/cookie.rs b/servo-net/cookie.rs
 --- a/servo-net/cookie.rs
 +++ b/servo-net/cookie.rs
-@@ -47,6 +47,8 @@
+@@ -13,7 +13,7 @@
+ use log::{Level, debug, log_enabled};
+ use malloc_size_of_derive::MallocSizeOf;
+ use net_traits::pub_domains::is_pub_domain;
+-use net_traits::{CookieSource, ends_with_ignore_ascii_case};
++use net_traits::{CookiePlace, CookieSource, ends_with_ignore_ascii_case};
+ use nom::branch::alt;
+ use nom::bytes::complete::{tag, tag_no_case, take, take_while_m_n};
+ use nom::combinator::{opt, recognize, value};
+@@ -39,6 +39,10 @@
+     pub creation_time: SystemTime,
+     pub last_access: SystemTime,
+     pub expiry_time: Option<SystemTime>,
++    /// (kweb) The site of the page at the top this is kept for, of one that says `Partitioned`:
++    /// see `net_traits::cookie_sites`. (None in jars of before 2026-12-26, whatever it says.)
++    #[serde(default)]
++    pub partition: Option<String>,
+ }
+ 
+ impl ServoCookie {
+@@ -47,6 +51,8 @@
          request: &ServoUrl,
          source: CookieSource,
      ) -> Option<ServoCookie> {
@@ -1110,7 +1130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          let mut cookie = Cookie::parse(cookie_str.to_owned()).ok()?;
  
          // Cookie::parse uses RFC 2616 <http://tools.ietf.org/html/rfc2616#section-3.3.1> to parse
-@@ -68,15 +70,34 @@
+@@ -68,15 +74,34 @@
              }
          }
  
@@ -1145,7 +1165,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          let persistent;
          let expiry_time;
  
-@@ -214,13 +235,16 @@
+@@ -214,13 +239,16 @@
  
          // Step 15. If the cookie was received from a "non-HTTP" API and the cookie's
          // http-only-flag is true, abort these steps and ignore the cookie entirely.
@@ -1164,7 +1184,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          // Step 20. If the cookie-name begins with a case-insensitive match for the string "__Secure-",
          // abort these steps and ignore the cookie entirely unless the cookie's secure-only-flag is true.
-@@ -373,10 +397,13 @@
+@@ -276,6 +304,7 @@
+             creation_time: SystemTime::now(),
+             last_access: SystemTime::now(),
+             expiry_time,
++            partition: None,
+         })
+     }
+ 
+@@ -334,7 +363,12 @@
+     }
+ 
+     /// <http://tools.ietf.org/html/rfc6265#section-5.4> step 1
+-    pub fn appropriate_for_url(&self, url: &ServoUrl, source: CookieSource) -> bool {
++    pub fn appropriate_for_url(&self, url: &ServoUrl, place: &CookiePlace) -> bool {
++        // (kweb: first, as the listing below is of those that are sent.)
++        let source = place.source;
++        if !place.has(self.partition.as_deref()) {
++            return false;
++        }
+         if log_enabled!(Level::Debug) {
+             debug!(
+                 " === SENT COOKIE : {} {} {:?} {:?}",
+@@ -373,12 +407,13 @@
          }
  
          // If the cookie's http-only-flag is true, then exclude the cookie if the retrieval's type is "non-HTTP"
@@ -1177,9 +1219,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              return false;
          }
 -        // TODO: Apply same site checks
-         // TOOD: Apply Partitioning checks
- 
+-        // TOOD: Apply Partitioning checks
+-
          true
+     }
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/cookie_storage.rs b/servo-net/cookie_storage.rs
 --- a/servo-net/cookie_storage.rs
 +++ b/servo-net/cookie_storage.rs
@@ -1188,21 +1232,87 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  use net_traits::pub_domains::reg_suffix;
  use net_traits::{
 -    CookieAsyncResponse, CookieChange, CookieChangeType, CookieData, CookieSource, SiteDescriptor,
-+    CookieAsyncResponse, CookieChange, CookieChangeType, CookieData, CookieListing, CookieSource,
++    CookieAsyncResponse, CookieChange, CookieChangeType, CookieData, CookieListing, CookiePlace,
 +    SiteDescriptor,
  };
  use serde::{Deserialize, Serialize};
  use servo_base::generic_channel::GenericCallback;
-@@ -154,7 +155,7 @@
+@@ -33,7 +34,9 @@
+     cookies_map: HashMap<String, Vec<ServoCookie>>,
+     max_per_host: usize,
+     #[serde(skip)]
+-    listeners: HashMap<CookieStoreId, (ServoUrl, GenericCallback<CookieAsyncResponse>)>,
++    #[ignore_malloc_size_of = "Few and small"]
++    listeners:
++        HashMap<CookieStoreId, (ServoUrl, CookiePlace, GenericCallback<CookieAsyncResponse>)>,
+ }
+ 
+ struct ServoCookieChange {
+@@ -61,9 +64,10 @@
+         &mut self,
+         store_id: CookieStoreId,
+         url: ServoUrl,
++        place: CookiePlace,
+         callback: GenericCallback<CookieAsyncResponse>,
+     ) {
+-        self.listeners.insert(store_id, (url, callback));
++        self.listeners.insert(store_id, (url, place, callback));
+     }
+ 
+     pub fn remove_listener(&mut self, store_id: CookieStoreId) {
+@@ -71,7 +75,7 @@
+     }
+ 
+     pub fn send_response(&self, store_id: CookieStoreId, data: CookieData) {
+-        let Some((_, callback)) = self.listeners.get(&store_id) else {
++        let Some((_, _, callback)) = self.listeners.get(&store_id) else {
+             warn!("Async cookie request made for store id that is non-existent {store_id:?}");
+             return;
+         };
+@@ -83,10 +87,10 @@
+     /// <https://cookiestore.spec.whatwg.org/#process-cookie-changes>
+     fn process_cookie_changes(&self, changes: &[ServoCookieChange]) {
+         // 1. For every Window window, run the following steps:
+-        for (url, callback) in self.listeners.values() {
++        for (url, place, callback) in self.listeners.values() {
+             // 1.1. Let url be window’s relevant settings object’s creation URL.
+             // 1.2. Let changes be the observable changes for url.
+-            let changes = observable_changes(url, changes);
++            let changes = observable_changes(url, place, changes);
+ 
+             // 1.3. If changes is empty, then continue.
+             if changes.is_empty() {
+@@ -116,7 +120,7 @@
+         &mut self,
+         cookie: &ServoCookie,
+         url: &ServoUrl,
+-        source: CookieSource,
++        place: &CookiePlace,
+     ) -> Result<Option<ServoCookie>, RemoveCookieError> {
+         let domain = reg_host(cookie.cookie.domain().as_ref().unwrap_or(&""));
+         let cookies = self.cookies_map.entry(domain).or_default();
+@@ -146,7 +150,10 @@
+         let position = cookies.iter().position(|c| {
+             c.cookie.domain() == cookie.cookie.domain() &&
+                 c.cookie.path() == cookie.cookie.path() &&
+-                c.cookie.name() == cookie.cookie.name()
++                c.cookie.name() == cookie.cookie.name() &&
++                // (kweb: of the same page at the top. Those of older jars were kept without.)
++                (c.partition == cookie.partition ||
++                    c.partition.is_none() && c.cookie.partitioned() == Some(true))
+         });
+ 
+         if let Some(ind) = position {
+@@ -154,7 +161,7 @@
              let c = cookies.remove(ind);
  
              // http://tools.ietf.org/html/rfc6265#section-5.3 step 11.2
 -            if c.cookie.http_only().unwrap_or(false) && source == CookieSource::NonHTTP {
-+            if c.cookie.http_only().unwrap_or(false) && !source.is_http() {
++            if c.cookie.http_only().unwrap_or(false) && !place.source.is_http() {
                  // Undo the removal.
                  cookies.push(c);
                  Err(RemoveCookieError::NonHTTP)
-@@ -177,11 +178,11 @@
+@@ -177,12 +184,22 @@
              // This is safe because higher-level cookie accessors always call
              // `remove_expired_cookies_for_url` / `remove_all_expired_cookies`.
              // Consider whether we should instead delete the entries directly.
@@ -1211,15 +1321,90 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 -                    cookie.set_expiry_time_in_past();
 -                }
 -            }
+-        }
 +            // (kweb) Gone, not only expired: an expired cookie is still written to the jar
 +            // on disk, value and all, until something reads that site's cookies again,
 +            // and these are cookies the user asked to be rid of (a site's "until Kite
 +            // closes", or cleared in Settings).
 +            self.cookies_map.remove(site);
-         }
++        }
++        // (kweb) And what others have kept for being shown on these sites.
++        self.cookies_map.retain(|_, cookies| {
++            cookies.retain(|cookie| {
++                cookie
++                    .partition
++                    .as_deref()
++                    .is_none_or(|site| !sites.iter().any(|gone| gone == site.trim_end_matches('^')))
++            });
++            !cookies.is_empty()
++        });
      }
  
-@@ -380,9 +381,14 @@
+     pub fn clear_session_cookies(&mut self) {
+@@ -218,13 +235,24 @@
+     }
+ 
+     // http://tools.ietf.org/html/rfc6265#section-5.3
+-    pub fn push(&mut self, mut cookie: ServoCookie, url: &ServoUrl, source: CookieSource) {
++    pub fn push(&mut self, mut cookie: ServoCookie, url: &ServoUrl, place: &CookiePlace) {
++        // (kweb) A cookie that says `Partitioned` is kept for the page at the top it is set
++        // under, and has to be `Secure`.
++        if cookie.cookie.partitioned().unwrap_or(false) {
++            if place.partition.is_none() || !cookie.cookie.secure().unwrap_or(false) {
++                return;
++            }
++            cookie.partition = place.partition.clone();
++        } else if !place.ordinary {
++            return;
++        }
++
+         // https://www.ietf.org/id/draft-ietf-httpbis-cookie-alone-01.txt Step 1
+         if cookie.cookie.secure().unwrap_or(false) && !url.is_secure_scheme() {
+             return;
+         }
+ 
+-        let Ok(old_cookie) = self.remove(&cookie, url, source) else {
++        let Ok(old_cookie) = self.remove(&cookie, url, place) else {
+             // This new cookie is not allowed to overwrite an existing one.
+             return;
+         };
+@@ -257,14 +285,19 @@
+         let domain = reg_host(cookie.cookie.domain().as_ref().unwrap_or(&""));
+         let cookies = self.cookies_map.entry(domain).or_default();
+ 
+-        if cookies.len() == self.max_per_host {
+-            let old_len = cookies.len();
++        // (kweb: of each page at the top on its own. A site shown in frames everywhere has many.)
++        let beside = |cookies: &[ServoCookie]| {
++            cookies.iter().filter(|other| other.partition == cookie.partition).count()
++        };
++        if beside(cookies) >= self.max_per_host {
++            let old_len = beside(cookies);
+             changes.extend(evict_expired_cookies(cookies));
+ 
+             // https://www.ietf.org/id/draft-ietf-httpbis-cookie-alone-01.txt
+-            if cookies.len() == old_len {
++            if beside(cookies) == old_len {
++                let is_secure_cookie = cookie.cookie.secure().unwrap_or(false);
+                 let Some(evicted) =
+-                    evict_one_cookie(cookie.cookie.secure().unwrap_or(false), cookies)
++                    evict_one_cookie(is_secure_cookie, cookie.partition.as_deref(), cookies)
+                 else {
+                     return;
+                 };
+@@ -350,9 +383,9 @@
+     }
+ 
+     // http://tools.ietf.org/html/rfc6265#section-5.4
+-    pub fn cookies_for_url(&mut self, url: &ServoUrl, source: CookieSource) -> Option<String> {
++    pub fn cookies_for_url(&mut self, url: &ServoUrl, place: &CookiePlace) -> Option<String> {
+         // Let cookie-list be the set of cookies from the cookie store
+-        let cookie_list = self.cookies_data_for_url(url, source);
++        let cookie_list = self.cookies_data_for_url(url, place);
+ 
+         let reducer = |acc: String, cookie: Cookie<'static>| -> String {
+             // Serialize the cookie-list into a cookie-string by processing each cookie in the cookie-list in order:
+@@ -380,9 +413,14 @@
      }
  
      /// <https://cookiestore.spec.whatwg.org/#query-cookies>
@@ -1228,15 +1413,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        &mut self,
 +        url: &ServoUrl,
 +        name: Option<String>,
-+        source: CookieSource,
++        place: &CookiePlace,
 +    ) -> Vec<Cookie<'static>> {
          // 1. Retrieve cookie-list given request-uri and "non-HTTP" source
 -        let cookie_list = self.cookies_data_for_url(url, CookieSource::NonHTTP);
-+        let cookie_list = self.cookies_data_for_url(url, source);
++        let cookie_list = self.cookies_data_for_url(url, place);
  
          // 3. For each cookie in cookie-list, run these steps:
          // 3.2. If name is given, then run these steps:
-@@ -429,6 +435,64 @@
+@@ -403,14 +441,14 @@
+     pub fn cookies_data_for_url<'a>(
+         &'a mut self,
+         url: &'a ServoUrl,
+-        source: CookieSource,
++        place: &'a CookiePlace,
+     ) -> impl Iterator<Item = cookie::Cookie<'static>> + 'a {
+         let domain = reg_host(url.host_str().unwrap_or(""));
+         let cookies = self.cookies_map.entry(domain).or_default();
+ 
+         cookies
+             .iter_mut()
+-            .filter(move |c| c.appropriate_for_url(url, source))
++            .filter(move |c| c.appropriate_for_url(url, place))
+             .sorted_by(|a: &&mut ServoCookie, b: &&mut ServoCookie| {
+                 // The user agent SHOULD sort the cookie-list
+                 CookieStorage::cookie_comparator(a, b)
+@@ -429,10 +467,72 @@
              .map(SiteDescriptor::new)
              .collect()
      }
@@ -1301,6 +1503,63 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  /// <https://cookiestore.spec.whatwg.org/#observable-changes>
+-fn observable_changes(url: &ServoUrl, changes: &[ServoCookieChange]) -> Vec<CookieChange> {
++fn observable_changes(
++    url: &ServoUrl,
++    place: &CookiePlace,
++    changes: &[ServoCookieChange],
++) -> Vec<CookieChange> {
+     // > The observable changes for url are the set of cookie changes to cookies in a cookie store
+     // > which meet the requirements in step 1 of Cookies § Retrieval Algorithm’s steps to compute
+     // > the "cookie-string from a given cookie store" with url as request-uri, for a "non-HTTP" API.
+@@ -441,7 +541,7 @@
+         .filter(|change| {
+             change
+                 .cookie
+-                .appropriate_for_url(url, CookieSource::NonHTTP)
++                .appropriate_for_url(url, place)
+         })
+         .map(|change| CookieChange {
+             cookie: Serde(change.cookie.cookie.clone()),
+@@ -467,9 +567,13 @@
+     matches!(cookie.expiry_time, Some(date_time) if date_time <= SystemTime::now())
+ }
+ 
+-fn evict_one_cookie(is_secure_cookie: bool, cookies: &mut Vec<ServoCookie>) -> Option<ServoCookie> {
++fn evict_one_cookie(
++    is_secure_cookie: bool,
++    partition: Option<&str>,
++    cookies: &mut Vec<ServoCookie>,
++) -> Option<ServoCookie> {
+     // Remove non-secure cookie with oldest access time
+-    if let Some((index, _)) = get_oldest_accessed(false, cookies) {
++    if let Some((index, _)) = get_oldest_accessed(false, partition, cookies) {
+         return Some(cookies.remove(index));
+     }
+ 
+@@ -477,7 +581,7 @@
+     if !is_secure_cookie {
+         return None;
+     }
+-    let (index, _) = get_oldest_accessed(true, cookies)?;
++    let (index, _) = get_oldest_accessed(true, partition, cookies)?;
+     Some(cookies.remove(index))
+ }
+ 
+@@ -495,11 +599,13 @@
+ 
+ fn get_oldest_accessed(
+     is_secure_cookie: bool,
++    partition: Option<&str>,
+     cookies: &mut [ServoCookie],
+ ) -> Option<(usize, SystemTime)> {
+     let mut oldest_accessed = None;
+     for (i, c) in cookies.iter().enumerate() {
+         if (c.cookie.secure().unwrap_or(false) == is_secure_cookie) &&
++            c.partition.as_deref() == partition &&
+             oldest_accessed
+                 .as_ref()
+                 .is_none_or(|(_, current_oldest_time)| c.last_access < *current_oldest_time)
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/decoder.rs b/servo-net/decoder.rs
 --- a/servo-net/decoder.rs
 +++ b/servo-net/decoder.rs
@@ -2206,6 +2465,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  use headers::authorization::Basic;
  use headers::{
      AccessControlAllowCredentials, AccessControlAllowHeaders, AccessControlAllowMethods,
+@@ -52,7 +52,7 @@
+ };
+ use net_traits::response::{CacheState, RedirectTaint, Response, ResponseBody, ResponseType};
+ use net_traits::{
+-    CookieSource, DOCUMENT_ACCEPT_HEADER_VALUE, DiscardFetch, NetworkError, RedirectEndValue,
++    CookiePlace, DOCUMENT_ACCEPT_HEADER_VALUE, DiscardFetch, NetworkError, RedirectEndValue,
+     RedirectStartValue, ReferrerPolicy, ResourceAttribute, ResourceFetchTiming,
+     ResourceFetchTimingContainer, ResourceTimeValue, ResourceTimingType, ServoCipherSuite,
+     ServoNamedGroup, ServoProtocolVersion, TlsSecurityInfo, TlsSecurityState,
 @@ -98,11 +98,14 @@
  use crate::fetch::headers::{SecFetchDest, SecFetchMode, SecFetchSite, SecFetchUser};
  use crate::fetch::methods::{Data, DoneChannel, FetchContext, Target, fetch, main_fetch};
@@ -2286,16 +2554,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Destination::Json => HeaderValue::from_static("application/json,*/*;q=0.5"),
              Destination::Style => HeaderValue::from_static("text/css,*/*;q=0.1"),
              Destination::Text => HeaderValue::from_static("text/plain,*/*;q=0.5"),
-@@ -362,19 +384,266 @@
+@@ -362,22 +384,273 @@
      url: &ServoUrl,
      headers: &mut HeaderMap,
      cookie_jar: &RwLock<CookieStorage>,
-+    source: CookieSource,
++    place: &CookiePlace,
  ) {
++    // (kweb: only those the embedder lets the site have, see net_traits::site_rules.)
++    if place.is_without() {
++        return;
++    }
      let mut cookie_jar = cookie_jar.write();
      cookie_jar.remove_expired_cookies_for_url(url);
 -    if let Some(cookie_list) = cookie_jar.cookies_for_url(url, CookieSource::HTTP) &&
-+    if let Some(cookie_list) = cookie_jar.cookies_for_url(url, source) &&
++    if let Some(cookie_list) = cookie_jar.cookies_for_url(url, place) &&
          let Ok(cookie_list_header_value) = HeaderValue::from_bytes(cookie_list.as_bytes())
      {
          headers.insert(header::COOKIE, cookie_list_header_value);
@@ -2549,31 +2821,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    cookie_jar: &RwLock<CookieStorage>,
 +    request: &ServoUrl,
 +    cookie_val: &str,
-+    source: CookieSource,
++    place: &CookiePlace,
 +) {
      let mut cookie_jar = cookie_jar.write();
 -    let source = CookieSource::HTTP;
  
-     if let Some(cookie) = ServoCookie::from_cookie_string(cookie_val, request, source) {
-         cookie_jar.push(cookie, request, source);
-@@ -385,6 +654,7 @@
+-    if let Some(cookie) = ServoCookie::from_cookie_string(cookie_val, request, source) {
+-        cookie_jar.push(cookie, request, source);
++    if let Some(cookie) = ServoCookie::from_cookie_string(cookie_val, request, place.source) {
++        cookie_jar.push(cookie, request, place);
+     }
+ }
+ 
+@@ -385,6 +658,7 @@
      url: &ServoUrl,
      headers: &HeaderMap,
      cookie_jar: &RwLock<CookieStorage>,
-+    source: CookieSource,
++    place: &CookiePlace,
  ) {
      for cookie in headers.get_all(header::SET_COOKIE) {
          let cookie_bytes = cookie.as_bytes();
-@@ -392,7 +662,7 @@
+@@ -392,7 +666,7 @@
              continue;
          }
          if let Ok(cookie_str) = std::str::from_utf8(cookie_bytes) {
 -            set_cookie_for_url(cookie_jar, url, cookie_str);
-+            set_cookie_for_url(cookie_jar, url, cookie_str, source);
++            set_cookie_for_url(cookie_jar, url, cookie_str, place);
          }
      }
  }
-@@ -432,21 +702,32 @@
+@@ -432,21 +706,32 @@
      }
  }
  
@@ -2619,7 +2896,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  /// Messages from the IPC route to the fetch worker,
-@@ -456,6 +737,8 @@
+@@ -456,6 +741,8 @@
      Chunk(GenericSharedMemory),
      /// Body is done.
      Done,
@@ -2628,7 +2905,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  /// The stream side of the body passed to hyper.
-@@ -504,6 +787,19 @@
+@@ -504,6 +791,19 @@
              },
          }
      }
@@ -2648,7 +2925,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  fn request_body_stream_closed_error(action: &str) -> NetworkError {
-@@ -529,12 +825,69 @@
+@@ -529,12 +829,69 @@
  
  const FRAGMENT: &AsciiSet = &CONTROLS.add(b'|').add(b'{').add(b'}');
  
@@ -2718,7 +2995,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      body_sender: Option<StdArc<Mutex<Option<IpcSender<BodyChunkRequest>>>>>,
      request_id: Option<&Uuid>,
      context: &FetchContext,
-@@ -551,6 +904,17 @@
+@@ -551,6 +908,17 @@
          )
      };
  
@@ -2736,7 +3013,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let method = &fetch_params.request.method;
      let source_is_null = fetch_params
          .request
-@@ -565,6 +929,10 @@
+@@ -565,6 +933,10 @@
      // https://url.spec.whatwg.org/#percent-encoded-bytes
      let encoded_url = utf8_percent_encode(url.as_str(), FRAGMENT).to_string();
  
@@ -2747,7 +3024,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let request = if let Some(chunk_requester) = body_sender {
          let (sink, stream) = if source_is_null {
              // Step 4.2 of https://fetch.spec.whatwg.org/#concept-http-network-fetch
-@@ -597,6 +965,7 @@
+@@ -597,6 +969,7 @@
  
          let body = match stream {
              BodyStream::Chunked(receiver) => {
@@ -2755,7 +3032,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let stream = ReceiverStream::new(receiver);
                  BoxBody::new(http_body_util::StreamBody::new(stream))
              },
-@@ -609,10 +978,17 @@
+@@ -609,10 +982,17 @@
                              body.extend_from_slice(&bytes);
                          },
                          Some(BodyChunk::Done) => break,
@@ -2775,7 +3052,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              },
          };
          HyperRequest::builder()
-@@ -630,6 +1006,24 @@
+@@ -630,6 +1010,24 @@
              )
      };
  
@@ -2800,7 +3077,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // TODO(#21261) connect_start: set if a persistent connection is *not* used and the last non-redirected
      // fetch passes the timing allow check
      let connect_start = CrossProcessInstant::now();
-@@ -647,12 +1041,6 @@
+@@ -647,12 +1045,6 @@
              .set_attribute(ResourceAttribute::SecureConnectionStart);
      }
  
@@ -2813,7 +3090,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let connect_end = CrossProcessInstant::now();
      fetch_params
          .timing_info
-@@ -677,11 +1065,14 @@
+@@ -677,11 +1069,14 @@
      fetch_params
          .timing_info
          .set_attribute(ResourceAttribute::RequestStart);
@@ -2831,7 +3108,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              #[cfg(feature = "devtools")]
              let msg = if let Some(request_id) = request_id {
                  let send_end = CrossProcessInstant::now();
-@@ -724,7 +1115,11 @@
+@@ -724,7 +1119,11 @@
              };
  
              future::ready(Ok((
@@ -2844,7 +3121,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  #[cfg(feature = "devtools")]
                  msg,
                  #[cfg(not(feature = "devtools"))]
-@@ -794,7 +1189,8 @@
+@@ -794,7 +1193,8 @@
          body_port,
          Box::new(move |message| {
              info!("Received message");
@@ -2854,7 +3131,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  BodyChunkResponse::Chunk(bytes) => bytes,
                  BodyChunkResponse::Done => {
                      // Step 2.2.2. If fetchParams’s process request end-of-body is non-null,
-@@ -822,7 +1218,7 @@
+@@ -822,7 +1222,7 @@
                          );
                      }
                      if let Some(sink) = sink.take() {
@@ -2863,7 +3140,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      }
  
                      return;
-@@ -896,56 +1292,26 @@
+@@ -896,56 +1296,26 @@
      // Step 1. Let request be fetchParams’s request.
      let request = &mut fetch_params.request;
  
@@ -2934,7 +3211,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 4. If response is null, then:
      if response.is_none() {
-@@ -999,6 +1365,18 @@
+@@ -999,6 +1369,18 @@
          )
          .await;
  
@@ -2953,7 +3230,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // Step 4.4. If request’s response tainting is "cors" and a CORS check for request
          // and response returns failure, then return a network error.
          if cors_flag && cors_check(&fetch_params.request, &fetch_result).is_err() {
-@@ -1007,7 +1385,15 @@
+@@ -1007,7 +1389,15 @@
  
          // Step 4.5. If the TAO check for request and response returns failure,
          // then set request’s timing allow failed flag.
@@ -2970,7 +3247,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              fetch_params.timing_info.inner().mark_timing_check_failed();
          }
          fetch_result.return_internal = false;
-@@ -1060,7 +1446,10 @@
+@@ -1060,7 +1450,10 @@
              RedirectMode::Manual => {
                  // Step 6.3."manual".1. If request’s mode is "navigate", then set fetchParams’s controller’s
                  // next manual redirect steps to run HTTP-redirect fetch given fetchParams and response.
@@ -2982,7 +3259,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      // TODO: We don't implement Fetch controller. Instead, we update the location url
                      // of the response here and don't call `http_redirect_fetch`. That's get called later.
                      // Once we have a fetch controller here, we should update the code as specced.
-@@ -1419,11 +1808,15 @@
+@@ -1419,11 +1812,15 @@
                  fetch_params.timing_info.clone(),
              ),
          );
@@ -2998,7 +3275,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 8.3: Let includeCredentials be true if one of:
      let include_credentials = match http_request.credentials_mode {
          // request’s credentials mode is "include"
-@@ -1518,7 +1911,9 @@
+@@ -1518,7 +1915,9 @@
          Referrer::Client(ref http_request_referrer) => {
              // Step 8.11.1: Let referrerValue be httpRequest’s referrer, serialized and isomorphic
              // encoded.
@@ -3009,7 +3286,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  // Step 8.11.2: Append (`Referer`, referrerValue) to httpRequest’s header list.
                  http_request.headers.typed_insert(referer);
              } else {
-@@ -1548,9 +1943,52 @@
+@@ -1548,9 +1947,52 @@
      // Step 8.15: If httpRequest’s header list does not contain `User-Agent`, then user agents
      // should append (`User-Agent`, default `User-Agent` value) to httpRequest’s header list.
      if !http_request.headers.contains_key(header::USER_AGENT) {
@@ -3065,27 +3342,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  
      // Steps 8.16 to 8.18
-@@ -1579,37 +2017,29 @@
+@@ -1579,37 +2021,26 @@
          // Substep 1
          // TODO http://mxr.mozilla.org/servo/source/components/net/http_loader.rs#504
          // XXXManishearth http_loader has block_cookies: support content blocking here too
--        set_request_cookies(
--            &current_url,
--            &mut http_request.headers,
--            &context.state.cookie_jar,
--        );
-+        // (kweb: only if the embedder lets the site have cookies, see net_traits::site_rules.)
-+        if net_traits::site_rules::cookies_allowed(http_request.target_webview_id, &current_url) {
-+            let way: Vec<_> = http_request.url_list.iter().map(|url| url.url()).collect();
-+            let source = net_traits::cookie_sites::Asked::from(&*http_request)
-+                .sends(&current_url, way.iter());
-+            set_request_cookies(
-+                &current_url,
-+                &mut http_request.headers,
-+                &context.state.cookie_jar,
-+                source,
-+            );
-+        }
++        let way: Vec<_> = http_request.url_list.iter().map(|url| url.url()).collect();
++        let place =
++            net_traits::cookie_sites::Asked::from(&*http_request).sends(&current_url, way.iter());
+         set_request_cookies(
+             &current_url,
+             &mut http_request.headers,
+             &context.state.cookie_jar,
++            &place,
+         );
          // Substep 2
          if !http_request.headers.contains_key(header::AUTHORIZATION) {
 -            // Substep 3
@@ -3123,7 +3392,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              }
          }
      }
-@@ -1639,7 +2069,7 @@
+@@ -1639,7 +2070,7 @@
              // Step 10.2 Let forwardResponse be the result of running HTTP-network fetch given httpFetchParams,
              // includeCredentials, and isNewConnectionFetch.
              drop(cache_guard);
@@ -3132,7 +3401,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  http_network_fetch(http_fetch_params, include_credentials, done_chan, context)
                      .await;
  
-@@ -1678,14 +2108,29 @@
+@@ -1678,14 +2109,29 @@
                          response.cache_state = CacheState::Validated;
                      },
                      // The validated entry was no longer in the cache when we expected it to be.
@@ -3163,7 +3432,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              if response.is_none() {
                  // Step 10.5.1 Set response to forwardResponse.
                  let forward_response = response.insert(forward_response);
-@@ -1698,7 +2143,12 @@
+@@ -1698,7 +2144,12 @@
                      cache_guard.insert(http_request, forward_response);
                  }
              }
@@ -3177,7 +3446,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          } else {
              true
          }
-@@ -1709,12 +2159,38 @@
+@@ -1709,12 +2160,38 @@
          // we must wait for it to finish in case it is still receiving from the network.
          // Note: this means only the fetch from which the original network response originated
          // will be able to stream it; all others receive a cached response in one chunk.
@@ -3217,7 +3486,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 11. Set response’s URL list to a clone of httpRequest’s URL list.
      response.url_list = http_request
          .url_list
-@@ -1735,14 +2211,70 @@
+@@ -1735,14 +2212,70 @@
      // TODO(#33616): Figure out what to do with request window objects
      // NOTE: Requiring a WWW-Authenticate header here is ad-hoc, but seems to match what other browsers are
      // doing. See Step 14.1.
@@ -3293,7 +3562,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          // Step 14.2 If request’s body is non-null, then:
          // “If request’s body’s source is null, then return a network error.”
-@@ -1753,33 +2285,7 @@
+@@ -1753,33 +2286,7 @@
          {
              return Response::network_error(NetworkError::ConnectionFailure);
          }
@@ -3328,7 +3597,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          // Make sure this is set to None,
          // since we're about to start a new `http_network_or_cache_fetch`.
-@@ -1797,60 +2303,9 @@
+@@ -1797,60 +2304,9 @@
      }
  
      // Step 15. If response’s status is 407, then:
@@ -3392,7 +3661,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // TODO(#33616): Step 16. If all of the following are true:
      // * response’s status is 421
-@@ -1968,6 +2423,44 @@
+@@ -1968,6 +2424,44 @@
      guard_result
  }
  
@@ -3437,7 +3706,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  /// The cached (stale) response has already been returned to the caller; here we
  /// fire off an independent fetch whose only purpose is to refresh the stored response.
  fn spawn_stale_while_revalidate(
-@@ -2006,7 +2499,13 @@
+@@ -2006,7 +2500,13 @@
  
  /// Wait for a cached response from channel.
  /// Happens when a fetch gets a cache hit, and the resource is pending completion from the network.
@@ -3452,7 +3721,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      if let Some(ref mut ch) = *done_chan {
          // The cache constructed a response with a body of ResponseBody::Receiving.
          // We wait for the response in the cache to "finish",
-@@ -2027,6 +2526,9 @@
+@@ -2027,6 +2527,9 @@
      }
      // Set done_chan back to None, it's cache-related usefulness ends here.
      *done_chan = None;
@@ -3462,12 +3731,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  /// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check>
-@@ -2193,6 +2695,10 @@
+@@ -2193,6 +2696,9 @@
  
      // Step 1: Let request be fetchParams’s request.
      let request = &mut fetch_params.request;
-+    // (kweb) Whose page this is for, for the embedder's cookie rules (below).
-+    let cookies_webview = request.target_webview_id;
++    // (kweb) Which cookies the answer may set (below).
 +    let cookies_from =
 +        net_traits::cookie_sites::Asked::from(&*request).may_set(&request.current_url());
  
@@ -3707,12 +3975,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 15
 -    if credentials_flag {
 -        set_cookies_from_headers(&url, &response.headers, &context.state.cookie_jar);
-+    if credentials_flag && net_traits::site_rules::cookies_allowed(cookies_webview, &url) {
++    if credentials_flag && !cookies_from.is_without() {
 +        set_cookies_from_headers(
 +            &url,
 +            &response.headers,
 +            &context.state.cookie_jar,
-+            cookies_from,
++            &cookies_from,
 +        );
      }
      context
@@ -3833,7 +4101,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/image_cache.rs b/servo-net/image_cache.rs
 --- a/servo-net/image_cache.rs
 +++ b/servo-net/image_cache.rs
-@@ -2,6 +2,7 @@
+@@ -2,12 +2,14 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
@@ -3841,7 +4109,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  use std::cell::{Cell, OnceCell};
  use std::cmp::min;
  use std::collections::hash_map::Entry::{Occupied, Vacant};
-@@ -20,12 +21,13 @@
+ use std::collections::{HashMap, HashSet, VecDeque};
+ use std::panic::AssertUnwindSafe;
+ use std::sync::Arc;
++use std::time::{Duration, Instant};
+ use std::{mem, thread_local};
+ 
+ use embedder_traits::resources::ResourceBytes;
+@@ -20,12 +22,13 @@
      FontResolver, Image, ImageCache, ImageCacheFactory, ImageCacheResponseCallback,
      ImageCacheResponseMessage, ImageCacheResult, ImageLoadListener, ImageOrMetadataAvailable,
      ImageResponse, PendingImageId, RasterizationCompleteResponse, RasterizationResult, VectorImage,
@@ -3856,7 +4131,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  use profile_traits::mem::{Report, ReportKind};
  use profile_traits::path;
  use resvg::tiny_skia;
-@@ -71,6 +73,20 @@
+@@ -71,6 +74,20 @@
  /// width/height of the pixmap allocated for rasterization.
  const MAX_SVG_PIXMAP_DIMENSION: u32 = 5000;
  
@@ -3877,7 +4152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  //
  // TODO(gw): Remaining work on image cache:
  //     * Make use of the prefetch support in various parts of the code.
-@@ -89,16 +105,408 @@
+@@ -89,16 +106,408 @@
      bytes: &[u8],
      usvg_options: Arc<usvg::Options>,
  ) -> Result<usvg::Tree, &'static str> {
@@ -4287,7 +4562,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      cors: CorsStatus,
      content_type: Option<Mime>,
      usvg_options: Arc<usvg::Options>,
-@@ -112,12 +520,25 @@
+@@ -112,12 +521,25 @@
      });
  
      let image = if is_svg_document {
@@ -4313,7 +4588,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  })
              })
      } else {
-@@ -253,6 +674,32 @@
+@@ -253,6 +675,32 @@
      #[conditional_malloc_size_of]
      svg_tree: Arc<usvg::Tree>,
      cors_status: CorsStatus,
@@ -4346,7 +4621,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  impl std::fmt::Debug for VectorImageData {
-@@ -411,6 +858,11 @@
+@@ -411,6 +859,11 @@
      #[ignore_malloc_size_of = "Fn is difficult to measure"]
      listeners: Vec<(PipelineId, ImageCacheResponseCallback)>,
      result: Option<RasterImage>,
@@ -4358,7 +4633,70 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  /// Used for storing images that do not have a `WebRenderImageKey` yet.
-@@ -653,15 +1105,16 @@
+@@ -457,14 +910,21 @@
+     /// A set of `LoadKey` and image size pairs which have been evicted
+     /// but are either being rasterized or are in images_pending_key
+     evicted_images: HashSet<(LoadKey, DeviceIntSize)>,
++    /// (kweb) A batch of keys was asked for and is not here yet.
++    more_on_the_way: bool,
+ }
+ 
++/// (kweb) With fewer keys left than this the next batch is asked for. (It was when none was left:
++/// the picture that found none waited for it, and an icon was a frame late.)
++const FEW_KEYS: usize = 16;
++
+ impl KeyCache {
+     fn new() -> Self {
+         KeyCache {
+             cache: KeyCacheState::Ready(Vec::new()),
+             images_pending_keys: VecDeque::new(),
+             evicted_images: HashSet::new(),
++            more_on_the_way: false,
+         }
+     }
+ }
+@@ -586,7 +1046,11 @@
+             },
+             KeyCacheState::Ready(ref mut cache) => match cache.pop() {
+                 Some(image_key) => {
++                    let few = cache.len() < FEW_KEYS;
+                     self.set_key_and_finish_load(pending_image, image_key);
++                    if few {
++                        self.ask_for_image_keys();
++                    }
+                 },
+                 None => {
+                     self.key_cache.images_pending_keys.push_back(pending_image);
+@@ -609,8 +1073,15 @@
+ 
+     fn fetch_more_image_keys(&mut self) {
+         self.key_cache.cache = KeyCacheState::PendingBatch;
+-        self.paint_api
+-            .generate_image_key_async(self.webview_id, self.pipeline_id);
++        self.ask_for_image_keys();
++    }
++
++    /// (kweb) Asks for a batch of keys, unless one is on its way.
++    fn ask_for_image_keys(&mut self) {
++        if !std::mem::replace(&mut self.key_cache.more_on_the_way, true) {
++            self.paint_api
++                .generate_image_key_async(self.webview_id, self.pipeline_id);
++        }
+     }
+ 
+     /// Insert received keys into the cache and complete the loading of images.
+@@ -633,9 +1104,7 @@
+                 }
+                 // It is important to fetch new image keys as we might have missed previous returns.
+                 if !self.key_cache.images_pending_keys.is_empty() {
+-                    self.paint_api
+-                        .generate_image_key_async(self.webview_id, self.pipeline_id);
+-                    self.key_cache.cache = KeyCacheState::PendingBatch
++                    self.fetch_more_image_keys();
+                 }
+             },
+             KeyCacheState::PendingBatch | KeyCacheState::Ready(_) => {
+@@ -653,15 +1122,16 @@
          pending_image_id: PendingImageId,
          requested_size: DeviceIntSize,
      ) {
@@ -4377,7 +4715,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          for (pipeline_id, callback) in listeners {
              callback(ImageCacheResponseMessage::VectorImageRasterizationComplete(
-@@ -674,6 +1127,57 @@
+@@ -674,6 +1144,57 @@
          }
      }
  
@@ -4435,7 +4773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// The rest of complete load. This requires that images have a valid `WebRenderImageKey`.
      fn complete_load(&mut self, key: LoadKey, load_result: LoadResult) {
          debug!("Completed decoding for {:?}", load_result);
-@@ -686,15 +1190,27 @@
+@@ -686,15 +1207,27 @@
              LoadResult::LoadedRasterImage(mut raster_image) => {
                  assert!(raster_image.id.is_some());
                  raster_image.load_time = pending_load.response_end;
@@ -4465,7 +4803,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
                  let vector_image = VectorImage {
                      id: key,
-@@ -735,6 +1251,7 @@
+@@ -735,6 +1268,7 @@
              let ImageResponse::Loaded(Image::Raster(image), _) = loaded_image.image_response &&
              let Some(id) = image.id
          {
@@ -4473,7 +4811,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              self.paint_api.update_images(
                  self.webview_id.into(),
                  vec![ImageUpdate::DeleteImage(id)].into(),
-@@ -742,6 +1259,33 @@
+@@ -742,6 +1276,33 @@
          }
      }
  
@@ -4507,7 +4845,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      fn remove_rasterized_vector_image(
          &mut self,
          image_id: &PendingImageId,
-@@ -751,6 +1295,7 @@
+@@ -751,6 +1312,7 @@
              .rasterized_vector_images
              .remove(&(*image_id, *device_size))
          {
@@ -4515,7 +4853,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              if let Some(result) = entry.result {
                  if let Some(image_id) = result.id {
                      self.paint_api.update_images(
-@@ -846,14 +1391,31 @@
+@@ -846,14 +1408,31 @@
              }),
          };
  
@@ -4548,16 +4886,75 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              ..usvg::Options::default()
          };
  
-@@ -871,6 +1433,7 @@
+@@ -871,6 +1450,9 @@
                  svg_rasterization_task_store: SvgRasterizationTaskStore::default(),
              })),
              svg_id_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
 +            svg_id_previous_image_id_map: Arc::new(Mutex::new(FxHashMap::default())),
++            given_up: Default::default(),
++            at_once: Mutex::new(AtOnce::new()),
              broken_image_icon_data: self.broken_image_icon_data.clone(),
              thread_pool: self.thread_pool.clone(),
              usvg_options: Arc::new(opt),
-@@ -884,6 +1447,10 @@
+@@ -879,11 +1461,67 @@
+     }
+ }
+ 
++/// (kweb) A drawing of an `<svg>` element that no `<svg>` is drawn from any more.
++struct GivenUp {
++    id: PendingImageId,
++    load: (ServoUrl, ImmutableOrigin, Option<CorsSettings>),
++    /// Of its pictures and its source.
++    bytes: usize,
++}
++
++/// (kweb) How many drawings given up are kept at most, and how many bytes of pictures and sources.
++const MOST_GIVEN_UP: usize = 64;
++const MOST_GIVEN_UP_BYTES: usize = 2 * 1024 * 1024;
++
++/// (kweb) The time that may go into drawing small icons at once, where the page waits for it,
++/// and not on the thread pool: three milliseconds in one go, and in the long run an eighth of
++/// the time that passes. A page of five hundred icons still has the pool make most of them.
++struct AtOnce {
++    left: Duration,
++    at: Instant,
++}
++
++impl AtOnce {
++    const MOST: Duration = Duration::from_millis(3);
++
++    fn new() -> Self {
++        AtOnce { left: Self::MOST, at: Instant::now() }
++    }
++
++    fn may(&mut self) -> bool {
++        let now = Instant::now();
++        self.left = Self::MOST.min(self.left + now.duration_since(self.at) / 8);
++        self.at = now;
++        !self.left.is_zero()
++    }
++
++    fn spent(&mut self, time: Duration) {
++        self.left = self.left.saturating_sub(time);
++        self.at = Instant::now();
++    }
++}
++
++/// (kweb) Up to this size (in the device's pixels) an icon is drawn at once.
++const LARGEST_AT_ONCE: i32 = 128;
++/// (kweb) And up to this length of its source.
++const LONGEST_AT_ONCE: usize = 16 * 1024;
++
+ pub struct ImageCacheImpl {
+     /// Per-[`ImageCache`] data.
      store: Arc<Mutex<ImageCacheStore>>,
++    /// (kweb) The drawings given up last, the oldest first. A page that makes a button anew
++    /// with each letter typed takes the `<svg>` in it out and puts in another just like it: the
++    /// picture went with the first, was made again for the second, and the icon was gone for
++    /// some frames each time.
++    given_up: Mutex<VecDeque<GivenUp>>,
++    /// (kweb)
++    at_once: Mutex<AtOnce>,
      /// Maps an SVGElement uuid to a pending image id in the store
      svg_id_image_id_map: Arc<Mutex<FxHashMap<Uuid, PendingImageId>>>,
 +    /// (kweb) The image an SVGElement had before the one in `svg_id_image_id_map`,
@@ -4567,7 +4964,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// The data to use for the broken image icon used when images cannot load.
      broken_image_icon_data: Arc<ResourceBytes>,
      /// Thread pool for image decoding. This is shared with other [`ImageCache`]s in the
-@@ -897,7 +1464,142 @@
+@@ -897,7 +1535,175 @@
      usvg_font_resolver: Arc<dyn FontResolver>,
  }
  
@@ -4582,6 +4979,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +                .values()
 +                .any(|mapped| *mapped == id) ||
 +            store.completed_loads.values().any(|load| load.id == id)
++    }
++
++    /// (kweb) Keeps a drawing nobody is drawn from for the next `<svg>` like it, and lets go of
++    /// the oldest ones kept so when they are too many or too large.
++    fn keep_given_up(
++        &self,
++        store: &mut ImageCacheStore,
++        id: PendingImageId,
++        load: (ServoUrl, ImmutableOrigin, Option<CorsSettings>),
++    ) {
++        let pictures: usize = store
++            .rasterized_vector_images
++            .iter()
++            .filter(|((image, _), _)| *image == id)
++            .filter_map(|(_, task)| task.result.as_ref())
++            .map(|picture| picture.bytes.len())
++            .sum();
++        let bytes = pictures + load.0.as_str().len();
++        let mut given_up = self.given_up.lock();
++        given_up.retain(|kept| kept.id != id);
++        given_up.push_back(GivenUp { id, load, bytes });
++        let mut all: usize = given_up.iter().map(|kept| kept.bytes).sum();
++        while given_up.len() > MOST_GIVEN_UP || all > MOST_GIVEN_UP_BYTES {
++            let Some(oldest) = given_up.pop_front() else {
++                break;
++            };
++            all = all.saturating_sub(oldest.bytes);
++            let (url, origin, cors_setting) = &oldest.load;
++            store.remove_loaded_image(url, origin, cors_setting);
++            if !self.vector_image_is_drawn_from(store, oldest.id) {
++                store.remove_vector_image_and_rasterizations(oldest.id);
++            }
++        }
 +    }
 +}
 +
@@ -4710,7 +5140,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      fn memory_reports(&self, prefix: &str, ops: &mut MallocSizeOfOps) -> Vec<Report> {
          let store_size = self.store.lock().size_of(ops);
          let fontdb_size = self.usvg_options.conditional_size_of(ops);
-@@ -1020,6 +1722,23 @@
+@@ -1020,6 +1826,23 @@
          }
      }
  
@@ -4734,7 +5164,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      fn add_rasterization_complete_listener(
          &self,
          pipeline_id: PipelineId,
-@@ -1061,9 +1780,10 @@
+@@ -1061,13 +1884,42 @@
          image_id: PendingImageId,
          requested_size: DeviceIntSize,
          svg_id: Option<Uuid>,
@@ -4746,7 +5176,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              warn!("Unknown image id {image_id:?} requested for rasterization");
              return RasterizationResult::InvalidSvgParameters;
          };
-@@ -1075,41 +1795,52 @@
+ 
++        // (kweb: each lock is let go of before the next step. `vector_image_is_drawn_from`
++        // takes both, and a lock taken in the condition of an `if let` is held to the
++        // end of its block: the third picture of an animated `<svg>` waited for itself
++        // for ever, and the engine with it.)
++        if svg_id.is_some() {
++            // (kweb) In use (again), also when it is still there as it was drawn (below).
++            self.given_up.lock().retain(|kept| kept.id != image_id);
++        }
++        let old_mapped_image_id = svg_id.and_then(|svg_id| {
++            let old = self.svg_id_image_id_map.lock().insert(svg_id, image_id);
++            old.filter(|old| *old != image_id).map(|old| (svg_id, old))
++        });
++        if let Some((svg_id, old_mapped_image_id)) = old_mapped_image_id {
++            // (kweb) The old one is kept while this one is made (layout draws it
++            // meanwhile); the one before it goes.
++            let before = self
++                .svg_id_previous_image_id_map
++                .lock()
++                .insert(svg_id, old_mapped_image_id);
++            if let Some(before) = before &&
++                before != image_id &&
++                before != old_mapped_image_id &&
++                !self.vector_image_is_drawn_from(&store, before)
++            {
++                store.remove_vector_image_and_rasterizations(before);
++            }
++        }
++
+         // This early return relies on the fact that the result of image rasterization cannot
+         // ever be `None`. If that were the case we would need to check whether the entry
+         // in the `HashMap` was `Occupied` or not.
+@@ -1075,41 +1927,28 @@
              .rasterized_vector_images
              .entry((image_id, requested_size))
              .or_default();
@@ -4774,30 +5236,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 -            store
 -                .svg_rasterization_task_store
 -                .remove_all_for_id(old_mapped_image_id);
-+        // (kweb: each lock is let go of before the next step. `vector_image_is_drawn_from`
-+        // takes both, and a lock taken in the condition of an `if let` is held to the
-+        // end of its block: the third picture of an animated `<svg>` waited for itself
-+        // for ever, and the engine with it.)
-+        let old_mapped_image_id = svg_id.and_then(|svg_id| {
-+            let old = self.svg_id_image_id_map.lock().insert(svg_id, image_id);
-+            old.filter(|old| *old != image_id).map(|old| (svg_id, old))
-+        });
-+        if let Some((svg_id, old_mapped_image_id)) = old_mapped_image_id {
-+            // (kweb) The old one is kept while this one is made (layout draws it
-+            // meanwhile); the one before it goes.
-+            let before = self
-+                .svg_id_previous_image_id_map
-+                .lock()
-+                .insert(svg_id, old_mapped_image_id);
-+            if let Some(before) = before &&
-+                before != image_id &&
-+                before != old_mapped_image_id &&
-+                !self.vector_image_is_drawn_from(&store, before)
-+            {
-+                store.remove_vector_image_and_rasterizations(before);
-+            }
-         }
- 
+-        }
+-
          let natural_size = vector_image.svg_tree.size().to_int_size();
          let natural_tinyskia_size = {
 -            let width = natural_size.width().min(MAX_SVG_PIXMAP_DIMENSION);
@@ -4823,7 +5263,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              tiny_skia::IntSize::from_wh(width, height).or(natural_tinyskia_size)
          };
          let Some(tinyskia_requested_size) = tinyskia_requested_size else {
-@@ -1131,13 +1862,42 @@
+@@ -1131,13 +1970,50 @@
          {
              return RasterizationResult::PendingRasterization;
          }
@@ -4833,12 +5273,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        {
 +            task.pixel = pixel;
 +        }
++        drop(store);
  
++        // (kweb) A small picture of an `<svg>` is drawn here, so that it is there in the frame
++        // its button is.
++        let at_once = svg_id.is_some() &&
++            requested_size.width <= LARGEST_AT_ONCE &&
++            requested_size.height <= LARGEST_AT_ONCE &&
++            vector_image.foreign.is_empty() &&
++            self.at_once.lock().may();
          let store = self.store.clone();
-         self.thread_pool.spawn(move || {
+-        self.thread_pool.spawn(move || {
 -            let transform = tiny_skia::Transform::from_scale(
 -                tinyskia_requested_size.width() as f32 / natural_size.width() as f32,
 -                tinyskia_requested_size.height() as f32 / natural_size.height() as f32,
++        let mut make = move || {
 +            let transform = vector_image.fit.transform(
 +                (natural_size.width() as f32, natural_size.height() as f32),
 +                (
@@ -4869,7 +5318,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              let mut pixmap = tiny_skia::Pixmap::new(
                  tinyskia_requested_size.width(),
                  tinyskia_requested_size.height(),
-@@ -1159,6 +1919,7 @@
+@@ -1159,6 +2035,7 @@
              SUPPRESS_ABORT_IN_PANIC_HOOK.set(true);
              let resvg_result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                  resvg::render(&vector_image.svg_tree, transform, &mut pixmap.as_mut());
@@ -4877,7 +5326,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
                  let bytes = pixmap.take();
                  let frame = ImageFrame {
-@@ -1172,10 +1933,11 @@
+@@ -1172,10 +2049,11 @@
                      metadata: ImageMetadata {
                          width: tinyskia_requested_size.width(),
                          height: tinyskia_requested_size.height(),
@@ -4890,7 +5339,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      id: None,
                      cors_status: vector_image.cors_status,
                      load_time: None,
-@@ -1219,6 +1981,18 @@
+@@ -1213,12 +2091,37 @@
+                     store.vector_images.remove(&image_id);
+                 },
+             }
+-        });
+-        RasterizationResult::PendingRasterization
++        };
++        if !at_once {
++            self.thread_pool.spawn(make);
++            return RasterizationResult::PendingRasterization;
++        }
++        let begun = Instant::now();
++        make();
++        self.at_once.lock().spent(begun.elapsed());
++        // (Without a result: it waits for a key of the renderer's, and is told of as from the pool.)
++        self.store
++            .lock()
++            .rasterized_vector_images
++            .get(&(image_id, requested_size))
++            .and_then(|task| task.result.clone())
++            .map_or(RasterizationResult::PendingRasterization, RasterizationResult::Image)
+     }
  
      /// Add a new listener for the given pending image id. If the image is already present,
      /// the responder will still receive the expected response.
@@ -4909,10 +5379,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      fn add_listener(&self, listener: ImageLoadListener) {
          let mut store = self.store.lock();
          self.add_listener_with_store(&mut store, listener);
-@@ -1231,22 +2005,34 @@
+@@ -1231,22 +2134,93 @@
          cors_setting: &Option<CorsSettings>,
      ) {
          let mut store = self.store.lock();
+-        store.remove_loaded_image(url, origin, cors_setting);
 +        // (kweb) A drawing's picture goes with it, unless an `<svg>` is still drawn from
 +        // it (see `vector_image_is_drawn_from`): it then goes when that one lets go.
 +        let drawing = store
@@ -4922,12 +5393,71 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +                ImageResponse::Loaded(Image::Vector(vector), _) => Some(vector.id),
 +                _ => None,
 +            });
-         store.remove_loaded_image(url, origin, cors_setting);
-+        if let Some(id) = drawing &&
-+            !self.vector_image_is_drawn_from(&store, id)
-+        {
-+            store.remove_vector_image_and_rasterizations(id);
++        match drawing {
++            // (kweb) Not at once: another `<svg>` like it may be on its way (`given_up`).
++            Some(id) => {
++                self.keep_given_up(&mut store, id, (url.clone(), origin.clone(), *cors_setting))
++            },
++            None => store.remove_loaded_image(url, origin, cors_setting),
 +        }
++    }
++
++    fn load_drawing_now(&self, url: &ServoUrl, origin: &ImmutableOrigin, source: &str) -> bool {
++        let is_there = |store: &ImageCacheStore| {
++            store
++                .completed_loads
++                .get(&(url.clone(), origin.clone(), None))
++                .is_some_and(|load| matches!(load.image_response, ImageResponse::Loaded(..)))
++        };
++        if is_there(&self.store.lock()) {
++            return true;
++        }
++        // (What asks for fonts, other pictures or a page's own layout is left to the pool.)
++        if source.len() > LONGEST_AT_ONCE ||
++            ["<text", "<image", "<foreignObject", "<filter"]
++                .iter()
++                .any(|name| source.contains(name)) ||
++            !self.at_once.lock().may()
++        {
++            return false;
++        }
++        let key = {
++            let mut store = self.store.lock();
++            if store
++                .completed_loads
++                .contains_key(&(url.clone(), origin.clone(), None))
++            {
++                return false;
++            }
++            match store.pending_loads.get_cached(url.clone(), origin, None) {
++                CacheResult::Miss(Some((key, load))) => {
++                    load.final_url = Some(url.clone());
++                    load.response_end = Some(CrossProcessInstant::now());
++                    key
++                },
++                // (On its way already.)
++                _ => return false,
++            }
++        };
++        let begun = Instant::now();
++        // (As on the pool: a strange drawing may be too much for the parser.)
++        SUPPRESS_ABORT_IN_PANIC_HOOK.set(true);
++        let decoded = std::panic::catch_unwind(AssertUnwindSafe(|| {
++            decode_bytes_sync(
++                key,
++                source.as_bytes(),
++                None,
++                CorsStatus::Safe,
++                Some(mime::IMAGE_SVG),
++                self.usvg_options.clone(),
++            )
++        }));
++        SUPPRESS_ABORT_IN_PANIC_HOOK.set(false);
++        self.at_once.lock().spent(begun.elapsed());
++        let decoded = decoded.unwrap_or(DecoderMsg { key, image: None });
++        let mut store = self.store.lock();
++        store.handle_decoder(decoded);
++        is_there(&store)
      }
  
      fn evict_rasterized_image(&self, svg_id: &Uuid) {
@@ -4955,7 +5485,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              }
          }
      }
-@@ -1294,6 +2080,7 @@
+@@ -1294,6 +2268,7 @@
                              let img_metadata = ImageMetadata {
                                  width: info.width as u32,
                                  height: info.height as u32,
@@ -4963,7 +5493,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                              };
                              for listener in &pending_load.listeners {
                                  listener.respond(ImageResponse::MetadataLoaded(img_metadata));
-@@ -1309,7 +2096,7 @@
+@@ -1309,7 +2284,7 @@
                  debug!("Received EOF for {:?}", key);
                  match result {
                      Ok(_) => {
@@ -4972,7 +5502,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                              let mut store = self.store.lock();
                              if let Some(pending_load) = store.pending_loads.get_by_key_mut(&id) {
                                  pending_load.result = Some(Ok(()));
-@@ -1319,6 +2106,7 @@
+@@ -1319,6 +2294,7 @@
                                  debug!("Async decoding {} ({:?})", pending_load.url, key);
                                  (
                                      pending_load.bytes.mark_complete(),
@@ -4980,7 +5510,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                                      pending_load.cors_status,
                                      pending_load.content_type.clone(),
                                  )
-@@ -1334,10 +2122,28 @@
+@@ -1334,10 +2310,28 @@
                              let msg = decode_bytes_sync(
                                  key,
                                  &bytes,
@@ -5009,11 +5539,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                              local_store.lock().handle_decoder(msg);
                          });
                      },
-@@ -1375,6 +2181,7 @@
+@@ -1358,13 +2352,27 @@
+     }
+ 
+     /// This method does not block
+-    fn dispatch_fill_key_cache_with_batch_of_keys(&self, image_keys: Vec<WebRenderImageKey>) {
++    fn dispatch_fill_key_cache_with_batch_of_keys(&self, mut image_keys: Vec<WebRenderImageKey>) {
+         // This is safe to do because of the following reason.
+         // The only way this can be in a unwelcome state is the following chain of events
+         // dispatch_fill_key -> get_image_key -> fetch_image_keys -> insert_keys_and_load_images.
+         // However, we ignore all calls for this when the state is set to processing. Returning
+         // the state to anything else enforces that we have the exclusive write access to the KeyCache.
+-        self.store.lock().key_cache.cache = KeyCacheState::Processing;
++        // (kweb) The keys that were left are kept: the batch was asked for before they were gone.
++        // And if no picture waits for a key there is nothing to do but to add the new ones.
++        {
++            let mut store = self.store.lock();
++            store.key_cache.more_on_the_way = false;
++            let nothing_waits = store.key_cache.images_pending_keys.is_empty();
++            if let KeyCacheState::Ready(ref mut left) = store.key_cache.cache {
++                if nothing_waits {
++                    left.extend(image_keys);
++                    return;
++                }
++                image_keys.append(left);
++            }
++            store.key_cache.cache = KeyCacheState::Processing;
++        }
+ 
+         let store = self.store.clone();
+         self.thread_pool.spawn(move || {
+@@ -1375,6 +2383,8 @@
      fn clear(&self) {
          self.store.lock().clear();
          *self.svg_id_image_id_map.lock() = Default::default();
 +        *self.svg_id_previous_image_id_map.lock() = Default::default();
++        self.given_up.lock().clear();
      }
  
      fn get_broken_image_icon(&self) -> Option<Arc<RasterImage>> {
@@ -5864,14 +6425,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
  use cookie::Cookie;
  use embedder_traits::GenericEmbedderProxy;
-@@ -22,6 +23,7 @@
+@@ -22,8 +23,9 @@
  use net_traits::pub_domains::public_suffix_list_size_of;
  use net_traits::request::{Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId};
  use net_traits::response::{Response, ResponseInit};
 +use net_traits::theirs::Shield;
  use net_traits::{
-     AsyncRuntime, CookieData, CookieSource, CoreResourceMsg, CoreResourceThread,
+-    AsyncRuntime, CookieData, CookieSource, CoreResourceMsg, CoreResourceThread,
++    AsyncRuntime, CookieData, CookiePlace, CoreResourceMsg, CoreResourceThread,
      CustomResponseMediator, DiscardFetch, FetchChannels, FetchTaskTarget, NetworkError,
+     ResourceFetchTiming, ResourceThreads, ResourceTimingType, WebSocketDomAction,
+     WebSocketNetworkEvent,
 @@ -164,6 +166,7 @@
                  cancellation_listeners: Default::default(),
              };
@@ -6107,9 +6671,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  self.resource_manager.fetch(
                      request_builder,
                      Some(res_init),
-@@ -493,9 +601,13 @@
+@@ -484,28 +592,32 @@
+                 self.resource_manager.set_cookie_for_url(
+                     &request,
+                     cookie.into_inner().to_owned(),
+-                    source,
++                    &CookiePlace::at_the_top(&request, source),
+                     http_state,
+                 );
+                 if let Some(sender) = sender {
+                     let _ = sender.send(());
+                 }
              },
-             CoreResourceMsg::SetCookiesForUrl(request, cookies, source) => {
+-            CoreResourceMsg::SetCookiesForUrl(request, cookies, source) => {
++            CoreResourceMsg::SetCookiesForUrl(request, cookies, place) => {
                  for cookie in cookies {
 +                    let cookie = cookie.into_inner();
 +                    if !ServoCookie::may_be_of_no_site(&cookie) {
@@ -6118,37 +6693,102 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      self.resource_manager.set_cookie_for_url(
                          &request,
 -                        cookie.into_inner(),
+-                        source,
 +                        cookie,
-                         source,
++                        &place,
                          http_state,
                      );
-@@ -527,21 +639,21 @@
+                 }
+             },
+-            CoreResourceMsg::SetCookieForUrlAsync(cookie_store_id, url, cookie, source) => {
++            CoreResourceMsg::SetCookieForUrlAsync(cookie_store_id, url, cookie, place) => {
+                 self.resource_manager.set_cookie_for_url(
+                     &url,
+                     cookie.into_inner().to_owned(),
+-                    source,
++                    &place,
+                     http_state,
+                 );
+                 http_state
+@@ -513,35 +625,35 @@
+                     .read()
+                     .send_response(cookie_store_id, CookieData::Set(Ok(())));
+             },
+-            CoreResourceMsg::GetCookieStringForUrl(url, consumer, source) => {
++            CoreResourceMsg::GetCookieStringForUrl(url, consumer, place) => {
+                 let mut cookie_jar = http_state.cookie_jar.write();
+                 cookie_jar.remove_expired_cookies_for_url(&url);
+-                consumer.send_or_ignore(cookie_jar.cookies_for_url(&url, source));
++                consumer.send_or_ignore(cookie_jar.cookies_for_url(&url, &place));
+             },
+             CoreResourceMsg::GetCookiesForUrl(url, consumer, source) => {
+                 let mut cookie_jar = http_state.cookie_jar.write();
+                 cookie_jar.remove_expired_cookies_for_url(&url);
+                 let cookies = cookie_jar
+-                    .cookies_data_for_url(&url, source)
++                    .cookies_data_for_url(&url, &CookiePlace::at_the_top(&url, source))
+                     .map(Serde)
                      .collect();
                  consumer.send_or_ignore(cookies);
              },
 -            CoreResourceMsg::GetCookieDataForUrlAsync(cookie_store_id, url, name) => {
-+            CoreResourceMsg::GetCookieDataForUrlAsync(cookie_store_id, url, name, source) => {
++            CoreResourceMsg::GetCookieDataForUrlAsync(cookie_store_id, url, name, place) => {
                  let mut cookie_jar = http_state.cookie_jar.write();
                  cookie_jar.remove_expired_cookies_for_url(&url);
                  let cookie = cookie_jar
 -                    .query_cookies(&url, name)
-+                    .query_cookies(&url, name, source)
++                    .query_cookies(&url, name, &place)
                      .into_iter()
                      .map(Serde)
                      .next();
                  cookie_jar.send_response(cookie_store_id, CookieData::Get(cookie));
              },
 -            CoreResourceMsg::GetAllCookieDataForUrlAsync(cookie_store_id, url, name) => {
-+            CoreResourceMsg::GetAllCookieDataForUrlAsync(cookie_store_id, url, name, source) => {
++            CoreResourceMsg::GetAllCookieDataForUrlAsync(cookie_store_id, url, name, place) => {
                  let mut cookie_jar = http_state.cookie_jar.write();
                  cookie_jar.remove_expired_cookies_for_url(&url);
                  let cookies = cookie_jar
 -                    .query_cookies(&url, name)
-+                    .query_cookies(&url, name, source)
++                    .query_cookies(&url, name, &place)
                      .into_iter()
                      .map(Serde)
                      .collect();
-@@ -610,6 +722,18 @@
+@@ -550,8 +662,9 @@
+             CoreResourceMsg::EmbedderGetCookiesForUrl(operation_id, url, source) => {
+                 let mut cookie_jar = http_state.cookie_jar.write();
+                 cookie_jar.remove_expired_cookies_for_url(&url);
+-                let cookies: Vec<Cookie<'static>> =
+-                    cookie_jar.cookies_data_for_url(&url, source).collect();
++                let cookies: Vec<Cookie<'static>> = cookie_jar
++                    .cookies_data_for_url(&url, &CookiePlace::at_the_top(&url, source))
++                    .collect();
+                 http_state.embedder_proxy.send(
+                     NetToEmbedderMsg::EmbedderCookieOperationResponseWithCookies(
+                         operation_id,
+@@ -563,7 +676,7 @@
+                 self.resource_manager.set_cookie_for_url(
+                     &url,
+                     cookie.into_inner(),
+-                    source,
++                    &CookiePlace::at_the_top(&url, source),
+                     http_state,
+                 );
+                 http_state
+@@ -588,11 +701,11 @@
+                         operation_id,
+                     ));
+             },
+-            CoreResourceMsg::NewCookieListener(cookie_store_id, callback, url) => {
++            CoreResourceMsg::NewCookieListener(cookie_store_id, callback, url, place) => {
+                 http_state
+                     .cookie_jar
+                     .write()
+-                    .add_listener(cookie_store_id, url, callback);
++                    .add_listener(cookie_store_id, url, place, callback);
+             },
+             CoreResourceMsg::RemoveCookieListener(cookie_store_id) => {
+                 http_state
+@@ -610,6 +723,18 @@
                  cookie_jar.remove_all_expired_cookies();
                  sender.send_or_ignore(cookie_jar.cookie_site_descriptors());
              },
@@ -6167,7 +6807,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              CoreResourceMsg::GetHistoryState(history_state_id, consumer) => {
                  let history_states = http_state.history_states.read();
                  consumer.send_or_ignore(history_states.get(&history_state_id).cloned());
-@@ -651,10 +775,15 @@
+@@ -651,10 +776,15 @@
              },
              CoreResourceMsg::Exit(sender) => {
                  if let Some(ref config_dir) = self.config_dir {
@@ -6187,7 +6827,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      let hsts = http_state.hsts_list.read();
                      servo_base::write_json_to_file(&*hsts, config_dir, "hsts_list.json");
                  }
-@@ -679,25 +808,11 @@
+@@ -679,25 +809,11 @@
      }
  }
  
@@ -6217,7 +6857,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  #[cfg(feature = "devtools")]
-@@ -706,6 +821,9 @@
+@@ -706,6 +822,9 @@
  #[cfg(not(feature = "devtools"))]
  type DevtoolsMessage = ();
  
@@ -6227,7 +6867,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  pub struct CoreResourceManager {
      devtools_sender: Option<crossbeam_channel::Sender<DevtoolsMessage>>,
      sw_managers: HashMap<ImmutableOrigin, GenericSender<CustomResponseMediator>>,
-@@ -744,6 +862,25 @@
+@@ -744,6 +863,25 @@
          preload_id: PreloadId,
          response: Response,
      ) {
@@ -6253,7 +6893,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // https://html.spec.whatwg.org/multipage/#preload
          // Step 11.1. If bodyBytes is a byte sequence, then set response's body to bodyBytes as a body.
          // Step 11.2. Otherwise, set response to a network error.
-@@ -830,8 +967,9 @@
+@@ -770,12 +908,12 @@
+         &mut self,
+         request: &ServoUrl,
+         cookie: Cookie<'static>,
+-        source: CookieSource,
++        place: &CookiePlace,
+         http_state: &Arc<HttpState>,
+     ) {
+-        if let Some(cookie) = ServoCookie::new_wrapped(cookie, request, source) {
++        if let Some(cookie) = ServoCookie::new_wrapped(cookie, request, place.source) {
+             let mut cookie_jar = http_state.cookie_jar.write();
+-            cookie_jar.push(cookie, request, source)
++            cookie_jar.push(cookie, request, place)
+         }
+     }
+ 
+@@ -830,8 +968,9 @@
          let preloaded_resources = self.preloaded_resources.clone();
          if let Some(ref preload_id) = request.preload_id {
              let mut preloaded_resources = self.preloaded_resources.lock().unwrap();
@@ -7726,6 +8382,261 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        assert_eq!(at("<svg", "a"), "<svg");
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/tests/cookie_http_state.rs b/servo-net/tests/cookie_http_state.rs
+--- a/servo-net/tests/cookie_http_state.rs
++++ b/servo-net/tests/cookie_http_state.rs
+@@ -4,7 +4,7 @@
+ 
+ use net::cookie::ServoCookie;
+ use net::cookie_storage::CookieStorage;
+-use net_traits::CookieSource;
++use net_traits::{CookiePlace, CookieSource};
+ use servo_url::ServoUrl;
+ 
+ fn run(set_location: &str, set_cookies: &[&str], final_location: &str) -> String {
+@@ -15,14 +15,14 @@
+     // Add all cookies to the store
+     for str_cookie in set_cookies {
+         if let Some(cookie) = ServoCookie::from_cookie_string(str_cookie, &url, source) {
+-            storage.push(cookie, &url, source);
++            storage.push(cookie, &url, &CookiePlace::at_the_top(&url, source));
+         }
+     }
+ 
+     // Get cookies for the test location
+     let url = ServoUrl::parse(final_location).unwrap();
+     storage
+-        .cookies_for_url(&url, source)
++        .cookies_for_url(&url, &CookiePlace::at_the_top(&url, source))
+         .unwrap_or(String::new())
+ }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/tests/cookie.rs b/servo-net/tests/cookie.rs
+--- a/servo-net/tests/cookie.rs
++++ b/servo-net/tests/cookie.rs
+@@ -6,7 +6,7 @@
+ 
+ use net::cookie::ServoCookie;
+ use net::cookie_storage::CookieStorage;
+-use net_traits::CookieSource;
++use net_traits::{CookiePlace, CookieSource};
+ use servo_url::ServoUrl;
+ use time::macros::datetime;
+ 
+@@ -228,7 +228,7 @@
+     let source = CookieSource::HTTP;
+     let cookie = cookie::Cookie::parse(cookie_str.to_owned()).unwrap();
+     let cookie = ServoCookie::new_wrapped(cookie, url, source).unwrap();
+-    storage.push(cookie, url, source);
++    storage.push(cookie, url, &CookiePlace::at_the_top(url, source));
+ }
+ 
+ fn assert_ip_cookie_bucket_collision_eviction(ip_a: &str, ip_b: &str) {
+@@ -245,7 +245,7 @@
+         add_cookie_to_storage(&mut storage, &ip_b, &format!("b{i}=val{i}"));
+     }
+ 
+-    let cookies_a = storage.cookies_for_url(&ip_a, source).unwrap();
++    let cookies_a = storage.cookies_for_url(&ip_a, &CookiePlace::at_the_top(&ip_a, source)).unwrap();
+     assert_eq!(cookies_a.split("; ").count(), 3);
+     for i in 1..=3 {
+         assert!(cookies_a.contains(&format!("a{i}=val{i}")));
+@@ -275,7 +275,7 @@
+ 
+     for bare_cookie in cookies {
+         let cookie = ServoCookie::new_wrapped(bare_cookie, &secure_url, source).unwrap();
+-        storage.push(cookie, &secure_url, source);
++        storage.push(cookie, &secure_url, &CookiePlace::at_the_top(&secure_url, source));
+     }
+ 
+     let insecure_url = ServoUrl::parse("http://home.example.org:8888/cookie-parser?0001").unwrap();
+@@ -295,7 +295,7 @@
+ 
+     let source = CookieSource::HTTP;
+     assert_eq!(
+-        storage.cookies_for_url(&secure_url, source).unwrap(),
++        storage.cookies_for_url(&secure_url, &CookiePlace::at_the_top(&secure_url, source)).unwrap(),
+         "foo=bar; foo2=bar"
+     );
+ 
+@@ -303,7 +303,7 @@
+         ServoUrl::parse("https://home.example.org:8888/foo/cookie-parser-result?0001").unwrap();
+     let source = CookieSource::HTTP;
+     assert_eq!(
+-        storage.cookies_for_url(&url, source).unwrap(),
++        storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)).unwrap(),
+         "foo3=bar; foo4=value; foo=bar; foo2=bar"
+     );
+ 
+@@ -311,7 +311,7 @@
+         ServoUrl::parse("https://home.example.org:8888/foo/bar/cookie-parser-result?0001").unwrap();
+     let source = CookieSource::HTTP;
+     assert_eq!(
+-        storage.cookies_for_url(&url, source).unwrap(),
++        storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)).unwrap(),
+         "foo4=bar; foo3=bar; foo4=value; foo=bar; foo2=bar"
+     );
+ }
+@@ -330,7 +330,7 @@
+ 
+     for bare_cookie in cookies {
+         let cookie = ServoCookie::new_wrapped(bare_cookie, &url, source).unwrap();
+-        storage.push(cookie, &url, source);
++        storage.push(cookie, &url, &CookiePlace::at_the_top(&url, source));
+     }
+ 
+     add_cookie_to_storage(&mut storage, &url, "foo=value; Domain=home.example.org");
+@@ -339,13 +339,13 @@
+     add_cookie_to_storage(&mut storage, &url, "foo4=value; Path=/foo");
+ 
+     let source = CookieSource::HTTP;
+-    assert_eq!(storage.cookies_for_url(&url, source).unwrap(), "foo2=value");
++    assert_eq!(storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)).unwrap(), "foo2=value");
+ 
+     let url =
+         ServoUrl::parse("https://home.example.org:8888/foo/cookie-parser-result?0001").unwrap();
+     let source = CookieSource::HTTP;
+     assert_eq!(
+-        storage.cookies_for_url(&url, source).unwrap(),
++        storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)).unwrap(),
+         "foo3=bar; foo4=value; foo2=value"
+     );
+ 
+@@ -353,7 +353,7 @@
+         ServoUrl::parse("https://home.example.org:8888/foo/bar/cookie-parser-result?0001").unwrap();
+     let source = CookieSource::HTTP;
+     assert_eq!(
+-        storage.cookies_for_url(&url, source).unwrap(),
++        storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)).unwrap(),
+         "foo4=bar; foo3=value; foo3=bar; foo4=value; foo2=value"
+     );
+ }
+@@ -372,7 +372,7 @@
+ 
+     for bare_cookie in cookies {
+         let cookie = ServoCookie::new_wrapped(bare_cookie, &url, source).unwrap();
+-        storage.push(cookie, &url, source);
++        storage.push(cookie, &url, &CookiePlace::at_the_top(&url, source));
+     }
+ 
+     add_cookie_to_storage(&mut storage, &url, "foo=value; Domain=home.example.org");
+@@ -381,13 +381,13 @@
+     add_cookie_to_storage(&mut storage, &url, "foo4=value; Path=/foo");
+ 
+     let source = CookieSource::HTTP;
+-    assert_eq!(storage.cookies_for_url(&url, source).unwrap(), "foo2=value");
++    assert_eq!(storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)).unwrap(), "foo2=value");
+ 
+     let url =
+         ServoUrl::parse("https://home.example.org:8888/foo/cookie-parser-result?0001").unwrap();
+     let source = CookieSource::HTTP;
+     assert_eq!(
+-        storage.cookies_for_url(&url, source).unwrap(),
++        storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)).unwrap(),
+         "foo3=bar; foo4=value; foo2=value"
+     );
+ 
+@@ -395,7 +395,7 @@
+         ServoUrl::parse("https://home.example.org:8888/foo/bar/cookie-parser-result?0001").unwrap();
+     let source = CookieSource::HTTP;
+     assert_eq!(
+-        storage.cookies_for_url(&url, source).unwrap(),
++        storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)).unwrap(),
+         "foo4=bar; foo3=value; foo3=bar; foo4=value; foo2=value"
+     );
+ }
+@@ -412,13 +412,13 @@
+     // Add all cookies to the store
+     for str_cookie in set_cookies {
+         let cookie = ServoCookie::from_cookie_string(str_cookie, &url, source).unwrap();
+-        storage.push(cookie, &url, source);
++        storage.push(cookie, &url, &CookiePlace::at_the_top(&url, source));
+     }
+ 
+     // Get cookies for the test location
+     let url = ServoUrl::parse(final_location).unwrap();
+     storage
+-        .cookies_for_url(&url, source)
++        .cookies_for_url(&url, &CookiePlace::at_the_top(&url, source))
+         .unwrap_or(String::new())
+ }
+ 
+@@ -556,14 +556,14 @@
+ 
+     add_cookie_to_storage(&mut storage, &url, "foo=bar");
+     assert_eq!(
+-        storage.cookies_for_url(&url, source).as_deref(),
++        storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)).as_deref(),
+         Some("foo=bar")
+     );
+ 
+     storage.clear_storage(Some(&url));
+ 
+     storage.remove_expired_cookies_for_url(&url);
+-    assert_eq!(storage.cookies_for_url(&url, source), None);
++    assert_eq!(storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)), None);
+ }
+ 
+ #[test]
+@@ -579,8 +579,8 @@
+     storage.clear_storage(None);
+ 
+     assert!(storage.cookie_site_descriptors().is_empty());
+-    assert_eq!(storage.cookies_for_url(&url, source), None);
+-    assert_eq!(storage.cookies_for_url(&other_url, source), None);
++    assert_eq!(storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)), None);
++    assert_eq!(storage.cookies_for_url(&other_url, &CookiePlace::at_the_top(&other_url, source)), None);
+ }
+ 
+ #[test]
+@@ -596,7 +596,7 @@
+ 
+     storage.remove_expired_cookies_for_url(&url);
+     assert_eq!(
+-        storage.cookies_for_url(&url, source).as_deref(),
++        storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)).as_deref(),
+         Some("baz=qux")
+     );
+ }
+@@ -614,9 +614,9 @@
+     storage.delete_cookie_with_name(&url, "foo".to_owned());
+ 
+     storage.remove_all_expired_cookies();
+-    assert_eq!(storage.cookies_for_url(&url, source), None);
++    assert_eq!(storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)), None);
+     assert_eq!(
+-        storage.cookies_for_url(&other_url, source).as_deref(),
++        storage.cookies_for_url(&other_url, &CookiePlace::at_the_top(&other_url, source)).as_deref(),
+         Some("foo=bar")
+     );
+ }
+@@ -633,7 +633,7 @@
+ 
+     // The existing cookie is removed right away, without waiting for expired cookies to be evicted.
+     assert_eq!(
+-        storage.cookies_for_url(&url, source).as_deref(),
++        storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)).as_deref(),
+         Some("baz=qux")
+     );
+ }
+@@ -651,7 +651,7 @@
+         "baz=qux; expires=Sun, 18-Apr-2000 21:06:29 GMT",
+     );
+ 
+-    assert_eq!(storage.cookies_for_url(&url, source), None);
++    assert_eq!(storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)), None);
+ }
+ 
+ #[test]
+@@ -667,7 +667,7 @@
+ 
+     storage.remove_expired_cookies_for_url(&url);
+     assert_eq!(
+-        storage.cookies_for_url(&url, source).as_deref(),
++        storage.cookies_for_url(&url, &CookiePlace::at_the_top(&url, source)).as_deref(),
+         Some("extra1=bar; extra2=bar; extra3=bar; extra4=bar; extra5=bar")
+     );
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/tests/image_cache.rs b/servo-net/tests/image_cache.rs
 --- a/servo-net/tests/image_cache.rs
 +++ b/servo-net/tests/image_cache.rs
@@ -7824,6 +8735,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/websocket_loader.rs b/servo-net/websocket_loader.rs
 --- a/servo-net/websocket_loader.rs
 +++ b/servo-net/websocket_loader.rs
+@@ -24,7 +24,7 @@
+ use http::header::{self, HeaderName, HeaderValue};
+ use log::{debug, trace, warn};
+ use net_traits::request::{RequestBuilder, RequestMode};
+-use net_traits::{CookieSource, MessageData, WebSocketDomAction, WebSocketNetworkEvent};
++use net_traits::{CookiePlace, MessageData, WebSocketDomAction, WebSocketNetworkEvent};
+ use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
+ use servo_base::generic_channel::CallbackSetter;
+ use servo_url::ServoUrl;
 @@ -38,7 +38,7 @@
  use tungstenite::{ClientRequestBuilder, Message};
  
@@ -7840,7 +8760,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 -    if let Some(cookie_list) = cookie_jar.cookies_for_url(&request.url, CookieSource::HTTP) {
 +    if let Some(cookie_list) = cookie_jar.cookies_for_url(
 +        &request.url,
-+        net_traits::cookie_sites::Asked::from(&request).may_set(&request.url),
++        &net_traits::cookie_sites::Asked::from(&request).may_set(&request.url),
 +    ) {
          headers.insert("Cookie", HeaderValue::from_str(&cookie_list)?);
      }
@@ -7849,7 +8769,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      response: &Response,
      resource_url: &ServoUrl,
      protocols: &[String],
-+    cookies_from: CookieSource,
++    cookies_from: &CookiePlace,
  ) -> Result<Option<String>, Error> {
      trace!("processing websocket http response for {}", resource_url);
      let mut protocol_in_use = None;
@@ -7858,7 +8778,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          if let Ok(s) = std::str::from_utf8(cookie_bytes) &&
              let Some(cookie) =
 -                ServoCookie::from_cookie_string(s, resource_url, CookieSource::HTTP)
-+                ServoCookie::from_cookie_string(s, resource_url, cookies_from)
++                ServoCookie::from_cookie_string(s, resource_url, cookies_from.source)
          {
 -            jar.push(cookie, resource_url, CookieSource::HTTP);
 +            jar.push(cookie, resource_url, cookies_from);
@@ -7914,7 +8834,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      };
  
 -    let protocol_in_use = process_ws_response(&http_state, &response, &url, protocols)?;
-+    let protocol_in_use = process_ws_response(&http_state, &response, &url, protocols, cookies_from)?;
++    let protocol_in_use = process_ws_response(&http_state, &response, &url, protocols, &cookies_from)?;
  
      if !initiated_close.load(Ordering::SeqCst) {
          if resource_event_sender

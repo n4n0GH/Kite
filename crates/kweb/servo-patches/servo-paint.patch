@@ -806,7 +806,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          let old_scale = webview_renderer.device_pixels_per_page_pixel();
          let pipeline_id = display_list_info.pipeline_id;
          let details = webview_renderer.ensure_pipeline_details(pipeline_id.into());
-@@ -1075,6 +1335,8 @@
+@@ -1061,7 +1321,12 @@
+         details.install_new_scroll_tree_and_iframes(
+             display_list_info.scroll_tree,
+             display_list_info.iframes,
++            &display_list_info.scrolled_by_script,
+         );
++        // (As in `scroll_node_by_delta`.)
++        for id in &display_list_info.scrolled_by_script {
++            self.scroll_glides.stop(webview_id, *id);
++        }
+         details.viewport_scale = Some(display_list_info.viewport_details.hidpi_scale_factor);
+ 
+         let epoch = display_list_info.epoch.into();
+@@ -1075,6 +1340,8 @@
                  PaintMetricState::Seen(epoch, first_reflow, display_list_info.paint_timing_info);
          }
  
@@ -815,7 +828,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          if details.first_contentful_paint_metric == PaintMetricState::Waiting &&
              display_list_info
                  .paint_timing_report
-@@ -1106,6 +1368,14 @@
+@@ -1101,11 +1368,20 @@
+ 
+         details.animations.handle_new_display_list(
+             display_list_info.caret_property_binding,
++            display_list_info.caret_rect,
+             &self.web_content_animator,
+         );
  
          let mut transaction = Transaction::new();
          let is_root_pipeline = Some(pipeline_id.into()) == webview_renderer.root_pipeline_id;
@@ -830,7 +849,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          if is_root_pipeline && old_scale != webview_renderer.device_pixels_per_page_pixel() {
              self.send_root_pipeline_display_list_in_transaction(&mut transaction);
          }
-@@ -1113,6 +1383,47 @@
+@@ -1113,6 +1389,47 @@
          transaction.set_display_list(epoch, (pipeline_id, built_display_list));
  
          self.update_transaction_with_all_scroll_offsets(&mut transaction);
@@ -878,7 +897,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          self.send_transaction(transaction);
      }
  
-@@ -1160,8 +1471,40 @@
+@@ -1160,8 +1477,40 @@
  
      pub(crate) fn update_images(&mut self, updates: SmallVec<[ImageUpdate; 1]>) {
          let mut txn = Transaction::new();
@@ -919,7 +938,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                  ImageUpdate::AddImage(key, description, data, is_animated_image) => {
                      txn.add_image(
                          key,
-@@ -1179,9 +1522,18 @@
+@@ -1179,9 +1528,18 @@
                      self.frame_delayer.delete_image(key);
                      self.animation_image_cache.remove(&key);
                  },
@@ -940,7 +959,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                      }
                      txn.update_image(key, desc, data.into(), &DirtyRect::All)
                  },
-@@ -1190,6 +1542,10 @@
+@@ -1190,6 +1548,10 @@
                          error!("Could not find image key in image cache.");
                          continue;
                      };
@@ -951,7 +970,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
                      txn.update_image(
                          image_key,
                          desc,
-@@ -1213,9 +1569,17 @@
+@@ -1213,9 +1575,17 @@
  
              self.screenshot_taker
                  .prepare_screenshot_requests_for_render(&*self);
@@ -969,7 +988,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      }
  
      pub(crate) fn delay_new_frames_for_canvas(
-@@ -1262,8 +1626,17 @@
+@@ -1262,8 +1632,17 @@
  
          let mut transaction = Transaction::new();
  
@@ -987,7 +1006,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              ..Default::default()
          };
          transaction.add_font_instance(
-@@ -1359,6 +1732,14 @@
+@@ -1359,6 +1738,14 @@
          if !webview_renderer.set_hidden(hidden) {
              return Ok(());
          }
@@ -1002,7 +1021,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          self.send_root_pipeline_display_list();
          Ok(())
      }
-@@ -1400,6 +1781,8 @@
+@@ -1400,6 +1787,8 @@
              error!("Failed to make the rendering context current: {error:?}");
          }
          self.rendering_context.resize(new_size);
@@ -1011,7 +1030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  
          let new_size = Size2D::new(new_size.width as f32, new_size.height as f32);
          let new_viewport_rect = Rect::from(new_size).to_box2d();
-@@ -1508,6 +1891,8 @@
+@@ -1508,6 +1897,8 @@
              return;
          };
  
@@ -1020,7 +1039,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          let rect = rect.map(|rect| rect.as_device_rect(webview.device_pixels_per_page_pixel()));
          self.screenshot_taker
              .request_screenshot(webview_id, rect, callback);
-@@ -1552,7 +1937,7 @@
+@@ -1552,7 +1943,7 @@
      }
  
      pub(crate) fn handle_new_webrender_frame_ready(&self, repaint_needed: bool) {
@@ -1029,7 +1048,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              self.refresh_cursor()
          }
  
-@@ -1570,7 +1955,7 @@
+@@ -1570,7 +1961,7 @@
      }
  
      pub(crate) fn webviews_needing_repaint(&self) -> Vec<WebViewId> {
@@ -1038,7 +1057,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              self.webview_renderers
                  .values()
                  .map(|webview_renderer| webview_renderer.id)
-@@ -1613,22 +1998,29 @@
+@@ -1613,22 +2004,29 @@
      /// A list of pipelines that should be notified when we are no longer waiting for
      /// canvas images.
      waiting_pipelines: FxHashSet<PipelineId>,
@@ -1070,7 +1089,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      }
  
      pub(crate) fn add_delay(
-@@ -1638,6 +2030,10 @@
+@@ -1638,6 +2036,10 @@
          image_keys: Vec<ImageKey>,
      ) {
          for image_key in image_keys.into_iter() {
@@ -1081,7 +1100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              // If we've already seen the necessary epoch for this image, do not
              // start waiting for it.
              if self
-@@ -1719,3 +2115,111 @@
+@@ -1719,3 +2121,111 @@
  
      fn deregister(&self) {}
  }
@@ -1350,6 +1369,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/pipeline_details.rs b/servo-paint/pipeline_details.rs
 --- a/servo-paint/pipeline_details.rs
 +++ b/servo-paint/pipeline_details.rs
+@@ -12,7 +12,7 @@
+ use servo_base::id::{ContainerTimingID, LCPCandidateID, PipelineId, ScrollTreeNodeId};
+ use style_traits::CSSPixel;
+ use webrender_api::units::{DevicePixel, LayoutRect};
+-use webrender_api::{Epoch as WebRenderEpoch, PipelineId as WebRenderPipelineId};
++use webrender_api::{Epoch as WebRenderEpoch, ExternalScrollId, PipelineId as WebRenderPipelineId};
+ 
+ use crate::painter::PaintMetricState;
+ use crate::web_content_animation::PipelineAnimations;
 @@ -41,6 +41,10 @@
      /// Whether to use less resources by stopping animations.
      pub throttled: bool,
@@ -1369,6 +1397,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
              scroll_tree: ScrollTree::default(),
              first_paint_metric: PaintMetricState::Waiting,
              first_contentful_paint_metric: PaintMetricState::Waiting,
+@@ -114,8 +119,13 @@
+         &mut self,
+         new_scroll_tree: ScrollTree,
+         iframes: FxHashMap<WebRenderPipelineId, (ScrollTreeNodeId, LayoutRect)>,
++        scrolled_by_script: &[ExternalScrollId],
+     ) {
+-        let old_scroll_offsets = self.scroll_tree.scroll_offsets();
++        let mut old_scroll_offsets = self.scroll_tree.scroll_offsets();
++        // (kweb) What script scrolled is where the new tree has it.
++        for id in scrolled_by_script {
++            old_scroll_offsets.remove(id);
++        }
+         self.scroll_tree = new_scroll_tree;
+         self.scroll_tree.set_all_scroll_offsets(&old_scroll_offsets);
+         self.iframes = iframes;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/refresh_driver.rs b/servo-paint/refresh_driver.rs
 --- a/servo-paint/refresh_driver.rs
 +++ b/servo-paint/refresh_driver.rs
@@ -1534,15 +1577,83 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/web_content_animation.rs b/servo-paint/web_content_animation.rs
 --- a/servo-paint/web_content_animation.rs
 +++ b/servo-paint/web_content_animation.rs
-@@ -12,6 +12,7 @@
+@@ -6,12 +6,13 @@
+ use std::rc::Rc;
+ use std::sync::Arc;
+ use std::sync::atomic::{AtomicBool, Ordering};
+-use std::time::Duration;
++use std::time::{Duration, Instant};
+ 
+ use embedder_traits::EventLoopWaker;
  use rustc_hash::FxHashMap;
  use servo_base::id::WebViewId;
  use servo_config::prefs;
-+use webrender_api::units::LayoutTransform;
++use webrender_api::units::{LayoutRect, LayoutTransform};
  use webrender_api::{ColorF, PropertyBindingKey, PropertyValue};
  
  use crate::refresh_driver::TimerRefreshDriver;
-@@ -101,6 +102,29 @@
+@@ -35,6 +36,8 @@
+     caret_visible: Cell<bool>,
+     timer_scheduled: Cell<bool>,
+     need_update: Arc<AtomicBool>,
++    /// (kweb) When the caret was last put somewhere else (`caret_moved`).
++    caret_moved_at: Cell<Option<Instant>>,
+ }
+ 
+ impl WebContentAnimator {
+@@ -48,9 +51,17 @@
+             caret_visible: Cell::new(true),
+             timer_scheduled: Default::default(),
+             need_update: Default::default(),
++            caret_moved_at: Default::default(),
+         }
+     }
+ 
++    /// (kweb) The caret is seen where it is now, and its blinking begins anew, as in other
++    /// browsers. It blinked on through typing: a letter in its dark half came without a caret.
++    fn caret_moved(&self) {
++        self.caret_visible.set(true);
++        self.caret_moved_at.set(Some(Instant::now()));
++    }
++
+     pub(crate) fn schedule_timer_if_necessary(&self) {
+         if self.timer_scheduled.get() {
+             return;
+@@ -59,11 +70,14 @@
+         let Some(caret_blink_time) = prefs::get().editing_caret_blink_time() else {
+             return;
+         };
++        self.schedule_timer(caret_blink_time);
++    }
+ 
++    fn schedule_timer(&self, after: Duration) {
+         let event_loop_waker = self.event_loop_waker.clone();
+         let need_update = self.need_update.clone();
+         self.timer_refresh_driver.queue_timer(
+-            caret_blink_time,
++            after,
+             Box::new(move || {
+                 need_update.store(true, Ordering::Relaxed);
+                 event_loop_waker.wake();
+@@ -79,6 +93,17 @@
+             return false;
+         }
+ 
++        // (kweb) The caret has moved since this was arranged: its time is counted from then.
++        if let Some(moved_at) = self.caret_moved_at.take() &&
++            let Some(left) = prefs::get()
++                .editing_caret_blink_time()
++                .and_then(|time| time.checked_sub(moved_at.elapsed()))
++        {
++            self.need_update.store(false, Ordering::Relaxed);
++            self.schedule_timer(left);
++            return false;
++        }
++
+         let mut anything_updated = false;
+         for renderer in webview_renderers.values() {
+             renderer.for_each_connected_pipeline(&mut |pipeline_details| {
+@@ -101,6 +126,29 @@
          true
      }
  
@@ -1572,10 +1683,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub(crate) fn values(
          &self,
          webview_renderers: &FxHashMap<WebViewId, WebViewRenderer>,
-@@ -124,6 +148,10 @@
+@@ -124,6 +172,12 @@
  #[derive(Default)]
  pub(crate) struct PipelineAnimations {
      caret: RefCell<Option<CaretAnimation>>,
++    /// (kweb) Where it is.
++    caret_rect: Cell<Option<LayoutRect>>,
 +    /// (kweb) The values layout sent for its property bindings since its last display list
 +    /// (which has the values of when it was built).
 +    bound_transforms: RefCell<FxHashMap<u64, LayoutTransform>>,
@@ -1583,7 +1696,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
  }
  
  impl PipelineAnimations {
-@@ -146,11 +174,20 @@
+@@ -146,17 +200,30 @@
          Some(maybe_caret.as_ref()?.value(caret_visible))
      }
  
@@ -1596,6 +1709,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
      pub(crate) fn handle_new_display_list(
          &self,
          caret_property_binding: Option<(PropertyBindingKey<ColorF>, ColorF)>,
++        caret_rect: Option<LayoutRect>,
          web_content_animator: &WebContentAnimator,
      ) {
 +        // (kweb) The display list has the values of now.
@@ -1604,6 +1718,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-pai
          let Some(caret_blink_time) = prefs::get().editing_caret_blink_time() else {
              return;
          };
+ 
+         *self.caret.borrow_mut() = match caret_property_binding {
+             Some((caret_property_key, original_caret_color)) => {
++                if self.caret_rect.replace(caret_rect) != caret_rect {
++                    web_content_animator.caret_moved();
++                }
+                 web_content_animator.schedule_timer_if_necessary();
+                 Some(CaretAnimation {
+                     caret_property_key,
+@@ -166,7 +233,10 @@
+                         as usize,
+                 })
+             },
+-            None => None,
++            None => {
++                self.caret_rect.set(None);
++                None
++            },
+         }
+     }
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-paint/webview_renderer.rs b/servo-paint/webview_renderer.rs
 --- a/servo-paint/webview_renderer.rs
 +++ b/servo-paint/webview_renderer.rs

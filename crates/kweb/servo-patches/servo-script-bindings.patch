@@ -1890,14 +1890,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if self.descriptor.hasNamedPropertiesObject():
              assert not self.haveUnscopables
  
-@@ -4034,11 +4164,16 @@
+@@ -4034,11 +4164,18 @@
                  )
              else:
                  code.append(CGGeneric("interface_proto.set(GetRealmFunctionPrototype(cx));"))
-+            # (kweb) An object of an interface that is for secure pages only can be had on
-+            # others too (`canvas.getContext("webgpu")`). Its name isn't there for that.
-+            secure = self.descriptor.interface.getExtendedAttribute("SecureContext")
-+            shown = "ConstructorEnabled::<D>(cx, global)" if secure else "true"
++            # (kweb) An object of an interface that isn't for this page can be had all the
++            # same: of one that is for secure pages only (`canvas.getContext("webgpu")`), or
++            # that is left out by a preference or under the Firefox name (a long task's
++            # timing, which the browser makes itself). Its name isn't there for that: it came
++            # up on the global as soon as there was one.
++            shown = "ConstructorEnabled::<D>(cx, global)" if self.descriptor.register else "true"
              code.append(
                  CGGeneric(f"""
  assert!(!interface_proto.is_null());
@@ -1907,7 +1909,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  create_noncallback_interface_object::<D>(cx,
                                      global,
                                      interface_proto.handle(),
-@@ -4050,6 +4185,7 @@
+@@ -4050,6 +4187,7 @@
                                      {properties["name"]},
                                      {properties["length"]},
                                      {properties["legacyWindowAliases"]},
@@ -1915,7 +1917,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                                      interface.handle_mut());
  assert!(!interface.is_null());""")
              )
-@@ -4078,8 +4214,16 @@
+@@ -4078,8 +4216,16 @@
                      defineFn = "JS_DefinePropertyById2"
                      prop = "iteratorId.handle()"
                      enumFlags = "0 as u32"  # Not enumerable, per spec.
@@ -1933,7 +1935,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  else:
                      getSymbolJSID = None
                      defineFn = "JS_DefineProperty"
-@@ -4546,6 +4690,7 @@
+@@ -4546,6 +4692,7 @@
          self.arguments = arguments
          self.argCount = len(arguments)
          cgThings: list[CGThing] = []
@@ -1941,7 +1943,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          cgThings.extend(
              [
                  CGArgumentConverter(
-@@ -4555,6 +4700,8 @@
+@@ -4555,6 +4702,8 @@
                      self.getArgc(),
                      self.descriptor,
                      invalidEnumValueFatal=methodType != MethodType.Setter,
@@ -1950,7 +1952,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  )
                  for i in range(argConversionStartsAt, self.argCount)
              ]
-@@ -4605,7 +4752,7 @@
+@@ -4605,7 +4754,7 @@
          return "argc"
  
      def getArguments(self) -> list[tuple[IDLArgument | FakeArgument, str]]:
@@ -1959,7 +1961,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      def isFallible(self) -> bool:
          return "infallible" not in self.extendedAttributes
-@@ -4864,10 +5011,10 @@
+@@ -4864,10 +5013,10 @@
              let cx = &mut cx;
              return exception_to_promise(cx, (*args).rval());
              """,
@@ -1974,7 +1976,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      @staticmethod
      def makeNativeName(descriptor: Descriptor, m: IDLMethod) -> str:
-@@ -5989,7 +6136,7 @@
+@@ -5989,7 +6138,7 @@
              Err(_) => Err(()),
              Ok((None, search)) => {{
                  Ok(ConversionResult::Failure(
@@ -1983,7 +1985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ))
              }}
              Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
-@@ -8295,6 +8442,8 @@
+@@ -8295,6 +8444,8 @@
                      isMember="Dictionary",
                      defaultValue=member.defaultValue,
                      exceptionCode="return Err(());\n",
@@ -1992,7 +1994,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ),
              )
              for member in dictionary.members
-@@ -8554,8 +8703,10 @@
+@@ -8554,8 +8705,10 @@
          assert (member.defaultValue is None) == (default is None)
          if not member.optional:
              assert default is None
@@ -2004,7 +2006,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )
          elif not default:
              default = "None"
-@@ -8634,6 +8785,9 @@
+@@ -8634,6 +8787,9 @@
      elif type.isSequence():
          tracedType, conversionCode = getTracingConversion(innerContainerType(type), resolvedType)
          if conversionCode is not None:
@@ -2014,7 +2016,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return (tracedType, f".into_iter().map(|val| val{conversionCode}).collect()")
  
      elif type.isGeckoInterface():
-@@ -9800,15 +9954,21 @@
+@@ -9800,15 +9956,21 @@
                  // Returns itself per https://webidl.spec.whatwg.org/#es-set-add
                  let result = this;
                  """,
@@ -2045,7 +2047,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  let result = ${trt}::${method}(this, cx, arg0);
                  """,
                      trt=trait,
-@@ -9905,6 +10065,22 @@
+@@ -9905,6 +10067,22 @@
      return "_".join(m.group(0).upper() for m in re.finditer("[A-Z][a-z]*", s))
  
  
@@ -2068,7 +2070,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  def process_arg(expr: str, arg: IDLArgument | FakeArgument) -> str:
      if arg.type.isGeckoInterface() and not arg.type.unroll().inner.isCallback():
          if arg.variadic or arg.type.isSequence():
-@@ -10197,12 +10373,12 @@
+@@ -10197,12 +10375,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
@@ -8489,7 +8491,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PermissionStatus.webidl b/servo-script-bindings/webidls/PermissionStatus.webidl
 --- a/servo-script-bindings/webidls/PermissionStatus.webidl
 +++ b/servo-script-bindings/webidls/PermissionStatus.webidl
-@@ -32,6 +32,8 @@
+@@ -27,11 +27,15 @@
+   "bluetooth",
+   "persistent-storage",
+   "screen-wake-lock",
++  // (kweb) <https://privacycg.github.io/storage-access/#permissions-integration>
++  "storage-access",
+   "gamepad",
+ };
  
  [Pref="dom_permissions_enabled", Exposed=(Window,Worker)]
  interface PermissionStatus : EventTarget {
@@ -13682,10 +13691,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/WorkerNavigator.webidl b/servo-script-bindings/webidls/WorkerNavigator.webidl
 --- a/servo-script-bindings/webidls/WorkerNavigator.webidl
 +++ b/servo-script-bindings/webidls/WorkerNavigator.webidl
-@@ -17,3 +17,8 @@
+@@ -17,3 +17,13 @@
    [Pref="dom_permissions_enabled"] readonly attribute Permissions permissions;
  };
  
++// (kweb) https://w3c.github.io/gpc/#the-globalprivacycontrol-property
++partial interface WorkerNavigator {
++  readonly attribute boolean globalPrivacyControl;
++};
++
 +// https://w3c.github.io/ServiceWorker/#navigator-serviceworker
 +partial interface WorkerNavigator {
 +  [SecureContext, SameObject, Pref="dom_serviceworker_enabled"]
