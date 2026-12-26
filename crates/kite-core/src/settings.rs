@@ -218,7 +218,7 @@ pub fn defaults() -> Map<String, Value> {
         // when the engine starts.
         "engine.kwebGpu": true,
         // Pages may use the graphics card themselves, by WebGPU. Off, as in Firefox on Linux,
-        // which kweb says it is. Read when the engine starts; needs `engine.kwebProcesses`.
+        // which kweb says it is. For pages loaded from then on; needs `engine.kwebProcesses`.
         "engine.kwebWebGpu": false,
         // Form controls in kweb's pages drawn as the desktop's are (Breeze), where a
         // page does not style them itself; and in the desktop's accent colour (off:

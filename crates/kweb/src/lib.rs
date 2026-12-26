@@ -308,8 +308,9 @@ pub struct Config {
     /// The pages of each site run in a process of their own. The program has to call
     /// [`page_process::be_one_if_asked`] first of all then.
     pub page_processes: bool,
-    /// Pages have WebGPU (`navigator.gpu`). Only with [`Self::page_processes`]: what
-    /// talks to the graphics card for them is a process of its own too.
+    /// Pages have WebGPU (`navigator.gpu`), as it starts: [`set_webgpu`]. Only with
+    /// [`Self::page_processes`]: what talks to the graphics card for them is a process of
+    /// its own too.
     pub webgpu: bool,
 }
 
@@ -1449,6 +1450,14 @@ pub fn set_local_storage(enabled: bool) {
 /// it, and workers that run end.
 pub fn set_service_workers(enabled: bool) {
     net_traits::service_workers::set_on(enabled);
+}
+
+/// Whether pages have WebGPU ([`Config::webgpu`]). Can be called at any time: pages loaded from
+/// then on follow it.
+pub fn set_webgpu(on: bool) {
+    let mut preferences = servo_config::prefs::get().clone();
+    preferences.dom_webgpu_enabled = on && page_process::are_elsewhere();
+    servo_config::prefs::set(preferences);
 }
 
 /// A site's service worker, as it is registered.

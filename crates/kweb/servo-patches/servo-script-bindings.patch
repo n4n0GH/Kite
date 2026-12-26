@@ -8589,6 +8589,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +[LegacyNoInterfaceObject, Exposed=Window]
 +interface PlaceholderCanvas {
 +};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PopStateEvent.webidl b/servo-script-bindings/webidls/PopStateEvent.webidl
+--- a/servo-script-bindings/webidls/PopStateEvent.webidl
++++ b/servo-script-bindings/webidls/PopStateEvent.webidl
+@@ -7,8 +7,10 @@
+ interface PopStateEvent : Event {
+   [Throws] constructor(DOMString type, optional PopStateEventInit eventInitDict = {});
+   readonly attribute any state;
++  readonly attribute boolean hasUAVisualTransition;
+ };
+ 
+ dictionary PopStateEventInit : EventInit {
+   any state = null;
++  boolean hasUAVisualTransition = false;
+ };
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/PopupBlockedEvent.webidl b/servo-script-bindings/webidls/PopupBlockedEvent.webidl
 --- a/servo-script-bindings/webidls/PopupBlockedEvent.webidl
 +++ b/servo-script-bindings/webidls/PopupBlockedEvent.webidl

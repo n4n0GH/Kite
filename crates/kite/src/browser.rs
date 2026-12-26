@@ -1312,6 +1312,8 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         "web.spellcheck" | "web.spellcheckLanguages" | "web.spellcheckWords" => crate::kwebview::spelling_changed(),
         #[cfg(feature = "kweb")]
         "engine.kwebHardwareVideo" => kweb::set_hardware_video_decoding(v.as_bool().unwrap_or(true)),
+        #[cfg(feature = "kweb")]
+        "engine.kwebWebGpu" => kweb::set_webgpu(v.as_bool().unwrap_or(false)),
         "engine.kwebWidevine" => kweb::set_widevine(v.as_bool().unwrap_or(true)),
         "engine.kwebCrossOriginIsolation" => crate::kwebview::cross_origin_isolation_changed(),
         "privacy.webrtc" | "privacy.webrtcPublicOnly" => crate::kwebview::web_rtc_changed(),

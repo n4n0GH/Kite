@@ -146,8 +146,16 @@ fn end(code: i32) -> ! {
     unsafe { libc::_exit(code) }
 }
 
+static ELSEWHERE: AtomicBool = AtomicBool::new(false);
+
+/// In Kite's process: whether the pages of each site have one of their own.
+pub(crate) fn are_elsewhere() -> bool {
+    ELSEWHERE.load(Ordering::SeqCst)
+}
+
 /// In Kite's process, before the engine is built.
 pub(crate) fn pages_elsewhere() {
+    ELSEWHERE.store(true, Ordering::SeqCst);
     kweb_bridge::pages_elsewhere(&known());
     kweb_bridge::tell_at_start(crate::page_sandbox::arguments);
     webgpu::kite::tell_at_start(crate::page_sandbox::graphics_arguments);

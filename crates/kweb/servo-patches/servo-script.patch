@@ -38769,6 +38769,58 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        self.event.IsTrusted()
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/popstateevent.rs b/servo-script/dom/event/popstateevent.rs
+--- a/servo-script/dom/event/popstateevent.rs
++++ b/servo-script/dom/event/popstateevent.rs
+@@ -28,6 +28,8 @@
+     event: Event,
+     #[ignore_malloc_size_of = "Defined in rust-mozjs"]
+     state: Heap<JSVal>,
++    /// (kweb) Never so of its own: Kite shows no picture of a page while it goes back.
++    has_ua_visual_transition: std::cell::Cell<bool>,
+ }
+ 
+ impl PopStateEvent {
+@@ -35,6 +37,7 @@
+         PopStateEvent {
+             event: Event::new_inherited(),
+             state: Heap::default(),
++            has_ua_visual_transition: Default::default(),
+         }
+     }
+ 
+@@ -84,7 +87,7 @@
+         type_: DOMString,
+         init: &PopStateEventInit,
+     ) -> Fallible<DomRoot<PopStateEvent>> {
+-        Ok(PopStateEvent::new(
++        let event = PopStateEvent::new(
+             cx,
+             window,
+             proto,
+@@ -92,7 +95,9 @@
+             init.parent.bubbles,
+             init.parent.cancelable,
+             init.state.as_handle_value(),
+-        ))
++        );
++        event.has_ua_visual_transition.set(init.hasUAVisualTransition);
++        Ok(event)
+     }
+ 
+     /// <https://html.spec.whatwg.org/multipage/#dom-popstateevent-state>
+@@ -100,6 +105,11 @@
+         retval.set(self.state.get())
+     }
+ 
++    /// <https://html.spec.whatwg.org/multipage/#dom-popstateevent-hasuavisualtransition>
++    fn HasUAVisualTransition(&self) -> bool {
++        self.has_ua_visual_transition.get()
++    }
++
+     /// <https://dom.spec.whatwg.org/#dom-event-istrusted>
+     fn IsTrusted(&self) -> bool {
+         self.event.IsTrusted()
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/event/snapevent.rs b/servo-script/dom/event/snapevent.rs
 --- a/servo-script/dom/event/snapevent.rs
 +++ b/servo-script/dom/event/snapevent.rs
@@ -57928,7 +57980,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if document
                  .event_handler()
                  .alternate_action_keyboard_modifier_active()
-@@ -461,9 +490,9 @@
+@@ -443,11 +472,13 @@
+             let history_handling = if window_open_type != WindowOpenType::ExistingOrNone {
+                 NavigationHistoryBehavior::Replace
+             } else {
+-                NavigationHistoryBehavior::Push
++                // (kweb: not always one of its own. A link to where the page is takes the place
++                // of its entry.)
++                NavigationHistoryBehavior::Auto
+             };
+             (maybe_chosen, history_handling)
+         },
+-        None => (Some(source), NavigationHistoryBehavior::Push),
++        None => (Some(source), NavigationHistoryBehavior::Auto),
+     };
+ 
+     // Step 8: If targetNavigable is null, then return.
+@@ -461,9 +492,9 @@
          // Step 9: Let urlString be the result of applying the URL serializer to urlRecord.
          // TODO: Implement this.
  
@@ -57941,7 +58009,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 10: If hyperlinkSuffix is non-null, then append it to urlString.
          if let Some(suffix) = hyperlink_suffix {
-@@ -478,10 +507,16 @@
+@@ -478,10 +509,16 @@
  
          // Step 12: If subject's link types includes the noreferrer keyword, then set
          //          referrerPolicy to "no-referrer".
@@ -57959,7 +58027,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
  
          // Step 13: Navigate targetNavigable to urlString using subject's node document,
-@@ -507,5 +542,29 @@
+@@ -507,5 +544,29 @@
          );
          debug!("following hyperlink to {}", load_data.url);
          navigate(cx, target_window, history_handling, false, load_data);
@@ -64453,7 +64521,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/navigation.rs b/servo-script/dom/navigationapi/navigation.rs
 --- a/servo-script/dom/navigationapi/navigation.rs
 +++ b/servo-script/dom/navigationapi/navigation.rs
-@@ -0,0 +1,1041 @@
+@@ -0,0 +1,1042 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -64970,7 +65038,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // Step 12. A traversal cannot be canceled (here).
 +        let cancelable = navigation_type != NavigationType::Traverse;
 +        // Step 14. hashChange.
-+        let hash_change = navigation_type != NavigationType::Traverse &&
++        // > […] event's classic history API state is null […]
++        let hash_change = classic_state.is_none() &&
 +            destination.same_document() &&
 +            url.as_url()[..url::Position::AfterQuery] ==
 +                current_url.as_url()[..url::Position::AfterQuery] &&
@@ -115120,7 +115189,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.state_id.set(state_id);
          let serialized_data = match state_id {
              Some(state_id) => {
-@@ -150,6 +243,11 @@
+@@ -150,15 +243,15 @@
              },
          }
  
@@ -115132,7 +115201,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: Queue events on DOM Manipulation task source if non-blocking flag is set.
          // Step 16.1
          if state_changed {
-@@ -176,6 +274,37 @@
+-            PopStateEvent::dispatch_jsval(
+-                cx,
+-                self.window.upcast::<EventTarget>(),
+-                &self.window,
+-                self.state.as_handle_value(),
+-            );
++            self.fire_popstate(cx);
+         }
+ 
+         // Step 16.3
+@@ -176,6 +269,65 @@
                  .upcast::<Event>()
                  .fire(cx, self.window.upcast::<EventTarget>());
          }
@@ -115167,10 +115246,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if structuredclone::read(cx, self.window.as_global_scope(), data, state.handle_mut()).is_ok() {
 +            self.state.set(state.get());
 +        }
++    }
++
++    /// (kweb) The document goes to a fragment of itself: to an entry of its own, or in place of
++    /// the one it is at, whose state is null.
++    pub(crate) fn at_a_fragment(&self, url: &ServoUrl, push: bool) -> HistoryStateId {
++        let state_id = HistoryStateId::new();
++        let before = self.state_id.replace(Some(state_id));
++        self.state.set(NullValue());
++        let url = url.clone();
++        let entry = if push {
++            ScriptToConstellationMessage::PushHistoryState(state_id, url)
++        } else {
++            ScriptToConstellationMessage::ReplaceHistoryState(state_id, url)
++        };
++        let _ = self.window.as_global_scope().script_to_constellation_chan().send(entry);
++        if !push && let Some(before) = before {
++            self.remove_states(vec![before]);
++        }
++        state_id
++    }
++
++    pub(crate) fn fire_popstate(&self, cx: &mut JSContext) {
++        PopStateEvent::dispatch_jsval(
++            cx,
++            self.window.upcast::<EventTarget>(),
++            &self.window,
++            self.state.as_handle_value(),
++        );
      }
  
      pub(crate) fn remove_states(&self, states: Vec<HistoryStateId>) {
-@@ -207,6 +336,10 @@
+@@ -207,6 +359,10 @@
          // TODO: Step 3 Optionally abort these steps
          // https://github.com/servo/servo/issues/19159
  
@@ -115181,7 +115288,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 4. Let serializedData be StructuredSerializeForStorage(data). Rethrow any exceptions.
          let serialized_data = structuredclone::write(cx, data, None)?;
  
-@@ -226,8 +359,14 @@
+@@ -226,8 +382,14 @@
                  // Step 6.3 If document cannot have its URL rewritten to newURL,
                  // then throw a "SecurityError" DOMException.
                  if !Self::can_have_url_rewritten(&document_url, &url) {
@@ -115197,7 +115304,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      )));
                  }
  
-@@ -236,6 +375,47 @@
+@@ -236,6 +398,47 @@
              None => document.url(),
          };
  
@@ -115245,7 +115352,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 8
          let state_id = match push_or_replace {
              PushOrReplace::Push => {
-@@ -276,8 +456,22 @@
+@@ -276,8 +479,22 @@
          // TODO: Step 9 Update current entry to represent a GET request
          // https://github.com/servo/servo/issues/19156
  
@@ -115269,7 +115376,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 11
          rooted!(&in(cx) let mut state = UndefinedValue());
-@@ -295,15 +489,22 @@
+@@ -295,15 +512,22 @@
          // Step 12
          self.state.set(state.get());
  
@@ -115295,7 +115402,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 2. If targetURL and documentURL differ in their scheme, username,
          // password, host, or port components, then return false.
          if target_url.scheme() != document_url.scheme() ||
-@@ -339,6 +540,21 @@
+@@ -339,6 +563,21 @@
  }
  
  impl HistoryMethods<crate::DomTypeHolder> for History {
@@ -118179,6 +118286,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
  
          // Step 15. If windowType is either "new and unrestricted" or "new with no opener":
+@@ -639,7 +671,7 @@
+                 navigate(
+                     cx,
+                     target_window,
+-                    NavigationHistoryBehavior::Push,
++                    NavigationHistoryBehavior::Auto,
+                     false,
+                     load_data,
+                 );
 @@ -703,6 +735,8 @@
              // is likely a specification bug.
              // See <https://github.com/whatwg/html/issues/12839>
@@ -134127,18 +134243,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      // Step 6. Let historyEntry be a new session history entry, with
      // Step 7. Let entryToReplace be navigable's active session history entry if historyHandling is "replace", otherwise null.
-@@ -365,6 +415,10 @@
+@@ -350,21 +400,28 @@
+     // Step 10. Let scriptHistoryLength be history's length.
+     // Step 11. If historyHandling is "push", then:
+     // Step 13. Set navigable's active session history entry to historyEntry.
+-    window.send_to_constellation(ScriptToConstellationMessage::NavigatedToFragment(
+-        url.clone(),
+-        history_handling,
+-    ));
++    // (kweb) An entry as `pushState` and `replaceState` make them, with a state of its own, which
++    // is null: `history.state` stayed the one of the entry before, and an address that was
++    // replaced (`location.replace("#…")`) was the old one again after a step back and forth.
++    let history = window.History(cx);
++    let state_id = history.at_a_fragment(url, push);
+     // Step 12. Set navigable's active document's URL to url.
+     let old_url = doc.url();
+     doc.set_url(url.clone());
+     // Step 14. Update document for history step application given navigable's active document,
+     // historyEntry, true, scriptHistoryIndex, scriptHistoryLength, and historyHandling.
++    // (kweb) The navigation API's entries, then `popstate`, which Servo did not fire here: apps
++    // that go by addresses with a "#" wait for nothing else (the menu of a FRITZ!Box did nothing).
++    navigation.update_entries_for_same_document(cx, push, url.clone(), Some(state_id));
++    history.fire_popstate(cx);
+     doc.update_document_for_history_step_application(&old_url, url);
+     // Step 15. Scroll to the fragment given navigable's active document.
+     let Some(fragment) = url.fragment() else {
          unreachable!("Must always have a fragment");
      };
      doc.scroll_to_the_fragment(cx, fragment);
-+    // (kweb) The navigation API entries, and the navigation finished.
-+    let state_id = window.History(cx).state_id();
-+    navigation.update_entries_for_same_document(cx, push, url.clone(), state_id);
++    // (kweb) The navigation finished.
 +    navigation.same_document_navigation_committed(cx, NavigateOutcome::Continue);
      // Step 16. Let traversable be navigable's traversable navigable.
      // TODO
      // Step 17. Append the following session history synchronous navigation steps involving navigable to traversable:
-@@ -380,6 +434,37 @@
+@@ -380,6 +437,37 @@
      mut load_data: LoadData,
  ) {
      let document = window.Document();
@@ -134176,7 +134314,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      // <https://html.spec.whatwg.org/multipage/#process-a-navigate-fetch>
      if force_reload {
-@@ -460,6 +545,40 @@
+@@ -417,7 +505,10 @@
+         // Note: `targetNavigable` is not actually defined in the spec, "active document" is
+         // assumed to be the correct reference based on WPT results
+         if let LoadOrigin::Script(initiator_origin) = initiator_origin_snapshot {
+-            if load_data.url == document.url() && initiator_origin.same_origin(&*document.origin())
++            // (kweb: not one that sends something, as Firefox and Chromium do it.)
++            if load_data.url == document.url() &&
++                load_data.data.is_none() &&
++                initiator_origin.same_origin(&*document.origin())
+             {
+                 NavigationHistoryBehavior::Replace
+             } else {
+@@ -446,7 +537,9 @@
+     // Step 14. If all of the following are true:
+     // > documentResource is null;
+     // > response is null;
+-    if !force_reload
++    // (kweb: the first was not looked at. A form sent to the page's own address and a "#…" went
++    // nowhere, as those of a FRITZ!Box do.)
++    if !force_reload && load_data.data.is_none()
+         // > url equals navigable's active session history entry's URL with exclude fragments set to true; and
+         && load_data.url.as_url()[..Position::AfterQuery] ==
+             document.url().as_url()[..Position::AfterQuery]
+@@ -460,6 +553,40 @@
          return;
      }
  
@@ -134217,7 +134378,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // Step 15. If navigable's parent is non-null, then set navigable's is delaying load events to true.
      let window_proxy = window.window_proxy();
      if window_proxy.parent().is_some() {
-@@ -566,6 +685,7 @@
+@@ -566,6 +693,7 @@
      // given navigable, "navigate", sourceSnapshotParams, targetSnapshotParams,
      // userInvolvement, navigationId, navigationParams, cspNavigationType,
      // with allowPOST set to true and completionSteps set to the following step:
@@ -134225,7 +134386,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      window.send_to_constellation(ScriptToConstellationMessage::LoadUrl(
          load_data,
          history_handling,
-@@ -573,6 +693,52 @@
+@@ -573,6 +701,52 @@
      ));
  }
  

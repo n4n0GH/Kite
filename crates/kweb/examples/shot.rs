@@ -514,6 +514,8 @@ fn main() {
                     println!("{at:>6} ms  small window had {video_pictures} pictures");
                     view.small_window_closed(what == "videoclose");
                 }
+                // (The setting for WebGPU, turned while pages are open.)
+                "gpuon" | "gpuoff" => kweb::set_webgpu(what == "gpuon"),
                 "reload" => view.reload(),
                 "reloadanew" => view.reload_anew(),
                 // ("swlist"; "swfire 0 <event>": at each service worker there is, "swuser": as the

@@ -6522,7 +6522,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      pub fn push_diff(&mut self, diff: SessionHistoryDiff) -> Vec<SessionHistoryDiff> {
          debug!("pushing a past entry; removing future");
          self.past.push(diff);
-@@ -50,6 +70,85 @@
+@@ -50,17 +70,98 @@
          }
      }
  
@@ -6608,7 +6608,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      pub fn replace_history_state(
          &mut self,
          pipeline_id: PipelineId,
-@@ -128,6 +227,9 @@
+         history_state_id: HistoryStateId,
+         url: ServoUrl,
+     ) {
++        // (kweb) The step that led to this entry and the one that leads on from it are the last of
++        // each. (It was the first, of a document's earliest entries.)
+         if let Some(SessionHistoryDiff::Pipeline {
+             new_history_state_id,
+             new_url,
+             ..
+-        }) = self.past.iter_mut().find(|diff| match diff {
++        }) = self.past.iter_mut().rev().find(|diff| match diff {
+             SessionHistoryDiff::Pipeline {
+                 pipeline_reloader: NeedsToReload::No(id),
+                 ..
+@@ -75,7 +176,7 @@
+             old_history_state_id,
+             old_url,
+             ..
+-        }) = self.future.iter_mut().find(|diff| match diff {
++        }) = self.future.iter_mut().rev().find(|diff| match diff {
+             SessionHistoryDiff::Pipeline {
+                 pipeline_reloader: NeedsToReload::No(id),
+                 ..
+@@ -128,6 +229,9 @@
  
      /// The size and hidpi scale factor of the viewport for the browsing context.
      pub viewport_details: ViewportDetails,
@@ -6618,7 +6641,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  }
  
  /// Represents a pipeline or discarded pipeline in a history entry.
-@@ -183,6 +285,9 @@
+@@ -183,6 +287,9 @@
  pub enum SessionHistoryDiff {
      /// Represents a diff where the active pipeline of an entry changed.
      BrowsingContext {
@@ -6628,7 +6651,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          /// The browsing context whose pipeline changed
          browsing_context_id: BrowsingContextId,
          /// The previous pipeline (used when traversing into the past)
-@@ -192,6 +297,8 @@
+@@ -192,6 +299,8 @@
      },
      /// Represents a diff where the active state of a pipeline changed.
      Pipeline {
@@ -6637,7 +6660,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          /// The pipeline whose history state changed.
          pipeline_reloader: NeedsToReload,
          /// The old history state id.
-@@ -204,6 +311,8 @@
+@@ -204,6 +313,8 @@
          new_url: ServoUrl,
      },
      Hash {
@@ -6646,7 +6669,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          pipeline_reloader: NeedsToReload,
          old_url: ServoUrl,
          new_url: ServoUrl,
-@@ -211,6 +320,15 @@
+@@ -211,6 +322,15 @@
  }
  
  impl SessionHistoryDiff {
@@ -6662,7 +6685,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Returns the old pipeline id if that pipeline is still alive, otherwise returns `None`
      pub fn alive_old_pipeline(&self) -> Option<PipelineId> {
          match *self {
-@@ -275,3 +393,97 @@
+@@ -275,3 +395,97 @@
          }
      }
  }
