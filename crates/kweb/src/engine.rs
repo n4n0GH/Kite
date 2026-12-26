@@ -1392,7 +1392,8 @@ fn watch_network(id: servo::WebViewId, shared: Option<Arc<Shared>>) {
 
 /// `KWEB_NET_LOG=<file>`: every view's requests written to a file, for tests: the
 /// answer's status and address, then its length (and, for addresses that contain
-/// `KWEB_NET_LOG_SHOW`, the start of the content); and what was blocked.
+/// `KWEB_NET_LOG_SHOW`, the start of the content); and what was blocked. With
+/// `KWEB_NET_SAVE=<folder>`, the content of the answers too.
 fn net_log_file() -> Option<&'static std::sync::Mutex<std::fs::File>> {
     static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
     FILE.get_or_init(|| {
@@ -1449,6 +1450,11 @@ fn net_log(observed: &net::kweb_observer::Observed) {
         }
         Observed::Finished { id, content, length, .. } => {
             let url = URLS.lock().ok().and_then(|u| u.iter().find(|(i, _)| i == id).map(|(_, u)| u.clone()));
+            // `KWEB_NET_SAVE=<folder>`: the content of every answer as a file named by its
+            // number (the log tells the address), to look at a site offline.
+            if let Some(folder) = std::env::var_os("KWEB_NET_SAVE") {
+                let _ = std::fs::write(std::path::Path::new(&folder).join(id.to_string()), content);
+            }
             let mut line = format!("done {id} {length}");
             if let (Some(show), Some(url)) = (&show, &url) {
                 if url.contains(show.as_str()) {

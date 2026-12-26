@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(__dirname + '/../src/js/adblock_content.js', 'utf8');
 
-function load(plan = {}, host = 'news.test', made = []) {
+function load(plan = {}, host = 'news.test', made = [], over = {}) {
   let api = null;
   const sent = [];
   const sandbox = {
@@ -26,6 +26,8 @@ function load(plan = {}, host = 'news.test', made = []) {
       querySelectorAll: () => [],
     },
   };
+  Object.assign(sandbox, over);
+  Object.assign(sandbox.document, over.page);
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox);
@@ -278,4 +280,64 @@ test('selectors that come later hold what they name', () => {
   w.sandbox.__kiteAbFill(w.sent[0].f, ['.sponsor']);
   assert.deepStrictEqual(old.decl, { display: 'none', priority: 'important' });
   assert.deepStrictEqual(w.queries, ['.sponsor']);
+});
+
+// A page being read, with HTML filters: what `reads` hands on, as the parser would.
+function reading(html) {
+  const seen = { observers: [], listeners: {} };
+  load({ html }, 'news.test', [], {
+    MutationObserver: class {
+      constructor(f) { this.f = f; seen.observers.push(this); }
+      observe(node, how) { this.how = how; }
+      disconnect() { this.gone = true; }
+      takeRecords() { return []; }
+    },
+    page: { addEventListener: (name, f) => { (seen.listeners[name] ||= []).push(f); } },
+  });
+  const watcher = seen.observers.find((o) => o.how && o.how.characterData);
+  return {
+    watcher,
+    reads: (...nodes) => watcher.f([{ addedNodes: nodes }]),
+    says: (isTrusted) => (seen.listeners.DOMContentLoaded || []).forEach((f) => f({ isTrusted })),
+  };
+}
+const script = (text = '', attributes = []) => {
+  const e = { nodeType: 1, textContent: text, taken: false, remove() { e.taken = true; } };
+  e.matches = (s) => s === 'script' || attributes.some((a) => s === `script${a}`);
+  return e;
+};
+
+test('a script an HTML filter names is taken out as it comes', () => {
+  const page = reading(['script[data-wall]', 'script:has-text(SperrWand)', 'script:has-text(/wall\\d{3}/)', 'script:min-text-length(50)']);
+  const wall = script('', ['[data-wall]']), words = script('x = "sperrwand"'), pattern = script('wall123'), long = script('y'.repeat(60)), other = script('wall12');
+  page.reads(wall, words, pattern, long, other);
+  assert.deepStrictEqual([wall, words, pattern, long, other].map((e) => e.taken), [true, true, true, true, false]);
+});
+
+test('its text may come in pieces, and ends with the next element', () => {
+  const page = reading(['script:has-text(sperrwand)']);
+  const slow = script('sperr'), next = script('fine');
+  page.reads(slow);
+  assert.strictEqual(slow.taken, false);
+  slow.textContent += 'wand';
+  page.watcher.f([{ addedNodes: [] }]);
+  assert.strictEqual(slow.taken, true);
+  const done = script('sperr');
+  page.reads(done);
+  page.reads(next);
+  done.textContent += 'wand';
+  page.watcher.f([{ addedNodes: [] }]);
+  assert.strictEqual(done.taken, false, 'a page changing an old script of its own is not reading');
+});
+
+test('it stops when the page is read, which a page can only pretend', () => {
+  const page = reading(['script[data-wall]']);
+  page.says(false);
+  assert.ok(!page.watcher.gone);
+  page.says(true);
+  assert.ok(page.watcher.gone);
+});
+
+test('without HTML filters nothing watches the page being read', () => {
+  assert.strictEqual(reading([]).watcher, undefined);
 });

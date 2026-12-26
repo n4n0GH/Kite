@@ -2056,9 +2056,9 @@ fn site_scripts(document: &kweb::StartingDocument) -> Option<kweb::ScriptSet> {
     // Nothing to hide here, and no generic rules to ask about (the lists turn those off for
     // some sites, such as github.com): no script, which would watch every change of the page
     // for nothing.
-    if !(plan.generichide && plan.hide.is_empty() && plan.procedural.is_empty()) {
+    if !(plan.generichide && plan.hide.is_empty() && plan.procedural.is_empty() && plan.html.is_empty()) {
         let given = json!({"host": host, "secret": *crate::browser::FRAME_SECRET, "plan": {"hide": plan.hide, "procedural": plan.procedural,
-            "generichide": plan.generichide, "exceptions": plan.exceptions}});
+            "html": plan.html, "generichide": plan.generichide, "exceptions": plan.exceptions}});
         scripts.push(script("cosmetic", 1, format!("(() => {{\nconst KITE_AB = {given};\n{}\n}})();", include_str!("js/adblock_content.js"))));
     }
     let scripts = test_script_filter(scripts);

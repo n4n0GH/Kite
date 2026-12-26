@@ -1625,6 +1625,34 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   all the same: what the refusal turns on is not known.
   Allowing cookies does not help on sites that embed from `www.youtube-nocookie.com`
   (Know Your Meme does): that host has none of the visitor's.
+- **Sites that close themselves to who blocks advertisements** (2026-12-26, the user:
+  gutefrage.net "detects the adblocking of kite and prevents use of the site"). Its question
+  pages bring two scripts of a service for this (Ad-Shield): one loads advertisements past the
+  blockers, the other puts up a wall when the first didn't come. uBlock Origin takes both out
+  of the page's text (`##^script[…]`, an *HTML filter*), which it can only in Firefox. The
+  engine Kite's blocker is built on drops such rules, and what the lists say instead for other
+  browsers fits nothing on that page any more. Kite now reads HTML filters itself
+  (`kite_core::html_filters`; 2,850 sites have some) and `adblock_content.js` applies them
+  in both engines while a page is read: an observer in Kite's own world sees each element as
+  the parser gets to it, and a script gone before its end tag was dealt with is not run. Only
+  pages of sites with such rules get the observer. Not as in uBO: the script may have been
+  asked for already (the look ahead for things to load), so that is for the network rules to
+  stop, which on gutefrage.net they do; a rule that asks for something *not* to be in the
+  page is left out, as while a page is read that is true of nearly everything; so are the
+  seven that are about response headers; and QtWebEngine still follows a
+  `<meta http-equiv=refresh>` that was taken out.
+
+  Of the default lists' rules some 4,400 came to nothing, 3,600 do now: read are also
+  `denyallow=`, addresses that are one regular expression, exceptions for all pages
+  (`#@#.ad-slot`: mostly baits, hidden so far) and scriptlets' arguments with quotes in them
+  (`kite_core::filter_syntax`). Of those left 2,900 are about pop-ups, which Kite does not
+  block by rule; the rest are options the engine has not (`urlskip`, `ipaddress`, `header`,
+  `cname`, `uritransform`, `replace`). `adblock-check <folder> lost` counts them. The cost:
+  about 1 µs more a request (6.4), 2 ms at Kite's start, 2 MiB; pages of sites with HTML
+  filters are read a little slower (0.1 s for one of 16,000 elements with 4,000 scripts, in a
+  debug build), others as before (`kwebt/filtercost.py`). `kwebt/htmlfilter.py` (a page
+  with a wall of this kind), `bg/scriptlets1.html` (each of uBO's scriptlets called with
+  arguments from the lists: all run, and pages go on as in Firefox and Chromium).
 - **Errors tell a page what Firefox's do.** A `DOMException` has its `stack` (it was
   empty), and its file, line and column; a stack ends where the running task began, with
   no `async*` frames; `onerror` gets the kind of error with the message; a frame that

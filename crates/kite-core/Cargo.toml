@@ -22,7 +22,7 @@ rustls-native-certs = "0.8"
 directories = "6"
 regex = "1"
 uuid = { version = "1", features = ["v4"] }
-adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver"] }
+adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 percent-encoding = "2"
 base64 = "0.22"
 mime_guess = "2"

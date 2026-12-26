@@ -3,7 +3,8 @@
 //
 //  * hides what the lists name for this site;
 //  * hides what generic rules name, by asking which apply to the classes and ids it finds;
-//  * runs procedural filters (uBO's :has-text and the like), which CSS can't express.
+//  * runs procedural filters (uBO's :has-text and the like), which CSS can't express;
+//  * takes out of the page, while it is read, what the lists' HTML filters name.
 //
 // The rules come from the engine (kite_core::adblock), and scriptlets go separately: they
 // have to be in the page's own world.
@@ -17,7 +18,7 @@
   // ---- procedural selectors: "base:op(arg) more:op(arg)" ----
   const OPERATORS = new Set(['has-text', 'contains', '-abp-contains', 'upward', 'nth-ancestor', 'matches-css', 'matches-css-before',
     'matches-css-after', 'matches-attr', 'matches-path', 'matches-media', 'min-text-length', 'others', 'xpath', 'watch-attr',
-    'has', '-abp-has', 'if', 'if-not', 'not', 'remove', 'remove-attr', 'remove-class', 'style']);
+    'has', '-abp-has', 'if', 'if-not', 'not', 'remove', 'remove-attr', 'remove-class', 'style', 'content']);
   const ACTIONS = new Set(['remove', 'remove-attr', 'remove-class', 'style']);
   // (:has and :not are CSS already, unless what's inside them isn't.)
   const HAS_PROCEDURAL = /:(?:-abp-|has-text|contains|upward|nth-ancestor|matches-|min-text-length|others|xpath|if\b|if-not)/;
@@ -174,6 +175,8 @@
       return [...out];
     },
     'watch-attr': (els) => els,
+    // (Of HTML filters: what a <template> holds.)
+    content: (els, arg) => els.flatMap((el) => (el.content ? [...el.content.querySelectorAll(arg)] : [])),
     has: (els, arg) => relation(els, arg, true),
     '-abp-has': (els, arg) => relation(els, arg, true),
     if: (els, arg) => relation(els, arg, true),
@@ -219,6 +222,72 @@
     }
     return els;
   }
+
+  // ---- taking out what the page brings (uBO's HTML filters) ----
+  // uBO reads a page's text in Firefox and hands on a changed one. Here the page is read as
+  // it comes, and each element judged as the parser gets to it. That is in time for scripts:
+  // before one is run the parser lets waiting microtasks run, such as this observer's
+  // ("perform a microtask checkpoint" at </script> in the HTML standard), and a script that
+  // isn't in the page then isn't run, nor does it get an `onerror`. (It may have been asked
+  // for already, by the engine's look ahead: only a network rule keeps that from happening.
+  // And an observer of the page's own, from a script before it, could see it come and go.)
+  const TEXT_OPERATORS = new Set(['has-text', 'min-text-length']);
+  function takeOut(selectors) {
+    // Judged by the element alone; or with what's around it, so asked of the whole page each time.
+    const single = [], around = [];
+    for (const selector of selectors) {
+      const p = parseProcedural(selector);
+      if (!p || p.action || (!p.base && !p.tasks.length)) continue;
+      if (p.base && !CSS.supports('selector(' + p.base + ')')) continue;
+      if (!p.base || !p.tasks.every((t) => TEXT_OPERATORS.has(t.op))) { around.push(p); continue; }
+      const tests = p.tasks.map(({ op, arg }) => {
+        if (op === 'min-text-length') { const n = parseInt(arg, 10); return (text) => text.length >= n; }
+        // (Words in any case, as in uBO's HTML filters, unlike its cosmetic ones.)
+        const words = unquote(arg);
+        if (/^\/.+\/[dgimsuvy]*$/.test(words)) return matcher(arg);
+        const low = words.toLowerCase();
+        return (text) => text.toLowerCase().includes(low);
+      });
+      single.push({ base: p.base, tests });
+    }
+    if (!single.length && !around.length) return;
+    // Named by a selector but not by its text: that may still be coming.
+    let waiting = [];
+    function judge(el) {
+      let named = false, text;
+      for (const { base, tests } of single) {
+        if (!el.matches(base)) continue;
+        named = true;
+        if (tests.length && text === undefined) text = el.textContent;
+        if (tests.every((test) => test(text))) { el.remove(); return; }
+      }
+      if (named) waiting.push(el);
+    }
+    function settle(records) {
+      const again = waiting;
+      let came = false;
+      waiting = [];
+      for (const el of again) judge(el);
+      for (const r of records) {
+        for (const n of r.addedNodes) {
+          if (n.nodeType !== 1) continue;
+          // (The first new element ends the ones before it.)
+          if (!came) { came = true; waiting = []; }
+          judge(n);
+        }
+      }
+      for (const p of around) for (const el of select(p)) el.remove();
+    }
+    const observer = new MutationObserver(settle);
+    observer.observe(document, { childList: true, subtree: true, characterData: true });
+    // The page has been read. (Only when the engine says so: a page can send itself the event.)
+    document.addEventListener('DOMContentLoaded', (e) => {
+      if (!e.isTrusted) return;
+      settle(observer.takeRecords());
+      observer.disconnect();
+    });
+  }
+  if (plan.html && plan.html.length) takeOut(plan.html);
 
   // ---- holding hidden elements hidden ----
   // The sheet below is of the page's own kind (QtWebEngine has no user stylesheets, which

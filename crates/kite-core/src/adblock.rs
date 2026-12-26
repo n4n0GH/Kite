@@ -4,6 +4,8 @@
 //! `<profile>/adblock/`. The engine is rebuilt on a worker thread and swapped
 //! in atomically, so lookups from the network interceptor never wait on I/O.
 
+use crate::filter_syntax;
+use crate::html_filters::HtmlFilters;
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::request::Request;
 use adblock::resources::{PermissionMask, Resource};
@@ -36,8 +38,11 @@ const MAX_AGE: std::time::Duration = std::time::Duration::from_secs(4 * 24 * 360
 const QUICK_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(8 * 3600);
 
 /// Starts `engine.dat`, followed by the fingerprint of what the engine was built
-/// from and the serialized engine. In one file, so they can't disagree after a crash.
-const CACHE_MAGIC: &[u8] = b"KITEAB1\n";
+/// from, the rules Kite reads itself (their length, four bytes, and their text) and the
+/// serialized engine. In one file, so they can't disagree after a crash.
+const CACHE_MAGIC: &[u8] = b"KITEAB2\n";
+/// Before there were rules of the second kind: the fingerprint and the engine.
+const CACHE_MAGIC_1: &[u8] = b"KITEAB1\n";
 
 /// uBlock Origin's scriptlets and redirect resources, which its lists rely on
 /// (packaging/update-adblock-resources.py makes this file).
@@ -67,10 +72,12 @@ fn load_resources(engine: &mut Engine) {
 }
 
 /// Is this `!#if` condition true here? Kite counts as uBO on Chromium, and what isn't
-/// known is false, as in uBO.
+/// known is false, as in uBO. But it has the HTML filters, which uBO has only in Firefox:
+/// for hundreds of sites the lists' other answer looks for words in scripts that aren't
+/// there any more (gutefrage.net, 2026-12-26), or there is none.
 fn condition_holds(text: &str) -> bool {
     fn token_holds(name: &str) -> bool {
-        matches!(name, "ext_ublock" | "env_chromium" | "cap_user_stylesheet" | "true")
+        matches!(name, "ext_ublock" | "env_chromium" | "cap_user_stylesheet" | "cap_html_filtering" | "true")
     }
     // (Lowest first: or, and, not, with parentheses.)
     fn or(tokens: &[String], at: &mut usize) -> bool {
@@ -150,6 +157,91 @@ fn preprocess(list: &str) -> String {
     out
 }
 
+/// The rules of a list that come to nothing here, each with why: the engine can't read them,
+/// or they name a scriptlet or a stand-in there isn't. For the developer tool `adblock-check`.
+pub fn left_out(list: &str, trusted: bool) -> Vec<(String, String)> {
+    #[derive(Deserialize)]
+    struct Bundle {
+        resources: Vec<Resource>,
+    }
+    let bundle = serde_json::from_str::<Bundle>(RESOURCES).map(|b| b.resources).unwrap_or_default();
+    let known: std::collections::HashMap<&str, bool> = bundle
+        .iter()
+        .flat_map(|r| {
+            std::iter::once(&r.name).chain(&r.aliases).map(|n| (n.trim_end_matches(".js"), n.starts_with("trusted-") || r.name.starts_with("trusted-")))
+        })
+        .collect();
+    let mut out = Vec::new();
+    let list = preprocess(list);
+    let unhidden = filter_syntax::unhidden_everywhere(std::iter::once(list.as_str()));
+    for line in filter_syntax::for_engine(&list, &unhidden).lines() {
+        let line = line.trim();
+        // (These take effect in how the others are read.)
+        if line.strip_prefix("#@#").is_some_and(|s| unhidden.contains(s)) {
+            continue;
+        }
+        let without = filter_syntax::without_denyallow(line).map(|(rule, _)| rule);
+        let line = without.as_deref().unwrap_or(line);
+        if line.is_empty() || line.starts_with(['!', '[']) {
+            continue;
+        }
+        if line.contains("##^") || line.contains("#@#^") {
+            let mut html = HtmlFilters::default();
+            html.read(line);
+            if html.is_empty() {
+                out.push(("an HTML filter that isn't read".into(), line.to_owned()));
+            }
+            continue;
+        }
+        if let Err(e) = adblock::lists::parse_filter(line, false, parse_options(trusted)) {
+            out.push((e.to_string(), line.to_owned()));
+            continue;
+        }
+        if let Some((_, call)) = line.split_once("##+js(") {
+            let name = call.trim_end_matches(')').split(',').next().unwrap_or("").trim().trim_end_matches(".js");
+            match known.get(name) {
+                None if !name.is_empty() => out.push(("no such scriptlet".into(), line.to_owned())),
+                Some(true) if !trusted => out.push(("a scriptlet that needs a trusted list".into(), line.to_owned())),
+                _ => {}
+            }
+        } else if let Some((_, options)) = line.rsplit_once('$').filter(|_| !line.contains("##")) {
+            for option in options.split(',') {
+                if let Some(name) = option.strip_prefix("redirect=").or_else(|| option.strip_prefix("redirect-rule=")) {
+                    let name = name.split(':').next().unwrap_or("").trim_end_matches(".js");
+                    if !known.contains_key(name) {
+                        out.push(("no such stand-in".into(), line.to_owned()));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The lists (preprocessed, each with whether it is trusted) as what pages are judged by.
+fn compile(lists: Vec<(String, bool)>) -> Rules {
+    let unhidden = filter_syntax::unhidden_everywhere(lists.iter().map(|(list, _)| list.as_str()));
+    let mut set = FilterSet::new(false);
+    let mut own = String::new();
+    for (list, trusted) in lists {
+        for line in list.lines().filter(|l| !l.starts_with('!') && (l.contains("#^") || l.contains("denyallow="))) {
+            own.push_str(line);
+            own.push('\n');
+        }
+        set.add_filter_list(filter_syntax::for_engine(&list, &unhidden), parse_options(trusted));
+    }
+    Rules::new(Engine::new_with_filter_set(set), own)
+}
+
+/// The parts of `engine.dat`: the fingerprint, the text of the rules Kite reads itself, the
+/// engine.
+fn read_cache(bytes: &[u8]) -> Option<(Fingerprint, &str, &[u8])> {
+    let (fingerprint, rest) = bytes.strip_prefix(CACHE_MAGIC)?.split_at_checked(32)?;
+    let (length, rest) = rest.split_at_checked(4)?;
+    let (own, engine) = rest.split_at_checked(u32::from_le_bytes(length.try_into().ok()?) as usize)?;
+    Some((fingerprint.try_into().ok()?, std::str::from_utf8(own).ok()?, engine))
+}
+
 /// A request blocked on a page.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Blocked {
@@ -204,6 +296,8 @@ pub struct PagePlan {
     pub hide: Vec<String>,
     /// Filters with an action, in the engine's JSON form.
     pub procedural: Vec<String>,
+    /// What is taken out of the page as it is read (uBO's HTML filters), selectors as in `hide`.
+    pub html: Vec<String>,
     /// Scriptlets, to run in the page's world before its own scripts.
     pub script: String,
     /// Generic rules don't apply here.
@@ -214,9 +308,52 @@ pub struct PagePlan {
 
 type Fingerprint = [u8; 32];
 
+/// What the lists come to.
+struct Rules {
+    engine: Engine,
+    /// Those the engine doesn't know, which Kite reads itself, as the lists have them.
+    own: String,
+    html: HtmlFilters,
+    /// Rules with `denyallow=`, and by their text the hosts each lets through.
+    but_not: Option<(Engine, std::collections::HashMap<String, Vec<String>>)>,
+}
+
+impl Rules {
+    fn new(mut engine: Engine, own: String) -> Self {
+        load_resources(&mut engine);
+        let mut html = HtmlFilters::default();
+        html.read(&own);
+        let mut let_through = std::collections::HashMap::<String, Vec<String>>::new();
+        for (rule, hosts) in own.lines().filter_map(filter_syntax::without_denyallow) {
+            // (Two that differ only in this: what either lets through is let through.)
+            let_through.entry(rule).or_default().extend(hosts);
+        }
+        let but_not = (!let_through.is_empty()).then(|| {
+            // (With each rule's text, to know which it was.)
+            let mut set = FilterSet::new(true);
+            set.add_filter_list(let_through.keys().map(|r| format!("{r}\n")).collect(), parse_options(false));
+            let mut engine = Engine::new_with_filter_set_no_optimize(set);
+            load_resources(&mut engine);
+            (engine, let_through)
+        });
+        Self { engine, own, html, but_not }
+    }
+
+    /// Does one of the `denyallow` rules block this, which the others didn't?
+    fn blocked_but_for(&self, req: &Request) -> bool {
+        let Some((engine, let_through)) = &self.but_not else { return false };
+        let Some(rule) = engine.check_network_request(req).filter.and_then(|f| f.raw_line) else { return false };
+        let host = &req.hostname;
+        let through = |h: &String| host == h || host.strip_suffix(h.as_str()).is_some_and(|sub| sub.ends_with('.'));
+        !let_through.get(rule.as_str()).is_some_and(|hosts| hosts.iter().any(through))
+            // (The exceptions are with the other rules.)
+            && self.engine.check_network_request_subset(req, true, true).exception.is_none()
+    }
+}
+
 pub struct AdBlock {
     dir: PathBuf,
-    engine: RwLock<Option<Arc<Engine>>>,
+    rules: RwLock<Option<Arc<Rules>>>,
     /// What the current engine was built from, if known.
     built_from: Mutex<Option<Fingerprint>>,
     allowlist: RwLock<Vec<String>>,
@@ -253,7 +390,7 @@ impl AdBlock {
     pub fn new(dir: PathBuf) -> Self {
         Self {
             dir,
-            engine: RwLock::new(None),
+            rules: RwLock::new(None),
             built_from: Mutex::new(None),
             allowlist: RwLock::new(vec![]),
             enabled: true.into(),
@@ -275,6 +412,10 @@ impl AdBlock {
     fn allowlisted(&self, first_party: &str) -> bool {
         let host = crate::util::host_of(first_party);
         self.allowlist.read().unwrap_or_else(|e| e.into_inner()).iter().any(|h| host == *h || host.ends_with(&format!(".{h}")))
+    }
+
+    fn rules(&self) -> Option<Arc<Rules>> {
+        self.rules.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Build a new engine from cached lists (downloading missing/stale ones
@@ -319,7 +460,7 @@ impl AdBlock {
     /// their files, the custom rules, and Kite itself (which may bring a new engine).
     fn fingerprint(&self, subs: &[Subscription], custom_rules: &str) -> Fingerprint {
         // (The version of how lists are read, as Kite's own isn't always bumped in between.)
-        let mut input = format!("{}\n2\n", env!("CARGO_PKG_VERSION"));
+        let mut input = format!("{}\n3\n", env!("CARGO_PKG_VERSION"));
         for s in subs.iter().filter(|s| s.enabled) {
             let file = std::fs::metadata(list_path(&self.dir, &s.url)).ok();
             let modified = file.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
@@ -332,21 +473,22 @@ impl AdBlock {
     fn build(&self, subs: &[Subscription], custom_rules: &str) -> anyhow::Result<usize> {
         // (Before reading the lists: if one changes meanwhile, the next start notices.)
         let fingerprint = self.fingerprint(subs, custom_rules);
-        let mut set = FilterSet::new(false);
+        let mut lists = Vec::new();
         let mut lines = 0usize;
         for s in subs.iter().filter(|s| s.enabled) {
             if let Ok(text) = std::fs::read_to_string(list_path(&self.dir, &s.url)) {
                 lines += text.lines().count();
-                set.add_filter_list(preprocess(&text), parse_options(trusted_list(&s.url)));
+                lists.push((preprocess(&text), trusted_list(&s.url)));
             }
         }
-        set.add_filter_list(preprocess(custom_rules), parse_options(true));
-        let mut engine = Engine::new_with_filter_set(set);
-        load_resources(&mut engine);
+        lists.push((preprocess(custom_rules), true));
+        let rules = compile(lists);
         // Cache the compiled engine so the next start blocks from the first request.
-        let cache = [CACHE_MAGIC, &fingerprint[..], &engine.serialize()].concat();
+        let own = rules.own.as_bytes();
+        let length = u32::try_from(own.len()).unwrap_or(0).to_le_bytes();
+        let cache = [CACHE_MAGIC, &fingerprint[..], &length[..], own, &rules.engine.serialize()].concat();
         let _ = crate::util::write_atomic(&self.dir.join("engine.dat"), &cache);
-        *self.engine.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(engine));
+        *self.rules.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(rules));
         *self.built_from.lock().unwrap_or_else(|e| e.into_inner()) = Some(fingerprint);
         Ok(lines)
     }
@@ -354,20 +496,17 @@ impl AdBlock {
     /// Load the engine compiled by a previous run (fast; call at startup).
     pub fn load_cached(&self) -> bool {
         let Ok(bytes) = std::fs::read(self.dir.join("engine.dat")) else { return false };
-        // (A file from before the fingerprint still blocks until `refresh` replaces it.)
-        let (fingerprint, data) = match bytes.strip_prefix(CACHE_MAGIC).filter(|rest| rest.len() >= 32) {
-            Some(rest) => {
-                let (f, data) = rest.split_at(32);
-                (Fingerprint::try_from(f).ok(), data)
-            }
-            None => (None, &bytes[..]),
+        // (A file of an earlier Kite's still blocks until `refresh` replaces it.)
+        let (fingerprint, own, data) = match read_cache(&bytes) {
+            Some((fingerprint, own, data)) => (Some(fingerprint), own, data),
+            None => (None, "", bytes.strip_prefix(CACHE_MAGIC_1).and_then(|rest| rest.get(32..)).unwrap_or(&bytes)),
         };
         let mut engine = Engine::default();
         if engine.deserialize(data).is_err() {
             return false;
         }
-        load_resources(&mut engine);
-        *self.engine.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(engine));
+        let rules = Rules::new(engine, own.to_owned());
+        *self.rules.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(rules));
         *self.built_from.lock().unwrap_or_else(|e| e.into_inner()) = fingerprint;
         true
     }
@@ -386,12 +525,12 @@ impl AdBlock {
         if qt_type == "mainFrame" || self.allowlisted(first_party) || self.allowlisted(page) {
             return Verdict::Allow;
         }
-        let Some(engine) = self.engine.read().unwrap_or_else(|e| e.into_inner()).clone() else { return Verdict::Allow };
+        let Some(rules) = self.rules() else { return Verdict::Allow };
         // (What asks may be left unsaid: a page that sends no referrer.)
         let source = [first_party, page].into_iter().find(|s| !s.is_empty()).unwrap_or(url);
         let Ok(req) = Request::new(url, source, request_type(qt_type), "GET") else { return Verdict::Allow };
-        let r = engine.check_network_request(&req);
-        if r.should_block() {
+        let r = rules.engine.check_network_request(&req);
+        if r.should_block() || (r.exception.is_none() && rules.blocked_but_for(&req)) {
             self.blocked_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let site = crate::util::host_of(if page.is_empty() { source } else { page }).trim_start_matches("www.").to_owned();
             self.blocked_on
@@ -442,8 +581,9 @@ impl AdBlock {
         if !self.is_enabled() || self.allowlisted(url) {
             return None;
         }
-        let engine = self.engine.read().unwrap_or_else(|e| e.into_inner()).clone()?;
-        let res = engine.url_cosmetic_resources(url);
+        let rules = self.rules()?;
+        let res = rules.engine.url_cosmetic_resources(url);
+        let place = adblock::url_parser::parse_url(url);
         let script = if res.injected_script.is_empty() {
             String::new()
         } else {
@@ -453,6 +593,7 @@ impl AdBlock {
         Some(PagePlan {
             hide: res.hide_selectors.into_iter().collect(),
             procedural: res.procedural_actions.into_iter().collect(),
+            html: place.map(|p| rules.html.for_host(p.hostname(), p.domain())).unwrap_or_default(),
             script,
             generichide: res.generichide,
             exceptions: res.exceptions.into_iter().collect(),
@@ -461,9 +602,9 @@ impl AdBlock {
 
     /// What generic rules hide among these classes and ids.
     pub fn generic_selectors(&self, classes: &[String], ids: &[String], exceptions: &[String]) -> Vec<String> {
-        let Some(engine) = self.engine.read().unwrap_or_else(|e| e.into_inner()).clone() else { return Vec::new() };
+        let Some(rules) = self.rules() else { return Vec::new() };
         let exceptions: std::collections::HashSet<String> = exceptions.iter().cloned().collect();
-        engine.hidden_class_id_selectors(classes, ids, &exceptions)
+        rules.engine.hidden_class_id_selectors(classes, ids, &exceptions)
     }
 }
 
@@ -492,11 +633,7 @@ mod tests {
 
     fn engine_with(rules: &str, trusted: bool) -> AdBlock {
         let ab = AdBlock::new(std::path::PathBuf::from("/nonexistent"));
-        let mut set = FilterSet::new(false);
-        set.add_filter_list(preprocess(rules), parse_options(trusted));
-        let mut engine = Engine::new_with_filter_set(set);
-        load_resources(&mut engine);
-        *ab.engine.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(engine));
+        *ab.rules.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(compile(vec![(preprocess(rules), trusted)])));
         ab
     }
 
@@ -509,11 +646,12 @@ mod tests {
             "env_firefox || env_chromium",
             "!(env_firefox || env_safari)",
             "cap_user_stylesheet",
+            "cap_html_filtering",
             "!unknown_thing",
         ] {
             assert!(condition_holds(yes), "{yes}");
         }
-        for no in ["env_firefox", "env_safari", "cap_html_filtering", "ext_ubol", "!env_chromium", "env_chromium && env_mobile", "unknown_thing"] {
+        for no in ["env_firefox", "env_safari", "!cap_html_filtering", "ext_ubol", "!env_chromium", "env_chromium && env_mobile", "unknown_thing"] {
             assert!(!condition_holds(no), "{no}");
         }
     }
@@ -586,6 +724,44 @@ mod tests {
     }
 
     #[test]
+    fn what_a_page_brings_is_taken_out_by_the_lists() {
+        let ab = engine_with("!#if cap_html_filtering\nwall.test##^script[data-wall]\nwall.*##^script:has-text(adblock)\n!#else\nwall.test##+js(rmnt, script, adblock)\n!#endif\n", true);
+        let plan = ab.page_plan("https://www.wall.test/x").unwrap();
+        assert_eq!(plan.html, ["script[data-wall]", "script:has-text(adblock)"]);
+        assert_eq!(plan.script, "", "one or the other");
+        assert!(ab.page_plan("https://news.test/").unwrap().html.is_empty());
+    }
+
+    #[test]
+    fn denyallow_blocks_all_but_those() {
+        let ab = engine_with("*$script,3p,denyallow=cdn.test,domain=news.test\n@@||fine.test/ok.js$script\n", true);
+        let check = |url: &str, page: &str, kind: &str| ab.check(url, page, kind);
+        assert_eq!(check("https://ads.test/a.js", "https://www.news.test/", "script"), Verdict::Block);
+        assert_eq!(check("https://a.cdn.test/a.js", "https://www.news.test/", "script"), Verdict::Allow);
+        assert_eq!(check("https://notcdn.test/a.js", "https://www.news.test/", "script"), Verdict::Block);
+        assert_eq!(check("https://ads.test/a.png", "https://www.news.test/", "image"), Verdict::Allow);
+        assert_eq!(check("https://ads.test/a.js", "https://other.test/", "script"), Verdict::Allow);
+        assert_eq!(check("https://fine.test/ok.js", "https://www.news.test/", "script"), Verdict::Allow, "an exception holds");
+    }
+
+    #[test]
+    fn rules_the_engine_has_other_words_for() {
+        // A regex as a whole address.
+        let ab = engine_with("/^https:\\/\\/ads\\d+\\.test\\//$script\n", true);
+        assert_eq!(ab.check("https://ads12.test/x", "https://news.test/", "script"), Verdict::Block);
+        assert_eq!(ab.check("https://ads.test/x", "https://news.test/", "script"), Verdict::Allow);
+        // An exception for all pages.
+        let ab = engine_with("##.ad-slot\n##.ad-box\n#@#.ad-slot\nnews.test##.ad-slot\n", true);
+        let plan = ab.page_plan("https://news.test/").unwrap();
+        assert!(!plan.hide.iter().any(|s| s == ".ad-slot"), "{:?}", plan.hide);
+        assert_eq!(ab.generic_selectors(&["ad-slot".into(), "ad-box".into()], &[], &[]).len(), 1);
+        // Arguments with quotes of their own.
+        let ab = engine_with("news.test##+js(rpnt, script, \"wall\":true, \"wall\":false)\n", true);
+        let script = ab.page_plan("https://news.test/").unwrap().script;
+        assert!(script.contains(r#"("script", "\"wall\":true", "\"wall\":false")"#), "{}", &script[script.len().saturating_sub(300)..]);
+    }
+
+    #[test]
     fn counts_what_was_blocked_by_site() {
         let ab = engine_with("||ads.example^\n", true);
         ab.check("https://ads.example/a.js", "https://www.news.test/x", "script");
@@ -650,7 +826,12 @@ mod tests {
     fn blocks_and_hides() {
         let dir = tempfile::tempdir().unwrap();
         let ab = AdBlock::new(dir.path().into());
-        ab.rebuild(&[], "||ads.example.com^\nexample.org##.banner\n@@||ads.example.com/ok^", false).unwrap();
+        ab.rebuild(
+            &[],
+            "||ads.example.com^\nexample.org##.banner\n@@||ads.example.com/ok^\nexample.org##^script.wall\n*$image,denyallow=cdn.test,domain=example.org",
+            false,
+        )
+        .unwrap();
         assert_eq!(ab.check("https://ads.example.com/x.js", "https://news.test/", "script"), Verdict::Block);
         assert_eq!(ab.check("https://ads.example.com/ok/x.js", "https://news.test/", "script"), Verdict::Allow);
         assert_eq!(ab.check("https://ads.example.com/", "", "mainFrame"), Verdict::Allow);
@@ -660,6 +841,9 @@ mod tests {
         let cached = AdBlock::new(dir.path().into());
         assert!(cached.load_cached());
         assert_eq!(cached.check("https://ads.example.com/x.js", "https://news.test/", "script"), Verdict::Block);
+        assert_eq!(cached.page_plan("https://example.org/").unwrap().html, ["script.wall"]);
+        assert_eq!(cached.check("https://ads.test/x.png", "https://example.org/", "image"), Verdict::Block);
+        assert_eq!(cached.check("https://cdn.test/x.png", "https://example.org/", "image"), Verdict::Allow);
     }
 
     // A list already on disk, so `refresh` has nothing to download.

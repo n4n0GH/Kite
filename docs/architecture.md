@@ -134,7 +134,7 @@ instead (`qml/ExtBridge.qml`).
 | `session` | The last session, closed tabs and windows, named sessions |
 | `search` | Search engines and address bar input (address or search?) |
 | `sitesettings`, `privacy` | Per-site settings, with what a site was told when it asked to open links of a kind (mailto:, magnet:) and where such links then go, as QtWebEngine keeps neither past the session; tracking parameters and HTTPS upgrades |
-| `adblock`, `safebrowsing` | The built-in content blocker: filter lists, uBO's scriptlets (`resources/`), and what each page gets (`page_plan`), which `WebTab.prepareAdblock` puts in the view's scripts before the page exists; dangerous-site protection |
+| `adblock`, `html_filters`, `filter_syntax`, `safebrowsing` | The built-in content blocker: filter lists, uBO's scriptlets (`resources/`), the rules Brave's engine drops (HTML filters; others put its way), and what each page gets (`page_plan`), which `WebTab.prepareAdblock` puts in the view's scripts before the page exists; dangerous-site protection |
 | `parental` | Parental controls: the parent password, child profiles and what each is held to, the site filter and its lists, safe search ([parental-controls.md](parental-controls.md)) |
 | `passwords`, `kwallet`, `formfill` | Saved logins and their backends; saved addresses |
 | `sealed` | Cookies sealed on disk, with a key kept in KDE Wallet ([below](#cookies-sealed-on-disk)) |
