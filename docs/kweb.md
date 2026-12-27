@@ -4724,8 +4724,14 @@ any build of this workspace, also one without kweb.
   It builds from the patches, not from `third_party`: run `update-patches.sh` first. The
   build scripts of mozjs's glue crates run cbindgen, which asks cargo about the crate
   with the `Cargo.lock` it was published with (newer versions than Kite's, not
-  vendored): the manifest deletes those. Sound and video play with the runtime's
-  GStreamer, 1.26 (kweb-mse keeps to what that has).
+  vendored): the manifest deletes those. Sound and video play with a GStreamer of
+  Kite's own, 1.28.10 (since 2026-12-27; before it with the runtime's, 1.26.11, which gets
+  no more security fixes): the manifest builds it, with the plugins kweb uses and no
+  others, and points GStreamer at them alone (`GST_PLUGIN_SYSTEM_PATH`), so that the
+  runtime's old demuxers are never picked. (With the runtime's, seven of some 700 damaged
+  files, H.264 and WAV, ended the page's process; with its own, none.) It is Kite's to
+  keep new: see the security notices named in the manifest before each release. FFmpeg,
+  dav1d and PipeWire's plugin are still the runtime's.
 - The AppImage build runs `prepare.sh` when `third_party/servo`, `third_party/pdfjs` or
   `third_party/parakeet` is missing (never over one that is there: changes in it not yet in the patches would
   be lost), and carries GStreamer's plugins (the list is in the script) with what they

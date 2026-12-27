@@ -75,6 +75,8 @@ finish-args:
   # Text to speech in kweb's pages: speech-dispatcher's socket. It can't be started from
   # in here: it has to run already, or its systemd socket be on, before Kite starts.
   - --filesystem=xdg-run/speech-dispatcher:ro
+  # GStreamer's plugins: those built below alone, not the runtime's older ones as well.
+  - --env=GST_PLUGIN_SYSTEM_PATH=/app/lib/gstreamer-1.0
   # Not granted, and so not available inside the sandbox: native messaging hosts
   # (KeePassXC's, say), importing from other browsers' profiles, Web MIDI
   # (ALSA's sequencer: --device=all), and placing the picture-in-picture window
@@ -135,6 +137,172 @@ modules:
         x-checker-data:
           type: git
           tag-pattern: ^v([\d.]+)$
+
+  # GStreamer, which kweb plays and records with, newer than the runtime's (1.26.11 in KDE's
+  # 6.11, without the security fixes since March 2026): only the plugins kweb uses, as in
+  # packaging/appimage/build-appimage.sh, and no others are looked for
+  # (GST_PLUGIN_SYSTEM_PATH above). Everything in it reads files from websites, so keep it
+  # new: https://gstreamer.freedesktop.org/security/ says what each release mends. The six
+  # are of one release; its checksums are beside the archives (….tar.xz.sha256sum). When the
+  # runtime has one as new, these modules, the patch and that variable can go.
+  - name: gstreamer
+    buildsystem: meson
+    config-opts:
+      - -Dauto_features=disabled
+      # (With them comes gst-plugin-scanner, which looks at the plugins in a process of its own.)
+      - -Dtools=enabled
+    cleanup:
+      - /bin/gst-*
+      - /share/gdb
+      - /share/gstreamer-1.0
+      - /share/aclocal
+    sources:
+      - type: archive
+        url: https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-1.28.10.tar.xz
+        sha256: 041320e1889a998af84084546dbc4028d977727c4b9e247e67b6716dc0e597f8
+
+  - name: gst-plugins-base
+    buildsystem: meson
+    config-opts:
+      - -Dauto_features=disabled
+      - -Dapp=enabled
+      - -Daudioconvert=enabled
+      - -Daudiomixer=enabled
+      - -Daudiorate=enabled
+      - -Daudioresample=enabled
+      - -Daudiotestsrc=enabled
+      - -Ddrm=enabled
+      - -Dgl=enabled
+      - -Dogg=enabled
+      - -Dopus=enabled
+      - -Dorc=enabled
+      - -Dpbtypes=enabled
+      - -Dplayback=enabled
+      - -Drawparse=enabled
+      - -Dsubparse=enabled
+      - -Dtypefind=enabled
+      - -Dvideoconvertscale=enabled
+      - -Dvideorate=enabled
+      - -Dvideotestsrc=enabled
+      - -Dvolume=enabled
+      - -Dvorbis=enabled
+      - -Dx11=enabled
+      - -Dgl_api=opengl,gles2
+      - -Dgl_platform=egl,glx
+      - -Dgl_winsys=x11,wayland,egl,gbm
+    cleanup:
+      - /lib/gstreamer-1.0/include
+      - /share/gst-plugins-base
+      # (Comes with x11, which is there for OpenGL.)
+      - /lib/gstreamer-1.0/libgstximagesink.so
+    sources:
+      - type: archive
+        url: https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.28.10.tar.xz
+        sha256: b8794b37bf24ab961444a32e4584d80718ef46f6172b5894a1cff472703520ab
+
+  - name: gst-plugins-good
+    buildsystem: meson
+    config-opts:
+      - -Dauto_features=disabled
+      - -Dapetag=enabled
+      - -Dasm=enabled
+      - -Daudiofx=enabled
+      - -Daudioparsers=enabled
+      - -Dauparse=enabled
+      - -Dautodetect=enabled
+      - -Davi=enabled
+      - -Dbz2=enabled
+      - -Ddeinterlace=enabled
+      - -Dflac=enabled
+      - -Dflv=enabled
+      - -Did3demux=enabled
+      - -Dinterleave=enabled
+      - -Disomp4=enabled
+      - -Djpeg=enabled
+      - -Dlaw=enabled
+      - -Dmatroska=enabled
+      - -Dmpg123=enabled
+      - -Dorc=enabled
+      - -Dpulse=enabled
+      - -Drtp=enabled
+      - -Drtpmanager=enabled
+      - -Dv4l2=enabled
+      - -Dv4l2-gudev=enabled
+      - -Dv4l2-libv4l2=enabled
+      - -Dvpx=enabled
+      - -Dwavparse=enabled
+    cleanup:
+      - /share/gstreamer-1.0
+    sources:
+      - type: archive
+        url: https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-1.28.10.tar.xz
+        sha256: 1d5b4eadb355abebc73007431040802697331f50800b301369dcdbe1435ecd80
+
+  # (va and nvcodec: video decoded by the graphics card, AMD's and Intel's, and NVIDIA's.)
+  - name: gst-plugins-bad
+    buildsystem: meson
+    config-opts:
+      - -Dauto_features=disabled
+      - -Daiff=enabled
+      - -Daom=enabled
+      - -Daudiobuffersplit=enabled
+      - -Dcodecalpha=enabled
+      - -Ddrm=enabled
+      - -Dgl=enabled
+      - -Dmpegdemux=enabled
+      - -Dmpegtsdemux=enabled
+      - -Dnvcodec=enabled
+      - -Dopus=enabled
+      - -Dorc=enabled
+      - -Dproxy=enabled
+      - -Dudev=enabled
+      - -Dva=enabled
+      - -Dvideoparsers=enabled
+      - -Dwebrtcdsp=enabled
+    cleanup:
+      - /share/gstreamer-1.0
+    sources:
+      - type: archive
+        url: https://gstreamer.freedesktop.org/src/gst-plugins-bad/gst-plugins-bad-1.28.10.tar.xz
+        sha256: d1f977b31a955f2e4056bf76e4140aedb6514dd4ac6cf827677053b6778b37ae
+
+  - name: gst-plugins-ugly
+    buildsystem: meson
+    config-opts:
+      - -Dauto_features=disabled
+      - -Dasfdemux=enabled
+      - -Dorc=enabled
+    sources:
+      - type: archive
+        url: https://gstreamer.freedesktop.org/src/gst-plugins-ugly/gst-plugins-ugly-1.28.10.tar.xz
+        sha256: 4805392d6f87d745642ffab4ff65cfbb8fb2b99f973400e3ecea4efb3642f3b0
+
+  - name: gst-libav
+    buildsystem: meson
+    config-opts:
+      - -Dauto_features=disabled
+    sources:
+      - type: archive
+        url: https://gstreamer.freedesktop.org/src/gst-libav/gst-libav-1.28.10.tar.xz
+        sha256: 0a1988dff6fee52a238544187c58a843091d054b2c93bcb559cb505153930153
+      # freedesktop-sdk's: the list of plugins is made anew when FFmpeg changes, which comes
+      # with an extension of the runtime's (codecs-extra) that is updated on its own.
+      - type: patch
+        path: gst-libav-stop-caching-codecs.patch
+        strip-components: 3
+
+  # Three that are not of these releases: dav1d (AV1) and PipeWire's own (shared screens) from
+  # the runtime, and x264 (calls and recordings in H.264) from the extension with FFmpeg,
+  # which may be missing: then its link leads nowhere, and there is no such encoder.
+  - name: gst-plugins-of-the-runtime
+    buildsystem: simple
+    build-commands:
+      - |
+        for plugin in dav1d pipewire; do
+          test -e /usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgst$plugin.so || exit 1
+          ln -s /usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgst$plugin.so /app/lib/gstreamer-1.0/
+        done
+        ln -s /usr/lib/x86_64-linux-gnu/codecs-extra/lib/gstreamer-1.0/libgstx264.so /app/lib/gstreamer-1.0/
 
   - name: kite
     buildsystem: simple
