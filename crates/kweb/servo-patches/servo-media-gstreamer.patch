@@ -1364,6 +1364,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      pub fn set_stream(
          &self,
          stream: &mut GStreamerMediaStream,
+@@ -336,10 +410,17 @@
+ // under the name "servomediastreamsrc" for being able to instantiate it via e.g.
+ // gstreamer::ElementFactory::make().
+ pub fn register_servo_media_stream_src() -> Result<(), glib::BoolError> {
+-    gstreamer::Element::register(
+-        None,
+-        "servomediastreamsrc",
+-        gstreamer::Rank::NONE,
+-        ServoMediaStreamSrc::static_type(),
+-    )
++    // (kweb) Once, not for each player: two at the same time each made a factory, the second took
++    // the first one's place in GStreamer's registry, and the element's class was left with the
++    // one that was freed. Two pages of a site that both begin with a medium ended their process.
++    static REGISTERED: std::sync::LazyLock<Result<(), glib::BoolError>> =
++        std::sync::LazyLock::new(|| {
++            gstreamer::Element::register(
++                None,
++                "servomediastreamsrc",
++                gstreamer::Rank::NONE,
++                ServoMediaStreamSrc::static_type(),
++            )
++        });
++    REGISTERED.clone()
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-media-gstreamer/player.rs b/servo-media-gstreamer/player.rs
 --- a/servo-media-gstreamer/player.rs
 +++ b/servo-media-gstreamer/player.rs
@@ -5933,3 +5957,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
      pub fn push_end_of_stream(&self) -> Result<gstreamer::FlowSuccess, gstreamer::FlowError> {
          self.imp().end_of_stream()
      }
+@@ -432,10 +454,17 @@
+ // under the name "servosrc" for being able to instantiate it via e.g.
+ // gstreamer::ElementFactory::make().
+ pub fn register_servo_src() -> Result<(), glib::BoolError> {
+-    gstreamer::Element::register(
+-        None,
+-        "servosrc",
+-        gstreamer::Rank::NONE,
+-        ServoSrc::static_type(),
+-    )
++    // (kweb) Once, not for each player: two at the same time each made a factory, the second took
++    // the first one's place in GStreamer's registry, and the element's class was left with the
++    // one that was freed. Two pages of a site that both begin with a medium ended their process.
++    static REGISTERED: std::sync::LazyLock<Result<(), glib::BoolError>> =
++        std::sync::LazyLock::new(|| {
++            gstreamer::Element::register(
++                None,
++                "servosrc",
++                gstreamer::Rank::NONE,
++                ServoSrc::static_type(),
++            )
++        });
++    REGISTERED.clone()
+ }
