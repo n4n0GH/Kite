@@ -1541,7 +1541,7 @@ Item {
                     // and not a window over the others.
                     const unseen = !wt.shownInPane
                     if (popup && !unseen && !wt.app.setting("tabs.openPopupsInTabs")) {
-                        const w = popupComponent.createObject(null, {app: wt.app, profile: web.profile, request: request, opener: wt})
+                        wt.app.openPopup(wt, web.profile, request)
                         return
                     }
                     const bg = dest === WebEngineNewWindowRequest.InNewBackgroundTab
@@ -2484,10 +2484,5 @@ Item {
     Component {
         id: pageFileDialogComponent
         PageFileDialog {}
-    }
-
-    Component {
-        id: popupComponent
-        PopupWindow {}
     }
 }

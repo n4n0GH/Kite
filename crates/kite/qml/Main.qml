@@ -633,12 +633,37 @@ QtObject {
         if (replace) for (const w of before) w.close()
     }
 
+    // The small windows pages open for one page (window.open with a size, PopupWindow.qml). Kept
+    // here and not by the tab that opened them: they stay when it is closed. With the last browser
+    // window Kite quits, and they go too.
+    property Component popupComponent: Component { PopupWindow {} }
+    property var popups: []
+    function openPopup(tab, profile, request) {
+        popups = popups.concat([popupComponent.createObject(null, {app: app, profile: profile, request: request, opener: tab,
+                                                                   privateMode: tab.window.privateMode, container: tab.container})])
+    }
+    // The browser window for what a popup opens: its opener's, as long as there is one.
+    function windowForPopup(w) {
+        const own = w.opener ? w.opener.window : null
+        return own && windows.includes(own) ? own : browserWindowFor(w)
+    }
+    function popupClosed(w) {
+        popups = popups.filter(x => x !== w)
+        privateWindowClosed(w)
+        Qt.callLater(() => w.destroy())
+    }
+
     // The browser window for what a popup window (BrowserWindow.popupType) opens: the one last
     // used of its kind, or a new one.
     function browserWindowFor(popup) {
         const fits = w => !w.popupType && w.privateMode === popup.privateMode
         if (activeWindow && fits(activeWindow)) return activeWindow
         return windows.slice().reverse().find(fits) || newWindow({privateMode: popup.privateMode, empty: true})
+    }
+
+    // (The last private one, popup windows among them: what was kept for them is forgotten.)
+    function privateWindowClosed(w) {
+        if (w.privateMode && !windows.concat(popups).some(x => x.privateMode)) { Browser.forgetPrivateDownloads(); Browser.forgetPrivateAnswers() }
     }
 
     function windowClosed(w) {
@@ -650,7 +675,7 @@ QtObject {
         if (last) saveSession()
         windows = windows.filter(x => x !== w)
         Extensions.browserEvent("windowRemoved", JSON.stringify({windowId: w.windowId}))
-        if (w.privateMode && !windows.some(x => x.privateMode)) { Browser.forgetPrivateDownloads(); Browser.forgetPrivateAnswers() }
+        privateWindowClosed(w)
         if (!quitting && !last && !w.privateMode && !w.popupType) Browser.pushClosedWindow(JSON.stringify(w.saveState()))
         if (activeWindow === w) activeWindow = windows.length ? windows[windows.length - 1] : null
         if (last) quit(true)
@@ -875,7 +900,7 @@ QtObject {
         Browser.setRunning(false)
         Browser.deleteSessionCookies()
         if (setting("privacy.clearOnExit")) Browser.clearPrivateData(JSON.stringify({history: true, cookies: true, cache: true, downloads: true, closedTabs: true}))
-        for (const w of windows.slice()) w.destroy()
+        for (const w of windows.concat(popups)) w.destroy()
         Qt.quit()
     }
 

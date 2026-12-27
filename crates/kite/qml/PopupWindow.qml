@@ -11,7 +11,10 @@ import org.kde.kite
 Window {
     id: w
     property var app
+    // The tab it was opened from, null once that is gone: the window stays (Main.qml, openPopup).
     property var opener
+    property bool privateMode: false
+    property string container: ""
     property WebEngineProfile profile
     property var request
     // An address for another app the page asked to open (as in a tab: only after
@@ -28,7 +31,7 @@ Window {
     title: view.title
     visible: true
     color: Kirigami.Theme.backgroundColor
-    onClosing: Qt.callLater(() => w.destroy())
+    onClosing: app.popupClosed(w)
 
     ColumnLayout {
         anchors.fill: parent
@@ -73,7 +76,7 @@ Window {
             onNavigationRequested: request => {
                 const u = request.url.toString()
                 // (A link of a kind a site was allowed to open: as in a tab, WebTab.qml.)
-                const handler = w.opener && w.opener.window && !w.opener.window.privateMode ? Browser.linkHandlerTarget(u) : ""
+                const handler = !w.privateMode ? Browser.linkHandlerTarget(u) : ""
                 if (handler !== "" && (request.isMainFrame || request.navigationType === WebEngineNavigationRequest.LinkClickedNavigation)) {
                     request.reject()
                     Qt.callLater(() => { view.url = handler })
@@ -87,7 +90,7 @@ Window {
             Layout.fillHeight: true
             profile: w.profile
             onWindowCloseRequested: w.close()
-            onNewWindowRequested: request => w.opener.window.openTab("", {request: request, background: false, container: w.opener.container})
+            onNewWindowRequested: request => w.app.windowForPopup(w).openTab("", {request: request, background: false, container: w.container})
             onGeometryChangeRequested: geometry => { w.x = geometry.x; w.y = geometry.y; w.width = Math.max(320, geometry.width); w.height = Math.max(240, geometry.height + bar.height) }
             // (adoptedView: as for a tab a page opened, BrowserWindow.qml.)
             Component.onCompleted: { w.request.openIn(view); Browser.adoptedView(view.objectName) }

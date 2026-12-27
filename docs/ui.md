@@ -13,7 +13,7 @@ All paths are under `crates/kite/qml/`, except for plugins. QML files are compil
 | Library (history, bookmarks and downloads) | `LibraryWindow.qml` | `Main.showLibrary(page)` |
 | Page Info (a tab's page: what it is made of, its pictures and media, all its site's permissions, its connection and what Kite keeps of the site), laid out like the Library | `PageInfoWindow.qml` | `Main.showPageInfo(tab, section)` |
 | Media saver, never shown: a view of the page's profile that fetches what Page Info's Media list is asked to save (`mediafile.js` names the files) | `MediaSaver.qml` | `Main.saveMedia(profile, items)` |
-| JavaScript popups | `PopupWindow.qml` | `WebTab.onNewWindowRequested` |
+| JavaScript popups | `PopupWindow.qml` | `Main.qml` (`openPopup`), from `WebTab.onNewWindowRequested`: it stays when that tab is closed (`kwebt/popupkeep.py`) |
 | Extension options | `ExtensionOptionsDialog.qml` | `Main` |
 | Extension login flow | `AuthFlow.qml` | `Main` |
 | Picture-in-picture | `plugins/pip/PipWindow.qml` (in kweb's pages `KwebVideoView.qml` in it: the video alone) | `Main.startPip`; `Main.openVideoWindow` for kweb |
