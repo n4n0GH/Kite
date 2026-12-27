@@ -154,7 +154,35 @@ fn closed(compiler: &cc::Build, objects: &[PathBuf]) -> PathBuf {
     close.arg(&together).arg(&engine);
     run(&mut close, "objcopy (binutils) is needed to build the speech engine");
     let _ = std::fs::remove_file(Path::new(&together));
+    ordinary(&engine, "kweb_dictation_begin");
     engine
+}
+
+/// Marks that section of an object file as ordinary data. It is of the kind of what was put in
+/// it, a table of what is to run before `main`. LLVM's linker takes one section of this kind for
+/// the program's, whatever it is called, and which one goes by the order of the files: Kite's own
+/// table was passed over in the Flatpak, and it started without its windows (2026-12-27).
+/// (GNU's objcopy can't change the kind.)
+fn ordinary(object: &Path, name: &str) {
+    const DATA: u32 = 1; // SHT_PROGBITS
+    let mut file = std::fs::read(object).unwrap();
+    let number = |at: usize, size: usize| file[at..at + size].iter().rev().fold(0, |sum, byte| sum << 8 | *byte as usize);
+    // (The sections' headers: where, how large each, how many, and which one has the names. If
+    // there are too many for that, the first one has the last two.)
+    let (table, each) = (number(0x28, 8), number(0x3a, 2));
+    let (mut count, mut names) = (number(0x3c, 2), number(0x3e, 2));
+    if count == 0 {
+        count = number(table + 0x20, 8);
+    }
+    if names == 0xffff {
+        names = number(table + 0x28, 4);
+    }
+    let names = number(table + names * each + 0x18, 8);
+    let wanted = [name.as_bytes(), &[0]].concat();
+    let header = (0..count).map(|index| table + index * each).find(|header| file[names + number(*header, 4)..].starts_with(&wanted));
+    let kind = header.unwrap_or_else(|| panic!("{object:?} has no {name}")) + 4;
+    file[kind..kind + 4].copy_from_slice(&DATA.to_le_bytes());
+    std::fs::write(object, file).unwrap();
 }
 
 fn run(command: &mut Command, what: &str) {

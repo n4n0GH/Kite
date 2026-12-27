@@ -297,6 +297,17 @@ impl Drop for Listening<'_> {
 mod tests {
     use super::*;
 
+    /// One table of what is to run before `main`: with the engine's beside it the program could
+    /// be given that one alone (build.rs, `ordinary`).
+    #[test]
+    fn one_table_of_what_runs_first() {
+        const INIT_ARRAY: usize = 14;
+        let file = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        let number = |at: usize, size: usize| file[at..at + size].iter().rev().fold(0, |sum, byte| sum << 8 | *byte as usize);
+        let (table, each, count) = (number(0x28, 8), number(0x3a, 2), number(0x3c, 2));
+        assert_eq!((0..count).filter(|index| number(table + index * each + 4, 4) == INIT_ARRAY).count(), 1);
+    }
+
     #[test]
     fn words_become_utterances() {
         let mut utterance = Utterance::default();
