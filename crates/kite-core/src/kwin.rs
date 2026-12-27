@@ -3,7 +3,6 @@
 //! scripting can set the same things the user could choose in a window's menu.
 
 use std::time::Duration;
-use zbus::blocking::Connection;
 
 const SERVICE: &str = "org.kde.KWin";
 
@@ -85,20 +84,21 @@ fn run_script(source: &str, what: &str) -> anyhow::Result<()> {
     let name = format!("kite-{what}-{}", std::process::id());
     let file = std::path::Path::new(&dir).join(format!("{name}.js"));
     std::fs::write(&file, source)?;
-    let result = (|| -> anyhow::Result<()> {
-        let conn = Connection::session()?;
+    let result = zbus::block_on(async {
+        let conn = kite_bus::session().await?;
         let id: i32 = conn
-            .call_method(Some(SERVICE), "/Scripting", Some("org.kde.kwin.Scripting"), "loadScript", &(file.to_string_lossy().as_ref(), name.as_str()))?
+            .call_method(Some(SERVICE), "/Scripting", Some("org.kde.kwin.Scripting"), "loadScript", &(file.to_string_lossy().as_ref(), name.as_str()))
+            .await?
             .body()
             .deserialize()?;
         anyhow::ensure!(id >= 0, "KWin refused the script");
         let path = format!("/Scripting/Script{id}");
-        conn.call_method(Some(SERVICE), path.as_str(), Some("org.kde.kwin.Script"), "run", &())?;
+        conn.call_method(Some(SERVICE), path.as_str(), Some("org.kde.kwin.Script"), "run", &()).await?;
         // It runs by itself; it's done long before this.
         std::thread::sleep(Duration::from_millis(500));
-        conn.call_method(Some(SERVICE), "/Scripting", Some("org.kde.kwin.Scripting"), "unloadScript", &(name.as_str(),))?;
+        conn.call_method(Some(SERVICE), "/Scripting", Some("org.kde.kwin.Scripting"), "unloadScript", &(name.as_str(),)).await?;
         Ok(())
-    })();
+    });
     let _ = std::fs::remove_file(&file);
     result
 }

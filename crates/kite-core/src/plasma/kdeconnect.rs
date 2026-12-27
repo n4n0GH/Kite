@@ -5,10 +5,9 @@
 
 use serde::Serialize;
 use std::collections::HashMap;
-use zbus::blocking::fdo::DBusProxy;
-use zbus::blocking::Connection;
+use zbus::fdo::DBusProxy;
 use zbus::names::BusName;
-use zbus::zvariant::OwnedValue;
+use zbus::OwnedVariant;
 
 const SERVICE: &str = "org.kde.kdeconnect";
 const DAEMON_PATH: &str = "/modules/kdeconnect";
@@ -39,24 +38,28 @@ fn label(name: &str) -> String {
     name.chars().filter(|c| *c != '<' && *c != '&' && !c.is_control()).take(80).collect()
 }
 
-fn string(props: &HashMap<String, OwnedValue>, key: &str) -> String {
+fn string(props: &HashMap<String, OwnedVariant>, key: &str) -> String {
     props.get(key).and_then(|v| String::try_from(v.clone()).ok()).unwrap_or_default()
 }
 
 /// Paired devices that can be reached now.
 pub fn devices() -> anyhow::Result<Vec<Device>> {
-    let connection = Connection::session()?;
+    zbus::block_on(ask_for_devices())
+}
+
+async fn ask_for_devices() -> anyhow::Result<Vec<Device>> {
+    let connection = kite_bus::session().await?;
     let service = BusName::try_from(SERVICE)?;
-    if !DBusProxy::new(&connection)?.name_has_owner(service)? {
+    if !DBusProxy::new(&connection).await?.name_has_owner(service).await? {
         return Ok(Vec::new());
     }
-    let reply = connection.call_method(Some(SERVICE), DAEMON_PATH, Some(DAEMON), "devices", &(true, true))?;
+    let reply = connection.call_method(Some(SERVICE), DAEMON_PATH, Some(DAEMON), "devices", &(true, true)).await?;
     let ids: Vec<String> = reply.body().deserialize()?;
     let mut out = Vec::new();
     for id in ids {
         let path = format!("{DAEMON_PATH}/devices/{id}");
-        let reply = connection.call_method(Some(SERVICE), path.as_str(), Some("org.freedesktop.DBus.Properties"), "GetAll", &(DEVICE,))?;
-        let props: HashMap<String, OwnedValue> = reply.body().deserialize()?;
+        let reply = connection.call_method(Some(SERVICE), path.as_str(), Some("org.freedesktop.DBus.Properties"), "GetAll", &(DEVICE,)).await?;
+        let props: HashMap<String, OwnedVariant> = reply.body().deserialize()?;
         let name = label(&string(&props, "name"));
         out.push(Device { name: if name.is_empty() { id.clone() } else { name }, icon: icon_for(&string(&props, "type")).to_owned(), id });
     }
@@ -76,10 +79,11 @@ pub fn can_send(url: &str) -> bool {
 pub fn share(device: &str, url: &str) -> anyhow::Result<()> {
     anyhow::ensure!(valid_id(device), "not a device: {device}");
     anyhow::ensure!(can_send(url), "not something to send to a device");
-    let connection = Connection::session()?;
-    let path = format!("{DAEMON_PATH}/devices/{device}/share");
-    connection.call_method(Some(SERVICE), path.as_str(), Some(SHARE), "shareUrl", &(url,))?;
-    Ok(())
+    zbus::block_on(async {
+        let path = format!("{DAEMON_PATH}/devices/{device}/share");
+        kite_bus::session().await?.call_method(Some(SERVICE), path.as_str(), Some(SHARE), "shareUrl", &(url,)).await?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]

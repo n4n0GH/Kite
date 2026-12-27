@@ -12,10 +12,10 @@
 //! KColorScheme reads that one in place of `kdeglobals`. Outside a Flatpak
 //! nothing of this is needed, and nothing is done.
 
+use futures_util::StreamExt;
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use zbus::blocking::Connection;
-use zbus::zvariant::OwnedValue;
+use zbus::{Connection, OwnedVariant};
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -84,9 +84,9 @@ fn files() -> Vec<PathBuf> {
         .collect()
 }
 
-fn read(connection: &Connection) -> anyhow::Result<Groups> {
-    let reply = connection.call_method(Some(PORTAL), PORTAL_PATH, Some(SETTINGS), "ReadAll", &(vec![format!("{NAMESPACE}*")],))?;
-    let all: HashMap<String, HashMap<String, OwnedValue>> = reply.body().deserialize()?;
+async fn read(connection: &Connection) -> anyhow::Result<Groups> {
+    let reply = connection.call_method(Some(PORTAL), PORTAL_PATH, Some(SETTINGS), "ReadAll", &(vec![format!("{NAMESPACE}*")],)).await?;
+    let all: HashMap<String, HashMap<String, OwnedVariant>> = reply.body().deserialize()?;
     let mut groups = Groups::new();
     for (namespace, entries) in all {
         let Some(group) = namespace.strip_prefix(NAMESPACE) else { continue };
@@ -111,24 +111,25 @@ pub fn watch(changed: impl Fn(&std::path::Path) + Send + 'static) {
     if !in_flatpak() {
         return;
     }
-    let run = move || -> anyhow::Result<()> {
+    let run = async move || -> anyhow::Result<()> {
         // What an earlier Kite left behind.
         for old in files() {
             let _ = std::fs::remove_file(old);
         }
-        let connection = Connection::session()?;
-        let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(SETTINGS)?.member("SettingChanged")?.path(PORTAL_PATH)?.build();
-        let messages = zbus::blocking::MessageIterator::for_match_rule(rule, &connection, None)?;
+        let connection = kite_bus::session().await?;
+        let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface(SETTINGS).member("SettingChanged").path(PORTAL_PATH).build()?;
+        let mut messages = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
         let mut serial = 0;
         let mut written: Vec<PathBuf> = vec![];
-        for message in messages.flatten() {
+        while let Some(message) = messages.next().await {
+            let Ok(message) = message else { continue };
             // Plasma's portal says so for every change of the colors, whatever changed them.
-            let Ok((namespace, key, _)) = message.body().deserialize::<(String, String, OwnedValue)>() else { continue };
+            let Ok((namespace, key, _)) = message.body().deserialize::<(String, String, OwnedVariant)>() else { continue };
             if namespace != format!("{NAMESPACE}General") || key != "ColorScheme" {
                 continue;
             }
             serial += 1;
-            match read(&connection).and_then(|groups| write(&groups, serial)) {
+            match read(&connection).await.and_then(|groups| write(&groups, serial)) {
                 Ok(path) => {
                     *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.clone());
                     changed(&path);
@@ -145,7 +146,7 @@ pub fn watch(changed: impl Fn(&std::path::Path) + Send + 'static) {
         Ok(())
     };
     let spawned = std::thread::Builder::new().name("kite-desktop-colors".into()).spawn(move || {
-        if let Err(e) = run() {
+        if let Err(e) = zbus::block_on(run()) {
             log::warn!("watching the desktop's colors: {e}");
         }
     });

@@ -1,0 +1,18 @@
+[package]
+name = "kite-bus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+description = "Kite's connections to D-Bus, also behind the old bus proxies some systems run Flatpaks with"
+
+[dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+log = "0.4"
+zbus.workspace = true
+# The runtime zbus runs on, and what it reads and writes sockets with: for the handshake in steps
+# (steps.rs) and waiting no longer than so long. The versions zbus itself asks for: to go up with it.
+zocket = "0.2"
+zruntime = { version = "0.2", default-features = false, features = ["helper"] }

@@ -39,6 +39,7 @@ interface and the state that belongs to it, such as which tabs a window has.
 | `crates/kite-core/src/webext/` | The WebExtension platform |
 | `crates/kite-core/src/webext/js/` | The `browser.*` API and the scripts injected into pages |
 | `crates/kite-core/examples/` | Developer tools: `amo-install`, `dnr-check`, `kwallet-check` |
+| `crates/kite-bus/` | How Kite connects to the D-Bus buses (with zbus), shared by `kite-core`, `kweb-capture` and `kweb-push`: in a Flatpak also through `xdg-dbus-proxy` before 0.1.6, which zbus no longer minds by itself; and how the desktop's portals are asked |
 | `crates/kite/src/` | The QML singletons and the C ABI |
 | `crates/kite/src/js/` | Page scripts: fingerprint protection, wake lock, Web MIDI, scrollbars, Google sign-in identity, what the Page Info window asks a page |
 | `crates/kite/cpp/` | The C++ layer |

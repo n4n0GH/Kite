@@ -7,14 +7,13 @@
 //! `KWEB_TEST_SCREEN=cancel` is the user saying no.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::os::fd::{IntoRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use gstreamer as gst;
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
+use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Proxy, Variant};
 
 use crate::{modes, Device, Kind, Source, Track, Trouble, Wish};
 
@@ -28,27 +27,81 @@ fn unreadable(e: impl std::fmt::Display) -> Trouble {
 
 /// Asks the portal (`call`, with `token` as the request's handle token) and waits for its answer:
 /// the results, `Refused` if the user said no.
-fn request(
+async fn request(
     connection: &Connection,
     token: &str,
     wait: Duration,
-    call: impl FnOnce() -> zbus::Result<OwnedObjectPath>,
-) -> Result<HashMap<String, OwnedValue>, Trouble> {
-    let name = connection.unique_name().map(|name| name.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
-    // (Listened to before it is asked: the answer may be there at once.)
-    let request = Proxy::new(connection, SERVICE, format!("{PATH}/request/{name}/{token}"), "org.freedesktop.portal.Request").map_err(unreadable)?;
-    let mut answers = request.receive_signal("Response").map_err(unreadable)?;
-    call().map_err(unreadable)?;
-    let (tx, rx) = channel();
-    std::thread::spawn(move || {
-        let answer = answers.next().and_then(|answer| answer.body().deserialize::<(u32, HashMap<String, OwnedValue>)>().ok());
-        let _ = tx.send(answer);
-    });
-    match rx.recv_timeout(wait).ok().flatten() {
+    call: impl Future<Output = zbus::Result<OwnedObjectPath>>,
+) -> Result<HashMap<String, OwnedVariant>, Trouble> {
+    match kite_bus::ask(connection, token, wait, call).await.map_err(unreadable)? {
         Some((0, results)) => Ok(results),
         Some((1, _)) => Err(Trouble::Refused),
         Some((code, _)) => Err(Trouble::Unreadable(format!("the desktop could not share it ({code})"))),
         None => Err(Trouble::Unreadable("the desktop does not answer".into())),
+    }
+}
+
+/// What the desktop shares.
+struct Shared {
+    /// PipeWire's number of it, and the connection to PipeWire it is on.
+    node: u32,
+    fd: OwnedFd,
+    surface: &'static str,
+    connection: Connection,
+    session: OwnedObjectPath,
+}
+
+/// Has the user pick. `id` is what the session is called.
+async fn picked(id: &str) -> Result<Shared, Trouble> {
+    let connection = kite_bus::session().await.map_err(unreadable)?;
+    let portal = Proxy::new(&connection, SERVICE, PATH, "org.freedesktop.portal.ScreenCast").await.map_err(unreadable)?;
+
+    let token = format!("{id}a");
+    let body = (HashMap::from([("handle_token", Variant::from(token.as_str())), ("session_handle_token", Variant::from(id))]),);
+    let made = request(&connection, &token, Duration::from_secs(30), portal.call("CreateSession", &body)).await?;
+    let session: String = made.get("session_handle").and_then(|v| String::try_from(v.try_clone().ok()?).ok()).ok_or_else(|| unreadable("no session"))?;
+    let session = OwnedObjectPath::try_from(session).map_err(unreadable)?;
+    let shared = async {
+        // Screens and windows; the pointer drawn into the pictures where the desktop can.
+        let types: u32 = portal.get_property::<u32>("AvailableSourceTypes").await.unwrap_or(3) & 3;
+        let cursors: u32 = portal.get_property::<u32>("AvailableCursorModes").await.unwrap_or(1);
+        let token = format!("{id}b");
+        let options = HashMap::from([
+            ("handle_token", Variant::from(token.as_str())),
+            ("types", Variant::from(if types == 0 { 1 } else { types })),
+            ("multiple", Variant::from(false)),
+            ("cursor_mode", Variant::from(if cursors & 2 != 0 { 2u32 } else { 1 })),
+        ]);
+        let body = (ObjectPath::from(&session), options);
+        request(&connection, &token, Duration::from_secs(30), portal.call("SelectSources", &body)).await?;
+        // (The user picks: as long as it takes.)
+        let token = format!("{id}c");
+        let body = (ObjectPath::from(&session), "", HashMap::from([("handle_token", Variant::from(token.as_str()))]));
+        let started = request(&connection, &token, Duration::from_secs(600), portal.call("Start", &body)).await?;
+        let streams = started.get("streams").ok_or_else(|| unreadable("nothing shared"))?;
+        let streams: Vec<(u32, HashMap<String, OwnedVariant>)> = streams.try_clone().map_err(unreadable)?.try_into().map_err(unreadable)?;
+        let (node, about) = streams.into_iter().next().ok_or_else(|| unreadable("nothing shared"))?;
+        let surface = match about.get("source_type").and_then(|v| u32::try_from(v.try_clone().ok()?).ok()) {
+            Some(2) => "window",
+            _ => "monitor",
+        };
+        let body = (ObjectPath::from(&session), HashMap::<&str, Variant>::new());
+        let fd: zbus::OwnedFd = portal.call("OpenPipeWireRemote", &body).await.map_err(unreadable)?;
+        Ok((node, surface, OwnedFd::from(fd)))
+    }
+    .await;
+    match shared {
+        Ok((node, surface, fd)) => Ok(Shared { node, fd, surface, connection, session }),
+        Err(trouble) => {
+            end(&connection, &session).await;
+            Err(trouble)
+        }
+    }
+}
+
+async fn end(connection: &Connection, session: &OwnedObjectPath) {
+    if let Ok(proxy) = Proxy::new(connection, SERVICE, session, "org.freedesktop.portal.Session").await {
+        let _: zbus::Result<()> = proxy.call("Close", &()).await;
     }
 }
 
@@ -64,62 +117,8 @@ pub fn share(wish: &Wish) -> Result<Track, Trouble> {
     }
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let id = format!("kweb{}_{n}", std::process::id());
-    let connection = Connection::session().map_err(unreadable)?;
-    let portal = Proxy::new(&connection, SERVICE, PATH, "org.freedesktop.portal.ScreenCast").map_err(unreadable)?;
-
-    let token = format!("{id}a");
-    let made = request(&connection, &token, Duration::from_secs(30), || {
-        let options = HashMap::from([("handle_token", Value::from(token.as_str())), ("session_handle_token", Value::from(id.as_str()))]);
-        portal.call("CreateSession", &(options,))
-    })?;
-    let session: String = made.get("session_handle").and_then(|v| String::try_from(v.try_clone().ok()?).ok()).ok_or_else(|| unreadable("no session"))?;
-    let session = OwnedObjectPath::try_from(session).map_err(unreadable)?;
-    let end = {
-        let (connection, session) = (connection.clone(), session.clone());
-        move || {
-            if let Ok(proxy) = Proxy::new(&connection, SERVICE, session, "org.freedesktop.portal.Session") {
-                let _: zbus::Result<()> = proxy.call("Close", &());
-            }
-        }
-    };
-    let shared = (|| {
-        // Screens and windows; the pointer drawn into the pictures where the desktop can.
-        let types: u32 = portal.get_property::<u32>("AvailableSourceTypes").unwrap_or(3) & 3;
-        let cursors: u32 = portal.get_property::<u32>("AvailableCursorModes").unwrap_or(1);
-        let token = format!("{id}b");
-        request(&connection, &token, Duration::from_secs(30), || {
-            let options = HashMap::from([
-                ("handle_token", Value::from(token.as_str())),
-                ("types", Value::from(if types == 0 { 1 } else { types })),
-                ("multiple", Value::from(false)),
-                ("cursor_mode", Value::from(if cursors & 2 != 0 { 2u32 } else { 1 })),
-            ]);
-            portal.call("SelectSources", &(ObjectPath::from(&session), options))
-        })?;
-        // (The user picks: as long as it takes.)
-        let token = format!("{id}c");
-        let started = request(&connection, &token, Duration::from_secs(600), || {
-            let options = HashMap::from([("handle_token", Value::from(token.as_str()))]);
-            portal.call("Start", &(ObjectPath::from(&session), "", options))
-        })?;
-        let streams = started.get("streams").ok_or_else(|| unreadable("nothing shared"))?;
-        let streams: Vec<(u32, HashMap<String, OwnedValue>)> = streams.try_clone().map_err(unreadable)?.try_into().map_err(unreadable)?;
-        let (node, about) = streams.into_iter().next().ok_or_else(|| unreadable("nothing shared"))?;
-        let surface = match about.get("source_type").and_then(|v| u32::try_from(v.try_clone().ok()?).ok()) {
-            Some(2) => "window",
-            _ => "monitor",
-        };
-        let fd: zbus::zvariant::OwnedFd =
-            portal.call("OpenPipeWireRemote", &(ObjectPath::from(&session), HashMap::<&str, Value>::new())).map_err(unreadable)?;
-        Ok::<_, Trouble>((node, surface, OwnedFd::from(fd)))
-    })();
-    let (node, surface, fd) = match shared {
-        Ok(shared) => shared,
-        Err(trouble) => {
-            end();
-            return Err(trouble);
-        }
-    };
+    let Shared { node, fd, surface, connection, session } = zbus::block_on(picked(&id))?;
+    let end = move || zbus::block_on(end(&connection, &session));
     // (A still screen sends no pictures: the last again each second, for calls and recordings.)
     let source = gst::ElementFactory::make("pipewiresrc")
         .property("fd", fd.into_raw_fd())

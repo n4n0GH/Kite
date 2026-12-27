@@ -309,6 +309,7 @@ crates/kite-core   pure Rust, unit-tested, no Qt
   webext/  amo (AMO API client, sha256-verified downloads), xpi, registry,
            manifest (MV2+MV3), i18n, match patterns, storage, dnr,
            runtime (the WebExtension API backend), scripts + js/ (browser.* API)
+crates/kite-bus    the way to the D-Bus buses, also through the bus proxies of older Flatpaks
 crates/kite        the application
   src/  cxx-qt QML singletons `Browser` and `Extensions`, C ABI for the glue
   cpp/  thin C++: QtWebEngine init, moz-extension:/kite: scheme handlers,

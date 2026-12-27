@@ -8,14 +8,15 @@
 //! <https://develop.kde.org/docs/plasma/krunner/>
 
 use crate::shared::Shared;
+use futures_channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use zbus::blocking::Connection;
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::{Connection, OwnedVariant, Variant};
 
 const PATH: &str = "/krunner";
 const NAME: &str = "io.github.n4n0gh.kite.krunner";
@@ -223,19 +224,19 @@ fn uninstall(data_home: &Path) -> std::io::Result<()> {
     }
 }
 
-type RemoteMatch = (String, String, String, i32, f64, HashMap<String, OwnedValue>);
+type RemoteMatch = (String, String, String, i32, f64, HashMap<String, OwnedVariant>);
 
 fn remote(found: Found) -> RemoteMatch {
     let mut properties = HashMap::new();
-    let mut put = |key: &str, v: Value<'_>| {
+    let mut put = |key: &str, v: Variant<'_>| {
         if let Ok(v) = v.try_to_owned() {
             properties.insert(key.to_owned(), v);
         }
     };
-    put("subtext", Value::from(found.subtext));
-    put("category", Value::from(found.category));
-    put("urls", Value::from(vec![found.url]));
-    put("actions", Value::from(Vec::<String>::new()));
+    put("subtext", Variant::from(found.subtext));
+    put("category", Variant::from(found.category));
+    put("urls", Variant::from(vec![found.url]));
+    put("actions", Variant::from(Vec::<String>::new()));
     (found.id, found.text, "io.github.n4n0gh.kite".to_owned(), found.relevance_class, found.relevance, properties)
 }
 
@@ -331,38 +332,20 @@ impl Service {
 
 pub struct Runner {
     inner: Arc<Inner>,
-    to_bus: Sender<Config>,
+    to_bus: UnboundedSender<Config>,
 }
 
 impl Runner {
     pub fn start(shared: Shared, browser: impl Browser) -> Self {
         let inner = Arc::new(Inner { shared, browser: Box::new(browser), config: Mutex::default(), tabs: Mutex::default(), token: Mutex::default() });
-        let (to_bus, from_browser) = channel::<Config>();
+        let (to_bus, from_browser) = unbounded();
         let service = inner.clone();
-        std::thread::Builder::new()
-            .name("kite-krunner".into())
-            .spawn(move || {
-                let mut connection = None;
-                for config in from_browser {
-                    *service.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
-                    if config.any() && connection.is_none() {
-                        connection = serve(&service);
-                    } else if !config.any() {
-                        connection = None;
-                    }
-                    if let Some(home) = data_home() {
-                        if let Err(e) = if config.any() { install(&home) } else { uninstall(&home) } {
-                            log::warn!("KRunner: {e}");
-                        }
-                    }
-                }
-            })
-            .expect("KRunner thread");
+        std::thread::Builder::new().name("kite-krunner".into()).spawn(move || zbus::block_on(run(service, from_browser))).expect("KRunner thread");
         Self { inner, to_bus }
     }
 
     pub fn configure(&self, config: Config) {
-        let _ = self.to_bus.send(config);
+        let _ = self.to_bus.unbounded_send(config);
     }
 
     pub fn answer_tabs(&self, tabs: Vec<Tab>) {
@@ -375,13 +358,30 @@ impl Runner {
     }
 }
 
-fn serve(inner: &Arc<Inner>) -> Option<Connection> {
+/// On the bus while there is something to search.
+async fn run(service: Arc<Inner>, mut from_browser: UnboundedReceiver<Config>) {
+    let mut connection: Option<Connection> = None;
+    while let Some(config) = from_browser.next().await {
+        *service.config.lock().unwrap_or_else(|e| e.into_inner()) = config;
+        if config.any() && connection.is_none() {
+            connection = serve(&service).await;
+        } else if !config.any() {
+            if let Some(connection) = connection.take() {
+                let _ = connection.close().await;
+            }
+        }
+        if let Some(home) = data_home() {
+            if let Err(e) = if config.any() { install(&home) } else { uninstall(&home) } {
+                log::warn!("KRunner: {e}");
+            }
+        }
+    }
+}
+
+async fn serve(inner: &Arc<Inner>) -> Option<Connection> {
     let name = format!("{NAME}.instance{}", std::process::id());
-    let built = zbus::blocking::connection::Builder::session()
-        .and_then(|b| b.name(name))
-        .and_then(|b| b.serve_at(PATH, Service(inner.clone())))
-        .and_then(|b| b.build());
-    match built {
+    let built = kite_bus::connect(kite_bus::Bus::Session, |b| b.name(name.clone()).serve_at(PATH, Service(inner.clone())));
+    match built.await {
         Ok(c) => Some(c),
         Err(e) => {
             log::warn!("KRunner: {e}");

@@ -4,18 +4,18 @@
 //!
 //! It's on the bus only while something is playing or paused, or the desktop would
 //! show an empty player. D-Bus runs on its own thread, so that it can't hold up the
-//! interface; what's asked of the player arrives on another one, through `Handler`.
+//! interface; what's asked of the player arrives there too, through `Handler`.
 
 use super::players::{Changes, Key, Players, Report};
+use futures_channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
+use futures_util::StreamExt;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
-use zbus::blocking::Connection;
 use zbus::names::WellKnownName;
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{ObjectPath, OwnedValue, Value};
+use zbus::{Connection, ObjectPath, OwnedVariant, Variant};
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const NAME: &str = "org.mpris.MediaPlayer2.kite";
@@ -92,14 +92,14 @@ impl Root {
 
 struct Player(Shared);
 
-fn value<'a>(v: impl Into<Value<'a>>) -> Option<OwnedValue> {
+fn value<'a>(v: impl Into<Variant<'a>>) -> Option<OwnedVariant> {
     v.into().try_to_owned().ok()
 }
 
-fn metadata(players: &Players) -> HashMap<String, OwnedValue> {
+fn metadata(players: &Players) -> HashMap<String, OwnedVariant> {
     let mut out = HashMap::new();
     let Some(r) = players.active() else { return out };
-    let mut put = |key: &str, v: Option<OwnedValue>| {
+    let mut put = |key: &str, v: Option<OwnedVariant>| {
         if let Some(v) = v {
             out.insert(key.to_owned(), v);
         }
@@ -177,7 +177,7 @@ impl Player {
         status(self.0.lock().active())
     }
     #[zbus(property)]
-    fn metadata(&self) -> HashMap<String, OwnedValue> {
+    fn metadata(&self) -> HashMap<String, OwnedVariant> {
         metadata(&self.0.lock())
     }
     #[zbus(property)]
@@ -248,7 +248,7 @@ enum Message {
     ForgetTab(i32),
 }
 
-/// Talking to the bus, on its own thread.
+/// Talking to the bus.
 struct Bus {
     connection: Connection,
     /// The name it's on the bus by, while it is.
@@ -256,13 +256,13 @@ struct Bus {
 }
 
 impl Bus {
-    fn connect(shared: &Shared) -> zbus::Result<Self> {
-        let connection =
-            zbus::blocking::connection::Builder::session()?.serve_at(PATH, Root(shared.clone()))?.serve_at(PATH, Player(shared.clone()))?.build()?;
+    async fn connect(shared: &Shared) -> zbus::Result<Self> {
+        let serving = |builder: zbus::connection::Builder<'static>| builder.serve_at(PATH, Root(shared.clone())).serve_at(PATH, Player(shared.clone()));
+        let connection = kite_bus::connect(kite_bus::Bus::Session, serving).await?;
         Ok(Self { connection, name: None })
     }
 
-    fn appear(&mut self) -> zbus::Result<()> {
+    async fn appear(&mut self) -> zbus::Result<()> {
         use zbus::fdo::{RequestNameFlags, RequestNameReply};
         if self.name.is_some() {
             return Ok(());
@@ -270,7 +270,7 @@ impl Bus {
         // Another Kite, say on another profile, has the plain name.
         for name in [NAME.to_owned(), format!("{NAME}.instance{}", std::process::id())] {
             let name = WellKnownName::try_from(name)?;
-            let got = self.connection.request_name_with_flags(name.clone(), RequestNameFlags::DoNotQueue.into());
+            let got = self.connection.request_name_with_flags(name.clone(), RequestNameFlags::DO_NOT_QUEUE).await;
             match got {
                 Ok(RequestNameReply::PrimaryOwner | RequestNameReply::AlreadyOwner) => {
                     self.name = Some(name);
@@ -283,103 +283,102 @@ impl Bus {
         Err(zbus::Error::NameTaken)
     }
 
-    fn go(&mut self) -> zbus::Result<()> {
+    async fn go(&mut self) -> zbus::Result<()> {
         if let Some(name) = self.name.take() {
-            self.connection.release_name(name)?;
+            self.connection.release_name(name).await?;
         }
         Ok(())
     }
 
-    fn tell(&self, changes: &Changes) -> zbus::Result<()> {
-        let player = self.connection.object_server().interface::<_, Player>(PATH)?;
-        zbus::block_on(async {
-            let emitter = player.signal_emitter();
-            let iface = player.get();
-            if changes.status {
-                iface.playback_status_changed(emitter).await?;
+    async fn tell(&self, changes: &Changes) -> zbus::Result<()> {
+        let player = self.connection.object_server().interface::<_, Player>(PATH).await?;
+        let emitter = player.signal_emitter();
+        let iface = player.get().await;
+        if changes.status {
+            iface.playback_status_changed(emitter).await?;
+        }
+        if changes.metadata {
+            iface.metadata_changed(emitter).await?;
+            iface.can_seek_changed(emitter).await?;
+        }
+        if changes.rate {
+            iface.rate_changed(emitter).await?;
+        }
+        if changes.volume {
+            iface.volume_changed(emitter).await?;
+        }
+        if changes.controls {
+            iface.can_go_next_changed(emitter).await?;
+            iface.can_go_previous_changed(emitter).await?;
+            iface.can_seek_changed(emitter).await?;
+        }
+        if let Some(position) = changes.seeked {
+            Player::seeked(emitter, position).await?;
+        }
+        Ok(())
+    }
+}
+
+/// Has the desktop know of what plays, until the browser says no more. On this one thread the
+/// desktop is answered too.
+async fn run(shared: Shared, mut from_browser: UnboundedReceiver<Message>) {
+    let mut bus: Option<Bus> = None;
+    let mut warned = false;
+    while let Some(message) = from_browser.next().await {
+        let now = Instant::now();
+        let changes = match message {
+            Message::Report(key, report) => shared.lock().report(key, report.map(Report::clean), now),
+            Message::ForgetTab(tab) => shared.lock().forget_tab(tab, now),
+        };
+        if changes == Changes::default() {
+            continue;
+        }
+        if bus.is_none() {
+            match Bus::connect(&shared).await {
+                Ok(b) => bus = Some(b),
+                Err(e) => {
+                    if !warned {
+                        log::warn!("media controls: no session bus: {e}");
+                    }
+                    warned = true;
+                    continue;
+                }
             }
-            if changes.metadata {
-                iface.metadata_changed(emitter).await?;
-                iface.can_seek_changed(emitter).await?;
-            }
-            if changes.rate {
-                iface.rate_changed(emitter).await?;
-            }
-            if changes.volume {
-                iface.volume_changed(emitter).await?;
-            }
-            if changes.controls {
-                iface.can_go_next_changed(emitter).await?;
-                iface.can_go_previous_changed(emitter).await?;
-                iface.can_seek_changed(emitter).await?;
-            }
-            if let Some(position) = changes.seeked {
-                Player::seeked(emitter, position).await?;
-            }
-            Ok(())
-        })
+        }
+        let Some(b) = bus.as_mut() else { continue };
+        // On the bus with all it has to say, off it without being asked.
+        let result = if changes.appeared {
+            b.appear().await
+        } else if changes.gone {
+            b.go().await
+        } else {
+            b.tell(&changes).await
+        };
+        if let Err(e) = result {
+            log::warn!("media controls: {e}");
+        }
     }
 }
 
 pub struct Mpris {
-    to_bus: Sender<Message>,
+    to_bus: UnboundedSender<Message>,
 }
 
 impl Mpris {
     /// `handler` gets what the desktop asks for, on a thread of its own.
     pub fn start(handler: impl Fn(Command) + Send + Sync + 'static) -> Self {
-        let (to_bus, from_browser) = channel();
+        let (to_bus, from_browser) = unbounded();
         let shared = Shared { players: Arc::default(), handler: Arc::new(handler) };
-        std::thread::Builder::new()
-            .name("kite-mpris".into())
-            .spawn(move || {
-                let mut bus = None;
-                let mut warned = false;
-                for message in from_browser {
-                    let now = Instant::now();
-                    let changes = match message {
-                        Message::Report(key, report) => shared.lock().report(key, report.map(Report::clean), now),
-                        Message::ForgetTab(tab) => shared.lock().forget_tab(tab, now),
-                    };
-                    if changes == Changes::default() {
-                        continue;
-                    }
-                    if bus.is_none() {
-                        match Bus::connect(&shared) {
-                            Ok(b) => bus = Some(b),
-                            Err(e) => {
-                                if !warned {
-                                    log::warn!("media controls: no session bus: {e}");
-                                }
-                                warned = true;
-                                continue;
-                            }
-                        }
-                    }
-                    let Some(b) = bus.as_mut() else { continue };
-                    // On the bus with all it has to say, off it without being asked.
-                    let result = if changes.appeared {
-                        b.appear()
-                    } else if changes.gone {
-                        b.go()
-                    } else {
-                        b.tell(&changes)
-                    };
-                    if let Err(e) = result {
-                        log::warn!("media controls: {e}");
-                    }
-                }
-            })
-            .expect("media controls thread");
+        std::thread::Builder::new().name("kite-mpris".into()).spawn(move || zbus::block_on(run(shared, from_browser))).expect("media controls thread");
         Self { to_bus }
     }
 
     pub fn report(&self, tab: i32, frame: String, report: Option<Report>) {
-        let _ = self.to_bus.send(Message::Report(Key { tab, frame }, report));
+        let _ = self.to_bus.unbounded_send(Message::Report(Key { tab, frame }, report));
     }
 
     pub fn forget_tab(&self, tab: i32) {
-        let _ = self.to_bus.send(Message::ForgetTab(tab));
+        let _ = self.to_bus.unbounded_send(Message::ForgetTab(tab));
     }
 }
 

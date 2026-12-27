@@ -6,8 +6,7 @@
 //! `host`, `username`, `password`, `updated`, `data`.
 
 use std::collections::{BTreeMap, HashMap};
-use zbus::blocking::Connection;
-use zbus::zvariant::OwnedValue;
+use zbus::{Connection, OwnedVariant};
 
 pub const FOLDER: &str = "FalkonPasswords";
 const APP_ID: &str = "Kite";
@@ -68,9 +67,14 @@ fn bus() -> anyhow::Result<Connection> {
         anyhow::bail!("no wallet (KITE_TEST_WALLET=none)");
     }
     if let Ok(address) = std::env::var("KITE_TEST_WALLET_BUS") {
-        return Ok(zbus::blocking::connection::Builder::address(address.as_str())?.build()?);
+        return Ok(zbus::block_on(zbus::connection::Builder::address(address.as_str()).build())?);
     }
-    Ok(Connection::session()?)
+    Ok(zbus::block_on(kite_bus::session())?)
+}
+
+/// Asks the wallet's service, and waits for as long as that takes.
+fn ask(conn: &Connection, (service, path): (&str, &str), method: &str, body: &(impl serde::Serialize + zbus::DynamicType)) -> zbus::Result<zbus::Message> {
+    zbus::block_on(conn.call_method(Some(service), path, Some("org.kde.KWallet"), method, body))
 }
 
 pub struct KWallet {
@@ -85,9 +89,7 @@ impl KWallet {
     /// Is a KWallet daemon available and enabled?
     pub fn available() -> bool {
         let Ok(conn) = bus() else { return false };
-        SERVICES.iter().any(|(s, p)| {
-            conn.call_method(Some(*s), *p, Some("org.kde.KWallet"), "isEnabled", &()).ok().and_then(|m| m.body().deserialize::<bool>().ok()).unwrap_or(false)
-        })
+        SERVICES.iter().any(|at| ask(&conn, *at, "isEnabled", &()).and_then(|m| m.body().deserialize::<bool>()).unwrap_or(false))
     }
 
     /// Open the network wallet. May block while KWallet asks for the wallet
@@ -101,15 +103,14 @@ impl KWallet {
         let conn = bus()?;
         let mut last_err = anyhow::anyhow!("KWallet is not available");
         for (service, path) in SERVICES {
-            let wallet: String = match conn.call_method(Some(service), path, Some("org.kde.KWallet"), "networkWallet", &()) {
+            let wallet: String = match ask(&conn, (service, path), "networkWallet", &()) {
                 Ok(m) => m.body().deserialize()?,
                 Err(e) => {
                     last_err = e.into();
                     continue;
                 }
             };
-            let handle: i32 =
-                conn.call_method(Some(service), path, Some("org.kde.KWallet"), "open", &(wallet.as_str(), window_id, APP_ID))?.body().deserialize()?;
+            let handle: i32 = ask(&conn, (service, path), "open", &(wallet.as_str(), window_id, APP_ID))?.body().deserialize()?;
             if handle < 0 {
                 anyhow::bail!("the wallet could not be opened (access denied or cancelled)");
             }
@@ -122,18 +123,14 @@ impl KWallet {
         Err(last_err)
     }
 
-    fn call<R: for<'d> serde::Deserialize<'d> + zbus::zvariant::Type>(
-        &self,
-        method: &str,
-        body: &(impl serde::Serialize + zbus::zvariant::DynamicType),
-    ) -> anyhow::Result<R> {
-        let m = self.conn.call_method(Some(self.service), self.path, Some("org.kde.KWallet"), method, body)?;
+    fn call<R: for<'d> serde::Deserialize<'d> + zbus::Type>(&self, method: &str, body: &(impl serde::Serialize + zbus::DynamicType)) -> anyhow::Result<R> {
+        let m = ask(&self.conn, (self.service, self.path), method, body)?;
         Ok(m.body().deserialize()?)
     }
 
     /// All entries of the folder: key -> field map.
     pub fn entries(&self) -> anyhow::Result<Vec<(String, BTreeMap<String, String>)>> {
-        let list: HashMap<String, OwnedValue> = self.call("mapList", &(self.handle, self.folder, APP_ID))?;
+        let list: HashMap<String, OwnedVariant> = self.call("mapList", &(self.handle, self.folder, APP_ID))?;
         let mut out = vec![];
         for (key, v) in list {
             // (Wiped once read: an entry holds a password.)

@@ -17,12 +17,12 @@
 //! stands still. Kite leaving after its own request was a sure way to that,
 //! hence `wait_for_response`.
 
+use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::os::fd::AsFd;
 use std::path::Path;
-use std::sync::mpsc;
 use std::time::Duration;
-use zbus::zvariant::{Fd, OwnedObjectPath, Value};
+use zbus::{Connection, Fd, MessageStream, OwnedObjectPath, OwnedVariant, Variant};
 
 /// How long the file manager has to answer. It may have to start first, and
 /// Nautilus on a desktop that isn't GNOME takes 25 seconds over that.
@@ -38,20 +38,18 @@ const PORTAL_REQUEST_WAIT: Duration = Duration::from_secs(60);
 /// Waits for the file manager, which may have to start, for most of a minute
 /// if it must: not for the thread the interface runs on.
 pub fn show_item(path: &Path, token: &str) -> anyhow::Result<()> {
+    zbus::block_on(ask_to_show(path, token))
+}
+
+async fn ask_to_show(path: &Path, token: &str) -> anyhow::Result<()> {
     let uri = file_uri(path)?;
     // (A file manager that hangs mustn't keep the caller forever.)
-    let conn = zbus::blocking::connection::Builder::session()?.method_timeout(FILE_MANAGER_WAIT).build()?;
+    let conn = kite_bus::connect(kite_bus::Bus::Session, |builder| builder.method_timeout(FILE_MANAGER_WAIT)).await?;
     let direct = if portal_knows_better(path) {
         anyhow::anyhow!("a file of the document portal")
     } else {
-        let direct = conn.call_method(
-            Some("org.freedesktop.FileManager1"),
-            "/org/freedesktop/FileManager1",
-            Some("org.freedesktop.FileManager1"),
-            "ShowItems",
-            &(vec![uri.as_str()], token),
-        );
-        match direct {
+        let its = "org.freedesktop.FileManager1";
+        match conn.call_method(Some(its), "/org/freedesktop/FileManager1", Some(its), "ShowItems", &(vec![uri.as_str()], token)).await {
             Ok(_) => return Ok(()),
             // It has the request and is busy with it. The portal would only
             // ask the same file manager again.
@@ -62,20 +60,22 @@ pub fn show_item(path: &Path, token: &str) -> anyhow::Result<()> {
 
     // The portal answers at once with a request, and says how that went in a
     // signal later: listened for before asking, so it can't be missed.
-    let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface("org.freedesktop.portal.Request")?.member("Response")?.build();
-    let responses = zbus::blocking::MessageIterator::for_match_rule(rule, &conn, None)?;
+    let rule = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface("org.freedesktop.portal.Request").member("Response").build()?;
+    let responses = MessageStream::for_match_rule(rule, &conn, None).await?;
     let file = std::fs::File::open(path)?;
-    let mut options: HashMap<&str, Value> = HashMap::new();
+    let mut options: HashMap<&str, Variant> = HashMap::new();
     if !token.is_empty() {
-        options.insert("activation_token", Value::from(token));
+        options.insert("activation_token", Variant::from(token));
     }
-    let asked = conn.call_method(
-        Some("org.freedesktop.portal.Desktop"),
-        "/org/freedesktop/portal/desktop",
-        Some("org.freedesktop.portal.OpenURI"),
-        "OpenDirectory",
-        &("", Fd::from(file.as_fd()), options),
-    );
+    let asked = conn
+        .call_method(
+            Some("org.freedesktop.portal.Desktop"),
+            "/org/freedesktop/portal/desktop",
+            Some("org.freedesktop.portal.OpenURI"),
+            "OpenDirectory",
+            &("", Fd::from(file.as_fd()), options),
+        )
+        .await;
     let request: OwnedObjectPath = match asked {
         Ok(reply) => reply.body().deserialize()?,
         // The portal has stopped answering. In a sandbox every other way to
@@ -87,7 +87,7 @@ pub fn show_item(path: &Path, token: &str) -> anyhow::Result<()> {
         }
         Err(portal) => anyhow::bail!("file manager: {direct}; portal: {portal}"),
     };
-    match wait_for_response(conn, responses, &request) {
+    match wait_for_response(conn, responses, &request).await {
         // (The portal opens the folder itself if the file manager can't select.)
         Some(0) | None => Ok(()),
         Some(code) => anyhow::bail!("file manager: {direct}; the portal's request ended with {code}"),
@@ -97,27 +97,25 @@ pub fn show_item(path: &Path, token: &str) -> anyhow::Result<()> {
 /// How the portal's `request` went (0: well), or `None` if it didn't say in
 /// time. The connection stays open that long and is closed after: see the top
 /// of this file for what leaving earlier does to the portal.
-fn wait_for_response(conn: zbus::blocking::Connection, responses: zbus::blocking::MessageIterator, request: &OwnedObjectPath) -> Option<u32> {
-    let (tell, told) = mpsc::channel();
-    let awaited = request.clone();
-    std::thread::spawn(move || {
-        for message in responses.flatten() {
-            if message.header().path().is_some_and(|p| p.as_str() == awaited.as_str()) {
-                let _ = tell.send(response_code(&message));
-                return;
+async fn wait_for_response(conn: Connection, mut responses: MessageStream, request: &OwnedObjectPath) -> Option<u32> {
+    let its = async {
+        while let Some(message) = responses.next().await {
+            let Ok(message) = message else { continue };
+            if message.header().path().is_some_and(|p| p.as_str() == request.as_str()) {
+                return response_code(&message);
             }
         }
-    });
-    let code = told.recv_timeout(PORTAL_REQUEST_WAIT).ok().flatten();
-    // (Which also ends the thread above, if it still listens.)
-    let _ = conn.close();
+        None
+    };
+    let code = kite_bus::within(PORTAL_REQUEST_WAIT, its).await.flatten();
+    let _ = conn.close().await;
     code
 }
 
 /// A `Response` signal's first argument: 0 for done, 1 for cancelled by the
 /// user, 2 for ended some other way.
 fn response_code(message: &zbus::Message) -> Option<u32> {
-    let (code, _results): (u32, HashMap<String, zbus::zvariant::OwnedValue>) = message.body().deserialize().ok()?;
+    let (code, _results): (u32, HashMap<String, OwnedVariant>) = message.body().deserialize().ok()?;
     Some(code)
 }
 

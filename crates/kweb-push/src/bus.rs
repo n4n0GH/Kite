@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use zbus::blocking::Connection;
+use futures_util::StreamExt;
 use zbus::fdo::RequestNameFlags;
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::{block_on, Connection, OwnedVariant, Variant};
 
 use crate::base64url;
 use crate::mailbox::{Delivered, Letter, PostOffice, What};
@@ -32,7 +32,7 @@ const APP: &str = "io.github.n4n0gh.kite";
 /// A distributor that waits for the network answers when it is back; a page doesn't.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-type Words = HashMap<String, OwnedValue>;
+type Words = HashMap<String, OwnedVariant>;
 
 /// Where Kite is reached.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -130,7 +130,7 @@ impl Connector {
         // (By its name the distributor knows that it has arrived.)
         let mut answer = Words::new();
         if !name.is_empty() {
-            if let Ok(name) = Value::from(name).try_into() {
+            if let Ok(name) = Variant::from(name).try_into() {
                 answer.insert("id".into(), name);
             }
         }
@@ -170,22 +170,22 @@ impl Bus {
     /// Connects, and is there to be called. `came` hears a token that nobody knows, and ""
     /// whenever something came.
     pub(crate) fn connect(name: &str, claim: Claim, office: PostOffice, came: Sender<String>) -> zbus::Result<Bus> {
-        let connection =
-            zbus::blocking::connection::Builder::session()?.method_timeout(PATIENCE).serve_at(CONNECTOR_PATH, Connector { office, came })?.build()?;
         let flags = match claim {
-            Claim::Kite => RequestNameFlags::ReplaceExisting.into(),
-            Claim::Keeper => RequestNameFlags::AllowReplacement | RequestNameFlags::DoNotQueue,
+            Claim::Kite => RequestNameFlags::REPLACE_EXISTING,
+            Claim::Keeper => RequestNameFlags::ALLOW_REPLACEMENT | RequestNameFlags::DO_NOT_QUEUE,
         };
-        connection.request_name_with_flags(name.to_owned(), flags)?;
-        Ok(Bus { connection })
+        block_on(async {
+            let serving = |builder: zbus::connection::Builder<'static>| {
+                builder.method_timeout(PATIENCE).serve_at(CONNECTOR_PATH, Connector { office: office.clone(), came: came.clone() })
+            };
+            let connection = kite_bus::connect(kite_bus::Bus::Session, serving).await?;
+            connection.request_name_with_flags(name.to_owned(), flags).await?;
+            Ok(Bus { connection })
+        })
     }
 
-    fn call<R: for<'d> serde::Deserialize<'d> + zbus::zvariant::Type>(
-        &self,
-        member: &str,
-        body: &(impl serde::Serialize + zbus::zvariant::DynamicType),
-    ) -> zbus::Result<R> {
-        self.connection.call_method(Some(BUS), "/org/freedesktop/DBus", Some(BUS), member, body)?.body().deserialize()
+    fn call<R: for<'d> serde::Deserialize<'d> + zbus::Type>(&self, member: &str, body: &(impl serde::Serialize + zbus::DynamicType)) -> zbus::Result<R> {
+        block_on(self.connection.call_method(Some(BUS), "/org/freedesktop/DBus", Some(BUS), member, body))?.body().deserialize()
     }
 
     pub(crate) fn is_closed(&self) -> bool {
@@ -198,7 +198,7 @@ impl Bus {
     }
 
     pub(crate) fn release_name(&self, name: &str) {
-        let _ = self.connection.release_name(name.to_owned());
+        let _ = block_on(self.connection.release_name(name.to_owned()));
     }
 
     /// The distributor to use: the one `UNIFIEDPUSH_DISTRIBUTOR` names, else KDE's, else the
@@ -208,17 +208,17 @@ impl Bus {
         choose(there, std::env::var("UNIFIEDPUSH_DISTRIBUTOR").ok().as_deref())
     }
 
-    fn ask(&self, distributor: &str, member: &str, words: HashMap<&str, Value<'_>>) -> zbus::Result<Words> {
-        self.connection.call_method(Some(distributor), DISTRIBUTOR_PATH, Some(DISTRIBUTOR_INTERFACE), member, &(words,))?.body().deserialize()
+    fn ask(&self, distributor: &str, member: &str, words: HashMap<&str, Variant<'_>>) -> zbus::Result<Words> {
+        block_on(self.connection.call_method(Some(distributor), DISTRIBUTOR_PATH, Some(DISTRIBUTOR_INTERFACE), member, &(words,)))?.body().deserialize()
     }
 
     /// Asks for an address for `token`, which comes as a call ([`What::Endpoint`]), possibly
     /// before this returns; also if it has one already. `name` is where Kite is called.
     pub(crate) fn register(&self, name: &str, token: &str, description: &str, server_key: Option<&[u8]>) -> Result<(), Trouble> {
         let distributor = self.distributor().ok_or(Trouble::NoDistributor)?;
-        let mut words = HashMap::from([("service", Value::from(name)), ("token", Value::from(token)), ("description", Value::from(description))]);
+        let mut words = HashMap::from([("service", Variant::from(name)), ("token", Variant::from(token)), ("description", Variant::from(description))]);
         if let Some(key) = server_key {
-            words.insert("vapid", Value::from(base64url::encode(key)));
+            words.insert("vapid", Variant::from(base64url::encode(key)));
         }
         let answer = self.ask(&distributor, "Register", words).map_err(|error| Trouble::Refused(error.to_string()))?;
         match (text(&answer, "success").as_str(), text(&answer, "reason").as_str()) {
@@ -231,7 +231,7 @@ impl Bus {
     /// Whether there was a distributor to tell.
     pub(crate) fn unregister(&self, token: &str) -> bool {
         let Some(distributor) = self.distributor() else { return false };
-        let answer = self.ask(&distributor, "Unregister", HashMap::from([("token", Value::from(token))]));
+        let answer = self.ask(&distributor, "Unregister", HashMap::from([("token", Variant::from(token))]));
         if let Err(error) = &answer {
             log::info!("push: the distributor could not be told that a subscription is over: {error}");
         }
@@ -242,12 +242,15 @@ impl Bus {
     pub(crate) fn watch_distributors(&self, arrived: impl Fn()) -> zbus::Result<()> {
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
-            .sender(BUS)?
-            .interface(BUS)?
-            .member("NameOwnerChanged")?
-            .arg0ns(DISTRIBUTORS)?
-            .build();
-        for message in zbus::blocking::MessageIterator::for_match_rule(rule, &self.connection, None)?.flatten() {
+            .sender(BUS)
+            .interface(BUS)
+            .member("NameOwnerChanged")
+            .arg0ns(DISTRIBUTORS)
+            .build()?;
+        let mut messages = block_on(zbus::MessageStream::for_match_rule(rule, &self.connection, None))?;
+        // (Each waited for by itself: `arrived` asks the bus things too.)
+        while let Some(message) = block_on(messages.next()) {
+            let Ok(message) = message else { continue };
             let (_, _, new): (String, String, String) = message.body().deserialize()?;
             if !new.is_empty() {
                 arrived();
@@ -281,7 +284,7 @@ impl Bus {
             return log::warn!("push: {} can't be written: {error}", file.display());
         }
         // (Some buses look for new files themselves, others have to be told.)
-        let _ = self.connection.call_method(Some(BUS), "/org/freedesktop/DBus", Some(BUS), "ReloadConfig", &());
+        let _: zbus::Result<()> = self.call("ReloadConfig", &());
     }
 }
 
@@ -337,7 +340,7 @@ pub enum Desktop {
 
 /// Looks. (Takes a moment: not on the interface's thread.)
 pub fn desktop() -> Desktop {
-    match zbus::blocking::connection::Builder::session().and_then(|builder| builder.method_timeout(Duration::from_secs(3)).build()) {
+    match block_on(kite_bus::connect(kite_bus::Bus::Session, |builder| builder.method_timeout(Duration::from_secs(3)))) {
         Ok(connection) => Bus { connection }.distributor().map_or(Desktop::NoDistributor, Desktop::Distributor),
         Err(_) => Desktop::NoBus,
     }

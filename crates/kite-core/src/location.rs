@@ -6,11 +6,14 @@
 //! One client of GeoClue's for all pages, on a connection of its own, while any page waits;
 //! with the last one it is closed, and GeoClue switches off what it used.
 
+use futures_channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
+use futures_util::future::{select, Either};
+use futures_util::StreamExt;
 use std::collections::HashMap;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::pin::pin;
 use std::sync::Arc;
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{ObjectPath, OwnedObjectPath};
+use zbus::proxy::SignalStream;
+use zbus::{Connection, ObjectPath, OwnedObjectPath, Proxy};
 
 const SERVICE: &str = "org.freedesktop.GeoClue2";
 const DESKTOP_ID: &str = "io.github.n4n0gh.kite";
@@ -38,19 +41,13 @@ pub enum Trouble {
 pub type Teller = Arc<dyn Fn(Result<Fix, Trouble>) + Send + Sync>;
 
 enum Word {
-    Want {
-        who: u64,
-        exact: bool,
-        tell: Teller,
-    },
+    Want { who: u64, exact: bool, tell: Teller },
     Enough(u64),
-    /// From the client of this number.
-    Moved(u64, Fix),
 }
 
 /// Hands out places. Its thread is started by the first page that wants one.
 #[derive(Default)]
-pub struct Locator(std::sync::OnceLock<Sender<Word>>);
+pub struct Locator(std::sync::OnceLock<UnboundedSender<Word>>);
 
 impl Locator {
     pub const fn new() -> Self {
@@ -60,20 +57,19 @@ impl Locator {
     /// `who` is told where the user is, now and whenever that changes, until `enough`. (Asked
     /// again, it is told again.)
     pub fn want(&self, who: u64, exact: bool, tell: Teller) {
-        let _ = self.thread().send(Word::Want { who, exact, tell });
+        let _ = self.thread().unbounded_send(Word::Want { who, exact, tell });
     }
 
     pub fn enough(&self, who: u64) {
         if let Some(thread) = self.0.get() {
-            let _ = thread.send(Word::Enough(who));
+            let _ = thread.unbounded_send(Word::Enough(who));
         }
     }
 
-    fn thread(&self) -> &Sender<Word> {
+    fn thread(&self) -> &UnboundedSender<Word> {
         self.0.get_or_init(|| {
-            let (tx, rx) = channel();
-            let own = tx.clone();
-            if let Err(e) = std::thread::Builder::new().name("location".into()).spawn(move || run(rx, own)) {
+            let (tx, rx) = unbounded();
+            if let Err(e) = std::thread::Builder::new().name("location".into()).spawn(move || zbus::block_on(run(rx))) {
                 log::warn!("No thread for the location: {e}");
             }
             tx
@@ -83,89 +79,103 @@ impl Locator {
 
 /// A client of GeoClue's that is at work.
 struct Client {
-    number: u64,
     connection: Connection,
     path: OwnedObjectPath,
     exact: bool,
     last: Option<Fix>,
+    moves: SignalStream<'static>,
 }
 
 impl Client {
-    fn start(number: u64, exact: bool, words: Sender<Word>) -> Result<Self, zbus::Error> {
-        let connection = Connection::system()?;
-        let manager = Proxy::new(&connection, SERVICE, "/org/freedesktop/GeoClue2/Manager", "org.freedesktop.GeoClue2.Manager")?;
-        let path: OwnedObjectPath = manager.call("GetClient", &())?;
-        let client = Proxy::new(&connection, SERVICE, path.clone(), "org.freedesktop.GeoClue2.Client")?;
-        client.set_property("DesktopId", DESKTOP_ID).map_err(zbus::Error::from)?;
+    async fn start(exact: bool) -> Result<Self, zbus::Error> {
+        let connection = kite_bus::system().await?;
+        let manager = Proxy::new(&connection, SERVICE, "/org/freedesktop/GeoClue2/Manager", "org.freedesktop.GeoClue2.Manager").await?;
+        let path: OwnedObjectPath = manager.call("GetClient", &()).await?;
+        let client = Proxy::new(&connection, SERVICE, path.clone(), "org.freedesktop.GeoClue2.Client").await?;
+        client.set_property("DesktopId", DESKTOP_ID).await?;
         // (8: as exactly as it can; 6: the street.)
-        client.set_property("RequestedAccuracyLevel", if exact { 8u32 } else { 6 }).map_err(zbus::Error::from)?;
-        let moves = client.receive_signal("LocationUpdated")?;
-        client.call_method("Start", &())?;
-        let reader = connection.clone();
-        // (It ends with the connection.)
-        std::thread::Builder::new()
-            .name("location-moves".into())
-            .spawn(move || {
-                for moved in moves {
-                    let body = moved.body();
-                    let Ok((_, new)) = body.deserialize::<(ObjectPath, ObjectPath)>() else { continue };
-                    match fix(&reader, &new) {
-                        Ok(fix) => drop(words.send(Word::Moved(number, fix))),
-                        Err(e) => log::warn!("GeoClue's place can't be read: {e}"),
-                    }
-                }
-            })
-            .map_err(|e| zbus::Error::InputOutput(Arc::new(e)))?;
+        client.set_property("RequestedAccuracyLevel", if exact { 8u32 } else { 6 }).await?;
+        let moves = client.receive_signal("LocationUpdated").await?;
+        client.call_method("Start", &()).await?;
         // (What it knows already is told with no signal.)
-        let known: Option<OwnedObjectPath> = client.get_property("Location").ok();
-        let last = known.filter(|path| path.as_str() != "/").and_then(|path| fix(&connection, &path).ok());
-        Ok(Self { number, connection, path, exact, last })
+        let known: Option<OwnedObjectPath> = client.get_property("Location").await.ok();
+        let last = match known.filter(|path| path.as_str() != "/") {
+            Some(path) => fix(&connection, &path).await.ok(),
+            None => None,
+        };
+        Ok(Self { connection, path, exact, last, moves })
     }
 
-    fn stop(self) {
-        if let Ok(client) = Proxy::new(&self.connection, SERVICE, self.path, "org.freedesktop.GeoClue2.Client") {
-            let _ = client.call_method("Stop", &());
+    /// Where the next place is to be read. None: the connection is gone.
+    async fn moved(&mut self) -> Option<OwnedObjectPath> {
+        loop {
+            let moved = self.moves.next().await?;
+            if let Ok((_, new)) = moved.body().deserialize::<(OwnedObjectPath, OwnedObjectPath)>() {
+                return Some(new);
+            }
         }
-        let _ = self.connection.close();
+    }
+
+    async fn stop(self) {
+        if let Ok(client) = Proxy::new(&self.connection, SERVICE, self.path, "org.freedesktop.GeoClue2.Client").await {
+            let _ = client.call_method("Stop", &()).await;
+        }
+        let _ = self.connection.close().await;
     }
 }
 
-fn fix(connection: &Connection, path: &ObjectPath) -> zbus::Result<Fix> {
-    let place = Proxy::new(connection, SERVICE, path.to_owned(), "org.freedesktop.GeoClue2.Location")?;
-    let number = |name: &str| place.get_property::<f64>(name);
+async fn fix(connection: &Connection, path: &ObjectPath<'_>) -> zbus::Result<Fix> {
+    let place = Proxy::new(connection, SERVICE, path.to_owned(), "org.freedesktop.GeoClue2.Location").await?;
+    let number = async |name: &str| place.get_property::<f64>(name).await;
     // (GeoClue's words for not knowing: the least number there is, and less than nothing.)
     Ok(Fix {
-        latitude: number("Latitude")?,
-        longitude: number("Longitude")?,
-        accuracy: number("Accuracy")?.max(0.),
-        altitude: number("Altitude").ok().filter(|metres| *metres > -1e6),
-        heading: number("Heading").ok().filter(|degrees| *degrees >= 0.),
-        speed: number("Speed").ok().filter(|speed| *speed >= 0.),
+        latitude: number("Latitude").await?,
+        longitude: number("Longitude").await?,
+        accuracy: number("Accuracy").await?.max(0.),
+        altitude: number("Altitude").await.ok().filter(|metres| *metres > -1e6),
+        heading: number("Heading").await.ok().filter(|degrees| *degrees >= 0.),
+        speed: number("Speed").await.ok().filter(|speed| *speed >= 0.),
     })
 }
 
 fn trouble(e: &zbus::Error) -> Trouble {
     match e {
-        zbus::Error::MethodError(name, _, _) if name.as_str() == "org.freedesktop.DBus.Error.AccessDenied" => Trouble::Refused,
+        zbus::Error::FDO(e) if matches!(**e, zbus::fdo::Error::AccessDenied(_)) => Trouble::Refused,
         e => Trouble::Unavailable(e.to_string()),
     }
 }
 
-fn run(words: Receiver<Word>, own: Sender<Word>) {
+/// What there is to do next: something was said, or the client that is there has a new place.
+/// (Without a client only the first can happen. Whichever it is, nothing of the other is lost.)
+async fn next(words: &mut UnboundedReceiver<Word>, client: &mut Option<Client>) -> Either<Option<Word>, Option<OwnedObjectPath>> {
+    let moved = async {
+        match client {
+            Some(client) => client.moved().await,
+            None => std::future::pending().await,
+        }
+    };
+    match select(words.next(), pin!(moved)).await {
+        Either::Left((word, _)) => Either::Left(word),
+        Either::Right((place, _)) => Either::Right(place),
+    }
+}
+
+async fn run(mut words: UnboundedReceiver<Word>) {
     let mut waiting: HashMap<u64, (bool, Teller)> = HashMap::new();
     let mut client: Option<Client> = None;
-    let mut count = 0;
-    while let Ok(word) = words.recv() {
-        match word {
-            Word::Want { who, exact, tell } => {
+    loop {
+        match next(&mut words, &mut client).await {
+            Either::Left(None) => return,
+            Either::Left(Some(Word::Want { who, exact, tell })) => {
                 waiting.insert(who, (exact, tell.clone()));
                 // (How exactly can be said only before it starts.)
                 if client.as_ref().is_some_and(|client| exact && !client.exact) {
-                    client.take().into_iter().for_each(Client::stop);
+                    if let Some(client) = client.take() {
+                        client.stop().await;
+                    }
                 }
                 if client.is_none() {
-                    count += 1;
-                    match Client::start(count, waiting.values().any(|(exact, _)| *exact), own.clone()) {
+                    match Client::start(waiting.values().any(|(exact, _)| *exact)).await {
                         Ok(started) => client = Some(started),
                         Err(e) => {
                             log::warn!("No place from GeoClue: {e}");
@@ -179,19 +189,28 @@ fn run(words: Receiver<Word>, own: Sender<Word>) {
                     tell(Ok(fix));
                 }
             }
-            Word::Enough(who) => {
+            Either::Left(Some(Word::Enough(who))) => {
                 waiting.remove(&who);
                 if waiting.is_empty() {
-                    client.take().into_iter().for_each(Client::stop);
+                    if let Some(client) = client.take() {
+                        client.stop().await;
+                    }
                 }
             }
-            Word::Moved(number, fix) => {
-                let Some(client) = client.as_mut().filter(|client| client.number == number) else { continue };
-                client.last = Some(fix);
-                for (_, tell) in waiting.values() {
-                    tell(Ok(fix));
+            Either::Right(Some(place)) => {
+                let Some(client) = &mut client else { continue };
+                match fix(&client.connection, &place).await {
+                    Ok(fix) => {
+                        client.last = Some(fix);
+                        for (_, tell) in waiting.values() {
+                            tell(Ok(fix));
+                        }
+                    }
+                    Err(e) => log::warn!("GeoClue's place can't be read: {e}"),
                 }
             }
+            // (The next that asks gets another.)
+            Either::Right(None) => client = None,
         }
     }
 }

@@ -18,8 +18,9 @@ serde.workspace = true
 serde_json.workspace = true
 url.workspace = true
 uuid = { version = "1", features = ["v4"] }
-# D-Bus, as kite-core has it.
-zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+kite-bus = { path = "../kite-bus" }
+zbus.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

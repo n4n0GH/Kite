@@ -8,7 +8,7 @@
 //! connection, so they end with Kite even if it crashes.
 
 use std::collections::HashMap;
-use zbus::blocking::Connection;
+use zbus::Connection;
 
 const SERVICE: &str = "org.freedesktop.ScreenSaver";
 const PATH: &str = "/org/freedesktop/ScreenSaver";
@@ -30,14 +30,14 @@ impl ScreenInhibitor {
             }
             let conn = match &self.conn {
                 Some(c) => c,
-                None => self.conn.insert(Connection::session()?),
+                None => self.conn.insert(zbus::block_on(kite_bus::session())?),
             };
-            let reply = conn.call_method(Some(SERVICE), PATH, Some(SERVICE), "Inhibit", &("Kite", reason))?;
+            let reply = zbus::block_on(conn.call_method(Some(SERVICE), PATH, Some(SERVICE), "Inhibit", &("Kite", reason)))?;
             let cookie: u32 = reply.body().deserialize()?;
             self.held.insert(holder, cookie);
         } else if let Some(cookie) = self.held.remove(&holder) {
             if let Some(conn) = &self.conn {
-                conn.call_method(Some(SERVICE), PATH, Some(SERVICE), "UnInhibit", &(cookie,))?;
+                zbus::block_on(conn.call_method(Some(SERVICE), PATH, Some(SERVICE), "UnInhibit", &(cookie,)))?;
             }
         }
         Ok(())
