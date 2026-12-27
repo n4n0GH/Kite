@@ -1410,6 +1410,19 @@ ManagerWindow {
                 QQC2.Label { text: "px per wheel notch" }
             }
             Hint { text: "Scroll distance on web pages. Touchpads and Ctrl+wheel (zoom) are not affected." }
+            // ---- "web.touchpadSpeed" (bootstrap.cpp) ----
+            RowLayout {
+                Kirigami.FormData.label: "Touchpad:"
+                QQC2.SpinBox {
+                    id: padSpeed
+                    from: 10; to: 500; stepSize: 10; editable: true
+                    value: w.get("web.touchpadSpeed")
+                    onValueModified: w.set("web.touchpadSpeed", value)
+                    Accessible.name: "Touchpad scroll speed in percent"
+                }
+                QQC2.Label { text: "% scroll speed" }
+            }
+            Hint { text: "How far two fingers scroll web pages, in both engines. 100 is the usual speed; the system's own touchpad speed counts as well." }
           }
           SectionHeader { text: "Spelling" }
           Form {

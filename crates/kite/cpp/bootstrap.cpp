@@ -78,6 +78,10 @@ int kiteWheelPixels()
     const int px = g_wheelPixels;
     return px > 0 ? px : systemWheelPixels();
 }
+// How far a touchpad moves pages ("web.touchpadSpeed", set from Rust), in percent of
+// what QtWebEngine makes of its events.
+static std::atomic<int> g_touchpadSpeed{100};
+extern "C" void kite_cpp_set_touchpad_speed(int percent) { g_touchpadSpeed = percent; }
 // Whether a wheel event is a turn of a mouse's wheel, which moves a page by notches,
 // and not a touchpad's, which moves it by pixels. That it has a distance in pixels
 // does not tell: since Qt 6.12 every wheel event has one on Wayland, a mouse's too
@@ -94,6 +98,15 @@ bool kiteWheelIsNotches(const QWheelEvent *w)
     if (!x11) return true;
     const QPointingDevice *device = w->pointingDevice();
     return !device || device->type() != QInputDevice::DeviceType::TouchPad;
+}
+// How far a touchpad's scroll moves a page, for kweb. QtWebEngine never looks at the
+// distance in pixels an event has: it takes the angle, as for a wheel, which Qt makes of
+// the fingers' way (12 for a pixel on Wayland), and so moves a page by six pixels for
+// each. The same here, or the same fingers scroll one engine six times as far as the other.
+QPointF kiteTouchpadPixels(const QWheelEvent *w)
+{
+    const QPointF d = w->angleDelta().isNull() ? QPointF(w->pixelDelta()) : QPointF(w->angleDelta()) / 120.0 * systemWheelPixels();
+    return d * g_touchpadSpeed / 100.0;
 }
 
 // A window's scale can change after it's shown: on Wayland, a new window
@@ -236,11 +249,9 @@ protected:
         case QEvent::Wheel: {
             m_altAlone = false;
             auto *w = static_cast<QWheelEvent *>(e);
-            const int px = g_wheelPixels;
-            // Mouse wheels only (touchpads scroll by pixels), not Ctrl+wheel
-            // (zoom), and only over pages.
-            if (m_rescaling || px <= 0 || !kiteWheelIsNotches(w) || (w->modifiers() & Qt::ControlModifier)) break;
-            const double f = double(px) / systemWheelPixels();
+            // Not Ctrl+wheel (zoom), and only over pages.
+            if (m_rescaling || (w->modifiers() & Qt::ControlModifier)) break;
+            const double f = kiteWheelIsNotches(w) ? double(kiteWheelPixels()) / systemWheelPixels() : g_touchpadSpeed / 100.0;
             if (qFuzzyCompare(f, 1.0) || !overWebView(win, w->scenePosition())) break;
             const QPoint a = w->angleDelta();
             QWheelEvent scaled(w->position(), w->globalPosition(), w->pixelDelta(), QPoint(qRound(a.x() * f), qRound(a.y() * f)),

@@ -117,6 +117,8 @@ pub fn defaults() -> Map<String, Value> {
         "speeddial.hidden": [],
         // Scroll distance per mouse wheel notch on pages, in px; 0 = the system's.
         "web.wheelScrollPixels": 0,
+        // How far a touchpad scrolls pages, in percent of the usual (QtWebEngine's) distance.
+        "web.touchpadSpeed": 100,
         // Settings → Shortcuts: action id → key sequences, for the actions
         // whose keys the user changed (the defaults live in Main.qml).
         "shortcuts": {},

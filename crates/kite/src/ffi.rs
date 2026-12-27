@@ -154,6 +154,7 @@ extern "C" {
     fn kite_cpp_key_text(key: std::ffi::c_int, modifiers: std::ffi::c_int) -> *const c_char;
     fn kite_cpp_key_native(sequence: *const c_char) -> *const c_char;
     fn kite_cpp_set_wheel_pixels(px: std::ffi::c_int);
+    fn kite_cpp_set_touchpad_speed(percent: std::ffi::c_int);
     fn kite_cpp_replay_context_click();
     fn kite_cpp_system_wheel_pixels() -> std::ffi::c_int;
 }
@@ -201,16 +202,22 @@ pub fn key_native(sequence: &str) -> String {
     unsafe { owned_text(kite_cpp_key_native(s.as_ptr())) }
 }
 
-/// Scroll distance per mouse wheel notch on pages, 0 for the system's.
 /// The user's last right-click again, past the page (js/context_menu.js).
 pub fn replay_context_click() {
     // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
     unsafe { kite_cpp_replay_context_click() }
 }
 
+/// Scroll distance per mouse wheel notch on pages, 0 for the system's.
 pub fn set_wheel_pixels(px: i64) {
     // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
     unsafe { kite_cpp_set_wheel_pixels(px.clamp(0, 2000) as std::ffi::c_int) }
+}
+
+/// How far a touchpad moves pages, in percent of the usual.
+pub fn set_touchpad_speed(percent: i64) {
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above.
+    unsafe { kite_cpp_set_touchpad_speed(percent.clamp(10, 1000) as std::ffi::c_int) }
 }
 
 /// The system's scroll distance per wheel notch on pages (wheel scroll

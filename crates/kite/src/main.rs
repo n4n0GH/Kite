@@ -482,6 +482,7 @@ fn main() {
     // The strings must outlive the QApplication.
     std::mem::forget(args);
     ffi::set_wheel_pixels(state::app().shared.settings().get_i64("web.wheelScrollPixels"));
+    ffi::set_touchpad_speed(state::app().shared.settings().get_i64("web.touchpadSpeed"));
     let version = concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast();
     // SAFETY: C++'s entry point, with the C signature declared above; `argv` holds as many
     // NUL-terminated strings as it says and a null after them, never freed (forgotten, as

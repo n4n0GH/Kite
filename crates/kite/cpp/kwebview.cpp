@@ -130,6 +130,7 @@ void kweb_view_key(KwebHandle *view, int down, int qtKey, const char *text, quin
 // is a mouse's.
 int kiteWheelPixels();
 bool kiteWheelIsNotches(const QWheelEvent *w);
+QPointF kiteTouchpadPixels(const QWheelEvent *w);
 
 // ---- the clipboard, for the engine's thread ----
 // Qt's clipboard belongs to the user interface's thread, and on Wayland can only be read
@@ -1944,14 +1945,14 @@ void KwebView::wheelEvent(QWheelEvent *event)
     // Ctrl and the wheel is the window's (zooming).
     if (event->modifiers() & Qt::ControlModifier) { event->ignore(); return; }
     const QPointF p = event->position() * scale();
-    // A touchpad says how far in pixels. A wheel says how far it turned, in eighths of
-    // a degree: one notch (120) moves the page as far as it does with QtWebEngine, the
-    // system's lines of text or what "Mouse wheel" in Settings says (bootstrap.cpp).
+    // A wheel says how far it turned, in eighths of a degree: one notch (120) moves the
+    // page as far as it does with QtWebEngine, the system's lines of text or what "Mouse
+    // wheel" in Settings says. A touchpad moves it as far as it does there, too, by its
+    // own setting (both in bootstrap.cpp).
     // (Which of the two it is, is not said by a distance in pixels: a wheel's event
     // has one too, of a line a notch, and the page crept by that.)
-    QPointF d = event->pixelDelta();
     const bool notches = kiteWheelIsNotches(event);
-    if (notches) d = QPointF(event->angleDelta()) / 120.0 * kiteWheelPixels();
+    QPointF d = notches ? QPointF(event->angleDelta()) / 120.0 * kiteWheelPixels() : kiteTouchpadPixels(event);
     if (event->modifiers() & Qt::ShiftModifier && qFuzzyIsNull(d.x())) d = QPointF(d.y(), 0);
     d *= scale();
     event->accept();

@@ -1321,6 +1321,7 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         "privacy.dnsOverHttps" | "privacy.dnsServer" => crate::ffi::apply_dns(),
         "browsing.safeBrowsing" | "browsing.safeBrowsingKey" => crate::state::safe_browsing_changed(),
         "web.wheelScrollPixels" => crate::ffi::set_wheel_pixels(v.as_i64().unwrap_or(0)),
+        "web.touchpadSpeed" => crate::ffi::set_touchpad_speed(v.as_i64().unwrap_or(100)),
         #[cfg(feature = "kweb")]
         "web.languages" => crate::kwebview::languages_changed(),
         #[cfg(feature = "kweb")]

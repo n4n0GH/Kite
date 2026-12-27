@@ -540,6 +540,11 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   the distance set under "Mouse wheel" in Settings. (Since Qt 6.12 a wheel's event
   on Wayland also says a distance in pixels, of one line a notch; a touchpad is told
   from a wheel by other signs, see `kiteWheelIsNotches` in `bootstrap.cpp`.)
+- A touchpad moves the page as far as with QtWebEngine, too, times what "Touchpad" in
+  Settings says. Until 2026-12-27 kweb took the event's distance in pixels, and QtWebEngine
+  its angle, which Qt makes twelve times as large on Wayland: the same fingers scrolled
+  kweb a sixth as far (issue #10; `kiteTouchpadPixels` in `bootstrap.cpp`,
+  `wl/padscroll.sh`).
 - A touch screen: Kite's view hands the fingers to the engine as they are
   (`KwebView::touchEvent`), where before Qt made a mouse of them and a finger drawn
   over a page selected text. A finger pans the page or the box under it and two
