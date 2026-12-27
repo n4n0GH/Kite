@@ -1312,6 +1312,10 @@ void KwebView::pump()
             setAutoplayBlocked(true);
         } else if (t == QLatin1String("lacksWidevine")) {
             Q_EMIT lacksWidevine(e.value(QLatin1String("origin")).toString());
+        } else if (t == QLatin1String("speechModels")) {
+            Q_EMIT speechModelsWanted(e.value(QLatin1String("id")).toString(), e.value(QLatin1String("models")).toVariant().toStringList());
+        } else if (t == QLatin1String("speechModelsOver")) {
+            Q_EMIT speechModelsNotWanted(e.value(QLatin1String("id")).toString());
         } else if (t == QLatin1String("noPlace")) {
             Q_EMIT noPlace(e.value(QLatin1String("why")).toInt());
         } else if (t == QLatin1String("notice")) {
@@ -1863,6 +1867,7 @@ void KwebView::mousePressEvent(QMouseEvent *event)
     // (What is being composed stays where it is; the click puts the caret elsewhere.)
     finishComposing();
     forceActiveFocus(Qt::MouseFocusReason);
+    ++m_userActs;
     tellPlaceIfMoved();
     if (finger(event, 0)) return;
     if (event->button() == Qt::LeftButton) m_pressedAt = event->position();
@@ -1908,6 +1913,7 @@ void KwebView::touchEvent(QTouchEvent *event)
         return;
     }
     const bool cancelled = event->type() == QEvent::TouchCancel;
+    if (event->type() == QEvent::TouchBegin) ++m_userActs;
     for (const QEventPoint &point : event->points()) {
         const QPointF p = point.position() * scale();
         int phase;
@@ -1999,7 +2005,11 @@ void KwebView::key(QKeyEvent *event, bool down)
     event->accept();
 }
 
-void KwebView::keyPressEvent(QKeyEvent *event) { key(event, true); }
+void KwebView::keyPressEvent(QKeyEvent *event)
+{
+    if (!event->isAutoRepeat()) ++m_userActs;
+    key(event, true);
+}
 void KwebView::keyReleaseEvent(QKeyEvent *event) { key(event, false); }
 
 // ---- input methods ----

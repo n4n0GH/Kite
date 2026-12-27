@@ -181,6 +181,15 @@ pub(crate) fn web_rtc_changed() {
     kweb::set_web_rtc(on, hides);
 }
 
+/// Speech to text for pages (Settings → Privacy; `kweb::set_speech_recognition`).
+pub(crate) fn speech_recognition_changed() {
+    let on = app().shared.settings().get_bool("privacy.speechRecognition");
+    if !on {
+        crate::dictation::stop("");
+    }
+    kweb::set_speech_recognition(on);
+}
+
 /// Whether pages that ask for it are cross-origin isolated (Settings → Browsing;
 /// `kweb::set_cross_origin_isolation`).
 pub(crate) fn cross_origin_isolation_changed() {
@@ -425,6 +434,7 @@ fn engine() -> &'static kweb::Engine {
         kweb::set_device_salt(device_salt(&a.shared.profile.root.join("kweb")));
         // (Before the engine starts: it begins with preferences of its own.)
         web_rtc_changed();
+        speech_recognition_changed();
         if std::path::Path::new("/.flatpak-info").exists() {
             kweb::set_camera_door(kweb::CameraDoor {
                 present: Box::new(kite_core::camera::present),
@@ -507,6 +517,7 @@ fn engine() -> &'static kweb::Engine {
         kweb::set_hardware_video_decoding(a.shared.settings().get_bool("engine.kwebHardwareVideo"));
         kweb::set_widevine(a.shared.settings().get_bool("engine.kwebWidevine"));
         crate::widevine::tell_engine();
+        crate::dictation::tell_engine();
         cross_origin_isolation_changed();
         // Sites whose cookies were deleted before it ran, and those kept "until Kite
         // closes" (left over from a session that didn't end normally, as for QtWebEngine).
@@ -1198,6 +1209,8 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                     kweb::Event::BringUp => json!({"t": "bringUp"}),
                     kweb::Event::KeepsScreenOn(on) => json!({"t": "screenOn", "on": on}),
                     kweb::Event::LacksWidevine(origin) => json!({"t": "lacksWidevine", "origin": origin}),
+                    kweb::Event::WantsSpeechModels { id, models } => json!({"t": "speechModels", "id": id.to_string(), "models": models}),
+                    kweb::Event::WantsNoSpeechModels(id) => json!({"t": "speechModelsOver", "id": id.to_string()}),
                     kweb::Event::HoldPointer { unadjusted } => json!({"t": "pointer", "hold": true, "unadjusted": unadjusted}),
                     kweb::Event::SmallWindow(kweb::SmallWindow::Open { width, height }) => json!({"t": "smallWindow", "width": width, "height": height}),
                     kweb::Event::SmallWindow(kweb::SmallWindow::Picture) => json!({"t": "videoPicture"}),

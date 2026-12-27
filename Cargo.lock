@@ -4784,9 +4784,11 @@ dependencies = [
  "glow",
  "http",
  "image",
+ "kite-core",
  "kweb-access",
  "kweb-bridge",
  "kweb-capture",
+ "kweb-dictation",
  "kweb-eme",
  "kweb-gamepad",
  "kweb-print",
@@ -4862,6 +4864,16 @@ dependencies = [
  "kweb-eme",
  "kweb-mse",
  "log",
+]
+
+[[package]]
+name = "kweb-dictation"
+version = "1.1.10"
+dependencies = [
+ "cc",
+ "kweb-bridge",
+ "log",
+ "serde",
 ]
 
 [[package]]
@@ -8844,6 +8856,7 @@ dependencies = [
  "kweb-bridge",
  "kweb-capture",
  "kweb-codecs",
+ "kweb-dictation",
  "kweb-editing",
  "kweb-eme",
  "kweb-files",

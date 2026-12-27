@@ -82,6 +82,7 @@ const TOGGLES = [
     {page: "privacy", text: "Appear as Firefox when signing in to Google", key: "web.googleSignIn"},
     {page: "privacy", text: "Let pages connect to other browsers directly (WebRTC)", key: "privacy.webrtc"},
     {page: "privacy", text: "Hide local network addresses from WebRTC", key: "privacy.webrtcPublicOnly"},
+    {page: "privacy", text: "Let pages turn speech into text", key: "privacy.speechRecognition"},
     {page: "privacy", text: "Let sites send push messages", key: "privacy.push"},
     {page: "privacy", text: "Allow fingerprint protection", key: "privacy.antiFingerprinting"},
     {page: "privacy", text: "HTTPS-only mode", key: "privacy.httpsOnly"},

@@ -14,7 +14,7 @@ cargo build
 ```
 
 `prepare.sh` makes `third_party/servo`: the Servo crates kweb is built on, with Kite's
-patches applied, and pdf.js. That folder is not in git, and nothing builds without it.
+patches applied, and pdf.js, and parakeet.cpp with ggml. That folder is not in git, and nothing builds without it.
 
 ## Checking a change
 

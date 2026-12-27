@@ -737,7 +737,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
 -'SVGGElement': {
 +'SVGFEBlendElement': {
-+    'weakReferenceable': True,
+     'weakReferenceable': True,
 +    'cx': ['In1', 'In2', 'Mode', 'X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
@@ -782,7 +782,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +},
 +
 +'SVGFEFloodElement': {
-     'weakReferenceable': True,
++    'weakReferenceable': True,
 +    'cx': ['X', 'Y', 'Width', 'Height', 'Result'],
 +},
 +
@@ -951,7 +951,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
 -'SVGLineElement': {
 +'SVGMPathElement': {
-     'weakReferenceable': True,
++    'weakReferenceable': True,
 +    'cx': ['Href'],
 +},
 +
@@ -961,7 +961,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +},
 +
 +'SVGMaskElement': {
-+    'weakReferenceable': True,
+     'weakReferenceable': True,
 +    'cx': ['MaskUnits', 'MaskContentUnits', 'X', 'Y', 'Width', 'Height'],
 +},
 +
@@ -1055,12 +1055,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
 -'SVGSVGElement': {
 +'SVGScriptElement': {
-+    'weakReferenceable': True,
+     'weakReferenceable': True,
 +    'cx': ['Href'],
 +},
 +
 +'SVGStopElement': {
-     'weakReferenceable': True,
++    'weakReferenceable': True,
 +    'cx': ['Offset'],
 +},
 +
@@ -1368,12 +1368,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'BindBuffer',
          'BufferData_',
          'BufferData',
-@@ -1867,13 +2665,21 @@
+@@ -1867,13 +2665,33 @@
  },
  
  'WindowClient': {
 -    'cx': ['Focus', 'Navigate'],
 +    'realm': ['Focus', 'Navigate'],
++},
++
++'SpeechGrammar': {
++    'cx': ['GetWeight', 'SetWeight', 'WebkitSpeechGrammar'],
++},
++
++'SpeechGrammarList': {
++    'cx': ['AddFromString', 'WebkitSpeechGrammarList'],
++},
++
++'SpeechRecognition': {
++    'cx': ['Available', 'Grammars', 'Install', 'Start', 'Start_', 'WebkitSpeechRecognition'],
 +},
 +
 +'SpeechSynthesis': {
@@ -1391,7 +1403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'ClientInformation',
          'Caches',
          'Close',
-@@ -1888,6 +2694,7 @@
+@@ -1888,6 +2706,7 @@
          'GetSelection',
          'GetSessionStorage',
          'GetVisualViewport',
@@ -1399,7 +1411,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          'History',
          'Location',
          'MatchMedia',
-@@ -1912,12 +2719,25 @@
+@@ -1912,12 +2731,25 @@
          'SetInterval',
          'SetOpener',
          'SetTimeout',
@@ -1425,7 +1437,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ],
      'cx_no_gc': ['QueueMicrotask'],
  },
-@@ -1941,7 +2761,7 @@
+@@ -1941,7 +2773,7 @@
  },
  
  'WorkerNavigator': {
@@ -1434,7 +1446,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'Worklet': {
-@@ -2027,7 +2847,11 @@
+@@ -2027,7 +2859,11 @@
  
  'ReadableStream': {
      'realm': ['PipeTo', 'PipeThrough'],
@@ -1447,7 +1459,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  "ReadableStreamDefaultController": {
-@@ -2105,6 +2929,38 @@
+@@ -2105,6 +2941,38 @@
      'derives': ['Clone', 'Copy'],
  },
  
@@ -1486,7 +1498,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  'CookieListItem': {
      'derives': ['Clone', 'MallocSizeOf'],
  },
-@@ -2239,6 +3095,26 @@
+@@ -2239,6 +3107,26 @@
  }
  
  Unions = {
@@ -1985,7 +1997,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ))
              }}
              Ok((Some(&value), _)) => Ok(ConversionResult::Success(value)),
-@@ -8295,6 +8444,8 @@
+@@ -7887,7 +8036,9 @@
+         def ctorMethod(ctor: IDLMethod, baseName: str | None = None) -> Iterator[CGThing]:
+             infallible = "infallible" in descriptor.getExtendedAttributes(ctor)
+             for i, (rettype, arguments) in enumerate(ctor.signatures()):
+-                name = (baseName or ctor.identifier.name) + ("_" * i)
++                # (kweb) As CGClassConstructHook calls it, also with a small letter in WebIDL
++                # (webkitSpeechRecognition).
++                name = MakeNativeName(baseName or ctor.identifier.name) + ("_" * i)
+                 context = descriptor.contextForMember(ctor, name, MethodType.Normal)
+                 args = list(method_arguments(descriptor, rettype, arguments, context=context))
+                 extra = [
+@@ -8295,6 +8446,8 @@
                      isMember="Dictionary",
                      defaultValue=member.defaultValue,
                      exceptionCode="return Err(());\n",
@@ -1994,7 +2017,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  ),
              )
              for member in dictionary.members
-@@ -8554,8 +8705,10 @@
+@@ -8554,8 +8707,10 @@
          assert (member.defaultValue is None) == (default is None)
          if not member.optional:
              assert default is None
@@ -2006,7 +2029,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )
          elif not default:
              default = "None"
-@@ -8634,6 +8787,9 @@
+@@ -8634,6 +8789,9 @@
      elif type.isSequence():
          tracedType, conversionCode = getTracingConversion(innerContainerType(type), resolvedType)
          if conversionCode is not None:
@@ -2016,7 +2039,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return (tracedType, f".into_iter().map(|val| val{conversionCode}).collect()")
  
      elif type.isGeckoInterface():
-@@ -9800,15 +9956,21 @@
+@@ -9800,15 +9958,21 @@
                  // Returns itself per https://webidl.spec.whatwg.org/#es-set-add
                  let result = this;
                  """,
@@ -2047,7 +2070,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  let result = ${trt}::${method}(this, cx, arg0);
                  """,
                      trt=trait,
-@@ -9905,6 +10067,22 @@
+@@ -9905,6 +10069,22 @@
      return "_".join(m.group(0).upper() for m in re.finditer("[A-Z][a-z]*", s))
  
  
@@ -2070,7 +2093,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  def process_arg(expr: str, arg: IDLArgument | FakeArgument) -> str:
      if arg.type.isGeckoInterface() and not arg.type.unroll().inner.isCallback():
          if arg.variadic or arg.type.isSequence():
-@@ -10197,12 +10375,12 @@
+@@ -10197,12 +10377,12 @@
      impl {type_line} {{
          #[allow(dead_code)]
          pub(crate) fn type_id(&self) -> &'static {base}TypeId {{
@@ -2444,7 +2467,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub trait ServoInternalsHelpers {
      fn is_servo_internal(cx: &mut JSContext, global: HandleObject) -> bool;
  }
-@@ -153,6 +157,19 @@
+@@ -153,6 +157,21 @@
          proto: HandleObject,
          object: MutableHandleObject,
      );
@@ -2457,6 +2480,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn on_window_under_firefox_identity(cx: &mut JSContext, global: HandleObject) -> bool;
 +    /// (kweb) Whether sites can have push messages.
 +    fn push_is_available(cx: &mut JSContext, global: HandleObject) -> bool;
++    /// (kweb) Whether pages have speech to text.
++    fn recognises_speech(cx: &mut JSContext, global: HandleObject) -> bool;
 +    /// (kweb) Whether service workers can show notifications.
 +    fn workers_can_notify(cx: &mut JSContext, global: HandleObject) -> bool;
 +    /// (kweb) Servo's `webdriver*` window functions: never shown to pages.
@@ -9876,6 +9901,168 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +  [Throws] undefined abort();
 +  [Throws] undefined changeType(DOMString type);
 +  [Throws] undefined remove(double start, unrestricted double end);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SpeechGrammarList.webidl b/servo-script-bindings/webidls/SpeechGrammarList.webidl
+--- a/servo-script-bindings/webidls/SpeechGrammarList.webidl
++++ b/servo-script-bindings/webidls/SpeechGrammarList.webidl
+@@ -0,0 +1,14 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://webaudio.github.io/web-speech-api/#speechreco-speechgrammarlist
++// (kweb) See SpeechRecognition.webidl.
++[Func="Window::recognises_speech", LegacyFactoryFunction=webkitSpeechGrammarList, Exposed=Window]
++interface SpeechGrammarList {
++  constructor();
++  readonly attribute unsigned long length;
++  getter SpeechGrammar? item(unsigned long index);
++  undefined addFromUri(DOMString src, optional float weight);
++  undefined addFromString(DOMString string, optional float weight);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SpeechRecognitionResultList.webidl b/servo-script-bindings/webidls/SpeechRecognitionResultList.webidl
+--- a/servo-script-bindings/webidls/SpeechRecognitionResultList.webidl
++++ b/servo-script-bindings/webidls/SpeechRecognitionResultList.webidl
+@@ -0,0 +1,11 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://webaudio.github.io/web-speech-api/#speechreco-resultlist
++// (kweb) See SpeechRecognition.webidl.
++[SecureContext, Func="Window::recognises_speech", Exposed=Window]
++interface SpeechRecognitionResultList {
++  readonly attribute unsigned long length;
++  getter SpeechRecognitionResult? item(unsigned long index);
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SpeechRecognitionResult.webidl b/servo-script-bindings/webidls/SpeechRecognitionResult.webidl
+--- a/servo-script-bindings/webidls/SpeechRecognitionResult.webidl
++++ b/servo-script-bindings/webidls/SpeechRecognitionResult.webidl
+@@ -0,0 +1,12 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://webaudio.github.io/web-speech-api/#speechreco-result
++// (kweb) See SpeechRecognition.webidl.
++[SecureContext, Func="Window::recognises_speech", Exposed=Window]
++interface SpeechRecognitionResult {
++  readonly attribute unsigned long length;
++  getter SpeechRecognitionAlternative? item(unsigned long index);
++  readonly attribute boolean isFinal;
++};
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SpeechRecognition.webidl b/servo-script-bindings/webidls/SpeechRecognition.webidl
+--- a/servo-script-bindings/webidls/SpeechRecognition.webidl
++++ b/servo-script-bindings/webidls/SpeechRecognition.webidl
+@@ -0,0 +1,109 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++// https://webaudio.github.io/web-speech-api/#speechreco-section
++// (kweb) Speech to text on this computer, by kweb-dictation, in the shape Firefox 162 gives it.
++
++[SecureContext, Func="Window::recognises_speech", LegacyFactoryFunction=webkitSpeechRecognition, Exposed=Window]
++interface SpeechRecognition : EventTarget {
++  constructor();
++
++  attribute SpeechGrammarList grammars;
++  attribute DOMString lang;
++  attribute boolean continuous;
++  attribute boolean interimResults;
++  attribute boolean unspokenPunctuation;
++  attribute unsigned long maxAlternatives;
++  attribute boolean processLocally;
++  attribute ObservableArray<SpeechRecognitionPhrase> phrases;
++
++  [Throws] undefined start();
++  [Throws] undefined start(MediaStreamTrack audioTrack);
++  undefined stop();
++  undefined abort();
++  static Promise<AvailabilityStatus> available(SpeechRecognitionOptions options);
++  static Promise<boolean> install(SpeechRecognitionOptions options);
++
++  attribute EventHandler onaudiostart;
++  attribute EventHandler onsoundstart;
++  attribute EventHandler onspeechstart;
++  attribute EventHandler onspeechend;
++  attribute EventHandler onsoundend;
++  attribute EventHandler onaudioend;
++  attribute EventHandler onresult;
++  attribute EventHandler onnomatch;
++  attribute EventHandler onerror;
++  attribute EventHandler onstart;
++  attribute EventHandler onend;
++};
++
++enum SpeechRecognitionQuality { "command", "dictation", "conversation" };
++
++dictionary SpeechRecognitionOptions {
++  required sequence<DOMString> langs;
++  boolean processLocally = false;
++  SpeechRecognitionQuality quality = "command";
++};
++
++enum AvailabilityStatus { "unavailable", "downloadable", "downloading", "available" };
++
++enum SpeechRecognitionErrorCode {
++  "no-speech",
++  "aborted",
++  "audio-capture",
++  "network",
++  "not-allowed",
++  "service-not-allowed",
++  "bad-grammar",
++  "language-not-supported",
++  "phrases-not-supported",
++};
++
++[SecureContext, Func="Window::recognises_speech", Exposed=Window]
++interface SpeechRecognitionErrorEvent : Event {
++  constructor(DOMString type, SpeechRecognitionErrorEventInit eventInitDict);
++  readonly attribute SpeechRecognitionErrorCode error;
++  readonly attribute DOMString message;
++};
++
++dictionary SpeechRecognitionErrorEventInit : EventInit {
++  required SpeechRecognitionErrorCode error;
++  DOMString message = "";
++};
++
++[SecureContext, Func="Window::recognises_speech", Exposed=Window]
++interface SpeechRecognitionAlternative {
++  readonly attribute DOMString transcript;
++  readonly attribute float confidence;
++};
++
++[SecureContext, Func="Window::recognises_speech", Exposed=Window]
++interface SpeechRecognitionEvent : Event {
++  constructor(DOMString type, SpeechRecognitionEventInit eventInitDict);
++  readonly attribute unsigned long resultIndex;
++  readonly attribute SpeechRecognitionResultList? results;
++  readonly attribute any interpretation;
++  readonly attribute Document? emma;
++};
++
++dictionary SpeechRecognitionEventInit : EventInit {
++  unsigned long resultIndex = 0;
++  required SpeechRecognitionResultList results;
++  any interpretation = null;
++  Document? emma = null;
++};
++
++[SecureContext, Func="Window::recognises_speech", Exposed=Window]
++interface SpeechRecognitionPhrase {
++  [Throws] constructor(DOMString phrase, optional float boost = 1.0);
++  readonly attribute DOMString phrase;
++  readonly attribute float boost;
++};
++
++[Func="Window::recognises_speech", LegacyFactoryFunction=webkitSpeechGrammar, Exposed=Window]
++interface SpeechGrammar {
++  constructor();
++  attribute DOMString src;
++  [Throws] attribute float weight;
 +};
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/SpeechSynthesis.webidl b/servo-script-bindings/webidls/SpeechSynthesis.webidl
 --- a/servo-script-bindings/webidls/SpeechSynthesis.webidl

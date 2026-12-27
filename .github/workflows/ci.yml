@@ -79,7 +79,7 @@ jobs:
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      # kweb's Servo crates with Kite's patches, and pdf.js (README: Building).
+      # kweb's Servo crates with Kite's patches, pdf.js, and parakeet.cpp with ggml (README: Building).
       - name: Prepare kweb's Servo crates
         run: crates/kweb/servo-patches/prepare.sh
 

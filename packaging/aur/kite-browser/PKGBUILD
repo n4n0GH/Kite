@@ -1,6 +1,6 @@
 # Kite built from its source, for the AUR (draft: packaging/aur/README.md).
 # As the Flatpak's build (flatpak/io.github.n4n0gh.kite.yml) does it: kweb's patched
-# Servo crates and pdf.js are made by prepare.sh, from what cargo fetched and from the
+# Servo crates, pdf.js and parakeet.cpp are made by prepare.sh, from what cargo fetched and from the
 # files below; SpiderMonkey is Servo's published build, not compiled here.
 pkgname=kite-browser
 pkgver=1.0.9
@@ -25,13 +25,21 @@ conflicts=(kite-browser-bin)
 options=(!lto)
 _pdfjs=6.5.438
 _mozjs=153.8.0-0
+# (crates/kweb-dictation/parakeet/sources.txt)
+_parakeet=623a968bccbd2214588df398fcce687cd4218dea
+_ggml=e705c5fed490514458bdd2eaddc43bd098fcce9b
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         "pdfjs-$_pdfjs-dist.zip::https://github.com/mozilla/pdf.js/releases/download/v$_pdfjs/pdfjs-$_pdfjs-dist.zip"
-        "libmozjs-x86_64-unknown-linux-gnu.tar.gz::https://github.com/servo/mozjs/releases/download/mozjs-sys-v$_mozjs/libmozjs-x86_64-unknown-linux-gnu.tar.gz")
-noextract=("pdfjs-$_pdfjs-dist.zip" "libmozjs-x86_64-unknown-linux-gnu.tar.gz")
+        "libmozjs-x86_64-unknown-linux-gnu.tar.gz::https://github.com/servo/mozjs/releases/download/mozjs-sys-v$_mozjs/libmozjs-x86_64-unknown-linux-gnu.tar.gz"
+        "parakeet.cpp-$_parakeet.tar.gz::https://github.com/mudler/parakeet.cpp/archive/$_parakeet.tar.gz"
+        "ggml-$_ggml.tar.gz::https://github.com/ggml-org/ggml/archive/$_ggml.tar.gz")
+noextract=("pdfjs-$_pdfjs-dist.zip" "libmozjs-x86_64-unknown-linux-gnu.tar.gz"
+           "parakeet.cpp-$_parakeet.tar.gz" "ggml-$_ggml.tar.gz")
 sha256sums=('82b21d9d82605baf102071fb1fc22adf89c85567154c67704afb3ecbc324e883'
             'fcbe9ba21d9911843e3502adc178a7f549a524a4055f887bedc942e5490c6ba1'
-            '21fe6d46a180618b7b87edc13531dc1c90263eb11c4f1f92d8560d4ccb42036a')
+            '21fe6d46a180618b7b87edc13531dc1c90263eb11c4f1f92d8560d4ccb42036a'
+            'bb7093f1593bad3cfb27c6f9ac98bffd0ad5dc53e6b00eeb4fde850b1d531f91'
+            '77eacb7cc20c2e47ffbaa5a69fe6f9fd9da0bea2a6431b7fae1a8283cb2c4e43')
 
 prepare() {
     cd "Kite-$pkgver"

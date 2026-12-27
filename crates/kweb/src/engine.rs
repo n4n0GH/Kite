@@ -161,6 +161,10 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
         crate::page_process::allow_open_files();
         crate::page_process::pages_elsewhere();
     }
+    kweb_dictation::kite::tell_at_start(crate::page_sandbox::speech_arguments);
+    if script::dictation::is_unset() {
+        crate::set_speech_recognition(true);
+    }
     // Service workers (`service_workers.rs` of net_traits and script): what is kept of them is
     // in the profile, and with none it is kept nowhere.
     script::service_workers::hear();
@@ -366,6 +370,16 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
             shared.push(Event::LacksWidevine(origin));
         }
     }));
+    kweb_dictation::kite::on_wish(|view, wish| {
+        use kweb_dictation::kite::Wish;
+        let shared = crate::downloads::view_numbered(view);
+        match (shared, wish) {
+            (Some(shared), Wish::Models { id, models }) => shared.push(Event::WantsSpeechModels { id, models }),
+            (Some(shared), Wish::Nothing { id }) => shared.push(Event::WantsNoSpeechModels(id)),
+            (None, Wish::Models { id, .. }) => kweb_dictation::kite::answer(id, kweb_dictation::Installed::Impossible),
+            (None, Wish::Nothing { .. }) => {}
+        }
+    });
     script::wakelocks::set_wake_sink(Box::new(|id, on| {
         if let Some(shared) = crate::downloads::view(id) {
             shared.push(Event::KeepsScreenOn(on));

@@ -903,6 +903,8 @@ KwebView {
     onPermissionWithdrawn: id => wt.withdrawCapture(id)
     onScreenOnChanged: on => wt.setWakeLock(on)
     onLacksWidevine: origin => wt.offerWidevine(origin)
+    onSpeechModelsWanted: (id, models) => wt.wantSpeechModels(id, models)
+    onSpeechModelsNotWanted: id => wt.dropSpeechWish(id)
     onNoPlace: why => wt.window.toast(why === 1 ? "The system's location service has refused Kite. It decides by the system's own settings." : "This system has no location service (GeoClue), so the site can't be told where you are.", "mark-location", 8000)
     // Notifications of the page, as the desktop shows them: by their number, until they are gone.
     property var _notices: ({})

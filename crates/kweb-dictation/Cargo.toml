@@ -1,0 +1,18 @@
+[package]
+name = "kweb-dictation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+description = "Speech to text for kweb's pages, on this computer, by parakeet.cpp"
+
+[dependencies]
+kweb-bridge = { path = "../kweb-bridge" }
+serde = { workspace = true }
+log = { version = "0.4", features = ["std"] }
+
+[build-dependencies]
+# ("parallel": some sixty files, optimised in every build.)
+cc = { version = "1", features = ["parallel"] }

@@ -3,7 +3,7 @@
 #   flatpak-builder --user --install --install-deps-from=flathub --force-clean build-flatpak flatpak/io.github.n4n0gh.kite.yml
 #   flatpak run io.github.n4n0gh.kite
 #
-# After Cargo.lock changes (or kweb's crates.txt or pdfjs.txt, or pgo's speedometer.txt), run
+# After Cargo.lock changes (or kweb's crates.txt or pdfjs.txt, kweb-dictation's sources.txt, or pgo's speedometer.txt), run
 # flatpak/update-cargo-sources.py: the build is offline, with every crate listed in
 # cargo-sources.json and what kweb takes from elsewhere in kweb-sources.json.
 
@@ -163,7 +163,7 @@ modules:
         ln -sf /app/lib/libQt6WebEngine* /app/lib/*-linux-gnu/libQt6WebEngine*.prl qt/lib/
         cp /usr/bin/qmake qt/
         printf '[Paths]\nPrefix=/usr\nArchData=lib\nLibraries=/run/build/kite/qt/lib\nLibraryExecutables=lib/libexec\nPlugins=lib/plugins\nQmlImports=lib/qml\nHostPrefix=/usr\nHostLibraries=%s\nHostLibraryExecutables=lib/libexec\n' "$(qmake -query QT_INSTALL_LIBS)" > qt/qt.conf
-      # kweb's patched Servo crates and pdf.js, made from kweb-sources/ (third_party,
+      # kweb's patched Servo crates, pdf.js and parakeet.cpp, made from kweb-sources/ (third_party,
       # as on a fresh checkout; the tree's own is not taken).
       - KITE_SOURCES=$PWD/kweb-sources crates/kweb/servo-patches/prepare.sh
       # Some crates (mozjs's glue) make C headers with cbindgen as they build, which

@@ -1806,6 +1806,58 @@ ManagerWindow {
                 Check { text: "Allow fingerprint protection"; key: "privacy.antiFingerprinting" }
                 Hint { text: "Turn it on for single sites in Site Settings: canvas, WebGL and audio readouts are blurred and the hardware reported is generic. Some sites may misbehave." }
             }
+            // ("privacy.speechRecognition", kweb::set_speech_recognition)
+            SectionHeader { visible: Browser.kwebAvailable(); text: "Speech to Text" }
+            Form {
+                id: speech
+                visible: Browser.kwebAvailable()
+                readonly property var state: w.app.speech || ({cannot: "", models: []})
+                Component.onCompleted: w.app.readSpeech()
+                Check { Kirigami.FormData.label: "Dictation:"; enabled: speech.state.cannot === ""; text: "Let pages turn speech into text"; key: "privacy.speechRecognition" }
+                Hint {
+                    text: (speech.state.cannot === "processor" ? "This computer's processor is too old for it (it has no AVX2), so pages are told that Kite can't. " : speech.state.cannot === "build" ? "This Kite was built without it, so pages are told that it can't. " : "")
+                        + "Everything happens on this computer: Kite sends the sound nowhere. A page has to ask for the microphone first, and gets the words. The models come from Mozilla, once you have said yes to it, and are shared by all profiles. Turned off, pages can't tell that Kite could do it. Holds for pages shown by kweb, from the next one loaded."
+                }
+                Repeater {
+                    model: speech.state.cannot === "" ? speech.state.models.length : 0
+                    delegate: RowLayout {
+                        id: speechRow
+                        required property int index
+                        readonly property var there: speech.state.models[index] || ({id: "", name: "", size: 0, there: 0, whole: false, running: false, done: 0, error: ""})
+                        readonly property string size: w.app.formatBytes(there.size)
+                        Kirigami.FormData.label: index === 0 ? "Models:" : ""
+                        QQC2.Label {
+                            text: (speechRow.there.id === "english" ? "English" : "Other languages") + ": "
+                                + (speechRow.there.running ? "downloading, " + w.app.formatBytes(speechRow.there.done) + " of " + speechRow.size
+                                    : speechRow.there.whole ? speechRow.size + " on disk"
+                                    : (speechRow.there.there > 0 ? w.app.formatBytes(speechRow.there.there) + " of " : "not downloaded, ") + speechRow.size
+                                      + (speechRow.there.there > 0 ? " on disk" : "") + (speechRow.there.error !== "" ? " (it couldn't be downloaded)" : ""))
+                            QQC2.ToolTip.text: speechRow.there.error !== "" ? speechRow.there.error : speechRow.there.name
+                            QQC2.ToolTip.visible: speechHover.hovered
+                            HoverHandler { id: speechHover }
+                        }
+                        QQC2.Button {
+                            visible: !speechRow.there.running && !speechRow.there.whole
+                            enabled: w.get("privacy.speechRecognition")
+                            text: "Download"
+                            icon.name: "download"
+                            onClicked: Browser.downloadSpeechModel(speechRow.there.id)
+                        }
+                        QQC2.Button {
+                            visible: speechRow.there.running
+                            text: "Cancel"
+                            icon.name: "dialog-cancel"
+                            onClicked: Browser.stopSpeechDownload(speechRow.there.id)
+                        }
+                        QQC2.Button {
+                            visible: !speechRow.there.running && speechRow.there.there > 0
+                            text: "Remove"
+                            icon.name: "edit-delete"
+                            onClicked: { const e = Browser.removeSpeechModel(speechRow.there.id); if (e !== "") w.app.toast("The speech model couldn't be removed: " + e, "dialog-error") }
+                        }
+                    }
+                }
+            }
             SectionHeader { visible: Browser.kwebAvailable(); text: "Push Messages" }
             Form {
                 id: push

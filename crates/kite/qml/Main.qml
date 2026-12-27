@@ -1974,6 +1974,11 @@ QtObject {
     function putOffWidevine(host) { _widevinePutOff[host] = true }
     property Component _widevineComp: Component { WidevineDialog {} }
     function askWidevine() { dialog(_widevineComp).show() }
+    // The models that turn speech into text for pages (crates/kite/src/dictation.rs, `state`),
+    // read when something first shows them.
+    property var speech: null
+    function readSpeech() { speech = JSON.parse(Browser.speechState()) }
+    property Connections _speechWatch: Connections { target: Browser; function onSpeechChanged() { app.readSpeech() } }
     property Component _masterPasswordComp: Component { MasterPasswordDialog {} }
     // Parental controls: what this profile may do right now ({child, unlocked,
     // allows}), and the dialog asking for the parent password.

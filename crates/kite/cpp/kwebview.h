@@ -141,6 +141,9 @@ public:
     void setAudioMuted(bool muted);
     bool asksToLeave() const { return m_asksToLeave; }
 
+    // How many keys and buttons the user has pressed in the page, and touched it: to tell
+    // whether anything happened there since something was asked.
+    Q_INVOKABLE int userActs() const { return m_userActs; }
     // The page wants to be asked before it is left (asksToLeave): the callback gets true once
     // it may go, after a dialog if it has one to show, or false if the user stays. A page that
     // doesn't answer is not waited for. (url, goBack and goForward ask on their own.)
@@ -281,6 +284,11 @@ Q_SIGNALS:
     // The page would play protected video if there were Widevine (`origin`: who asked, the
     // page or a frame it lets have it). Comes for each time it asks.
     void lacksWidevine(const QString &origin);
+    // The page would turn speech into text, for which these models have to be downloaded: the
+    // user is to be asked (Browser.allowSpeechModels, refuseSpeechModels). Then: nobody waits
+    // for the answer any more.
+    void speechModelsWanted(const QString &id, const QStringList &models);
+    void speechModelsNotWanted(const QString &id);
     void locatingChanged();
     void autoplayBlockedChanged();
     void capturingChanged();
@@ -521,6 +529,7 @@ private:
     // the left button went down, which is where the picture of what is dragged is held.
     quint64 m_dragId = 0;
     QPointF m_pressedAt;
+    int m_userActs = 0;
     void startDrag(const QVariantMap &request);
     // What a drop of the drag over the view would do, as the page last said.
     Qt::DropAction m_dropAnswer = Qt::IgnoreAction;

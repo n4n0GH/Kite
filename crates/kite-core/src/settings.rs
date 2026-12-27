@@ -148,6 +148,7 @@ pub fn defaults() -> Map<String, Value> {
         "privacy.httpsOnly": true,             // upgrade page loads to https
         "privacy.webrtc": true,                // calls and data between browsers (kweb only)
         "privacy.webrtcPublicOnly": true,      // WebRTC doesn't reveal local network addresses
+        "privacy.speechRecognition": true,     // speech to text, on this computer (kweb only)
         "privacy.push": true,                  // push messages, by the desktop's push service (kweb only)
         "privacy.dnsOverHttps": "off",         // "off" | "auto" (fall back to system DNS) | "secure"
         "privacy.dnsServer": "https://cloudflare-dns.com/dns-query",

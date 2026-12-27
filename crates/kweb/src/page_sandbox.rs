@@ -68,6 +68,12 @@ pub(crate) fn graphics_arguments() -> Vec<OsString> {
     all
 }
 
+/// In Kite's process: what the process that recognises speech is told of its sandbox. There is
+/// no file it can open.
+pub(crate) fn speech_arguments() -> Vec<OsString> {
+    vec![OsString::from(mode())]
+}
+
 /// In Kite's process: what a page process is told of its sandbox.
 pub(crate) fn arguments(number: u64) -> Vec<OsString> {
     let mode = mode();
@@ -224,7 +230,7 @@ fn set_environment(own: Option<&PathBuf>) {
     }
 }
 
-/// In a page process or a graphics process, at its beginning: goes into the sandbox Kite's process asks for.
+/// In a page process, or one that does something for them, at its beginning: goes into the sandbox Kite's process asks for.
 pub(crate) fn enter(arguments: impl Iterator<Item = OsString>) -> std::io::Result<Fence> {
     let mut arguments = arguments;
     let mode = match arguments.next().as_deref().and_then(OsStr::to_str) {

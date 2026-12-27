@@ -41,8 +41,9 @@ names are Tumbleweed's of that day, taken from the `.pc` and QML files on this m
    the repository's metadata (the metainfo file is in the package).
 
 For each release: `Version:` in the spec, a `kite.changes` entry (`osc vc`), a new Source1
-from `make-sources.sh`, and Source2/Source3 when `crates/kweb/pdfjs/pdfjs.txt` or mozjs
-(`flatpak/kweb-sources.json`) change. A GitHub workflow with an OBS token could do it on each
+from `make-sources.sh`, and Source2, Source3, Source5 and Source6 when
+`crates/kweb/pdfjs/pdfjs.txt`, mozjs (`flatpak/kweb-sources.json`) or
+`crates/kweb-dictation/parakeet/sources.txt` change. A GitHub workflow with an OBS token could do it on each
 tag.
 
 ## Into openSUSE itself
@@ -55,7 +56,8 @@ which is Tumbleweed. What Factory's reviews will want, as far as known:
   `mozjs_sys` carries SpiderMonkey's source and builds it when `MOZJS_FROM_SOURCE` is set;
   slower, and its extra build dependencies in the spec are a guess until it has run.
 - **Licenses:** `License:` must name every license of what is linked: the ~980 crates
-  (`cargo license` gives the list) and pdf.js (Apache-2.0), with their texts.
+  (`cargo license` gives the list), pdf.js (Apache-2.0), parakeet.cpp
+  and ggml (MIT), with their texts.
 - **Bundled C libraries:** Servo builds its own HarfBuzz, FreeType and others into kweb
   (kept private by a linker version script that `crates/kite/build.rs` writes);
   reviewers may ask why the system's are not used. kweb needs Servo's versions.

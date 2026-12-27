@@ -150,11 +150,11 @@ export PATH=$TOOLS:$PATH
 export APPIMAGE_EXTRACT_AND_RUN=1
 
 # ---- build -----------------------------------------------------------------------
-# kweb's Servo crates, with its patches, and pdf.js (crates/kweb/servo-patches/prepare.sh):
+# kweb's Servo crates, with its patches, pdf.js and parakeet.cpp (crates/kweb/servo-patches/prepare.sh):
 # made once, as on a fresh checkout. (Not over what is there: changes made in it and not yet
 # written into the patches would be lost.)
-if (( BUILD )) && [[ ! -d $ROOT/third_party/servo || ! -d $ROOT/third_party/pdfjs ]]; then
-    say "Preparing kweb's Servo crates and pdf.js (third_party)"
+if (( BUILD )) && [[ ! -d $ROOT/third_party/servo || ! -d $ROOT/third_party/pdfjs || ! -d $ROOT/third_party/parakeet ]]; then
+    say "Preparing kweb's Servo crates, pdf.js and parakeet.cpp (third_party)"
     "$ROOT/crates/kweb/servo-patches/prepare.sh"
 fi
 BIN=$ROOT/target/release/kite

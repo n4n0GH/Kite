@@ -66,6 +66,7 @@ which these are: what can go upstream is a report of each fault with a test page
 | `crates/kweb-rtc/` | Calls and data between browsers (WebRTC): what two sides agree on (JSEP), the connection (by `str0m`), names in place of addresses, sound and pictures packed and unpacked by GStreamer, a page's worker in between if it wants (`transform.rs`) |
 | `crates/kweb-codecs/` | WebCodecs without the script side: pictures and sound in every pixel and sample format, decoders and encoders worked one step at a time through GStreamer, codec names ("WebCodecs" below) |
 | `crates/kweb-capture/` | The camera and the microphone: which there are, opening one, and what it gives for all who want it at once, by GStreamer |
+| `crates/kweb-dictation/` | Speech to text (`SpeechRecognition`): who may be listened to, the process that turns sound into words, and the engine in it, parakeet.cpp ("Speech to text" below) |
 | `crates/kweb-print/` | A page's drawing list as a PDF file, for printing, with the krilla library ("Printing" below) |
 | `crates/kweb-bridge/` | What Kite's process and the page processes tell each other ("A process for each site" below) |
 | `crates/kweb-sandbox/` | The sandbox a page process goes into, with Linux's Landlock and seccomp; can also only say what it would refuse |
@@ -2726,6 +2727,7 @@ What a page needs from outside, Kite's process does for it, asked over `kweb-bri
 | Fonts | Kite looks for the family; the process reads the file | `servo-fonts` |
 | What sites store in files (OPFS, `caches`) | Kite reads and writes, and only in the folders of that process's site | `kweb-files`, `servo-script`: `opfs.rs` |
 | Speech | Kite speaks with Speech Dispatcher | `kweb-speech/src/afar.rs` |
+| Speech to text | Kite passes the page's sound on to a process that does nothing else, and the words back | `kweb-dictation/src/kite.rs` |
 | Push messages | Kite has the subscriptions and their keys; a process asks for a registration of its own origin only, and what it gets is without the private key | `servo-script`: `push.rs`, `crates/kweb/src/push.rs` |
 | Notifications of service workers | Kite keeps them; a process shows, lists and closes those of its own origin's registrations only | `servo-script`: `kept_notices.rs` |
 | Notifications of pages | Shown in the name of the process's own origins, and only if Kite's own look at the answer says that the user allows them; a page comes to the front once for each click on one, and `clients.openWindow()` needs a click that Kite has seen | `servo-script`: `notices.rs`; `kweb`: `engine.rs` |
@@ -2777,6 +2779,7 @@ nothing of this is there.)
 | WebGPU | A graphics process of its own, which it speaks to without Kite, and nothing if the setting is off. What that process says to Kite is a new frame for a canvas, by a number that cannot be guessed; the size and the memory it names are looked at |
 | Pictures, fonts, canvases, WebGL | Those made for it; the pixels as many as it says there are. WebGL calls that read or write memory have their sizes checked (`servo-webgl/src/pointers.rs`) |
 | The clipboard | After a paste, or the user's word |
+| Speech to text | The words of the sound that it sends itself, which it has from a microphone only by the line below. To have a model downloaded it can only have the user asked, over its own tab |
 | Camera, microphone, screen, place | After the user's word; until then no names, and numbers for the devices that differ from site to site |
 
 *What is refused* is an error in Kite's log, "page process 3 (example.org) may not …", and is
@@ -3465,6 +3468,61 @@ Kept are the last 100 steps of a document, 200 of a text field. `kwebt/undo.py`.
 
 What is not done: Chromium's answers could not be read for this (its key events were lost in the driver);
 Firefox's history goes on through content a page replaced, kweb's passes over such steps.
+
+## Speech to text
+
+`SpeechRecognition` (2026-12-26), as Firefox 162 has it: on this computer, with Firefox's
+models. No sound leaves the computer, and no part of it asks a server.
+
+- *The way of the sound.* The page's process has the track, from `getUserMedia()` (so with the
+  same question, marks and "stop" as any microphone) or the one given to `start(track)`. It
+  makes 16 000 samples a second of it (`kweb-capture/src/samples.rs`), and Kite's process passes
+  them on to the *recognition process* (`crates/kweb-dictation/src/process.rs`), which gives the
+  words back. That one is started when somebody speaks and ended 5 s after the last use, with
+  all its memory (some 165 MB for the English model, 820 MB for the other). It is handed the
+  model as an open file, and its sandbox lets it open none, nor anything else. A fault in it is
+  a `service-not-allowed` for the page, and the next `start()` has a new process.
+- *One at a time*, in all of Kite, as in Firefox: another one's `start()` ends with
+  `service-not-allowed`.
+- *The engine* is [parakeet.cpp](https://github.com/mudler/parakeet.cpp) on
+  [ggml](https://github.com/ggml-org/ggml) (both MIT), at the commits and with the patches of
+  Firefox's (`crates/kweb-dictation/parakeet/`), so that the same recording gives the same
+  words. `prepare.sh` there fetches the sources into `third_party/parakeet`, by commit and
+  checksum; without them kweb is built without speech to text. It runs on the processor only.
+  `build.rs` compiles it for x86-64 with AVX2 (Haswell, 2013, and Zen), and Kite asks the
+  processor before it uses it: on an older one it would take longer than the speech itself, so
+  pages are told that there is no speech recognition, and the names are gone from them. On
+  aarch64 it is built for every processor (not tried). None of its functions can be seen by the
+  rest of the program: `build.rs` links them into one object and hides all but its interface.
+- *How many threads* it works with is found as it goes (`Pace` in `engine.rs`), four at first.
+  They wait for one another thousands of times a second. On a computer that has more to do than
+  this, some are always put aside, and then all together are several times slower than one alone.
+- *The models* (`kite-core/src/speech_models.rs`): one for English (141 MB), one for some forty
+  other languages (785 MB), from Mozilla's model hub, checked against a SHA-256 that is written
+  there. (Firefox takes what is at the address. When Mozilla puts another file there, Kite says
+  that what comes isn't the file expected until its list is brought up to date.) They are in
+  `~/.local/share/kite/speech-models/` for all profiles. A page that wants one which isn't there
+  has Kite ask in a bar, with the size (`SpeechModelBar.qml`; `crates/kite/src/dictation.rs`); it
+  goes on by itself after the download, which can be called off, and goes on where it was if the
+  line breaks. After "Not Now" a page that asks again is refused, until the user has done
+  something in it again. A child's profile with locked settings uses the models that are there
+  and can't have any downloaded.
+- *Settings → Privacy → Speech to Text*: "Let pages turn speech into text", on; and the models,
+  to download and to remove. Off, the names are gone from pages loaded from then on, and who is
+  listened to gets an error.
+- *What pages see* was asked of Firefox case by case (`bg/dictshape1.html`, `bg/dictframe1.html`):
+  the names with `webkitSpeechRecognition`, `available()` and `install()`, the errors with their
+  texts, secure contexts only, `on-device-speech-recognition` as a feature of frames. The order
+  of events, their times and the words of three recordings too (`bg/dictwords1.html`). Unlike
+  Firefox: a page hears of it when the recognition process has died (Firefox leaves it waiting);
+  a track that has ended is an `InvalidStateError` (Firefox 162's tab crashes); a page that stops
+  the track it gave gets its `end` (Firefox means to, and leaves it waiting); after `stop()`
+  the last half second is still recognised (Firefox drops what waits).
+- Tests: `kwebt/dictkite.py` (in Kite: the questions, a download with a break in it, the settings,
+  two tabs, a frame of another site, a killed process, a private window, a child), `kwebt/forged.py` (a page process that
+  asks for more), and the crate's own. They need the models (`target/kite-test/speech-models/get.sh`),
+  a stand-in for the hub (`speechhub.py`), and never hear a real microphone. `RUST_LOG=kweb_dictation=debug`
+  says what the process does; `KWEB_TEST_OLD_PROCESSOR=1` is a computer that can't.
 
 ## Sound and video
 
@@ -4652,6 +4710,7 @@ any build of this workspace, also one without kweb.
 - The Flatpak builds offline: `flatpak/update-cargo-sources.py` writes, besides the
   crates of `Cargo.lock`, `flatpak/kweb-sources.json`: the published Servo crates of
   `crates.txt` (Cargo.lock has them as path crates), the pdf.js release of `pdfjs.txt`,
+  parakeet.cpp and ggml (`crates/kweb-dictation/parakeet/sources.txt`),
   and SpiderMonkey's prebuilt archive for the `mozjs_sys` of `Cargo.lock` (its checksum
   is written in the script, as Servo publishes none: a new `mozjs_sys` stops it until
   one is put there), and Speedometer (`scripts/pgo/speedometer.txt`), as the build trains
@@ -4662,8 +4721,8 @@ any build of this workspace, also one without kweb.
   with the `Cargo.lock` it was published with (newer versions than Kite's, not
   vendored): the manifest deletes those. Sound and video play with the runtime's
   GStreamer, 1.26 (kweb-mse keeps to what that has).
-- The AppImage build runs `prepare.sh` when `third_party/servo` or `third_party/pdfjs`
-  is missing (never over one that is there: changes in it not yet in the patches would
+- The AppImage build runs `prepare.sh` when `third_party/servo`, `third_party/pdfjs` or
+  `third_party/parakeet` is missing (never over one that is there: changes in it not yet in the patches would
   be lost), and carries GStreamer's plugins (the list is in the script) with what they
   link; `AppRun` points GStreamer at them alone, with its registry in
   `~/.cache/kite/gstreamer-registry-<version>.bin`. The workflow installs the

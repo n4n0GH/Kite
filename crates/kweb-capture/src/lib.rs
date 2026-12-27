@@ -13,9 +13,11 @@ mod echo;
 pub use echo::Echo;
 mod modes;
 pub mod record;
+mod samples;
 pub mod screen;
 
 pub use modes::Range;
+pub use samples::Samples;
 
 use gstreamer as gst;
 use gstreamer::prelude::*;

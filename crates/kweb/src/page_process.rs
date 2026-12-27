@@ -28,6 +28,7 @@ pub fn be_one_if_asked(begins: fn(RawFd)) {
     match arguments.next() {
         Some(first) if first == "--content-process" => {}
         Some(first) if first == "--graphics-process" => be_graphics(arguments),
+        Some(first) if first == "--speech-process" => be_speech(arguments),
         _ => return,
     }
     let mut text = || arguments.next()?.into_string().ok();
@@ -86,27 +87,46 @@ fn be_graphics(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> ! {
     end(0);
 }
 
+/// The third kind: what turns speech into text (kweb-dictation), with nothing but a model that
+/// it was handed.
+fn be_speech(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> ! {
+    let mut text = || arguments.next()?.into_string().ok();
+    let (Some(door), Some(threads)) = (text().and_then(|door| kweb_bridge::door_given(&door)), text().and_then(|threads| threads.parse().ok())) else {
+        eprintln!("kweb: a speech process needs to be told whose it is");
+        end(2);
+    };
+    // (The larger model takes some 800 MB.)
+    limit_memory(3 << 30);
+    let fence = crate::page_sandbox::enter(arguments);
+    kweb_dictation::process::run(door, threads, || crate::page_sandbox::say(fence), end);
+}
+
 /// What a page has the graphics process keep in memory (not on the card) has an end, before
 /// the system has to look for something to stop; and if it must, then this comes first. The
 /// limit in bytes: files of memory, as Mesa's software renderer has them, don't count for the
 /// system's, and the process looks after them itself.
 fn limit_graphics() -> u64 {
+    limit_memory(8 << 30)
+}
+
+/// To `most` bytes, and to half of what the computer has.
+fn limit_memory(most: libc::rlim_t) -> u64 {
     let _ = std::fs::write("/proc/self/oom_score_adj", "800");
-    const MOST: libc::rlim_t = 8 << 30;
     // SAFETY: numbers of this process; `limit` is there for the call.
     unsafe {
         let all = libc::sysconf(libc::_SC_PHYS_PAGES).max(0) as libc::rlim_t * libc::sysconf(libc::_SC_PAGESIZE).max(0) as libc::rlim_t;
-        let limit = MOST.min((all / 2).max(1 << 30));
+        let limit = most.min((all / 2).max(1 << 30));
         libc::setrlimit(libc::RLIMIT_DATA, &libc::rlimit { rlim_cur: limit, rlim_max: limit });
         limit
     }
 }
 
-/// The page processes there are, as the system calls them, and what does graphics for them;
-/// none while all pages are in this one.
+/// The page processes there are, as the system calls them, and what does graphics for them
+/// (none while all pages are in this one); and the one that recognises speech, while it does.
 pub fn in_system() -> Vec<u32> {
     let mut all = kweb_bridge::in_system();
     all.extend(webgpu::kite::in_system());
+    all.extend(kweb_dictation::kite::in_system());
     all
 }
 
@@ -203,6 +223,7 @@ fn known() -> Known {
     #[cfg(feature = "media")]
     servo_media_gstreamer::known(&mut known);
     kweb_capture::known(&mut known);
+    kweb_dictation::known(&mut known);
     kweb_spelling::known(&mut known);
     pixels::discard::known(&mut known);
     pixels::placeholder::known(&mut known);

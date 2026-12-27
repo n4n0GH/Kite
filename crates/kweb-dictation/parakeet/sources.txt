@@ -1,0 +1,9 @@
+# What kweb turns speech into text with (prepare.sh fetches it into third_party/parakeet):
+# name, repository on GitHub, commit, and the SHA-256 of GitHub's .tar.gz of that commit.
+# (GitHub makes those as they are asked for, the same way for years now. Should a sum be
+# another one day and the commit the same, compare what is in both before changing it here.)
+#
+# parakeet.cpp: the commit that Firefox 162 has (third_party/parakeet.cpp/moz.yaml there),
+# since its patches are for that. ggml: the one parakeet.cpp's own repository names.
+parakeet.cpp mudler/parakeet.cpp 623a968bccbd2214588df398fcce687cd4218dea bb7093f1593bad3cfb27c6f9ac98bffd0ad5dc53e6b00eeb4fde850b1d531f91
+ggml ggml-org/ggml e705c5fed490514458bdd2eaddc43bd098fcce9b 77eacb7cc20c2e47ffbaa5a69fe6f9fd9da0bea2a6431b7fae1a8283cb2c4e43

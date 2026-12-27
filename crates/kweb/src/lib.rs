@@ -473,6 +473,15 @@ pub enum Event {
     /// if there were a Widevine CDM ([`set_widevine_folder`]); it was told that there is none.
     /// Comes for each time it asks.
     LacksWidevine(String),
+    /// The page would like to turn speech into text, for which these models ([`dictation::Models`])
+    /// have to be downloaded first: the user is to be asked. [`dictation::answer`] says what has
+    /// become of it.
+    WantsSpeechModels {
+        id: u64,
+        models: Vec<String>,
+    },
+    /// Nobody waits for that answer any more.
+    WantsNoSpeechModels(u64),
     /// The page wants the pointer held (`requestPointerLock()`): [`View::pointer_held`] when it
     /// is, then [`View::pointer_moved`]; [`View::pointer_free`] when it isn't, or no longer.
     /// `unadjusted`: moves without the desktop's acceleration.
@@ -1385,6 +1394,24 @@ pub fn set_web_rtc(on: bool, hides_addresses: bool) {
     script::rtc::set_hides_addresses(hides_addresses);
 }
 
+/// Whether pages can have speech turned into text (`SpeechRecognition`), which kweb does on
+/// this computer. The models for it are the program's to look after ([`dictation::Models`]);
+/// without any there is no language for it. On unless said otherwise, but never on a computer
+/// that can't ([`dictation::supported`]). Can be called at any time, from any thread: pages
+/// loaded from then on have it or not, and nobody is listened to any more once it is off.
+pub fn set_speech_recognition(on: bool) {
+    let on = on && kweb_dictation::supported().is_ok();
+    script::dictation::set_on(on);
+    kweb_dictation::kite::set_on(on);
+}
+
+/// Speech to text for pages, on this computer: what the program that has kweb in it has to do
+/// with it.
+pub mod dictation {
+    pub use kweb_dictation::kite::{answer, set_models, Choice, Models};
+    pub use kweb_dictation::{supported, Installed, Unsupported};
+}
+
 /// Whether a page that asks to be cross-origin isolated is (by sending
 /// `Cross-Origin-Opener-Policy: same-origin` with `Cross-Origin-Embedder-Policy:
 /// require-corp`): such a page reads `crossOriginIsolated` as true, has the
@@ -1796,6 +1823,7 @@ impl Engine {
         let (done, wait) = std::sync::mpsc::channel();
         // (If that fails its thread is gone already.)
         let ended = self.tx.send(Cmd::Shutdown(done)).is_err() || wait.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
+        kweb_dictation::kite::end_all();
         page_sandbox::clear();
         ended
     }

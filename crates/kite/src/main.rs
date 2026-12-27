@@ -15,6 +15,7 @@ mod browser;
 mod containers;
 mod crash;
 mod devstats;
+mod dictation;
 mod errorreport;
 mod extensions;
 mod ffi;

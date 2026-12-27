@@ -53,6 +53,7 @@ pub mod settings;
 pub mod settings_index;
 pub mod shared;
 pub mod sitesettings;
+pub mod speech_models;
 pub mod standin;
 pub mod startpage;
 pub mod translate;

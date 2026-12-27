@@ -4,11 +4,12 @@
 # Kite built from its source on the Open Build Service (draft: packaging/opensuse/README.md).
 # As the Flatpak's build does it: cargo works offline from vendored crates (Source1, made by
 # make-sources.sh), and prepare.sh makes kweb's patched Servo crates from their published
-# .crate files (in Source1 too) and pdf.js from its zip (Source2). SpiderMonkey is Servo's
+# .crate files (in Source1 too), pdf.js from its zip (Source2) and parakeet.cpp from Source5
+# and Source6. SpiderMonkey is Servo's
 # published build (Source3) unless the package is built --with mozjs_from_source, which
 # openSUSE Factory needs: it builds no prebuilt binaries.
 #
-# License: GPL-3.0-or-later. The crates and pdf.js linked or bundled have their own
+# License: GPL-3.0-or-later. The crates, pdf.js, parakeet.cpp and ggml linked or bundled have their own
 # licenses; see README.md in this folder before a submission to Factory.
 
 %bcond_with mozjs_from_source
@@ -31,6 +32,9 @@ Source2:        https://github.com/mozilla/pdf.js/releases/download/v6.5.438/pdf
 Source3:        https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.8.0-0/libmozjs-x86_64-unknown-linux-gnu.tar.gz
 # Servo, SpiderMonkey and WebRender in one link: about 10 GB of disk and 16 GB of memory.
 Source4:        _constraints
+# What kweb turns speech into text with (crates/kweb-dictation/parakeet/sources.txt).
+Source5:        https://github.com/mudler/parakeet.cpp/archive/623a968bccbd2214588df398fcce687cd4218dea.tar.gz#/parakeet.cpp-623a968bccbd2214588df398fcce687cd4218dea.tar.gz
+Source6:        https://github.com/ggml-org/ggml/archive/e705c5fed490514458bdd2eaddc43bd098fcce9b.tar.gz#/ggml-e705c5fed490514458bdd2eaddc43bd098fcce9b.tar.gz
 ExclusiveArch:  x86_64
 BuildRequires:  cargo
 BuildRequires:  clang
@@ -127,8 +131,8 @@ for script in vendor/*/build.rs; do
         python3 -c 'import json, sys; p = sys.argv[1]; d = json.load(open(p)); d["files"].pop("Cargo.lock", None); json.dump(d, open(p, "w"))' "$dir/.cargo-checksum.json"
     fi
 done
-# kweb's patched Servo crates and pdf.js (third_party/), from kweb-sources/.
-cp %{SOURCE2} kweb-sources/
+# kweb's patched Servo crates, pdf.js and parakeet.cpp (third_party/), from kweb-sources/.
+cp %{SOURCE2} %{SOURCE5} %{SOURCE6} kweb-sources/
 KITE_SOURCES=$PWD/kweb-sources crates/kweb/servo-patches/prepare.sh
 
 %build

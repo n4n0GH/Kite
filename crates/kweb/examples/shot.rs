@@ -40,6 +40,27 @@ impl kweb::Clipboard for FolderClipboard {
     }
 }
 
+/// The speech models in a folder, for tests (KWEB_SPEECH), as Kite has them in its own. With
+/// KWEB_SPEECH_MISSING they are said not to be there until a page has asked for them.
+struct FolderModels {
+    store: kite_core::speech_models::Store,
+    missing: std::sync::atomic::AtomicBool,
+}
+
+impl kweb::dictation::Models for FolderModels {
+    fn for_language(&self, language: &str) -> Option<kweb::dictation::Choice> {
+        let (model, language) = kite_core::speech_models::for_language(language)?;
+        Some(kweb::dictation::Choice { model: model.id.into(), language: language.into() })
+    }
+    fn is_here(&self, model: &str) -> bool {
+        use kite_core::speech_models::{model as find, Here};
+        !self.missing.load(std::sync::atomic::Ordering::Relaxed) && find(model).is_some_and(|model| self.store.has(model) == Here::Yes)
+    }
+    fn open(&self, model: &str) -> std::io::Result<std::fs::File> {
+        self.store.open(kite_core::speech_models::model(model).ok_or(std::io::ErrorKind::NotFound)?)
+    }
+}
+
 /// The boxes of KWEB_WATCH, and how each looked in the last frame.
 struct Watched(Vec<([usize; 4], Vec<u8>)>);
 
@@ -150,6 +171,22 @@ fn main() {
         dictionaries: list("KWEB_SPELLING").into_iter().map(Into::into).collect(),
         words: list("KWEB_SPELLING_WORDS"),
     }));
+    // (KWEB_SPEECH=<folder>: speech is turned into text with the models there; "off": not at
+    // all. KWEB_SPEECH_MISSING=yes, no or failed: a page has to ask for them first, and hears
+    // that half a second later.)
+    let speech_missing = std::env::var("KWEB_SPEECH_MISSING").ok();
+    let speech = std::env::var("KWEB_SPEECH").ok().filter(|folder| {
+        kweb::set_speech_recognition(folder != "off");
+        folder != "off"
+    });
+    let speech = speech.map(|folder| {
+        let models = std::sync::Arc::new(FolderModels {
+            store: kite_core::speech_models::Store::at(folder.into()),
+            missing: std::sync::atomic::AtomicBool::new(speech_missing.is_some()),
+        });
+        kweb::dictation::set_models(models.clone());
+        models
+    });
     kweb::set_small_window(std::env::var("KWEB_PERMIT").as_deref() != Ok("no"));
     // (KWEB_PUSH=<folder>: push messages, from a distributor on the session bus: one of a
     // test's own. The subscriptions are kept in <folder>/profiles/shot/push. Without it pages
@@ -654,6 +691,23 @@ fn main() {
                     let chosen = std::env::var("KWEB_MENU").ok().and_then(|n| menu.suggestions.get(n.parse::<usize>().ok()?).cloned());
                     view.answer_menu(menu.id, chosen.map(kweb::MenuAction::Replace));
                 }
+                kweb::Event::WantsSpeechModels { id, models } => {
+                    println!("{at:>6} ms  speech   wants {models:?} ({id})");
+                    let (speech, how) = (speech.clone(), speech_missing.clone());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(500));
+                        let how = match how.as_deref() {
+                            Some("yes") => kweb::dictation::Installed::Yes,
+                            Some("failed") => kweb::dictation::Installed::Failed,
+                            _ => kweb::dictation::Installed::Refused,
+                        };
+                        if let (Some(speech), kweb::dictation::Installed::Yes) = (speech, how) {
+                            speech.missing.store(false, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        kweb::dictation::answer(id, how);
+                    });
+                }
+                kweb::Event::WantsNoSpeechModels(id) => println!("{at:>6} ms  speech   wants nothing more ({id})"),
                 kweb::Event::TextField(field) => println!("{at:>6} ms  field    {field:?}"),
                 // (A page's read of the clipboard: allowed, unless KWEB_PASTE=no.)
                 kweb::Event::Files(files) => {

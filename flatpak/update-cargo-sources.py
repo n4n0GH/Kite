@@ -5,7 +5,7 @@
 # takes from outside Cargo.lock, into kweb-sources/ (KITE_SOURCES for the prepare
 # scripts): the published Servo crates kweb patches (crates/kweb/servo-patches/
 # crates.txt; Cargo.lock has them as path crates), pdf.js (crates/kweb/pdfjs/
-# pdfjs.txt) and SpiderMonkey as Servo builds it (MOZJS_ARCHIVE), which mozjs_sys
+# pdfjs.txt), parakeet.cpp and ggml (crates/kweb-dictation/parakeet/sources.txt) and SpiderMonkey as Servo builds it (MOZJS_ARCHIVE), which mozjs_sys
 # would download; and Speedometer, which the build trains with (scripts/pgo.sh,
 # scripts/pgo/speedometer.txt). Run it after Cargo.lock or one of those files change:
 #
@@ -95,6 +95,17 @@ kweb.append({
     "sha256": checksum,
     "dest": "kweb-sources",
 })
+for line in (root / "crates/kweb-dictation/parakeet/sources.txt").read_text().splitlines():
+    if not line.strip() or line.startswith("#"):
+        continue
+    name, repository, commit, checksum = line.split()
+    kweb.append({
+        "type": "file",
+        "url": f"https://github.com/{repository}/archive/{commit}.tar.gz",
+        "sha256": checksum,
+        "dest": "kweb-sources",
+        "dest-filename": f"{name}-{commit}.tar.gz",
+    })
 # The prebuilt SpiderMonkey of the mozjs_sys in Cargo.lock. Its checksum is not
 # published: when mozjs_sys changes, build kweb once (it downloads the archive into
 # target/*/build/mozjs_sys-*/out/), take sha256sum of it, and put both here.

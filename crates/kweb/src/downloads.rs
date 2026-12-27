@@ -87,6 +87,12 @@ pub(crate) fn view(id: servo::WebViewId) -> Option<Arc<Shared>> {
     VIEWS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(view, _)| *view == id).and_then(|(_, shared)| shared.upgrade())
 }
 
+/// The one that this number is for (`net_traits::theirs::packed_view`).
+pub(crate) fn view_numbered(number: u64) -> Option<Arc<Shared>> {
+    let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
+    views.iter().find(|(view, _)| net_traits::theirs::packed_view(*view) == number).and_then(|(_, shared)| shared.upgrade())
+}
+
 /// A thread of the painter with this number (`PainterId`) ended: its view is told, once.
 pub(crate) fn painting_lost(painter: &str, message: &str) {
     let of_it = |id: &servo::WebViewId| servo_base::id::PainterId::from(*id).to_string() == format!("PainterId: {painter}");

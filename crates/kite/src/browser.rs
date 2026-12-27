@@ -1081,6 +1081,37 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "widevineChanged"]
         fn widevine_changed(self: Pin<&mut Browser>);
+        /// Speech to text for pages: what models there are and what is being downloaded, as JSON
+        /// (dictation.rs, `state`). `speechChanged` when that changes.
+        #[qinvokable]
+        #[cxx_name = "speechState"]
+        fn speech_state(self: &Browser) -> QString;
+        /// A page's wish for models (`KwebView::speechModelsWanted`; `models` with spaces between
+        /// them): the user lets it have them, and they are downloaded.
+        #[qinvokable]
+        #[cxx_name = "allowSpeechModels"]
+        fn allow_speech_models(self: Pin<&mut Browser>, id: &QString, models: &QString);
+        #[qinvokable]
+        #[cxx_name = "refuseSpeechModels"]
+        fn refuse_speech_models(self: &Browser, id: &QString);
+        /// The page doesn't wait for it any more.
+        #[qinvokable]
+        #[cxx_name = "forgetSpeechModels"]
+        fn forget_speech_models(self: &Browser, id: &QString);
+        /// Downloads a model: the user pressed for it.
+        #[qinvokable]
+        #[cxx_name = "downloadSpeechModel"]
+        fn download_speech_model(self: Pin<&mut Browser>, model: &QString);
+        #[qinvokable]
+        #[cxx_name = "stopSpeechDownload"]
+        fn stop_speech_download(self: &Browser, model: &QString);
+        /// Removes a model; what went wrong, or "".
+        #[qinvokable]
+        #[cxx_name = "removeSpeechModel"]
+        fn remove_speech_model(self: Pin<&mut Browser>, model: &QString) -> QString;
+        #[qsignal]
+        #[cxx_name = "speechChanged"]
+        fn speech_changed(self: Pin<&mut Browser>);
         #[qinvokable]
         #[cxx_name = "systemWheelPixels"]
         fn system_wheel_pixels(self: &Browser) -> i32;
@@ -1317,6 +1348,8 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         "engine.kwebWidevine" => kweb::set_widevine(v.as_bool().unwrap_or(true)),
         "engine.kwebCrossOriginIsolation" => crate::kwebview::cross_origin_isolation_changed(),
         "privacy.webrtc" | "privacy.webrtcPublicOnly" => crate::kwebview::web_rtc_changed(),
+        #[cfg(feature = "kweb")]
+        "privacy.speechRecognition" => crate::kwebview::speech_recognition_changed(),
         #[cfg(feature = "kweb")]
         "privacy.push" => crate::push::setting_changed(),
         // ("web.userAgent" counts in kweb from the next start, and so for this as well.)
@@ -3424,6 +3457,58 @@ impl qobject::Browser {
         }
         let error = crate::widevine::remove();
         self.widevine_changed();
+        q(error)
+    }
+
+    fn speech_state(&self) -> QString {
+        js(&crate::dictation::state())
+    }
+
+    fn allow_speech_models(self: Pin<&mut Self>, id: &QString, models: &QString) {
+        let Ok(id) = id.to_string().parse() else { return };
+        // (As for the settings: not in a child's profile whose settings are locked.)
+        if !app().parental.allows(kite_core::parental::Permission::Settings) {
+            return crate::dictation::refuse(id);
+        }
+        let models: Vec<String> = models.to_string().split_whitespace().map(str::to_owned).collect();
+        let thread = self.qt_thread();
+        crate::dictation::allow(id, &models, move || {
+            let _ = thread.queue(|o| o.speech_changed());
+        });
+    }
+
+    fn refuse_speech_models(&self, id: &QString) {
+        if let Ok(id) = id.to_string().parse() {
+            crate::dictation::refuse(id);
+        }
+    }
+
+    fn forget_speech_models(&self, id: &QString) {
+        if let Ok(id) = id.to_string().parse() {
+            crate::dictation::forget(id);
+        }
+    }
+
+    fn download_speech_model(self: Pin<&mut Self>, model: &QString) {
+        if !app().parental.allows(kite_core::parental::Permission::Settings) {
+            return;
+        }
+        let thread = self.qt_thread();
+        crate::dictation::download(&model.to_string(), move || {
+            let _ = thread.queue(|o| o.speech_changed());
+        });
+    }
+
+    fn stop_speech_download(&self, model: &QString) {
+        crate::dictation::stop(&model.to_string());
+    }
+
+    fn remove_speech_model(self: Pin<&mut Self>, model: &QString) -> QString {
+        if !app().parental.allows(kite_core::parental::Permission::Settings) {
+            return q(SETTINGS_LOCKED);
+        }
+        let error = crate::dictation::remove(&model.to_string());
+        self.speech_changed();
         q(error)
     }
 

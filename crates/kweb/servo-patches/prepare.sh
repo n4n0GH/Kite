@@ -56,7 +56,9 @@ grep -v '^#' "$here/crates.txt" | while read -r name version sum; do
     fi
 done
 
-# And pdf.js, for kweb's PDF documents (third_party/pdfjs; see crates/kweb/pdfjs).
+# And pdf.js, for kweb's PDF documents (third_party/pdfjs; see crates/kweb/pdfjs), and
+# parakeet.cpp with ggml, for speech to text (third_party/parakeet; crates/kweb-dictation).
 if [ "$patches" = yes ]; then
     "$here/../pdfjs/prepare.sh"
+    "$here/../../kweb-dictation/parakeet/prepare.sh"
 fi

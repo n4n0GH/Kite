@@ -151,6 +151,45 @@ Item {
         const host = Browser.hostOf(url)
         if (widevineFor === null && app.mayOfferWidevine(host)) widevineFor = {origin: promptOrigin(origin), host: host}
     }
+    // The page would turn speech into text and there is no model for it: {origin, ids (who
+    // waits), models, allowed, again (it has been told no, and the user tries once more)} for
+    // the bar that asks whether they may be downloaded (SpeechModelBar.qml), or null.
+    property var speechFor: null
+    // What the user had done in the page when they said "Not Now": until they do something
+    // there again, a page that goes on asking is answered no.
+    property int _speechRefusedAt: -1
+    function wantSpeechModels(id, models) {
+        app.readSpeech()
+        if (!app.parentalSession.allows.settings) {
+            Browser.refuseSpeechModels(id)
+            window.toast("Speech to text needs a model that isn't on this computer, and this profile may not download it.", "audio-input-microphone", 8000)
+            return
+        }
+        if (view.userActs() === _speechRefusedAt) { Browser.refuseSpeechModels(id); return }
+        const of = app.speech.models.filter(m => models.includes(m.id))
+        const asked = speechFor && !speechFor.allowed ? speechFor : null
+        // (One that is being downloaded has been said yes to: for another tab, say.)
+        speechFor = {origin: promptOrigin(originOf(pageUrl())), ids: (asked ? asked.ids : []).concat([id]),
+            models: asked ? asked.models.concat(models.filter(m => !asked.models.includes(m))) : models, allowed: false, again: false}
+        if (!asked && of.every(m => m.running || m.whole)) allowSpeechModels()
+    }
+    function allowSpeechModels() {
+        for (const id of speechFor.ids) Browser.allowSpeechModels(id, speechFor.models.join(" "))
+        app.readSpeech()
+        speechFor = Object.assign({}, speechFor, {allowed: true})
+    }
+    function refuseSpeechModels() {
+        _speechRefusedAt = view.userActs()
+        for (const id of speechFor.ids) Browser.refuseSpeechModels(id)
+        speechFor = null
+    }
+    // Nobody waits any more: the question goes. (A download the user wanted goes on.)
+    function dropSpeechWish(id) {
+        Browser.forgetSpeechModels(id)
+        if (!speechFor || speechFor.allowed) return
+        const ids = speechFor.ids.filter(other => other !== id)
+        speechFor = ids.length > 0 ? Object.assign({}, speechFor, {ids: ids}) : null
+    }
     property var certError: null
     property string certFingerprint: ""
     // Only a tab being shown holds a certificate warning open: while one waits for an
@@ -1127,6 +1166,13 @@ Item {
             active: wt.widevineFor !== null && wt.shownByKweb
             visible: active
             sourceComponent: WidevineBar { tab: wt }
+        }
+
+        Loader {
+            Layout.fillWidth: true
+            active: wt.speechFor !== null && wt.shownByKweb
+            visible: active
+            sourceComponent: SpeechModelBar { tab: wt }
         }
 
         Loader {

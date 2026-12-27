@@ -277,6 +277,20 @@
   },
   {
     "type": "file",
+    "url": "https://github.com/mudler/parakeet.cpp/archive/623a968bccbd2214588df398fcce687cd4218dea.tar.gz",
+    "sha256": "bb7093f1593bad3cfb27c6f9ac98bffd0ad5dc53e6b00eeb4fde850b1d531f91",
+    "dest": "kweb-sources",
+    "dest-filename": "parakeet.cpp-623a968bccbd2214588df398fcce687cd4218dea.tar.gz"
+  },
+  {
+    "type": "file",
+    "url": "https://github.com/ggml-org/ggml/archive/e705c5fed490514458bdd2eaddc43bd098fcce9b.tar.gz",
+    "sha256": "77eacb7cc20c2e47ffbaa5a69fe6f9fd9da0bea2a6431b7fae1a8283cb2c4e43",
+    "dest": "kweb-sources",
+    "dest-filename": "ggml-e705c5fed490514458bdd2eaddc43bd098fcce9b.tar.gz"
+  },
+  {
+    "type": "file",
     "url": "https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.8.0-0/libmozjs-x86_64-unknown-linux-gnu.tar.gz",
     "sha256": "21fe6d46a180618b7b87edc13531dc1c90263eb11c4f1f92d8560d4ccb42036a",
     "dest": "kweb-sources",

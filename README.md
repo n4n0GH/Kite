@@ -53,7 +53,7 @@ in December 2026 it goes up to 6.10.
   page. Each site's pages run in a sandboxed process of their own. It takes Kite's settings, content
   blocking, extensions (those that block requests, such as uBlock Origin, too), plugins, private
   windows and containers, saved logins, printing, spell checking and permission questions, shows
-  protected video (Widevine) and does calls (WebRTC), can be read with a screen reader (Orca), runs
+  protected video (Widevine) and does calls (WebRTC), turns speech into text on this computer, can be read with a screen reader (Orca), runs
   sites' service workers (pages that work offline, notifications and push messages), and has
   its own PDF viewer, WebGL, media controls and developer tools (console with source maps, elements
   with a font viewer, network, storage, sources, performance, rulers and grids, measuring over the
@@ -199,7 +199,7 @@ qqc2-desktop-style. QtWebEngineQuick *development* headers are optional. For kwe
 built by default): clang, cmake, Python, gperf and GStreamer's development files.
 
 ```sh
-crates/kweb/servo-patches/prepare.sh      # once: kweb's Servo crates and pdf.js (docs/kweb.md, Building)
+crates/kweb/servo-patches/prepare.sh      # once: kweb's Servo crates, pdf.js, parakeet.cpp (docs/kweb.md, Building)
 cargo build --release
 ./target/release/kite [URL...]            # --profile NAME, --private, --debug
 cargo test --workspace && node --test crates/kite-core/src/webext/js/*.test.js crates/kite/qml/*.test.js crates/kite/plugins/*/*.test.js
