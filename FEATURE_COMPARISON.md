@@ -27,6 +27,7 @@ ship changes every four weeks, so check the newest versions before relying on a 
 | Tab bar below the page | ✅ | ❌ | ⚠️ | Firefox: only with userChrome.css. |
 | Vertical tabs, left side | ✅ | ⚠️ | ✅ | Chrome's vertical tabs are experimental. |
 | Vertical tabs, right side | ✅ | ❌ | ✅ | |
+| Vertical tabs that shrink to icons and open under the pointer | ✅ | ⚠️ | ✅ | Kite: an option; the page keeps its width. Chrome's vertical tabs are experimental. |
 | Hide the tab bar with a single tab | ✅ | ❌ | ⚠️ | Firefox: only through userChrome.css. |
 | Tab groups (name, colour, collapse) | ✅ | ✅ | ✅ | |
 | Groups as a folder tree in vertical tabs | ✅ | ❌ | ❌ | IDE-style headers, indentation, guide lines. |

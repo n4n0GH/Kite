@@ -15,6 +15,15 @@ Rectangle {
     readonly property bool vertical: position === "vertical" || position === "verticalRight"
     // Split view: the pane whose tabs this strip shows (-1: all).
     property int pane: -1
+    // A vertical list that shrinks to its tabs' icons ("tabs.autoCollapse"), and whether
+    // it is shrunk now (BrowserWindow's SideTabs opens and closes it).
+    property bool collapses: false
+    property bool collapsed: false
+    // Something to be dropped is over it: that opens it, as the pointer does.
+    readonly property bool draggedOver: markerIndex >= 0
+    // In use although the pointer may be elsewhere: one of its menus is open, or one of
+    // its tabs is being dragged. It isn't closed then.
+    readonly property bool busy: barMenu.visible || browser.groupMenuShown || !!strip.draggedTab || (!!strip.openedMenu && strip.openedMenu.visible)
     // New tabs from this strip go to its pane.
     readonly property int newTabPane: pane < 0 ? browser.activePane : pane
     // Side the current tab merges into: the page below it, or above it for
@@ -158,6 +167,11 @@ Rectangle {
             // the wheel and its scroll bar.
             interactive: false
             clip: true
+            // For the tabs (TabButton): only their icons show; the tab being dragged, and
+            // the tab's menu opened last.
+            readonly property bool iconsOnly: stripRoot.collapsed
+            property Item draggedTab: null
+            property QtObject openedMenu: null
             // This strip's pane's current tab.
             readonly property int pane: stripRoot.pane
             currentIndex: { stripRoot.browser.currentIndex; return stripRoot.browser.indexOfTab(stripRoot.browser.paneTab[stripRoot.pane < 0 ? stripRoot.browser.activePane : stripRoot.pane]) }
@@ -188,7 +202,7 @@ Rectangle {
                 if (stripRoot.browser.app.liveSettings["tabs.fillWidth"]) return Math.max(Kirigami.Units.gridUnit * 5, Math.floor(each))
                 return Math.max(Kirigami.Units.gridUnit * 5, Math.min(Kirigami.Units.gridUnit * 14, each))
             }
-            QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: verticalScrollBar; active: stripRoot.vertical; visible: stripRoot.vertical && strip.contentHeight > strip.height }
+            QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: verticalScrollBar; active: stripRoot.vertical; visible: stripRoot.vertical && !stripRoot.collapsed && strip.contentHeight > strip.height }
             // Width for tabs in the vertical list: the scroll bar, when shown,
             // gets its own lane instead of covering the close buttons.
             readonly property real itemWidth: width - (verticalScrollBar.visible ? verticalScrollBar.width : 0)
@@ -223,8 +237,9 @@ Rectangle {
             // its end (nor let a running scroll animation take it there).
             onMaxContentXChanged: if (contentX > maxContentX || scrollAnimation.targetValue > maxContentX) contentX = maxContentX
             // A resized strip (e.g. the window reaching its size at startup)
-            // keeps the current tab in view.
-            onWidthChanged: Qt.callLater(ensureCurrentVisible)
+            // keeps the current tab in view. (A list's rows are where they were at any
+            // width: one that opens under the pointer is not to scroll away from it.)
+            onWidthChanged: if (!stripRoot.vertical) Qt.callLater(ensureCurrentVisible)
             onHeightChanged: if (stripRoot.vertical) Qt.callLater(ensureCurrentVisible)
             // Keep the current tab in view (the last tab also brings the
             // new-tab button after it into view).
@@ -242,7 +257,7 @@ Rectangle {
             footer: KiteToolButton {
                 icon.name: "list-add"
                 text: "New Tab"
-                display: stripRoot.vertical ? QQC2.AbstractButton.TextBesideIcon : QQC2.AbstractButton.IconOnly
+                display: stripRoot.vertical && !stripRoot.collapsed ? QQC2.AbstractButton.TextBesideIcon : QQC2.AbstractButton.IconOnly
                 width: stripRoot.vertical ? strip.itemWidth : implicitWidth
                 height: stripRoot.vertical ? Kirigami.Units.gridUnit * 2 : strip.height
                 onClicked: stripRoot.browser.openTab(stripRoot.browser.app.newTabUrl(), {background: false, pane: stripRoot.newTabPane}).focusLocationBar()
@@ -268,7 +283,9 @@ Rectangle {
             icon.name: "tab-duplicate"
             display: QQC2.AbstractButton.IconOnly
             text: "List and Search Tabs"
-            Layout.alignment: Qt.AlignCenter
+            // (In a list that opens, where it was before: under the pointer going to it.)
+            Layout.alignment: !stripRoot.collapses ? Qt.AlignCenter : stripRoot.position === "verticalRight" ? Qt.AlignRight : Qt.AlignLeft
+            Layout.maximumWidth: stripRoot.collapsed ? stripRoot.width : Number.POSITIVE_INFINITY
             onClicked: stripRoot.browser.toggleTabSearch()
             QQC2.ToolTip.text: text + " (" + stripRoot.browser.app.shortcutKeys("tabSearch").map(k => Browser.keySequenceDisplay(k)).join(", ") + ")"
             QQC2.ToolTip.visible: hovered

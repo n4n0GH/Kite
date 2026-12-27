@@ -43,7 +43,8 @@ in December 2026 it goes up to 6.10.
 ## Features
 
 * **Tabs:** the tab bar above or below the address bar, below the page, or as a vertical
-  list on either side (hidden with a single tab if wanted); pinned tabs, scroll arrows and
+  list on either side (hidden with a single tab if wanted; a vertical list can shrink to its
+  tabs' icons and open over the page while the pointer is on it); pinned tabs, scroll arrows and
   wheel scrolling, drag to reorder, links/images/text dropped on the bar open in new tabs.
   A tab opened from a link goes beside the tab it came from, and closing it goes back there;
   the tabs are Kite's own or drawn by the application style (Settings → Tabs).

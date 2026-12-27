@@ -36,6 +36,7 @@ QQC2.ApplicationWindow {
     PrivateColors { target: headerBox; active: bw.purple; palette: bw.purpleColors.chrome }
     PrivateColors { target: footerSlot; active: bw.purple; palette: bw.purpleColors.chrome }
     PrivateColors { target: splitView; active: bw.purple; palette: bw.purpleColors.chrome }
+    PrivateColors { target: overPages; active: bw.purple; palette: bw.purpleColors.chrome }
     property alias count: tabModel.count
     property int currentIndex: 0
     property var currentTab: null
@@ -290,6 +291,7 @@ QQC2.ApplicationWindow {
         updateTree()
     }
 
+    readonly property bool groupMenuShown: groupMenu.visible
     function openGroupMenu(gid, item) { groupMenu.gid = gid; groupMenu.popup(item, 0, item.height) }
     function renameGroup(gid) { groupRename.gid = gid; groupRename.open() }
 
@@ -1380,6 +1382,8 @@ QQC2.ApplicationWindow {
 
     // Vertical tab list, left or right of the page: slides in from its side
     // when shown (and out when hidden), at the width the user last gave it.
+    // "tabs.autoCollapse": it takes the room of its tabs' icons only, and opens over the
+    // page while the pointer is on it, so that the page never changes its width for it.
     component SideTabs: Item {
         id: sideTabs
         property string side   // "left" | "right"
@@ -1389,22 +1393,79 @@ QQC2.ApplicationWindow {
         readonly property bool inUse: !bw.contentFullScreen && !bw.bare && (bw.split ? verticalTabs : bw.tabPosition === (side === "left" ? "vertical" : "verticalRight"))
         readonly property bool shown: inUse && bw.tabBarShown
         property real savedWidth: Kirigami.Units.gridUnit * 14
-        property real shownWidth: shown ? savedWidth : 0
+        readonly property bool collapses: !!bw.app.liveSettings["tabs.autoCollapse"]
+        // (An icon with the margins it has in the open list: opening it moves none.)
+        readonly property real iconsWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 4
+        property real shownWidth: !shown ? 0 : collapses ? iconsWidth : savedWidth
         Behavior on shownWidth { NumberAnimation { id: sideTabsAnimation; duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
         visible: inUse && shownWidth > 0
         clip: true
         QQC2.SplitView.preferredWidth: shownWidth
-        QQC2.SplitView.minimumWidth: shown && !sideTabsAnimation.running ? Kirigami.Units.gridUnit * 8 : 0
+        QQC2.SplitView.minimumWidth: !shown || sideTabsAnimation.running ? 0 : collapses ? iconsWidth : Kirigami.Units.gridUnit * 8
+        QQC2.SplitView.maximumWidth: collapses ? shownWidth : Number.POSITIVE_INFINITY
         // Remember the width the user drags it to (not the window's own
         // layout changes, e.g. while it opens).
-        onWidthChanged: if (shown && splitView.resizing && width > 0) savedWidth = width
-        Loader {
-            active: sideTabs.inUse
-            width: sideTabs.savedWidth
+        onWidthChanged: if (shown && !collapses && splitView.resizing && width > 0) savedWidth = width
+
+        // Open over the page. A moment after the pointer comes, so that one on its way to
+        // the window's edge or past it doesn't open it; a moment after it has gone, so that
+        // a slip off the list doesn't close it.
+        property bool open: false
+        readonly property bool called: pointer.hovered || (!!list.item && list.item.draggedOver)
+        readonly property bool kept: called || grip.pressed || (!!list.item && list.item.busy)
+        onCalledChanged: if (called) openTimer.restart(); else openTimer.stop()
+        onKeptChanged: if (kept) closeTimer.stop(); else closeTimer.restart()
+        Timer { id: openTimer; interval: 150; onTriggered: sideTabs.open = true }
+        Timer { id: closeTimer; interval: 350; onTriggered: sideTabs.open = false }
+
+        Item {
+            id: panel
+            parent: sideTabs.collapses ? overPages : sideTabs
+            visible: sideTabs.inUse && sideTabs.shownWidth > 0
+            width: sideTabs.collapses && !sideTabs.open ? sideTabs.iconsWidth : sideTabs.savedWidth
             height: sideTabs.height
-            // Stays at the window's edge while the list slides in or out.
-            x: sideTabs.side === "left" ? sideTabs.width - width : 0
-            sourceComponent: TabStrip { browser: bw; position: sideTabs.side === "left" ? "vertical" : "verticalRight"; pane: bw.split ? (sideTabs.side === "left" ? 0 : 1) : -1 }
+            // Stays at the window's edge while the list slides in or out, and while it
+            // opens or closes.
+            x: !sideTabs.collapses ? (sideTabs.side === "left" ? sideTabs.width - width : 0)
+               : sideTabs.side === "left" ? sideTabs.width - sideTabs.iconsWidth : parent.width - sideTabs.width + sideTabs.iconsWidth - width
+            clip: true
+            Behavior on width { enabled: sideTabs.collapses && !grip.pressed; NumberAnimation { duration: Kirigami.Units.shortDuration; easing.type: Easing.OutCubic } }
+
+            // The page under the open list gets nothing of what is done on it: no hover
+            // (nor its cursor), and no clicks beside the tabs.
+            HoverHandler { id: pointer; enabled: sideTabs.collapses; blocking: true; cursorShape: Qt.ArrowCursor }
+            MouseArea { anchors.fill: parent; enabled: sideTabs.collapses; acceptedButtons: Qt.AllButtons }
+            Loader {
+                id: list
+                readonly property bool iconsOnly: sideTabs.collapses && panel.width <= sideTabs.iconsWidth + 0.5
+                active: sideTabs.inUse
+                // (As wide as it will be from the start, uncovered as the panel widens.)
+                width: iconsOnly ? panel.width : sideTabs.savedWidth
+                height: panel.height
+                sourceComponent: TabStrip {
+                    browser: bw
+                    position: sideTabs.side === "left" ? "vertical" : "verticalRight"
+                    pane: bw.split ? (sideTabs.side === "left" ? 0 : 1) : -1
+                    collapses: sideTabs.collapses
+                    collapsed: list.iconsOnly
+                }
+            }
+            // The open list's edge over the page; dragged, it sets the list's width (there
+            // is no split view's handle for that here).
+            MouseArea {
+                id: grip
+                visible: sideTabs.collapses && !list.iconsOnly
+                x: sideTabs.side === "left" ? parent.width - width : 0
+                width: Kirigami.Units.smallSpacing
+                height: parent.height
+                cursorShape: Qt.SplitHCursor
+                onPositionChanged: mouse => {
+                    const at = mapToItem(overPages, mouse.x, 0).x
+                    const wanted = sideTabs.side === "left" ? at : overPages.width - at
+                    sideTabs.savedWidth = Math.max(Kirigami.Units.gridUnit * 8, Math.min(wanted, overPages.width * 0.8))
+                }
+                Kirigami.Separator { x: sideTabs.side === "left" ? parent.width - width : 0; height: parent.height }
+            }
         }
     }
 
@@ -1593,6 +1654,11 @@ QQC2.ApplicationWindow {
 
         SideTabs { side: "right" }
     }
+
+    // What lies over the pages: vertical tab lists that open there (SideTabs). (Beside the
+    // split view, not in it: that takes what is moved into it for one of its panes, and
+    // finds its handles by what is topmost under the pointer.)
+    Item { id: overPages; anchors.fill: splitView; z: 1 }
 
     // ---- popups & menus -----------------------------------------------------------------
     ExtensionPopup { id: extPopup; win: bw; profile: bw.app.profile }

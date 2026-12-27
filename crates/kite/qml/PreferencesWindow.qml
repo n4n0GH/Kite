@@ -1147,6 +1147,8 @@ ManagerWindow {
                     type: Kirigami.MessageType.Information
                     text: tabsCol.styleNote
                 }
+                Check { enabled: tabPos.currentIndex >= 3; text: "Shrink vertical lists to icons until the pointer is on them"; key: "tabs.autoCollapse" }
+                Hint { text: "The list then opens over the page, which keeps its width, and closes again when the pointer leaves it." }
                 Check { text: "Tree-style tabs in vertical lists"; key: "tabs.tree" }
                 Hint { text: "Links open as children of their tab. Drag a tab sideways to change its level; its children move with it." }
             }

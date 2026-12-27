@@ -3,7 +3,7 @@ import QtQuick.Controls as QQC2
 import org.kde.kite
 
 // Tab bar options: where it is placed and whether it hides with a single
-// tab ("tabs.position", "tabs.hideWhenSingle"). Opened by right-clicking the
+// tab ("tabs.position", "tabs.hideWhenSingle", "tabs.autoCollapse"). Opened by right-clicking the
 // tab bar (with tab actions on top), and a "Tab Bar" submenu of each tab's
 // context menu.
 QQC2.Menu {
@@ -24,6 +24,7 @@ QQC2.Menu {
     onAboutToShow: {
         for (let i = 0; i < positionItems.count; ++i) positionItems.objectAt(i).checked = menu.positions[i].k === menu.browser.tabPosition
         hideSingle.checked = !!menu.browser.app.liveSettings["tabs.hideWhenSingle"]
+        autoCollapse.checked = !!menu.browser.app.liveSettings["tabs.autoCollapse"]
         treeStyle.checked = !!menu.browser.app.liveSettings["tabs.tree"]
     }
 
@@ -72,6 +73,13 @@ QQC2.Menu {
         text: "Hide When Only One Tab Is Open"
         checkable: true
         onTriggered: Browser.setSetting("tabs.hideWhenSingle", JSON.stringify(checked))
+    }
+    QQC2.MenuItem {
+        id: autoCollapse
+        text: "Shrink Vertical Lists to Icons"
+        checkable: true
+        enabled: menu.browser.tabPosition === "vertical" || menu.browser.tabPosition === "verticalRight"
+        onTriggered: Browser.setSetting("tabs.autoCollapse", JSON.stringify(checked))
     }
     QQC2.MenuItem {
         id: treeStyle

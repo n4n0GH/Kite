@@ -29,6 +29,8 @@ Item {
     // merges into the toolbar or page on that side) or "vertical".
     property string placement: "top"
     readonly property bool vertical: placement === "vertical" || placement === "verticalRight"
+    // In a list shrunk to its tabs' icons ("tabs.autoCollapse").
+    readonly property bool iconOnly: tabList.iconsOnly
     // Split view: the pane the tab is in; a strip of one pane doesn't show
     // the other's tabs (they take no space).
     required property int pane
@@ -54,7 +56,11 @@ Item {
     // group's tabs indented under it.
     readonly property real groupTabWidth: groupFirst && !vertical ? Kirigami.Units.gridUnit * 8 : 0
     readonly property real headerHeight: groupFirst && vertical ? Kirigami.Units.gridUnit * 1.8 : 0
-    readonly property real indent: groupInfo && vertical ? Kirigami.Units.gridUnit * 1.4 : 0
+    readonly property real indent: groupInfo && vertical && !iconOnly ? Kirigami.Units.gridUnit * 1.4 : 0
+
+    // The camera or microphone in use, or else its sound.
+    readonly property string stateIcon: capturing !== "" ? (capturing === "microphone" ? "audio-input-microphone" : "camera-web")
+                                        : muted ? "audio-volume-muted" : audible ? "audio-volume-high" : ""
 
     // Tree-style tabs (BrowserWindow): how deep the tab is, how many tabs are
     // under it, and whether they are hidden or it is. (Deep trees stop
@@ -73,7 +79,7 @@ Item {
     z: dragHandler.active ? 10 : 0
 
     // The tab's face: its slot, after the group's chip or header.
-    readonly property real treeIndent: shownDepth * treeStep
+    readonly property real treeIndent: iconOnly ? 0 : shownDepth * treeStep
     readonly property rect face: vertical ? Qt.rect(indent + treeIndent, headerHeight, width - indent - treeIndent, Kirigami.Units.gridUnit * 2) : Qt.rect(groupTabWidth, 0, width - groupTabWidth, height)
 
     function toggleGroup() { browser.setGroupCollapsed(group, !groupCollapsed) }
@@ -120,13 +126,13 @@ Item {
         Rectangle { anchors.fill: parent; anchors.margins: 1; radius: Kirigami.Units.cornerRadius; visible: headerHover.hovered; color: Qt.lighter(Kirigami.Theme.backgroundColor, 1.06) }
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: Kirigami.Units.smallSpacing
+            anchors.leftMargin: Kirigami.Units.smallSpacing * (root.iconOnly ? 2 : 1)
             anchors.rightMargin: Kirigami.Units.smallSpacing * 2
             spacing: Kirigami.Units.smallSpacing
-            Kirigami.Icon { source: root.groupCollapsed ? "arrow-right" : "arrow-down"; opacity: 0.7; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
+            Kirigami.Icon { visible: !root.iconOnly; source: root.groupCollapsed ? "arrow-right" : "arrow-down"; opacity: 0.7; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
             Kirigami.Icon { source: root.groupCollapsed ? "folder" : "folder-open"; isMask: true; color: root.groupInfo ? root.groupInfo.color : Kirigami.Theme.textColor; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: Layout.preferredWidth }
-            QQC2.Label { text: root.groupInfo ? root.groupInfo.name : ""; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
-            QQC2.Label { text: root.groupSize; opacity: 0.6; font: Kirigami.Theme.smallFont }
+            QQC2.Label { visible: !root.iconOnly; text: root.groupInfo ? root.groupInfo.name : ""; font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
+            QQC2.Label { visible: !root.iconOnly; text: root.groupSize; opacity: 0.6; font: Kirigami.Theme.smallFont }
         }
         HoverHandler { id: headerHover }
         TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: root.toggleGroup() }
@@ -134,7 +140,9 @@ Item {
     }
     Rectangle {
         visible: !!root.groupInfo && root.vertical && !root.groupCollapsed
-        x: root.placement === "verticalRight" ? parent.width - Kirigami.Units.gridUnit * 0.7 : Kirigami.Units.gridUnit * 0.7
+        // (Beside the icons, on the page's side, when there is no room before them.)
+        x: root.iconOnly ? (root.placement === "verticalRight" ? 0 : parent.width - 1)
+           : root.placement === "verticalRight" ? parent.width - Kirigami.Units.gridUnit * 0.7 : Kirigami.Units.gridUnit * 0.7
         y: root.headerHeight
         width: 1
         height: parent.height - root.headerHeight
@@ -143,7 +151,7 @@ Item {
 
     // Tree-style tabs: a guide line for each level above the tab.
     Repeater {
-        model: root.vertical && !root.hiddenTab ? root.shownDepth : 0
+        model: root.vertical && !root.hiddenTab && !root.iconOnly ? root.shownDepth : 0
         delegate: Rectangle {
             required property int index
             x: root.indent + (index + 0.5) * root.treeStep
@@ -255,11 +263,11 @@ Item {
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: Kirigami.Units.smallSpacing * 2
-            anchors.rightMargin: Kirigami.Units.smallSpacing
+            anchors.rightMargin: Kirigami.Units.smallSpacing * (root.iconOnly ? 2 : 1)
             spacing: Kirigami.Units.smallSpacing
             // Tree-style tabs: collapse or expand what is under the tab.
             Kirigami.Icon {
-                visible: root.treeCount > 0
+                visible: root.treeCount > 0 && !root.iconOnly
                 source: root.treeCollapsed ? "arrow-right" : "arrow-down"
                 opacity: twistyHover.hovered ? 1 : 0.7
                 Layout.preferredWidth: Kirigami.Units.iconSizes.small
@@ -286,7 +294,7 @@ Item {
                 }
             }
             QQC2.Label {
-                visible: !root.pinned
+                visible: !root.pinned && !root.iconOnly
                 Layout.fillWidth: true
                 text: root.title
                 // A page's title is its own text: never markup.
@@ -296,10 +304,10 @@ Item {
                 font.italic: root.unloaded && !root.current
             }
             // How many tabs a collapsed tree holds.
-            QQC2.Label { visible: root.treeCollapsed && root.treeCount > 0; text: root.treeCount; opacity: 0.6; font: Kirigami.Theme.smallFont }
+            QQC2.Label { visible: root.treeCollapsed && root.treeCount > 0 && !root.iconOnly; text: root.treeCount; opacity: 0.6; font: Kirigami.Theme.smallFont }
             Kirigami.Icon {
-                visible: root.capturing !== ""
-                source: root.capturing === "microphone" ? "audio-input-microphone" : "camera-web"
+                visible: root.capturing !== "" && !root.iconOnly
+                source: root.stateIcon
                 isMask: true
                 color: Kirigami.Theme.negativeTextColor
                 Layout.preferredWidth: Kirigami.Units.iconSizes.small
@@ -307,7 +315,7 @@ Item {
                 Accessible.name: root.capturing === "microphone" ? "Uses the microphone" : root.capturing === "camera" ? "Uses the camera" : "Uses the camera and the microphone"
             }
             KiteToolButton {
-                visible: root.audible || root.muted
+                visible: (root.audible || root.muted) && !root.iconOnly
                 icon.name: root.muted ? "audio-volume-muted" : "audio-volume-high"
                 Layout.preferredWidth: Kirigami.Units.iconSizes.small + Kirigami.Units.smallSpacing * 2
                 Layout.preferredHeight: Layout.preferredWidth
@@ -315,13 +323,23 @@ Item {
                 onClicked: { const t = root.browser.tabById(root.tabId); t.view.audioMuted = !t.view.audioMuted }
             }
             CloseButton {
-                visible: !root.pinned && (hover.hovered || root.current)
+                visible: !root.pinned && !root.iconOnly && (hover.hovered || root.current)
                 text: "Close Tab"
                 Layout.preferredWidth: Kirigami.Units.iconSizes.small
                 Layout.preferredHeight: Kirigami.Units.iconSizes.small
                 Layout.rightMargin: Kirigami.Units.smallSpacing / 2
                 onClicked: root.browser.closeTab(root.index)
             }
+        }
+        // With only the icon shown: that the tab listens, watches or plays, in its corner.
+        Kirigami.Icon {
+            visible: root.iconOnly && root.stateIcon !== ""
+            anchors { right: parent.right; top: parent.top; margins: 1 }
+            width: Math.round(Kirigami.Units.iconSizes.small * 0.75)
+            height: width
+            source: root.stateIcon
+            isMask: true
+            color: root.capturing !== "" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
         }
     }
 
@@ -390,6 +408,7 @@ Item {
         readonly property real along: root.vertical ? activeTranslation.y : activeTranslation.x
         readonly property real size: root.vertical ? root.height : root.width
         onActiveChanged: {
+            root.tabList.draggedTab = active ? root : null
             if (active) {
                 startFaceY = root.face.y
                 startDepth = wantedDepth = dropDepth = root.treeDepth
@@ -466,6 +485,7 @@ Item {
     property var _menu: null
     function openMenu() {
         if (!_menu) _menu = menuComponent.createObject(root)
+        tabList.openedMenu = _menu
         _menu.popup()
     }
     Component {

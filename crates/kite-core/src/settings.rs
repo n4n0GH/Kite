@@ -98,6 +98,8 @@ pub fn defaults() -> Map<String, Value> {
         "tabs.styleDrawn": false,
         // Links open as children of their tab, in vertical tab lists.
         "tabs.tree": false,
+        // Vertical tab lists show icons only, and the whole list while the pointer is on them.
+        "tabs.autoCollapse": false,
         // Speed dial: tiles the user added ([{url, title}], shown first) and
         // most-visited sites the user removed ([url]).
         "speeddial.showTiles": true,
