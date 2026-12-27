@@ -7,17 +7,19 @@
 //! * **encrypted** — `kite_passwords_encrypted`: username, password and form
 //!   data are sealed with XChaCha20-Poly1305 under a key derived from a master
 //!   password with Argon2id. The host stays in clear text for lookups (as in
-//!   Falkon's encrypted backend). The key only exists in memory while unlocked.
+//!   Falkon's encrypted backend). The key only exists in memory while unlocked, in a page
+//!   kept out of swap and core dumps (`lockedkey.rs`).
 //!
 //! Sites the user said "never" to are kept in Falkon's `autofill_exceptions`.
 
+use crate::lockedkey::LockedKey;
 use argon2::Argon2;
 use base64::Engine as _;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Zeroize)]
 pub struct Entry {
@@ -138,14 +140,11 @@ fn unb64(s: &str) -> anyhow::Result<Vec<u8>> {
     Ok(base64::engine::general_purpose::STANDARD.decode(s)?)
 }
 
-fn derive_key(password: &str, salt: &[u8]) -> anyhow::Result<Zeroizing<[u8; 32]>> {
-    let mut key = Zeroizing::new([0u8; 32]);
+fn derive_key(password: &str, salt: &[u8]) -> anyhow::Result<LockedKey> {
     // Argon2id, 64 MiB, 3 passes: deliberately slow to brute-force.
     let params = argon2::Params::new(64 * 1024, 3, 1, Some(32)).map_err(|e| anyhow::anyhow!("{e}"))?;
-    Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)
-        .hash_password_into(password.as_bytes(), salt, key.as_mut())
-        .map_err(|e| anyhow::anyhow!("key derivation failed: {e}"))?;
-    Ok(key)
+    let argon = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
+    LockedKey::new(|key| argon.hash_password_into(password.as_bytes(), salt, key).map_err(|e| anyhow::anyhow!("key derivation failed: {e}")))
 }
 
 pub(crate) fn random<const N: usize>() -> [u8; N] {
@@ -180,7 +179,7 @@ impl Sealer {
 }
 
 pub struct PasswordStore {
-    key: Option<Zeroizing<[u8; 32]>>,
+    key: Option<LockedKey>,
     wallet: Option<Wallet>,
 }
 
@@ -319,7 +318,7 @@ impl PasswordStore {
         Self::meta(db, "verifier").map(|v| Sealer::new(key).open(&v).map(|p| p == VERIFIER_PLAINTEXT).unwrap_or(false)).unwrap_or(false)
     }
 
-    fn key_for(db: &Connection, password: &str) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+    fn key_for(db: &Connection, password: &str) -> anyhow::Result<LockedKey> {
         let salt = unb64(&Self::meta(db, "salt").ok_or_else(|| anyhow::anyhow!("no master password set"))?)?;
         derive_key(password, &salt)
     }

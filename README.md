@@ -367,7 +367,8 @@ location bar. HTTP authentication can be remembered too.
 * **Storage:** **KDE Wallet** over D-Bus, using Falkon's `FalkonPasswords` folder
   so both browsers share logins (where a profile that never chose keeps them, when
   there is a wallet), encrypted with a master password (Argon2id +
-  XChaCha20-Poly1305; key only in memory), or Falkon's plain `autofill` table
+  XChaCha20-Poly1305; key only in memory, and there kept out of swap and core dumps where
+  the system allows it), or Falkon's plain `autofill` table
   (Falkon-compatible; the default only without a wallet). Switching storage moves
   saved logins along.
 * **Cookies on disk:** sealed (Settings → Privacy → Cookies, on by default), with a
