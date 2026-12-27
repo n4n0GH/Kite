@@ -53,8 +53,9 @@ in December 2026 it goes up to 6.10.
   page. Each site's pages run in a sandboxed process of their own. It takes Kite's settings, content
   blocking, extensions (those that block requests, such as uBlock Origin, too), plugins, private
   windows and containers, saved logins, printing, spell checking and permission questions, shows
-  protected video (Widevine) and does calls (WebRTC), turns speech into text on this computer, can be read with a screen reader (Orca), runs
-  sites' service workers (pages that work offline, notifications and push messages), and has
+  protected video (Widevine) and does calls (WebRTC), turns speech into text on this computer, can
+  be read with a screen reader (Orca), runs sites' service workers (pages that work offline,
+  notifications and push messages), and has
   its own PDF viewer, WebGL, media controls and developer tools (console with source maps, elements
   with a font viewer, network, storage, sources, performance, rulers and grids, measuring over the
   page as PixelSnap does, device sizes). Sites it can't show yet can be left to QtWebEngine. The two

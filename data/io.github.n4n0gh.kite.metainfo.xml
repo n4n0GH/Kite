@@ -35,6 +35,14 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.11" date="2026-12-27">
+      <description>
+        <p>Security fixes, some of them for faults that 1.1.10 has too. kweb, Kite's own engine, now runs the pages of each site in a sandboxed process of their own.</p>
+        <p>New in kweb: screen readers such as Orca can read its pages, and it has service workers, push messages, speech to text on your own computer, and, if you turn it on, WebGPU. Pages that play sound by themselves are stopped until you click in them.</p>
+        <p>Many sites work better: 114 of them were compared with other browsers. Signing in through a site's own window, uploading folders and dropping files work, and fewer sites notice the content blocker.</p>
+        <p>The command palette no longer ends Kite after Settings had been open, and a popup window stays open when the tab it came from is closed.</p>
+      </description>
+    </release>
     <release version="1.1.10" date="2026-12-23">
       <description>
         <p>Prime Video plays in kweb, Kite's own engine: films that ask for Widevine's own video decoding were refused before.</p>
