@@ -291,8 +291,8 @@
   },
   {
     "type": "file",
-    "url": "https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.8.0-0/libmozjs-x86_64-unknown-linux-gnu.tar.gz",
-    "sha256": "21fe6d46a180618b7b87edc13531dc1c90263eb11c4f1f92d8560d4ccb42036a",
+    "url": "https://github.com/servo/mozjs/releases/download/mozjs-sys-v153.9.0-1/libmozjs-x86_64-unknown-linux-gnu.tar.gz",
+    "sha256": "51dc1fe626d0233304cac65e098b24785fb628ccce69470e9ee85e7180574e88",
     "dest": "kweb-sources",
     "only-arches": [
       "x86_64"

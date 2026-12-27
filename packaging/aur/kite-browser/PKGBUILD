@@ -24,7 +24,7 @@ conflicts=(kite-browser-bin)
 # packages of Servo; left out until tried.)
 options=(!lto)
 _pdfjs=6.5.438
-_mozjs=153.8.0-0
+_mozjs=153.9.0-1
 # (crates/kweb-dictation/parakeet/sources.txt)
 _parakeet=623a968bccbd2214588df398fcce687cd4218dea
 _ggml=e705c5fed490514458bdd2eaddc43bd098fcce9b
@@ -37,7 +37,7 @@ noextract=("pdfjs-$_pdfjs-dist.zip" "libmozjs-x86_64-unknown-linux-gnu.tar.gz"
            "parakeet.cpp-$_parakeet.tar.gz" "ggml-$_ggml.tar.gz")
 sha256sums=('82b21d9d82605baf102071fb1fc22adf89c85567154c67704afb3ecbc324e883'
             'fcbe9ba21d9911843e3502adc178a7f549a524a4055f887bedc942e5490c6ba1'
-            '21fe6d46a180618b7b87edc13531dc1c90263eb11c4f1f92d8560d4ccb42036a'
+            '51dc1fe626d0233304cac65e098b24785fb628ccce69470e9ee85e7180574e88'
             'bb7093f1593bad3cfb27c6f9ac98bffd0ad5dc53e6b00eeb4fde850b1d531f91'
             '77eacb7cc20c2e47ffbaa5a69fe6f9fd9da0bea2a6431b7fae1a8283cb2c4e43')
 

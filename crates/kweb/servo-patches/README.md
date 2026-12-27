@@ -27,6 +27,15 @@ When Servo is updated: change the versions and checksums in `crates.txt` (the
 checksums are in `Cargo.lock` before the crates are patched), run `prepare.sh`, and
 mend the patches that no longer apply. A fix that has landed upstream goes from here.
 
+SpiderMonkey can be newer than the one Servo asks for, as its security fixes come once a
+month (2026-12-27: 153.9 for 153.8). Compare the two versions of `mozjs` and `mozjs_sys` on
+crates.io, and `js/WasmModule.h`, `js/RefCounted.h` and `mfbt/RefCounted.h` among
+SpiderMonkey's files (`wasmmodule.rs` of `servo-script` goes by their layout); set the new
+version in the `Cargo.toml` of the four crates that name it (`grep -l 'package = "mozjs"'
+third_party/servo/*/Cargo.toml`), run `cargo update -p mozjs --precise <version>` and take
+back what that changes in `Cargo.lock` besides mozjs; then `update-patches.sh`, and
+`flatpak/update-cargo-sources.py`, which says what it needs.
+
 From 0.8 to 0.9 (2026-12-24) the patches did not apply any more, too much had moved. That
 went by a three-way merge in a git repository of the crates' files alone: a branch with the
 old crates as published, one with Kite's over it, one with the new crates (`prepare.sh

@@ -649,6 +649,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [dependencies.indexmap]
  version = "2.14.0"
  features = ["std"]
+@@ -207,7 +210,7 @@
+ version = "1.0.0"
+ 
+ [dependencies.js]
+-version = "=0.28.0"
++version = "=0.29.2"
+ features = [
+     "intl",
+     "libz-sys",
 @@ -219,6 +222,9 @@
  version = "=0.9.0"
  package = "servo-jstraceable-derive"

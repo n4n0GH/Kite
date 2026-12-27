@@ -17,6 +17,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      #[expect(clippy::should_implement_trait)]
      pub fn default() -> Self {
          HeapBufferSource {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/Cargo.toml b/servo-script-bindings/Cargo.toml
+--- a/servo-script-bindings/Cargo.toml
++++ b/servo-script-bindings/Cargo.toml
+@@ -81,7 +81,7 @@
+ features = ["std"]
+ 
+ [dependencies.js]
+-version = "=0.28.0"
++version = "=0.29.2"
+ features = [
+     "intl",
+     "libz-sys",
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/codegen/Bindings.conf b/servo-script-bindings/codegen/Bindings.conf
 --- a/servo-script-bindings/codegen/Bindings.conf
 +++ b/servo-script-bindings/codegen/Bindings.conf

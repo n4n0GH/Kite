@@ -156,7 +156,7 @@ fn engine_versions() {
         "?".to_owned()
     };
     println!("cargo:rustc-env=KWEB_SERVO_VERSION={}", version("servo"));
-    // (mozjs_sys 153.8.0-0 is SpiderMonkey 153.8.)
+    // (mozjs_sys 153.9.0-1 is SpiderMonkey 153.9.)
     let mozjs = version("mozjs_sys");
     let spidermonkey = mozjs.split('.').take(2).collect::<Vec<_>>().join(".");
     println!("cargo:rustc-env=KWEB_SPIDERMONKEY_VERSION={spidermonkey}");

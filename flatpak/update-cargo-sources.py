@@ -108,8 +108,9 @@ for line in (root / "crates/kweb-dictation/parakeet/sources.txt").read_text().sp
     })
 # The prebuilt SpiderMonkey of the mozjs_sys in Cargo.lock. Its checksum is not
 # published: when mozjs_sys changes, build kweb once (it downloads the archive into
-# target/*/build/mozjs_sys-*/out/), take sha256sum of it, and put both here.
-MOZJS = {"153.8.0-0": "21fe6d46a180618b7b87edc13531dc1c90263eb11c4f1f92d8560d4ccb42036a"}
+# target/*/build/mozjs_sys-*/out/), have GitHub say that Servo's own workflow built it
+# (gh attestation verify <archive> -R servo/mozjs), take sha256sum of it, and put both here.
+MOZJS = {"153.9.0-1": "51dc1fe626d0233304cac65e098b24785fb628ccce69470e9ee85e7180574e88"}
 mozjs = [p["version"] for p in lock["package"] if p["name"] == "mozjs_sys"]
 if len(mozjs) != 1 or mozjs[0] not in MOZJS:
     sys.exit(f"mozjs_sys {mozjs} in Cargo.lock: put the checksum of its prebuilt archive in MOZJS here")

@@ -1,7 +1,7 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/Cargo.toml b/servo-script-webgpu/Cargo.toml
 --- a/servo-script-webgpu/Cargo.toml
 +++ b/servo-script-webgpu/Cargo.toml
-@@ -46,6 +46,9 @@
+@@ -46,12 +46,15 @@
  [dependencies.euclid]
  version = "0.22"
  
@@ -11,6 +11,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  [dependencies.indexmap]
  version = "2.14.0"
  features = ["std"]
+ 
+ [dependencies.js]
+-version = "=0.28.0"
++version = "=0.29.2"
+ features = [
+     "intl",
+     "libz-sys",
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-webgpu/datablock.rs b/servo-script-webgpu/datablock.rs
 --- a/servo-script-webgpu/datablock.rs
 +++ b/servo-script-webgpu/datablock.rs
