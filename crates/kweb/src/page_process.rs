@@ -26,9 +26,15 @@ use kweb_bridge::{Bytes, Handed, Known, Order, Question, Role, Setting, Word};
 pub fn be_one_if_asked(begins: fn(RawFd)) {
     let mut arguments = std::env::args_os().skip(1);
     match arguments.next() {
-        Some(first) if first == "--content-process" => {}
-        Some(first) if first == "--graphics-process" => be_graphics(arguments),
-        Some(first) if first == "--speech-process" => be_speech(arguments),
+        Some(first) if first == "--content-process" => be_called(c"kite-page"),
+        Some(first) if first == "--graphics-process" => {
+            be_called(c"kite-gpu");
+            be_graphics(arguments)
+        }
+        Some(first) if first == "--speech-process" => {
+            be_called(c"kite-speech");
+            be_speech(arguments)
+        }
         _ => return,
     }
     let mut text = || arguments.next()?.into_string().ok();
@@ -59,6 +65,13 @@ pub fn be_one_if_asked(begins: fn(RawFd)) {
     process.run();
     kweb_bridge::flush();
     end(0);
+}
+
+/// What system monitors and crash reports call this process. The system names it after the file
+/// it was run from, which is "exe" for each of these (`kweb_bridge::this_program`).
+fn be_called(name: &std::ffi::CStr) {
+    // SAFETY: the name is only read, and ends where it says.
+    unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr()) };
 }
 
 /// The other kind of process this program is started as: what does WebGPU for a page process,
