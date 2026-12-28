@@ -2,8 +2,12 @@
 //! `passwords.rs`), in a page of memory of its own: never written to swap, left out of
 //! core dumps, not there in a process forked from this one, and wiped when let go.
 //!
-//! What it does not cover: what is made with the key for a moment (the cipher's own copy,
-//! a login being filled in), and hibernation, which writes all of memory to disk.
+//! What makes the key has copies of it on the stack, which nobody wipes: it runs in
+//! [`leaving_no_trace`].
+//!
+//! What it does not cover: what is made with the key for a moment (the cipher's own copy
+//! while it is in use, a login being filled in), and hibernation, which writes all of
+//! memory to disk.
 
 use std::ops::Deref;
 use std::ptr::NonNull;
@@ -56,7 +60,8 @@ impl LockedKey {
         let mut key = LockedKey { page, size, locked };
         // SAFETY: mapped, zeroed by the kernel, aligned (a page's start), longer than the
         // key, and borrowed from `key`, which nobody else has yet.
-        write(unsafe { key.page.as_mut() })?;
+        let place = unsafe { key.page.as_mut() };
+        leaving_no_trace(|| write(place))?;
         Ok(key)
     }
 
@@ -85,9 +90,66 @@ impl Drop for LockedKey {
     }
 }
 
+/// Runs `f`, then overwrites the part of the stack it had. What `f` returns must not be a
+/// secret itself, which would be copied from there (a `Box` of one may be).
+///
+/// For code that leaves secrets in local variables: BLAKE2, the last step of Argon2, writes
+/// the finished key to one (`digest` 0.10, `finalize_dirty`) and wipes nothing.
+pub(crate) fn leaving_no_trace<T>(f: impl FnOnce() -> T) -> T {
+    // (Neither is inlined, so that both have their stack from the same place on.)
+    #[inline(never)]
+    fn call<T>(f: impl FnOnce() -> T) -> T {
+        f()
+    }
+    #[inline(never)]
+    fn wipe() {
+        // 32 KiB; Argon2 goes some 10 KiB deep.
+        std::hint::black_box([0u64; 4096]).zeroize();
+    }
+    let result = call(f);
+    wipe();
+    result
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Where in the memory of this process `secret` is, but for the page of `but`. Each byte
+    /// of `secret` is given xor [`MASK`], so that it isn't found itself.
+    pub(crate) fn copies(secret: &[u8; KEY_LEN], but: Option<&LockedKey>) -> Vec<String> {
+        use std::os::unix::fs::FileExt;
+        const PAGE: usize = 4096;
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let memory = std::fs::File::open("/proc/self/mem").unwrap();
+        // (A page, and the end of the one before, for what lies across.)
+        let mut read = vec![0u8; KEY_LEN + PAGE];
+        let own = read.as_ptr() as usize..read.as_ptr() as usize + read.len();
+        let but = but.map(|key| key.page.as_ptr() as usize);
+        let mut found = vec![];
+        for line in maps.lines().filter(|line| line.contains(" rw")) {
+            let (from, to) = line.split(' ').next().unwrap().split_once('-').unwrap();
+            let (from, to) = (usize::from_str_radix(from, 16).unwrap(), usize::from_str_radix(to, 16).unwrap());
+            read.zeroize();
+            read.resize(KEY_LEN + PAGE, 0);
+            for page in (from..to).step_by(PAGE) {
+                read.copy_within(PAGE.., 0);
+                // (Some can't be read: a thread's stack has its guard in it.)
+                if Some(page) == but || memory.read_exact_at(&mut read[KEY_LEN..], page as u64).is_err() {
+                    read[KEY_LEN..].fill(0);
+                }
+                for (i, bytes) in read.windows(KEY_LEN).enumerate().skip(1) {
+                    let at = page + i - KEY_LEN;
+                    if bytes[0] ^ MASK == secret[0] && !own.contains(&at) && bytes.iter().zip(secret).all(|(a, b)| a ^ MASK == *b) {
+                        found.push(format!("{at:x} in {line}"));
+                    }
+                }
+            }
+        }
+        read.zeroize();
+        found
+    }
+    pub(crate) const MASK: u8 = 0x5a;
 
     /// What the kernel says of the mapping at `at` (`VmFlags` in /proc/self/smaps), or
     /// nothing if there is none.

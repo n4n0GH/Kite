@@ -12,14 +12,14 @@
 //!
 //! Sites the user said "never" to are kept in Falkon's `autofill_exceptions`.
 
-use crate::lockedkey::LockedKey;
+use crate::lockedkey::{leaving_no_trace, LockedKey};
 use argon2::Argon2;
 use base64::Engine as _;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Zeroize)]
 pub struct Entry {
@@ -144,7 +144,11 @@ fn derive_key(password: &str, salt: &[u8]) -> anyhow::Result<LockedKey> {
     // Argon2id, 64 MiB, 3 passes: deliberately slow to brute-force.
     let params = argon2::Params::new(64 * 1024, 3, 1, Some(32)).map_err(|e| anyhow::anyhow!("{e}"))?;
     let argon = Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
-    LockedKey::new(|key| argon.hash_password_into(password.as_bytes(), salt, key).map_err(|e| anyhow::anyhow!("key derivation failed: {e}")))
+    // (The key can be worked out from what is in the 64 MiB, so they are wiped too.)
+    let mut memory = Zeroizing::new(vec![argon2::Block::default(); argon.params().block_count()].into_boxed_slice());
+    LockedKey::new(|key| {
+        argon.hash_password_into_with_memory(password.as_bytes(), salt, key, &mut *memory).map_err(|e| anyhow::anyhow!("key derivation failed: {e}"))
+    })
 }
 
 pub(crate) fn random<const N: usize>() -> [u8; N] {
@@ -153,11 +157,12 @@ pub(crate) fn random<const N: usize>() -> [u8; N] {
     b
 }
 
-pub(crate) struct Sealer(XChaCha20Poly1305);
+/// (In a box: handing it on leaves no copy of the key behind. The cipher wipes its own.)
+pub(crate) struct Sealer(Box<XChaCha20Poly1305>);
 
 impl Sealer {
     pub(crate) fn new(key: &[u8; 32]) -> Self {
-        Sealer(XChaCha20Poly1305::new(Key::from_slice(key)))
+        leaving_no_trace(|| Sealer(Box::new(XChaCha20Poly1305::new(Key::from_slice(key)))))
     }
     pub(crate) fn seal(&self, plain: &[u8]) -> String {
         let nonce = random::<24>();
@@ -769,9 +774,41 @@ mod tests {
     }
 
     use super::*;
+    use crate::lockedkey::tests::{copies, MASK};
 
     fn db() -> Connection {
         crate::db::open_in_memory().unwrap()
+    }
+
+    /// The key is in its own page and nowhere else in the process's memory: `copies` looks.
+    #[test]
+    fn no_copies_of_the_key() {
+        let masked = |key: &LockedKey| -> [u8; 32] { std::array::from_fn(|i| key[i] ^ MASK) };
+        // The end of what Argon2 works out from this password and salt, before the last hash
+        // makes the key of it (its first 32 bytes, xor `MASK`).
+        const BLOCK: [u8; 32] =
+            [170, 9, 150, 148, 14, 195, 90, 45, 224, 75, 30, 168, 26, 215, 86, 217, 16, 100, 129, 154, 219, 211, 127, 230, 172, 74, 57, 244, 177, 80, 109, 40];
+        let key = derive_key("a password of the test", b"salt of the test").unwrap();
+        assert_eq!(copies(&masked(&key), Some(&key)), [""; 0], "the key, after it was made");
+        assert_eq!(copies(&BLOCK, None), [""; 0], "what it was made of");
+        // (That a copy would be found, on the stack and off it.)
+        let (stack, heap) = (std::hint::black_box(*key), Box::new(*key));
+        let found = copies(&masked(&key), Some(&key));
+        for copy in [stack.as_ptr(), heap.as_ptr()] {
+            assert!(found.iter().any(|f| f.starts_with(&format!("{:x} ", copy as usize))), "{copy:p}: {found:?}");
+        }
+
+        let mut db = db();
+        let mut s = PasswordStore::open(&db).unwrap();
+        s.set_master_password(&mut db, None, "another password of the test").unwrap();
+        s.add(&db, &Entry { host: "kde.org".into(), username: "ann".into(), password: "secret-pw".into(), ..Default::default() }).unwrap();
+        s.lock();
+        s.unlock(&db, "another password of the test").unwrap();
+        assert_eq!(s.all(&db).unwrap().len(), 1);
+        let secret = masked(s.key.as_ref().unwrap());
+        assert_eq!(copies(&secret, s.key.as_ref()), [""; 0], "the key, after it was used");
+        s.lock();
+        assert_eq!(copies(&secret, None), [""; 0], "the key, after locking");
     }
 
     #[test]
