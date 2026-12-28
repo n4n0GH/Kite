@@ -8199,6 +8199,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
  
          spawn_task(async move {
+@@ -864,6 +1039,7 @@
+                     let mut fetch_params = FetchParams::new(request, timing);
+                     let mut request_body_stream_closer =
+                         AutoRequestBodyStreamCloser::new(fetch_params.request.body.as_ref());
++                    let addresses = fetch_params.request.url_list.len();
+                     let response = http_redirect_fetch(
+                         &mut fetch_params,
+                         response,
+@@ -873,6 +1049,14 @@
+                         &context,
+                     )
+                     .await;
++                    // (kweb) Refused before it went on to the next address (sent on twenty times,
++                    // say): nobody has told of that yet, and the page would load for ever.
++                    if response.is_network_error() &&
++                        fetch_params.request.url_list.len() == addresses
++                    {
++                        sender.process_response(&fetch_params.request, &response);
++                        sender.process_response_eof(&fetch_params.request, &response);
++                    }
+                     if transfers_request_body_stream_to_later_manual_redirect(
+                         &fetch_params.request,
+                         &response,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/sealed.rs b/servo-net/sealed.rs
 --- a/servo-net/sealed.rs
 +++ b/servo-net/sealed.rs
