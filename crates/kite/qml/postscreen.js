@@ -64,11 +64,25 @@ function classify(reason, code) {
     return {kind: "other", label: "Load", says: "Failed"}
 }
 
-// Whether a site that failed so over https may still be there over http: it was found, and no
-// secure connection came of it. (Not: no such name, no network. What the certificate is to blame
-// for doesn't come here.)
+// Whether a site that failed so over https may still be there over http. (What the certificate is
+// to blame for doesn't come here.)
 function httpMayHelp(reason, code) {
-    return ["timeout", "refused", "closed", "secure"].indexOf(classify(reason, code).kind) >= 0
+    const r = String(reason || "")
+    // An answer the server did give (Chromium has its status for a code), or a load that was
+    // called off or refused here.
+    if (code > 0 || [-3, -20, -22, -27].indexOf(code) >= 0 || /\b(abort|cancelled|blocked)/i.test(r)) return false
+    switch (classify(r, code).kind) {
+    case "dns": case "port": case "scheme":
+        return false
+    // One host alone, as a firewall says it of a port; not the whole network.
+    case "unreachable":
+        return /os error 113\b|ADDRESS_UNREACHABLE/i.test(r) || code === -109
+    // The proxy is there, but couldn't get to the server's https port.
+    case "proxy":
+        return /tunnel/i.test(r)
+    }
+    // (With "redirects": https that sends back to http goes round for ever with HTTPS-only.)
+    return true
 }
 
 // "Label ............ value": the label padded with dots to one width.

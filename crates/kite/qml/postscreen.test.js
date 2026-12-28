@@ -55,6 +55,19 @@ test('when http may help where https failed', () => {
   assert.ok(P.httpMayHelp('ERR_CONNECTION_REFUSED', -102));
   assert.ok(P.httpMayHelp('ERR_SSL_PROTOCOL_ERROR', -107));
   assert.ok(P.httpMayHelp('ERR_CONNECTION_RESET', -101));
+  // A firewall's word for one port, and a proxy that couldn't get there.
+  assert.ok(P.httpMayHelp('HTTP failure: client error (Connect): tcp connect error to 10.0.0.1:443: No route to host (os error 113)', 0));
+  assert.ok(P.httpMayHelp('ERR_ADDRESS_UNREACHABLE', -109));
+  assert.ok(P.httpMayHelp('HTTP failure: client error (Connect): tunnel error: unsuccessful', 0));
+  assert.ok(P.httpMayHelp('net::ERR_TUNNEL_CONNECTION_FAILED', -111));
+  // Its https sends back to http, which HTTPS-only makes https of.
+  assert.ok(P.httpMayHelp('ERR_TOO_MANY_REDIRECTS', -310));
+  assert.ok(P.httpMayHelp('Too many redirects', 0));
+  // The server's own answer; no proxy; blocked.
+  assert.ok(!P.httpMayHelp('', 404));
+  assert.ok(!P.httpMayHelp('ERR_PROXY_CONNECTION_FAILED', -130));
+  assert.ok(!P.httpMayHelp('ERR_BLOCKED_BY_CLIENT', -20));
+  assert.ok(!P.httpMayHelp('HTTP failure: client error (Connect): tcp connect error: Network is unreachable (os error 101)', 0));
   // No such name, no network, or called off.
   assert.ok(!P.httpMayHelp('HTTP failure: client error (Connect): dns error: failed to lookup address information: Name or service not known', 0));
   assert.ok(!P.httpMayHelp('ERR_INTERNET_DISCONNECTED', -106));
