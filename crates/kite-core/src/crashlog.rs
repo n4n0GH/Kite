@@ -142,6 +142,12 @@ pub fn is_native(report: &str) -> bool {
 /// Addresses in a log line of a private window, replaced by random text of a
 /// random length (not the address's length, which could tell it apart).
 pub fn scramble_urls(text: &str) -> String {
+    replace_urls(text, |_| Some(random_word()))
+}
+
+/// Each address in a log line, in any form the engines write them, replaced by what `with`
+/// gives for it (`None`: it stays).
+pub fn replace_urls(text: &str, mut with: impl FnMut(&str) -> Option<String>) -> String {
     static URL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     // (Also an address as Rust's Debug writes a parsed one, as the engine logs some:
     // `Url { scheme: "https", ..., host: Some(Domain("example.org")), path: "/a", ... }`,
@@ -151,12 +157,21 @@ pub fn scramble_urls(text: &str) -> String {
         // (Punctuation ending a sentence isn't part of the address.)
         let m = &c[0];
         if m.ends_with('}') || m.ends_with(')') {
-            return random_word();
+            return with(m).unwrap_or_else(|| m.to_owned());
         }
         let kept = m.trim_end_matches(['.', ',', ';', ':', '!', '?']);
-        random_word() + &m[kept.len()..]
+        with(kept).map_or_else(|| m.to_owned(), |new| new + &m[kept.len()..])
     })
     .into_owned()
+}
+
+/// The host of an address as [`replace_urls`] finds it.
+pub fn host_in(address: &str) -> Option<String> {
+    if let Some((_, rest)) = address.split_once("Domain(\"") {
+        return rest.split('"').next().map(str::to_lowercase);
+    }
+    let address = address.strip_prefix("blob:").unwrap_or(address);
+    url::Url::parse(address).ok()?.host_str().map(str::to_lowercase)
 }
 
 fn random_word() -> String {
@@ -214,6 +229,19 @@ mod tests {
         assert!(out.ends_with('.'), "{out}");
         let out = scramble_urls("Warning at https://secret.example/a.js:3:4 unreachable code");
         assert!(out.starts_with("Warning at url:") && out.ends_with(" unreachable code"), "{out}");
+    }
+
+    #[test]
+    fn hosts_of_addresses_in_every_form() {
+        assert_eq!(host_in("https://A.example:8080/x?y#z").as_deref(), Some("a.example"));
+        assert_eq!(host_in("blob:https://a.example/1234").as_deref(), Some("a.example"));
+        assert_eq!(host_in(r#"Domain("a.example")"#).as_deref(), Some("a.example"));
+        assert_eq!(host_in(r#"Url { scheme: "https", host: Some(Domain("a.example")), path: "/a" }"#).as_deref(), Some("a.example"));
+        assert_eq!(host_in("data:text/plain,HI"), None);
+        assert_eq!(
+            replace_urls("at https://a.example/x, and https://b.example/y.", |a| a.contains("//b.").then(|| "B".to_owned())),
+            "at https://a.example/x, and B."
+        );
     }
 
     #[test]

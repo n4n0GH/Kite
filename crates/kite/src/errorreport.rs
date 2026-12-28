@@ -5,8 +5,9 @@
 //! and Kite's log said last, and for a crash where it happened.
 //!
 //! It is made when it is asked for and goes nowhere but to the clipboard. The home folder's
-//! name is taken out; addresses are those on the page itself, and the log's, which a private
-//! window has scrambled.
+//! name is taken out, and so are the addresses and names of other sites than the tab's in
+//! Kite's log, which is of all tabs. (What the engine itself has to say there often doesn't
+//! say of which tab.) A private window's are scrambled in the log already.
 
 use kite_core::crashlog;
 use serde_json::Value;
@@ -66,9 +67,8 @@ fn compose(given: &Value, kite: &str, engines: &[String], system: &[(&str, Strin
         section(&mut out, "Where it crashed", &lines);
     }
     if let Some(log) = log {
-        let tab = given["tab"].as_i64().unwrap_or(-1);
-        let lines: Vec<String> = log.lines().filter(|line| belongs(line, tab)).map(str::to_owned).collect();
-        section(&mut out, "Kite's log, last lines", &last(&lines, LOG_LINES));
+        let lines = last(&of_tab(log, given["tab"].as_i64().unwrap_or(-1)), LOG_LINES);
+        section(&mut out, "Kite's log, last lines", &without_other_sites(&lines, log, &sites_of(given)));
     }
     out
 }
@@ -94,6 +94,111 @@ fn one_line(text: &str) -> String {
 
 fn last(lines: &[String], most: usize) -> Vec<String> {
     lines[lines.len().saturating_sub(most)..].to_vec()
+}
+
+/// The log's lines about this tab, or about Kite: without what other tabs' pages wrote to their
+/// consoles, all lines of it. (Lines that go on with one before them are indented, and only a
+/// first line has the time before it.)
+fn of_tab(log: &str, tab: i64) -> Vec<String> {
+    let begins = |line: &str| line.as_bytes().get(..3).is_some_and(|b| b[0].is_ascii_digit() && b[1].is_ascii_digit() && b[2] == b':');
+    let mut ours = false;
+    let mut lines = vec![];
+    for line in log.lines() {
+        if begins(line) {
+            ours = belongs(line, tab);
+        }
+        if ours {
+            lines.push(line.to_owned());
+        }
+    }
+    lines
+}
+
+/// The hosts that the tab's page has to do with, as far as the report says so itself: that of
+/// its address, and those in its console.
+fn sites_of(given: &Value) -> Vec<String> {
+    let mut sites = vec![];
+    let mut look = |text: &str| {
+        crashlog::replace_urls(text, |address| {
+            sites.extend(crashlog::host_in(address).map(|host| host.strip_prefix("www.").map(str::to_owned).unwrap_or(host)));
+            None
+        });
+    };
+    given["facts"].as_array().into_iter().flatten().for_each(|fact| look(fact[1].as_str().unwrap_or("")));
+    for line in given["console"].as_array().into_iter().flatten() {
+        look(line["url"].as_str().unwrap_or(""));
+        look(line["text"].as_str().unwrap_or(""));
+    }
+    sites
+}
+
+fn is_of(host: &str, site: &str) -> bool {
+    host.strip_suffix(site).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+}
+
+/// `lines` of the `log` with the addresses of other sites than these taken out, and their names
+/// wherever they stand alone ("page process 20 (example.org)").
+fn without_other_sites(lines: &[String], log: &str, sites: &[String]) -> Vec<String> {
+    let ours = |host: &str| sites.iter().any(|site| is_of(host, site));
+    let mut names = std::collections::BTreeSet::new();
+    let mut note = |host: &str| {
+        // (With the names above it: "www.example.org" is spoken of as "example.org" too. Not
+        // those of numbers, and no single words, which are words of the log's own as well.)
+        let mut name = host;
+        while name.contains('.') && !name.contains(':') && !ours(name) && !sites.iter().any(|site| is_of(site, name)) {
+            names.insert(name.to_owned());
+            if name.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+                break;
+            }
+            name = name.split_once('.').map_or("", |(_, rest)| rest);
+        }
+    };
+    crashlog::replace_urls(log, |address| {
+        crashlog::host_in(address).iter().for_each(|host| note(host));
+        None
+    });
+    for rest in log.split("page process ").skip(1) {
+        let number = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+        if let Some((host, _)) = number.strip_prefix(" (").and_then(|rest| rest.split_once(')')) {
+            note(host);
+        }
+    }
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    lines
+        .iter()
+        .map(|line| {
+            let line = crashlog::replace_urls(line, |address| (!stays(address, &ours)).then(|| "(an address of another site)".to_owned()));
+            names.iter().fold(line, |line, name| without_name(&line, name))
+        })
+        .collect()
+}
+
+/// An address that may be seen: the tab's own site's, or of no site at all (Kite's pages, an
+/// extension's, the system's files).
+fn stays(address: &str, ours: &dyn Fn(&str) -> bool) -> bool {
+    let scheme = address.split(':').next().unwrap_or("").to_ascii_lowercase();
+    match scheme.as_str() {
+        "about" | "kite" | "qrc" | "moz-extension" | "chrome-extension" => true,
+        "file" => ["/usr/", "/app/"].iter().any(|system| address[scheme.len() + 1..].trim_start_matches("//").starts_with(system)),
+        _ => crashlog::host_in(address).is_some_and(|host| ours(&host)),
+    }
+}
+
+/// The name of another site taken out where it stands alone, or as the end of a host's.
+fn without_name(line: &str, name: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    let goes_on = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    while let Some(at) = rest.find(name) {
+        let (before, after) = (&rest[..at], &rest[at + name.len()..]);
+        let mut next = after.chars();
+        let whole = !before.ends_with(goes_on) && !next.next().is_some_and(|c| goes_on(c) || (c == '.' && next.next().is_some_and(goes_on)));
+        out.push_str(if whole && before.ends_with('.') { before.trim_end_matches(|c| goes_on(c) || c == '.') } else { before });
+        out.push_str(if whole { "another site" } else { name });
+        rest = after;
+    }
+    out + rest
 }
 
 /// Is a line of the log about this tab, or about Kite? What other tabs' pages wrote to their
@@ -194,10 +299,46 @@ mod tests {
         assert!(!report.contains("console") && !report.contains("log") && !report.contains("crashed"), "{report}");
     }
 
+    /// The report of 2026-12-28: a site that wasn't reached, with what was looked for in a shop
+    /// in another tab.
+    #[test]
+    fn a_report_has_nothing_of_other_tabs_sites() {
+        let log = r#"    at https://shop.example/before
+14:54:37.381 WARN  script::document_loader: unknown completed load PageSource("https://www.shop.example/orders?search=secret")
+14:54:43.833 ERROR kweb_bridge::theirs: kweb: page process 20 (shop.example) may not speak for another's page (ScriptMsg::BroadcastStorageEvent)
+15:09:41.258 WARN  console::page: tab 7: it failed
+    h@https://m.media.example/x.js:1:2
+    secret words
+15:09:41.260 WARN  net: Url { scheme: "https", host: Some(Domain("shop.example")), path: "/secret", query: None }, blob:https://shop.example/secret
+15:09:41.261 WARN  net: cookies of images.shop.example and shop.example. Not of shop.example.net, webshop.example
+15:09:41.262 WARN  net: https://www.site.example/a?b and https://cdn.site.example/x and https://img.other.example/y
+15:09:41.263 WARN  qt: file:///usr/lib64/qt6/qml/a.qml:3 and file:///home/me/secret.pdf and kite:start and nas
+15:09:41.264 WARN  net: at 10.0.0.7 as https://10.0.0.7/secret says
+15:09:41.265 WARN  console::page: tab 1: this one's
+    of two lines
+"#;
+        let given = json!({"title": "x", "tab": 1, "facts": [["Address", "https://www.site.example/"], ["Cause", "refused"]],
+            "console": [{"level": "log", "text": "from https://img.other.example/z", "url": "", "line": 0}]});
+        let report = compose(&given, "1", &[], &[], Some(log), None);
+        for not in ["secret", "shop.example/", "(shop.example)", "www.shop", "m.media", "before", "tab 7", "10.0.0.7", "/home/me"] {
+            assert!(!report.contains(not), "{not:?} is in\n{report}");
+        }
+        for there in [
+            "unknown completed load PageSource(\"(an address of another site)\")",
+            "page process 20 (another site) may not speak",
+            "cookies of another site and another site. Not of shop.example.net, webshop.example",
+            "https://www.site.example/a?b and https://cdn.site.example/x and https://img.other.example/y",
+            "file:///usr/lib64/qt6/qml/a.qml:3 and (an address of another site) and kite:start and nas",
+            "tab 1: this one's\n    of two lines\n",
+        ] {
+            assert!(report.contains(there), "{there:?} is not in\n{report}");
+        }
+    }
+
     #[test]
     fn a_fence_in_the_text_ends_nothing() {
         let given = json!({"title": "x", "facts": [], "console": [{"level": "log", "text": "a"}]});
-        let report = compose(&given, "1", &[], &[], Some("```\nin the log\n````\n"), None);
-        assert!(report.contains("\n`````\n```\nin the log\n````\n`````\n"), "{report}");
+        let report = compose(&given, "1", &[], &[], Some("10:00:00 WARN  net: this\n```\nin the log\n````\n"), None);
+        assert!(report.contains("\n`````\n10:00:00 WARN  net: this\n```\nin the log\n````\n`````\n"), "{report}");
     }
 }
