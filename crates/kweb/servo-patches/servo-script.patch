@@ -44675,7 +44675,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::window::{FontCspHandler, FontNetworkTimingHandler, Window};
  use crate::dom::workerglobalscope::WorkerGlobalScope;
  use crate::dom::workletglobalscope::WorkletGlobalScope;
-@@ -184,22 +181,16 @@
+@@ -154,6 +151,7 @@
+ use crate::fetch::network_listener::{FetchResponseListener, NetworkListener};
+ use crate::messaging::{CommonScriptMsg, ScriptEventLoopReceiver, ScriptEventLoopSender};
+ use crate::realms::enter_auto_realm;
++use crate::runtime::finalization::FinalizationCleanup;
+ use crate::runtime::job_queue::MicrotaskRunnable;
+ use crate::runtime::script_runtime::ThreadSafeJSContext;
+ use crate::scripting::fetching_options::ScriptFetchOptions;
+@@ -184,22 +182,16 @@
  
      /// The blobs managed by this global, if any.
      blob_state: DomRefCell<HashMapTracedValues<BlobId, BlobInfo, FxBuildHasher>>,
@@ -44703,7 +44711,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Timers (milliseconds) used by the Console API.
      console_timers: DomRefCell<HashMap<TracedDOMString, Instant>>,
  
-@@ -283,16 +274,6 @@
+@@ -283,15 +275,10 @@
      #[allow(clippy::vec_box)]
      consumed_rejections: DomRefCell<Vec<Box<Heap<*mut JSObject>>>>,
  
@@ -44716,11 +44724,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -    /// WebGPU devices
 -    #[cfg(feature = "webgpu")]
 -    gpu_devices: DomRefCell<HashMapTracedValues<WebGPUDevice, WeakRef<GPUDevice>, FxBuildHasher>>,
--
++    /// (kweb) What `FinalizationRegistry` objects of this global have to clean up: a task is
++    /// queued for each. (Held here and not by the tasks, so that it doesn't keep the global
++    /// alive.)
++    finalization_cleanups: DomRefCell<VecDeque<FinalizationCleanup>>,
+ 
      // https://w3c.github.io/performance-timeline/#supportedentrytypes-attribute
      frozen_supported_performance_entry_types: CachedFrozenArray,
- 
-@@ -307,6 +288,11 @@
+@@ -307,6 +294,11 @@
      /// Is considered in a secure context
      inherited_secure_context: Option<bool>,
  
@@ -44732,7 +44743,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified scripts for this window if unminify-js
      /// opt is enabled.
      unminified_js_dir: Option<String>,
-@@ -338,6 +324,9 @@
+@@ -338,6 +330,9 @@
      /// <https://fetch.spec.whatwg.org/#environment-settings-object-fetch-group>
      fetch_group: DomRefCell<FetchGroup>,
  
@@ -44742,7 +44753,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/webappsec-upgrade-insecure-requests/#upgrade-insecure-navigations-set>
      #[no_trace]
      inherited_upgrade_insecure_navigations_set: DomRefCell<HashSet<UpgradeInsecureNavigations>>,
-@@ -348,6 +337,7 @@
+@@ -348,6 +343,7 @@
      pub(crate) fn tear_down(&self) {
          self.fetch_group_mut().terminate(self);
          self.close_event_sources();
@@ -44750,7 +44761,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(window) = self.downcast::<Window>() &&
              let Some(cookie_store) = window.cookie_store()
          {
-@@ -355,9 +345,8 @@
+@@ -355,9 +351,8 @@
          }
          self.with_module_map(|module_map| std::mem::take(&mut *module_map.borrow_mut()));
  
@@ -44762,7 +44773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let Some(webview_id) = self.webview_id()
          {
              self.font_context()
-@@ -402,8 +391,61 @@
+@@ -402,8 +397,61 @@
          if let Some(worker) = self.downcast::<SharedWorkerGlobalScope>() {
              return Some(worker.webview_id());
          }
@@ -44826,7 +44837,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[allow(clippy::too_many_arguments)]
-@@ -419,7 +461,6 @@
+@@ -419,7 +467,6 @@
          storage_threads: StorageThreads,
          creation_url: ServoUrl,
          top_level_creation_url: Option<ServoUrl>,
@@ -44834,7 +44845,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          inherited_secure_context: Option<bool>,
          inherited_upgrade_insecure_navigations_set: HashSet<UpgradeInsecureNavigations>,
          unminify_js: bool,
-@@ -430,10 +471,10 @@
+@@ -430,10 +477,10 @@
              broadcast_channel_state: DomRefCell::new(BroadcastChannelState::UnManaged),
              constellation_interest_counts: Default::default(),
              blob_state: Default::default(),
@@ -44847,7 +44858,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              console_timers: DomRefCell::new(Default::default()),
              #[cfg(feature = "devtools")]
              devtools_chan,
-@@ -452,14 +493,12 @@
+@@ -452,14 +499,13 @@
              abort_signal_dependents: Default::default(),
              uncaught_rejections: Default::default(),
              consumed_rejections: Default::default(),
@@ -44855,6 +44866,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -            gpu_id_hub,
 -            #[cfg(feature = "webgpu")]
 -            gpu_devices: DomRefCell::new(HashMapTracedValues::new_fx()),
++            finalization_cleanups: Default::default(),
              frozen_supported_performance_entry_types: CachedFrozenArray::new(),
              console_group_stack: DomRefCell::new(Vec::new()),
              console_count_map: Default::default(),
@@ -44864,7 +44876,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_js_dir: unminify_js.then(|| unminified_path("unminified-js")),
              byte_length_queuing_strategy_size_function: OnceCell::new(),
              count_queuing_strategy_size_function: OnceCell::new(),
-@@ -467,6 +506,7 @@
+@@ -467,6 +513,7 @@
              import_map: Default::default(),
              resolved_module_set: Default::default(),
              fetch_group: DomRefCell::new(FetchGroup::new(resource_threads_sender)),
@@ -44872,7 +44884,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              inherited_upgrade_insecure_navigations_set: DomRefCell::new(
                  inherited_upgrade_insecure_navigations_set,
              ),
-@@ -502,23 +542,6 @@
+@@ -502,23 +549,6 @@
          }
      }
  
@@ -44896,7 +44908,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn font_context(&self) -> Arc<FontContext> {
          if let Some(worker) = self.downcast::<WorkerGlobalScope>() {
              worker.font_context()
-@@ -529,118 +552,56 @@
+@@ -529,118 +559,56 @@
          }
      }
  
@@ -45056,7 +45068,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Complete the transfer of a message-port.
-@@ -1198,7 +1159,16 @@
+@@ -1198,7 +1166,16 @@
          // Note: we are in the task, and running the relevant steps.
  
          // Let finalTargetPort be the MessagePort in whose port message queue the task now finds itself.
@@ -45074,7 +45086,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Let messageEventTarget be finalTargetPort's message event target.
              let message_event_target = dom_port.upcast();
  
-@@ -1252,7 +1222,8 @@
+@@ -1252,7 +1229,8 @@
                              message_event_target,
                              self,
                              message_clone.handle(),
@@ -45084,7 +45096,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              None,
                              ports,
                          );
-@@ -1542,7 +1513,6 @@
+@@ -1542,7 +1520,6 @@
          let blob_info = BlobInfo {
              blob_impl,
              tracker: BlobTracker::Blob(WeakRef::new(dom_blob)),
@@ -45092,7 +45104,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
  
          self.track_blob_info(blob_info, blob_id);
-@@ -1555,44 +1525,74 @@
+@@ -1555,44 +1532,74 @@
          let blob_info = BlobInfo {
              blob_impl,
              tracker: BlobTracker::File(WeakRef::new(file)),
@@ -45144,10 +45156,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        blob_state.0.retain(|id, blob_info| {
 +            if kept.contains(id) {
 +                return true;
-             }
++            }
 +            if let BlobData::File(f) = blob_info.blob_impl.blob_data() {
 +                self.decrement_file_ref(f.get_id());
-+            }
+             }
 +            false
          });
      }
@@ -45191,7 +45203,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn decrement_file_ref(&self, id: Uuid) {
-@@ -1668,7 +1668,8 @@
+@@ -1668,7 +1675,8 @@
      /// Note: this is almost a duplicate of `get_blob_bytes`,
      /// tweaked for integration with streams.
      /// TODO: merge with `get_blob_bytes` by way of broader integration with blob streams.
@@ -45201,7 +45213,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let parent = {
              match *self.get_blob_data(blob_id) {
                  BlobData::Sliced(parent, rel_pos) => Some((parent, rel_pos)),
-@@ -1742,77 +1743,76 @@
+@@ -1742,77 +1750,76 @@
          }
      }
  
@@ -45337,7 +45349,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Send a PromoteMemory message to register a new blob URL entry
-@@ -1837,57 +1837,44 @@
+@@ -1837,57 +1844,44 @@
          id
      }
  
@@ -45430,7 +45442,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn send_to_file_manager(&self, msg: FileManagerThreadMsg) {
-@@ -1906,6 +1893,27 @@
+@@ -1906,6 +1900,27 @@
          GlobalScope::read_msg(recv)
      }
  
@@ -45458,7 +45470,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/FileAPI/#blob-get-stream>
      pub(crate) fn get_blob_stream(
          &self,
-@@ -2323,6 +2331,9 @@
+@@ -2103,6 +2118,22 @@
+         &self.uncaught_rejections
+     }
+ 
++    /// (kweb) Queue a task that calls the callback of a `FinalizationRegistry` of this global.
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    pub(crate) fn queue_finalization_cleanup(&self, cleanup: FinalizationCleanup) {
++        self.finalization_cleanups.borrow_mut().push_back(cleanup);
++        let this = Trusted::new(self);
++        self.task_manager().javascript_engine_task_source().queue(
++            task!(finalization_registry_cleanup: move |cx| {
++                let this = this.root();
++                let cleanup = this.finalization_cleanups.borrow_mut().pop_front();
++                if let Some(cleanup) = cleanup {
++                    cleanup.run(cx, &this);
++                }
++            }),
++        );
++    }
++
+     pub(crate) fn add_consumed_rejection(&self, rejection: HandleObject) {
+         self.consumed_rejections
+             .borrow_mut()
+@@ -2323,6 +2354,9 @@
          if let Some(worker) = self.downcast::<PaintWorkletGlobalScope>() {
              return worker.image_cache();
          }
@@ -45468,7 +45503,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          unreachable!();
      }
  
-@@ -2376,6 +2387,9 @@
+@@ -2376,6 +2410,9 @@
              upgrade_insecure_navigations_set: self.upgrade_insecure_navigations_set().clone(),
              has_trustworthy_ancestor_origin: false,
              network_partition_key: None,
@@ -45478,7 +45513,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2484,7 +2498,20 @@
+@@ -2484,7 +2521,20 @@
              Referrer::Client(url)
          } else {
              // Substep 3."client".3. Otherwise, let referrerSource be environment’s creation URL.
@@ -45500,7 +45535,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2552,12 +2579,41 @@
+@@ -2552,12 +2602,41 @@
          error_info: ErrorInfo,
          value: HandleValue,
      ) {
@@ -45545,7 +45580,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ),
          ));
  
-@@ -2571,6 +2627,9 @@
+@@ -2571,6 +2650,9 @@
              }
          });
  
@@ -45555,7 +45590,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. Let notHandled be true.
          let mut not_handled = true;
  
-@@ -2893,6 +2952,31 @@
+@@ -2893,6 +2975,31 @@
          }
      }
  
@@ -45587,7 +45622,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Returns the ["current"] global object.
      ///
      /// ["current"]: https://html.spec.whatwg.org/multipage/#current
-@@ -2944,6 +3028,7 @@
+@@ -2944,6 +3051,7 @@
              || {
                  EntryType::VARIANTS
                      .iter()
@@ -45595,7 +45630,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .map(|t| DOMString::from(t.as_str()))
                      .collect()
              },
-@@ -2955,6 +3040,120 @@
+@@ -2955,6 +3063,120 @@
          self.inherited_secure_context
      }
  
@@ -45716,7 +45751,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#secure-context>
      pub(crate) fn is_secure_context(&self) -> bool {
          // This differs from the specification, but it seems that
-@@ -3010,68 +3209,6 @@
+@@ -3010,68 +3232,6 @@
          ScriptThread::online()
      }
  
@@ -45785,7 +45820,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn current_group_label(&self) -> Option<DOMString> {
          self.console_group_stack
              .borrow()
-@@ -3120,7 +3257,7 @@
+@@ -3120,7 +3280,7 @@
                  .map(|js| js.get())
                  .collect::<Vec<_>>());
  
@@ -45794,7 +45829,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          structuredclone::read(cx, self, data, retval)?;
  
-@@ -3324,6 +3461,8 @@
+@@ -3324,6 +3484,8 @@
  ) -> DomRoot<GlobalScope> {
      unsafe {
          assert!(!global.is_null());
@@ -45803,7 +45838,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let clasp = get_object_class(global);
          assert_ne!(
              ((*clasp).flags & (JSCLASS_IS_DOMJSCLASS | JSCLASS_IS_GLOBAL)),
-@@ -3337,6 +3476,8 @@
+@@ -3337,6 +3499,8 @@
  #[expect(unsafe_code)]
  unsafe fn global_scope_from_global_static(global: *mut JSObject) -> DomRoot<GlobalScope> {
      assert!(!global.is_null());
@@ -140163,10 +140198,223 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/runtime/finalization.rs b/servo-script/runtime/finalization.rs
+--- a/servo-script/runtime/finalization.rs
++++ b/servo-script/runtime/finalization.rs
+@@ -0,0 +1,180 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The callbacks of `FinalizationRegistry`, which never ran: SpiderMonkey only tells
++//! its host that a registry has something to clean up, and nobody listened.
++//!
++//! It tells so in the middle of a garbage collection, where nothing may be done that could
++//! collect again. So the registry's function that does the work is noted down there, and
++//! one task sent to the event loop ([`note_cleanup`]). That task hands each function to the
++//! global object it belongs to ([`hand_out_cleanups`]), which queues a task of its own for
++//! it: one that waits while its document isn't fully active, and is dropped with it.
++
++use std::cell::RefCell;
++use std::collections::VecDeque;
++use std::os::raw::c_void;
++
++use js::context::JSContext;
++use js::jsapi::{HandleValueArray, Heap, JS_GetFunctionObject, JSFunction, JSObject, JSTracer};
++use js::jsval::{ObjectValue, UndefinedValue};
++use js::panic::wrap_panic;
++use js::rust::wrappers2::JS_CallFunctionValue;
++use script_bindings::root::{Dom, DomRoot};
++use script_bindings::script_runtime::runtime_is_alive;
++use script_bindings::settings_stack::{run_a_callback, run_a_script};
++
++use crate::dom::bindings::error::report_pending_exception;
++use crate::dom::globalscope::GlobalScope;
++use crate::messaging::{CommonScriptMsg, ScriptEventLoopSender};
++use crate::realms::enter_auto_realm;
++use crate::runtime::script_runtime::ScriptThreadEventCategory;
++use crate::tasks::task_source::TaskSourceName;
++use crate::{DomTypeHolder, JSTraceable};
++
++/// What SpiderMonkey asked for, and nobody has seen to yet.
++struct NotedCleanup {
++    do_cleanup: Heap<*mut JSObject>,
++    /// The global object that was the incumbent one when the registry was made, if any.
++    incumbent: Heap<*mut JSObject>,
++}
++
++thread_local! {
++    /// (Boxed: a `Heap` must stay where it is.)
++    static NOTED: RefCell<VecDeque<Box<NotedCleanup>>> = const { RefCell::new(VecDeque::new()) };
++}
++
++/// The function that cleans up after a registry of a [`GlobalScope`], until its task runs.
++#[derive(JSTraceable, MallocSizeOf)]
++#[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
++pub(crate) struct FinalizationCleanup {
++    #[ignore_malloc_size_of = "mozjs"]
++    do_cleanup: Box<Heap<*mut JSObject>>,
++    incumbent: Option<Dom<GlobalScope>>,
++}
++
++/// Traces what is noted down.
++#[expect(unsafe_code)]
++pub(crate) unsafe fn trace(tracer: *mut JSTracer) {
++    NOTED.with_borrow(|noted| {
++        for cleanup in noted {
++            unsafe {
++                cleanup.do_cleanup.trace(tracer);
++                cleanup.incumbent.trace(tracer);
++            }
++        }
++    })
++}
++
++/// Forgets what is noted down. (To be done while SpiderMonkey's heap is still there.)
++pub(crate) fn clear() {
++    NOTED.take();
++}
++
++/// SpiderMonkey's `JSHostCleanupFinalizationRegistryCallback`:
++/// <https://html.spec.whatwg.org/multipage/#hostenqueuefinalizationregistrycleanupjob>
++///
++/// `data` is the [`ScriptEventLoopSender`] of this thread's runtime. This is called during a
++/// garbage collection, and must not do anything that could start one.
++#[expect(unsafe_code)]
++pub(crate) unsafe extern "C" fn note_cleanup(
++    do_cleanup: *mut JSFunction,
++    incumbent: *mut JSObject,
++    data: *mut c_void,
++) {
++    if !runtime_is_alive() {
++        return;
++    }
++    wrap_panic(&mut || {
++        let cleanup = Box::new(NotedCleanup {
++            do_cleanup: Heap::default(),
++            incumbent: Heap::default(),
++        });
++        cleanup
++            .do_cleanup
++            .set(unsafe { JS_GetFunctionObject(do_cleanup) });
++        cleanup.incumbent.set(incumbent);
++
++        let first = NOTED.with_borrow_mut(|noted| {
++            noted.push_back(cleanup);
++            noted.len() == 1
++        });
++        if !first {
++            return;
++        }
++
++        let sender = unsafe { &*(data as *const ScriptEventLoopSender) };
++        let sent = sender.send(CommonScriptMsg::Task(
++            ScriptThreadEventCategory::ScriptEvent,
++            Box::new(task!(hand_out_finalization_cleanups: move |cx| {
++                hand_out_cleanups(cx);
++            })),
++            None, /* pipeline_id */
++            TaskSourceName::JavaScriptEngine,
++        ));
++        if sent.is_err() {
++            // The event loop is over.
++            clear();
++        }
++    })
++}
++
++/// Gives what is noted down to the global objects it is of.
++#[expect(unsafe_code)]
++fn hand_out_cleanups(cx: &mut JSContext) {
++    while let Some(cleanup) = NOTED.with_borrow_mut(|noted| noted.pop_front()) {
++        rooted!(&in(cx) let do_cleanup = cleanup.do_cleanup.get());
++        rooted!(&in(cx) let incumbent = cleanup.incumbent.get());
++        let global = unsafe { GlobalScope::from_object(do_cleanup.get()) };
++        let incumbent =
++            (!incumbent.is_null()).then(|| unsafe { GlobalScope::from_object(incumbent.get()) });
++        global.queue_finalization_cleanup(FinalizationCleanup {
++            do_cleanup: Heap::boxed(do_cleanup.get()),
++            incumbent: incumbent.map(|incumbent| Dom::from_ref(&*incumbent)),
++        });
++    }
++}
++
++impl FinalizationCleanup {
++    /// The steps of the task that
++    /// <https://html.spec.whatwg.org/multipage/#hostenqueuefinalizationregistrycleanupjob>
++    /// queues: calls the registry's callback for each object that is gone. (Should it throw,
++    /// SpiderMonkey asks for the rest after another collection, as in Firefox.)
++    #[expect(unsafe_code)]
++    #[cfg_attr(crown, expect(crown::unrooted_must_root))]
++    pub(crate) fn run(self, cx: &mut JSContext, global: &GlobalScope) {
++        rooted!(&in(cx) let do_cleanup = ObjectValue(self.do_cleanup.get()));
++        let incumbent = self
++            .incumbent
++            .as_ref()
++            .map(|incumbent| DomRoot::from_ref(&**incumbent));
++        if !global.can_run_script() {
++            return;
++        }
++
++        let mut realm = enter_auto_realm(cx, global);
++        let cx = &mut realm.current_realm();
++        run_a_script::<DomTypeHolder, _, _>(cx, global, |cx| {
++            let mut call = || {
++                rooted!(&in(cx) let mut result = UndefinedValue());
++                let no_arguments = HandleValueArray::empty();
++                let done = unsafe {
++                    JS_CallFunctionValue(
++                        cx,
++                        js::rust::HandleObject::null(),
++                        do_cleanup.handle(),
++                        &no_arguments,
++                        result.handle_mut(),
++                    )
++                };
++                if !done {
++                    report_pending_exception(cx);
++                }
++            };
++            match &incumbent {
++                Some(incumbent) => run_a_callback::<DomTypeHolder, _>(incumbent, call),
++                None => call(),
++            }
++        });
++    }
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/runtime/mod.rs b/servo-script/runtime/mod.rs
+--- a/servo-script/runtime/mod.rs
++++ b/servo-script/runtime/mod.rs
+@@ -2,5 +2,6 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ 
++pub(crate) mod finalization;
+ pub(crate) mod job_queue;
+ pub(crate) mod script_runtime;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/runtime/script_runtime.rs b/servo-script/runtime/script_runtime.rs
 --- a/servo-script/runtime/script_runtime.rs
 +++ b/servo-script/runtime/script_runtime.rs
-@@ -136,8 +136,6 @@
+@@ -44,8 +44,8 @@
+     JS_AddExtraGCRootsTracer, JS_GetPromiseResult, JS_InitDestroyPrincipalsCallback,
+     JS_InitReadPrincipalsCallback, JS_NewStringCopyUTF8N, JS_SetGCCallback, JS_SetGCParameter,
+     JS_SetGlobalJitCompilerOption, JS_SetOffthreadIonCompilationEnabled, JS_SetSecurityCallbacks,
+-    SetDOMCallbacks, SetGCSliceCallback, SetPreserveWrapperCallbacks,
+-    SetPromiseRejectionTrackerCallback, SetUpEventLoopDispatch,
++    SetDOMCallbacks, SetGCSliceCallback, SetHostCleanupFinalizationRegistryCallback,
++    SetPreserveWrapperCallbacks, SetPromiseRejectionTrackerCallback, SetUpEventLoopDispatch,
+ };
+ use js::rust::{
+     Handle, HandleObject as RustHandleObject, HandleValue, IntoHandle, ParentRuntime,
+@@ -94,6 +94,7 @@
+ use crate::fetch::body::BodyMixin;
+ use crate::messaging::{CommonScriptMsg, ScriptEventLoopSender};
+ use crate::realms::enter_auto_realm;
++use crate::runtime::finalization;
+ use crate::runtime::job_queue::{JobQueue, job_queue_clear};
+ use crate::scripting::script_module::EnsureModuleHooksInitialized;
+ use crate::tasks::task_source::TaskSourceName;
+@@ -136,8 +137,6 @@
      EnterFullscreen,
      ExitFullscreen,
      PerformanceTimelineTask,
@@ -140175,7 +140423,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl From<ScriptThreadEventCategory> for ProfilerCategory {
-@@ -184,8 +182,6 @@
+@@ -184,8 +183,6 @@
              ScriptThreadEventCategory::WebSocketEvent => ProfilerCategory::ScriptWebSocketEvent,
              ScriptThreadEventCategory::WorkerEvent => ProfilerCategory::ScriptWorkerEvent,
              ScriptThreadEventCategory::WorkletEvent => ProfilerCategory::ScriptWorkletEvent,
@@ -140184,7 +140432,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -234,8 +230,6 @@
+@@ -234,8 +231,6 @@
                  ScriptHangAnnotation::PerformanceTimelineTask
              },
              ScriptThreadEventCategory::PortMessage => ScriptHangAnnotation::PortMessage,
@@ -140193,7 +140441,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -378,7 +372,21 @@
+@@ -378,7 +373,21 @@
      wrap_panic(&mut || {
          // SpiderMonkey provides null pointer when executing webassembly.
          let mut realm = CurrentRealm::assert(cx);
@@ -140215,7 +140463,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // If we don't have any CSP checks to run, short-circuit all logic here
          allowed = global.call_on_csp_list(|csp_list| csp_list.is_none()) ||
              match runtime_code {
-@@ -782,7 +790,10 @@
+@@ -689,6 +698,17 @@
+             }
+         }
+ 
++        // (kweb) (Without an event loop there is no later time to clean up at.)
++        if let Some(sender) = unsafe { &(*runtime_callback_data).script_event_loop_sender } {
++            unsafe {
++                SetHostCleanupFinalizationRegistryCallback(
++                    cx,
++                    Some(finalization::note_cleanup),
++                    ptr::from_ref(sender) as *mut c_void,
++                );
++            }
++        }
++
+         unsafe {
+             InitConsumeStreamCallback(cx, Some(consume_stream), Some(report_stream_error));
+         }
+@@ -782,7 +802,10 @@
                  },
              );
              // TODO: handle js.discard_system_source.enabled
@@ -140227,6 +140493,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // TODO: handle js.throw_on_debugee_would_run (needs new Spidermonkey)
              // TODO: handle js.dump_stack_on_debugee_would_run (needs new Spidermonkey)
              // TODO: handle js.shared_memory.enabled
+@@ -876,6 +899,7 @@
+     fn drop(&mut self) {
+         // Clear our main microtask_queue.
+         job_queue_clear(self.rt.cx_no_gc());
++        finalization::clear();
+ 
+         LivePromiseReferences::destruct();
+         script_bindings::refcounted::LiveDOMReferences::destruct();
+@@ -1026,6 +1050,7 @@
+         trace_roots(tr);
+         trace_refcounted_objects(tr);
+         settings_stack::trace(tr);
++        finalization::trace(tr);
+     }
+     trace!("done custom root handler");
+ }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/scripting/module_loading.rs b/servo-script/scripting/module_loading.rs
 --- a/servo-script/scripting/module_loading.rs
 +++ b/servo-script/scripting/module_loading.rs
@@ -140915,10 +141197,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    window.Document().focus_handler().sequential_focus_from_another_document(cx, None, direction);
 +    true
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/tasks/task_manager.rs b/servo-script/tasks/task_manager.rs
+--- a/servo-script/tasks/task_manager.rs
++++ b/servo-script/tasks/task_manager.rs
+@@ -144,6 +144,7 @@
+     task_source_functions!(self, font_loading_task_source, FontLoading);
+     task_source_functions!(self, gamepad_task_source, Gamepad);
+     task_source_functions!(self, geolocation_task_source, Geolocation);
++    task_source_functions!(self, javascript_engine_task_source, JavaScriptEngine);
+     task_source_functions!(self, media_element_task_source, MediaElement);
+     task_source_functions!(
+         self,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/tasks/task_source.rs b/servo-script/tasks/task_source.rs
 --- a/servo-script/tasks/task_source.rs
 +++ b/servo-script/tasks/task_source.rs
-@@ -158,6 +158,7 @@
+@@ -34,6 +34,8 @@
+     FileReading,
+     /// <https://drafts.csswg.org/css-font-loading/#task-source>
+     FontLoading,
++    /// (kweb) <https://html.spec.whatwg.org/multipage/#javascript-engine-task-source>
++    JavaScriptEngine,
+     /// <https://html.spec.whatwg.org/multipage/#navigation-and-traversal-task-source>
+     NavigationAndTraversal,
+     Networking,
+@@ -70,6 +72,7 @@
+             TaskSourceName::DOMManipulation => ScriptThreadEventCategory::ScriptEvent,
+             TaskSourceName::FileReading => ScriptThreadEventCategory::FileRead,
+             TaskSourceName::FontLoading => ScriptThreadEventCategory::FontLoading,
++            TaskSourceName::JavaScriptEngine => ScriptThreadEventCategory::ScriptEvent,
+             TaskSourceName::Geolocation => ScriptThreadEventCategory::GeolocationEvent,
+             TaskSourceName::NavigationAndTraversal => {
+                 ScriptThreadEventCategory::NavigationAndTraversalEvent
+@@ -158,6 +161,7 @@
              pipeline_id: self.task_manager.pipeline_id(),
              name: self.name,
              canceller: self.task_manager.canceller(self.name),
@@ -140926,7 +141236,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -175,9 +176,18 @@
+@@ -175,9 +179,18 @@
      pub(crate) pipeline_id: PipelineId,
      pub(crate) name: TaskSourceName,
      pub(crate) canceller: TaskCanceller,
@@ -140945,7 +141255,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn queue(&self, task: impl TaskOnce + 'static) {
          if !self.canceller.cancelled() {
              self.queue_unconditionally(self.canceller.wrap_task(task))
-@@ -189,7 +199,11 @@
+@@ -189,7 +202,11 @@
          if self
              .sender
              .send(CommonScriptMsg::Task(
@@ -140958,7 +141268,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  Box::new(task),
                  Some(self.pipeline_id),
                  self.name,
-@@ -211,6 +225,7 @@
+@@ -211,6 +228,7 @@
              pipeline_id: self.pipeline_id,
              name: self.name,
              canceller: self.canceller.clone(),
