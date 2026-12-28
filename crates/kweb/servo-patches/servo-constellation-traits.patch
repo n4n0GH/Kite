@@ -675,7 +675,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/lib.rs b/servo-constellation-traits/lib.rs
 --- a/servo-constellation-traits/lib.rs
 +++ b/servo-constellation-traits/lib.rs
-@@ -59,6 +59,8 @@
+@@ -38,6 +38,7 @@
+ use servo_canvas_traits::webgl::GenericSender;
+ use servo_config::prefs::PrefValue;
+ use servo_url::{ImmutableOrigin, ServoUrl};
++use storage_traits::webstorage_thread::Forgotten;
+ pub use structured_data::*;
+ use strum::IntoStaticStr;
+ use webrender_api::units::LayoutVector2D;
+@@ -59,6 +60,8 @@
      ChangeViewportDetails(WebViewId, ViewportDetails, WindowSizeType),
      /// Inform the constellation of a theme change.
      ThemeChange(WebViewId, Theme),
@@ -684,7 +692,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Requests that the constellation instruct script/layout to try to layout again and tick
      /// animations.
      TickAnimation(Vec<WebViewId>),
-@@ -69,7 +71,11 @@
+@@ -69,7 +72,11 @@
      /// Dispatch a webdriver command
      WebDriverCommand(WebDriverCommandMsg),
      /// Reload a top-level browsing context.
@@ -697,6 +705,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// A log entry, with the top-level browsing context id and thread name
      LogEntry(Option<ScriptEventLoopId>, Option<String>, LogEntry),
      /// Create a new top level browsing context.
+@@ -129,6 +136,17 @@
+     SetNetworkOnlineState(bool),
+     /// Stores the http cache to disk and sends a message back when it is done.
+     StoreCacheToDisk(GenericSender<()>),
++    /// (kweb) An origin has had its data done away with (`Clear-Site-Data`), in private windows, a
++    /// container (or, empty, in none).
++    SiteDataCleared {
++        origin: ImmutableOrigin,
++        private: bool,
++        container: String,
++        /// Its pages kept for Back and Forward are to go too.
++        pages: bool,
++        /// Where there was something in its web storage, which other pages of it are told.
++        had: Forgotten,
++    },
+ }
+ 
+ pub enum UserContentManagerAction {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/for_this_process.rs b/servo-constellation-traits/structured_data/for_this_process.rs
 --- a/servo-constellation-traits/structured_data/for_this_process.rs
 +++ b/servo-constellation-traits/structured_data/for_this_process.rs

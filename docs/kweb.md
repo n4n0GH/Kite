@@ -3053,8 +3053,7 @@ the HTTP cache too; what it loads is as fresh as its headers say.
 **Left:** a request whose body is a file or a stream goes to the server without asking the worker.
 What a worker sends faster than it is read is held in memory. A page load sent along that the worker
 did nothing with is not what the page gets: the server is asked again. A policy that forbids a worker's
-script stops it but isn't reported. The answer header `Clear-Site-Data` does nothing in kweb, for workers
-as for all else. `cookies` (the CookieStore) of a registration is not there, nor has it a name.
+script stops it but isn't reported. `cookies` (the CookieStore) of a registration is not there, nor has it a name.
 
 **For Kite's side:** `keeper::fire(registration, name, data, by_user, done)` wakes a worker with an
 event and says how it went: push messages and notifications come that way. `clients.openWindow()` and
@@ -3087,6 +3086,56 @@ end to, and `kwebt/swforged.py` a page
 process that has been taken over asking for another site's. With `shot`: `KWEB_INPUT` knows `swlist`,
 `swfire`, `swoff`, `swon`, `forget`, `forgetall` and `reloadanew`; `KWEB_SW_IDLE` and
 `KWEB_SW_PATIENCE` (milliseconds) shorten the waiting.
+
+## `Clear-Site-Data`
+
+Since 2026-12-28 (work.txt) a site can have what it keeps with the user forgotten, as it signs them
+out for one: `Clear-Site-Data: "cookies", "storage"` in an answer. Servo did not know the header.
+
+**What goes.**
+
+| Word | |
+|---|---|
+| `"cookies"` | those of the whole site (for `www.example.com` all of `example.com`), `HttpOnly` and `Partitioned` ones too; what the user typed into the server's own sign-in window |
+| `"cache"` | what the host's addresses gave, in memory and on disk, preflight answers with it; its pages kept for Back and Forward |
+| `"storage"` | for the very origin: local and session storage, databases, private files, the Cache API's caches, service workers |
+| `"*"` | all three |
+
+Read as in Firefox: the words exactly so, with their quotes; what is not known is passed over.
+It counts for every kind of request (pages, frames, pictures, `fetch`, workers, redirects, errors)
+that sent the user's cookies along, over a safe connection (https, or this machine), and it is done
+before the page has the answer (after 5 seconds the answer goes on without). An answer a service
+worker made up does nothing. A `Set-Cookie` beside it goes with `"cookies"`.
+
+**What does not.** Only the set of data the answer came to is touched: a private window's, a
+container's or everybody's. In a page of *another* site it never does away with what the answering site has for
+itself, only with cookies it could set there: `Partitioned` ones, and where the settings let it have its
+ordinary ones there, those (which is how signing out of many sites at once works), but none that say `SameSite`:
+a picture in somebody's page must not sign the user out. A Widevine CDM's own files stay, as in Firefox.
+There is no setting: it is the site's word about its own data.
+
+**Open pages** go on. A database that is open gets `abort` on what runs and `close`, without
+`versionchange`; one opened after is new and empty. Other pages of the origin have a `storage` event
+with no key, where there was something (as in Chromium), and `controllerchange` when their worker goes.
+A page that is asked for *while* its site clears the cache isn't kept: requests note a count at their
+start (`http_cache::Forgotten`) and are stored only if the host has not been cleared since.
+A request that waits for another's answer to come whole asks the server itself when that answer's entry
+leaves the cache (`waits_for_entry`). It waited for ever before, also after Kite's own "clear the cache".
+
+**Who does what.** `servo-net/clear_site_data.rs` reads the header (from `http_network_fetch`, and a
+WebSocket's handshake) and sees to cookies, sign-ins and the cache. The rest is asked of
+`servo/site_data_cleaner.rs` through `net_traits::site_data`: a thread of its own, which has every set's
+storage threads, the service workers' keeper and the private files, and tells the constellation
+(`SiteDataCleared`) of the pages. None of it can be asked for by a page's process (`gate.rs`).
+
+**Kite's own clearing** (a site's data, everything, on quitting, a container's) left databases that
+the running engine had: cookies and local storage went, IndexedDB stayed. It takes them the same way now.
+
+Tests: `kwebt/clearsite.py` (77 answers beside Firefox's and Chromium's), `clearsets.py` (private windows,
+containers, an unsafe address), `clearmid.py` (an answer still coming), `ownclear.py` (Kite's own clearing).
+
+**Left:** local storage and databases aren't kept apart for frames of other sites in kweb, so there is
+nothing of theirs to clear there. `"executionContexts"` and `"clientHints"` do nothing, as in Firefox.
 
 ## WebGPU
 

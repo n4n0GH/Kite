@@ -32,7 +32,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/cookie_sites.rs b/servo-net-traits/cookie_sites.rs
 --- a/servo-net-traits/cookie_sites.rs
 +++ b/servo-net-traits/cookie_sites.rs
-@@ -0,0 +1,376 @@
+@@ -0,0 +1,407 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -258,6 +258,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    }
 +}
 +
++/// What an answer may do away with.
++#[derive(Clone, Debug)]
++pub struct MayClear {
++    /// It is the site's own page that asked, with no other's around it.
++    pub at_home: bool,
++    /// The cookies: those it could set there itself (elsewhere none that say `SameSite`).
++    pub cookies: CookiePlace,
++}
++
 +/// What of a request says whose doing it is.
 +pub struct Asked<'a> {
 +    origin: &'a Origin,
@@ -382,6 +391,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    /// Which cookies the answer from this address may set.
 +    pub fn may_set(&self, url: &ServoUrl) -> CookiePlace {
 +        place(self.source_to_set(url), self.webview, url, self.is_at_home(url))
++    }
++
++    /// What the answer from this address may do away with (`Clear-Site-Data`).
++    pub fn may_clear(&self, url: &ServoUrl) -> MayClear {
++        // (One that nothing is known of is not the site's own, here.)
++        let known = self.navigates && !self.in_frame || {
++            let pages = PAGES.read().unwrap_or_else(|e| e.into_inner());
++            self.page.is_some_and(|id| pages.contains_key(&id))
++        };
++        let at_home = known && self.is_at_home(url);
++        let place = place(self.source_to_set(url), self.webview, url, at_home);
++        MayClear {
++            at_home,
++            cookies: CookiePlace {
++                source: place.source,
++                ordinary: at_home || place.ordinary,
++                partition: match at_home {
++                    true => site_of(&url.origin()),
++                    false => place.partition,
++                },
++            },
++        }
 +    }
 +
 +    fn source_to_send<'u>(&self, url: &ServoUrl, mut way: impl Iterator<Item = &'u ServoUrl>) -> CookieSource {
@@ -626,11 +657,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  pub mod fetch;
  pub mod filemanager_thread;
  pub mod http_status;
-@@ -64,9 +65,15 @@
+@@ -64,9 +65,16 @@
  pub mod request;
  pub(crate) mod resource_fetch_timing;
  pub mod response;
 +pub mod service_workers;
++pub mod site_data;
 +pub mod site_rules;
 +pub mod theirs;
 +pub mod user_agents;
@@ -643,7 +675,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  };
  
  /// <https://fetch.spec.whatwg.org/#document-accept-header-value>
-@@ -546,8 +553,10 @@
+@@ -546,8 +554,10 @@
  
  impl FetchTaskTarget for ProfileGenericCallback<WebSocketNetworkEvent> {
      fn process_request_body(&mut self, _: &Request) {}
@@ -655,7 +687,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              let _ = self.send(WebSocketNetworkEvent::Fail);
          }
      }
-@@ -582,6 +591,34 @@
+@@ -582,6 +592,34 @@
  /// Handle to a resource thread
  pub type CoreResourceThread = GenericSender<CoreResourceMsg>;
  
@@ -690,7 +722,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  // FIXME: Originally we will construct an Arc<ResourceThread> from ResourceThread
  // in script_thread to avoid some performance pitfall. Now we decide to deal with
  // the "Arc" hack implicitly in future.
-@@ -625,6 +662,26 @@
+@@ -625,6 +663,26 @@
          receiver.recv().unwrap()
      }
  
@@ -717,7 +749,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      pub fn clear_cookies_for_sites(&self, sites: &[&str]) {
          let sites = sites.iter().map(|site| site.to_string()).collect();
          let (sender, receiver) = generic_channel::channel().unwrap();
-@@ -809,15 +866,15 @@
+@@ -809,15 +867,15 @@
          Option<GenericSender<()>>,
      ),
      /// Store a set of cookies for a given originating URL
@@ -736,7 +768,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Retrieve the stored cookies as a vector for the given URL.
      /// The response is sent via the provided sender.
      GetCookiesForUrl(
-@@ -840,8 +897,8 @@
+@@ -840,8 +898,8 @@
      EmbedderClearCookies(CookieOperationId),
      /// Clear session cookies on behalf of the embedder. The response is sent via NetToEmbedderMsg.
      EmbedderClearSessionCookies(CookieOperationId),
@@ -747,7 +779,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      DeleteCookiesForSites(Vec<String>, GenericSender<()>),
      /// This currently is used by unit tests and WebDriver only.
      /// When url is `None`, this clears cookies across all origins.
-@@ -853,9 +910,15 @@
+@@ -853,9 +911,15 @@
          CookieStoreId,
          GenericCallback<CookieAsyncResponse>,
          ServoUrl,
@@ -763,7 +795,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      /// Get a history state by a given history state id
      GetHistoryState(HistoryStateId, GenericSender<Option<Vec<u8>>>),
      /// Set a history state for a given history state id
-@@ -892,6 +955,22 @@
+@@ -892,6 +956,22 @@
      pub new_token_sender: GenericSender<Uuid>,
  }
  
@@ -786,7 +818,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  #[derive(Clone, Debug, Deserialize, Serialize)]
  pub struct SiteDescriptor {
      pub name: String,
-@@ -1251,6 +1330,29 @@
+@@ -1251,6 +1331,29 @@
      }
  }
  
@@ -816,7 +848,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  /// The creator of a given cookie
  #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
  pub enum CookieSource {
-@@ -1258,6 +1360,68 @@
+@@ -1258,6 +1361,68 @@
      HTTP,
      /// A non-HTTP API
      NonHTTP,
@@ -885,7 +917,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  #[derive(Clone, Debug, Deserialize, Serialize)]
-@@ -1396,7 +1560,21 @@
+@@ -1396,7 +1561,21 @@
      }
  
      pub fn from_hyper_error(error: &HyperError, certificate: Option<CertificateDer>) -> Self {
@@ -908,7 +940,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          match certificate {
              Some(certificate) => NetworkError::SslValidation(error_string, certificate.to_vec()),
              _ => NetworkError::HttpError(error_string),
-@@ -1458,6 +1636,11 @@
+@@ -1458,6 +1637,11 @@
          return;
      }
  
@@ -1263,7 +1295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/service_workers/keeper.rs b/servo-net-traits/service_workers/keeper.rs
 --- a/servo-net-traits/service_workers/keeper.rs
 +++ b/servo-net-traits/service_workers/keeper.rs
-@@ -0,0 +1,3531 @@
+@@ -0,0 +1,3548 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -1585,6 +1617,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    ClearPrivate,
 +    Forget(u64),
 +    ClearSites(Box<dyn Fn(&str) -> bool + Send>),
++    ClearOrigin(Key),
 +    All(mpsc::Sender<Vec<(About, u64)>>),
 +    /// (Nothing; it is answered when all before it has been heard.)
 +    Heard(mpsc::Sender<()>),
@@ -1865,6 +1898,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +/// Forgets those of the origins whose host `matches`, and those in pages of such a site.
 +pub fn clear_sites(matches: impl Fn(&str) -> bool + Send + 'static) {
 +    say(Said::ClearSites(Box::new(matches)));
++}
++
++/// Forgets those of an origin (`ascii_serialization`), exactly, as its own answer asks for:
++/// its own or, in pages of another site, those it has there (`within`). Returns when it is done.
++pub fn clear_origin(origin: &str, container: &str, private: bool, within: Option<String>) {
++    say(Said::ClearOrigin(Key {
++        origin: origin.to_owned(),
++        container: container.to_owned(),
++        private,
++        within,
++    }));
++    let _ = ask(Said::Heard);
 +}
 +
 +// ---- the thread's own ----
@@ -2194,7 +2239,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    }
 +
 +    fn hear(&mut self, said: Said) {
-+        let waits = matches!(said, Said::Clear(..) | Said::ClearSites(..) | Said::Forget(..) | Said::WhenThere(..));
++        let waits = matches!(
++            said,
++            Said::Clear(..) | Said::ClearSites(..) | Said::ClearOrigin(..) | Said::Forget(..) | Said::WhenThere(..)
++        );
 +        if waits && self.host.is_none() {
 +            return self.early.push(said);
 +        }
@@ -2302,6 +2350,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            },
 +            Said::ClearPrivate => self.clear(|_, key| key.private),
 +            Said::Forget(registration) => self.clear(|id, _| id == registration),
++            Said::ClearOrigin(whose) => self.clear(|_, key| *key == whose),
 +            Said::ClearSites(matches) => self.clear(|_, key| {
 +                !key.private &&
 +                    key.container.is_empty() &&
@@ -5643,6 +5692,61 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        .filter_map(|file| file.metadata().ok())
 +        .map(|file| file.len())
 +        .sum()
++}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_data.rs b/servo-net-traits/site_data.rs
+--- a/servo-net-traits/site_data.rs
++++ b/servo-net-traits/site_data.rs
+@@ -0,0 +1,51 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) A site has its data done away with by an answer of its own (`Clear-Site-Data`,
++//! <https://w3c.github.io/webappsec-clear-site-data/>): what of that the network's threads don't
++//! keep themselves. They hear the answer (servo-net, `clear_site_data`); whoever has the threads
++//! that keep the rest (servo, `site_data_cleaner`) says here what does it.
++
++use std::sync::RwLock;
++
++use servo_url::ImmutableOrigin;
++
++/// Whose data a set of threads keeps: private windows', a container's, or (neither) all others'.
++#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
++pub struct Set {
++    pub private: bool,
++    /// Its name; empty: none.
++    pub container: String,
++}
++
++#[derive(Clone, Debug)]
++pub struct Clearing {
++    pub origin: ImmutableOrigin,
++    pub set: Set,
++    /// It is asked by the site itself. Otherwise in a page of another, and what it has for
++    /// itself is let be: only what it keeps in pages of that site (`within`) goes.
++    pub at_home: bool,
++    pub within: Option<String>,
++    /// What scripts of the origin keep, its service workers with it.
++    pub storage: bool,
++    /// Its pages that are kept for Back and Forward.
++    pub pages: bool,
++}
++
++type Done = Box<dyn FnOnce() + Send>;
++type Cleaner = Box<dyn Fn(Clearing, Done) + Send + Sync>;
++
++static CLEANER: RwLock<Option<Cleaner>> = RwLock::new(None);
++
++pub fn set_cleaner(cleaner: impl Fn(Clearing, Done) + Send + Sync + 'static) {
++    *CLEANER.write().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(cleaner));
++}
++
++/// Says so when it is `done`, elsewhere. (At once if there is nobody to do it.)
++pub fn clear(clearing: Clearing, done: Done) {
++    match &*CLEANER.read().unwrap_or_else(|e| e.into_inner()) {
++        Some(cleaner) => cleaner(clearing, done),
++        None => done(),
++    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/site_rules.rs b/servo-net-traits/site_rules.rs
 --- a/servo-net-traits/site_rules.rs

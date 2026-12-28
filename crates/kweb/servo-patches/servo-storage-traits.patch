@@ -1,0 +1,136 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage-traits/client_storage.rs b/servo-storage-traits/client_storage.rs
+--- a/servo-storage-traits/client_storage.rs
++++ b/servo-storage-traits/client_storage.rs
+@@ -269,5 +269,14 @@
+         origin: ImmutableOrigin,
+         sender: GenericCallback<Result<(u64, u64), String>>,
+     },
++    /// (kweb) The origins that have a place here (`ascii_serialization`). The embedder's to ask,
++    /// no page's.
++    Origins(GenericSender<Vec<String>>),
++    /// (kweb) Deletes all databases of these origins, or of all. Asked by the IndexedDB thread,
++    /// which has let go of them (`IndexedDBThreadMsg::Forget`).
++    Forget {
++        origins: Option<Vec<String>>,
++        sender: GenericSender<Result<(), String>>,
++    },
+     Exit(GenericSender<()>),
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage-traits/indexeddb.rs b/servo-storage-traits/indexeddb.rs
+--- a/servo-storage-traits/indexeddb.rs
++++ b/servo-storage-traits/indexeddb.rs
+@@ -15,7 +15,7 @@
+ use servo_url::origin::ImmutableOrigin;
+ use uuid::Uuid;
+ 
+-use crate::client_storage::StorageProxyMap;
++use crate::client_storage::{ClientStorageThreadHandle, StorageProxyMap};
+ 
+ // TODO Box<dyn Error> is not serializable, fix needs to be found
+ pub type DbError = String;
+@@ -486,6 +486,9 @@
+     },
+     /// Ask script to recheck whether a transaction can commit now.
+     TxnMaybeCommit { db_name: String, txn: u64 },
++    /// (kweb) The database was done away with under this connection (`IndexedDBThreadMsg::Forget`),
++    /// which is closed: <https://w3c.github.io/IndexedDB/#closing-connection> with the forced flag.
++    ForcedClose { name: String, id: Uuid },
+ }
+ 
+ #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+@@ -660,6 +663,15 @@
+         txn: u64,
+     },
+ 
++    /// (kweb) Does away with all databases of these origins (`ascii_serialization`), or of all:
++    /// their connections are closed, and what they are kept in is deleted by the client storage
++    /// this names. Answered when they are gone. The embedder's to ask, no page's.
++    Forget {
++        origins: Option<Vec<String>>,
++        client_storage: ClientStorageThreadHandle,
++        sender: GenericSender<()>,
++    },
++
+     /// Measure memory used by this thread and send the report over the provided channel.
+     CollectMemoryReport(ReportsChan),
+ }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage-traits/lib.rs b/servo-storage-traits/lib.rs
+--- a/servo-storage-traits/lib.rs
++++ b/servo-storage-traits/lib.rs
+@@ -10,7 +10,9 @@
+ use crate::cache_storage::CacheStorageThreadMessage;
+ use crate::client_storage::{ClientStorageThreadHandle, ClientStorageThreadMessage};
+ use crate::indexeddb::IndexedDBThreadMsg;
+-use crate::webstorage_thread::{OriginDescriptor, WebStorageThreadMsg, WebStorageType};
++use crate::webstorage_thread::{
++    Forgotten, OriginDescriptor, WebStorageThreadMsg, WebStorageType,
++};
+ 
+ pub mod cache_storage;
+ pub mod client_storage;
+@@ -97,6 +99,37 @@
+             ));
+         let _ = receiver.recv();
+     }
++
++    /// (kweb) Forgets the local storage of one origin, exactly, and its session storage in all
++    /// tabs; where there was something.
++    pub fn forget_webstorage(&self, origin: ImmutableOrigin) -> Forgotten {
++        let (sender, receiver) = generic_channel::channel().unwrap();
++        let _ = self
++            .web_storage_thread
++            .send(WebStorageThreadMsg::ForgetOrigin(sender, origin));
++        receiver.recv().unwrap_or_default()
++    }
++
++    /// (kweb) The origins that may have databases (IndexedDB), as `ascii_serialization` has them.
++    pub fn database_origins(&self) -> Vec<String> {
++        let (sender, receiver) = generic_channel::channel().unwrap();
++        let _ = self
++            .client_storage_thread
++            .send(ClientStorageThreadMessage::Origins(sender));
++        receiver.recv().unwrap_or_default()
++    }
++
++    /// (kweb) Does away with the databases of these origins, or of all: open connections are
++    /// closed, which their pages are told. Returns when they are gone.
++    pub fn forget_databases(&self, origins: Option<Vec<String>>) {
++        let (sender, receiver) = generic_channel::channel().unwrap();
++        let _ = self.idb_thread.send(IndexedDBThreadMsg::Forget {
++            origins,
++            client_storage: self.client_storage_handle(),
++            sender,
++        });
++        let _ = receiver.recv();
++    }
+ }
+ 
+ impl GenericSend<ClientStorageThreadMessage> for StorageThreads {
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage-traits/webstorage_thread.rs b/servo-storage-traits/webstorage_thread.rs
+--- a/servo-storage-traits/webstorage_thread.rs
++++ b/servo-storage-traits/webstorage_thread.rs
+@@ -15,6 +15,13 @@
+     Local,
+ }
+ 
++/// (kweb) Where an origin had something in its web storage that is now forgotten.
++#[derive(Clone, Debug, Default, Deserialize, Serialize)]
++pub struct Forgotten {
++    pub local: bool,
++    pub sessions_of: Vec<WebViewId>,
++}
++
+ #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+ pub struct OriginDescriptor {
+     pub name: String,
+@@ -106,6 +113,10 @@
+     /// clears storage data for given storage type and sites, affecting all matching origins
+     ClearDataForSites(GenericSender<()>, WebStorageType, Vec<String>),
+ 
++    /// (kweb) Forgets the local storage of this origin, exactly, and its session storage in all
++    /// tabs, and says where there was something. The embedder's to ask, no page's.
++    ForgetOrigin(GenericSender<Forgotten>, ImmutableOrigin),
++
+     /// send a reply when done cleaning up thread resources and then shut it down
+     Exit(GenericSender<()>),
+ 

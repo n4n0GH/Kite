@@ -463,6 +463,210 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        .as_ref()
 +        .is_some_and(|hosts| hosts.contains(host))
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/clear_site_data.rs b/servo-net/clear_site_data.rs
+--- a/servo-net/clear_site_data.rs
++++ b/servo-net/clear_site_data.rs
+@@ -0,0 +1,200 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) `Clear-Site-Data` (<https://w3c.github.io/webappsec-clear-site-data/>): a server has the
++//! browser forget what its site keeps there, as the user signs out for one. Servo did not know it.
++//!
++//! Read as in Firefox: the words exactly as they are written in the specification, quotes and all;
++//! others are passed over (`"executionContexts"` and `"clientHints"` are nothing anybody does).
++//! What goes with each:
++//!
++//! - `"cookies"`: those of the whole site ("example.com", for "www.example.com" too), as the
++//!   specification and Chromium have it, `HttpOnly` ones and what the user signed in with at the
++//!   server's asking (`signin.rs`) included.
++//! - `"cache"`: what the host's addresses gave, and its pages kept for Back and Forward.
++//! - `"storage"`: all that scripts of the very origin keep (`net_traits::site_data`).
++//!
++//! It counts only over a safe connection and for a request that sent the user's cookies along, and
++//! is done before the page has the answer. In a page of another site it does away with the cookies
++//! it could set there (`Partitioned` ones; where the settings let it have its ordinary ones there,
++//! those too, but none that say `SameSite`: such a request is not to sign anybody out), never with
++//! what the site keeps for itself.
++
++use std::time::Duration;
++
++use headers::HeaderMap;
++use log::warn;
++use net_traits::cookie_sites::MayClear;
++use net_traits::site_data::{self, Clearing};
++use servo_url::ServoUrl;
++
++use crate::http_loader::HttpState;
++
++/// How long an answer waits for it.
++const WAITS_FOR: Duration = Duration::from_secs(5);
++
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++struct Named {
++    cache: bool,
++    cookies: bool,
++    storage: bool,
++}
++
++fn named(headers: &HeaderMap) -> Named {
++    let mut named = Named::default();
++    for line in headers.get_all("clear-site-data") {
++        let Ok(line) = line.to_str() else {
++            continue;
++        };
++        for word in line.split(',') {
++            match word.trim_matches([' ', '\t']) {
++                "\"cache\"" => named.cache = true,
++                "\"cookies\"" => named.cookies = true,
++                "\"storage\"" => named.storage = true,
++                "\"*\"" => {
++                    named = Named {
++                        cache: true,
++                        cookies: true,
++                        storage: true,
++                    }
++                },
++                _ => {},
++            }
++        }
++    }
++    named
++}
++
++/// Does what an answer from this address asks for. The caller has seen to it that the address is
++/// safe and the request had credentials.
++pub(crate) async fn heed(headers: &HeaderMap, url: &ServoUrl, may: MayClear, state: &HttpState) {
++    let named = named(headers);
++    if named == Named::default() || url.host_str().is_none() {
++        return;
++    }
++    if named.cookies {
++        state.cookie_jar.write().forget_of_site(url, &may.cookies);
++        if may.at_home {
++            state.auth_cache.write().forget_site_of(url);
++        }
++    }
++    if named.cache {
++        state.http_cache.forget_host(url).await;
++        state.cors_cache.write().forget_host(url);
++    }
++    if !named.storage && !named.cache {
++        return;
++    }
++    let clearing = Clearing {
++        origin: url.origin(),
++        set: state.set.clone(),
++        at_home: may.at_home,
++        within: may.cookies.partition,
++        storage: named.storage,
++        pages: named.cache,
++    };
++    let (sender, done) = tokio::sync::oneshot::channel();
++    site_data::clear(
++        clearing,
++        Box::new(move || {
++            let _ = sender.send(());
++        }),
++    );
++    if tokio::time::timeout(WAITS_FOR, done).await.is_err() {
++        warn!("Clear-Site-Data of {:?} is not done yet", url.origin());
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use http::HeaderValue;
++
++    use super::*;
++
++    #[test]
++    fn words() {
++        let of = |lines: &[&[u8]]| {
++            let mut headers = HeaderMap::new();
++            for line in lines {
++                headers.append("clear-site-data", HeaderValue::from_bytes(line).unwrap());
++            }
++            let named = named(&headers);
++            (named.cache, named.cookies, named.storage)
++        };
++        assert_eq!(of(&[]), (false, false, false));
++        assert_eq!(of(&[b"\"cache\""]), (true, false, false));
++        assert_eq!(of(&[b"\"cookies\",\"storage\""]), (false, true, true));
++        assert_eq!(of(&[b"\"cookies\"", b" \"cache\"\t, "]), (true, true, false));
++        assert_eq!(of(&[b"\"*\""]), (true, true, true));
++        assert_eq!(of(&[b"\"nonsense\", \"storage\""]), (false, false, true));
++        assert_eq!(of(&[b"\xff\"cache\"", b"\"storage\""]), (false, false, true));
++        for nothing in ["", "*", "cache", "'cache'", "\"Cache\"", "\"cache\";q=1", "\"cache\" \"cookies\"", "\"cache", "\"executionContexts\""] {
++            assert_eq!(of(&[nothing.as_bytes()]), (false, false, false), "{nothing}");
++        }
++    }
++
++    /// What is left of a site's cookies once an answer that came to this place asked for it.
++    #[test]
++    fn cookies() {
++        use net_traits::{CookiePlace, CookieSource};
++        // (The list of public suffixes.)
++        use servo_default_resources as _;
++
++        use crate::cookie::ServoCookie;
++        use crate::cookie_storage::CookieStorage;
++
++        let url = ServoUrl::parse("https://www.example.com/").unwrap();
++        let other = ServoUrl::parse("https://example.org/").unwrap();
++        let home = CookiePlace::at_the_top(&url, CookieSource::HTTP);
++        let place = |ordinary| CookiePlace {
++            source: CookieSource::CrossSiteHTTP,
++            ordinary,
++            partition: Some("https://news.example".to_owned()),
++        };
++        let left = |by: &CookiePlace| {
++            let mut jar = CookieStorage::new(150);
++            for (line, url, place) in [
++                ("own=1; Secure", &url, &home),
++                ("hidden=1; Secure; HttpOnly", &url, &home),
++                ("all=1; Secure; Domain=example.com; SameSite=None", &url, &home),
++                ("lax=1; Secure; SameSite=Lax", &url, &home),
++                ("strict=1; Secure; SameSite=Strict", &url, &home),
++                ("there=1; Secure; SameSite=None; Partitioned", &url, &place(false)),
++                ("other=1; Secure", &other, &home),
++            ] {
++                let cookie = ServoCookie::from_cookie_string(line, url, place.source).unwrap();
++                jar.push(cookie, url, place);
++            }
++            jar.forget_of_site(&url, by);
++            let mut names = Vec::new();
++            for (url, place) in [(&url, &home), (&url, &place(false)), (&other, &home)] {
++                names.extend(jar.cookies_data_for_url(url, place).map(|cookie| cookie.name().to_owned()));
++            }
++            names.sort();
++            names.dedup();
++            names.join(" ")
++        };
++        assert_eq!(left(&home), "other there");
++        assert_eq!(left(&place(false)), "all hidden lax other own strict");
++        assert_eq!(left(&place(true)), "lax other strict");
++    }
++
++    #[test]
++    fn what_may_be_kept() {
++        let forgotten = crate::http_cache::Forgotten::default();
++        let url = |host: &str| ServoUrl::parse(&format!("https://{host}/")).unwrap();
++        let before = forgotten.now();
++        forgotten.note("a.example");
++        assert!(!forgotten.may_keep(&url("a.example"), before));
++        assert!(forgotten.may_keep(&url("b.example"), before));
++        assert!(forgotten.may_keep(&url("a.example"), forgotten.now()));
++        // More than it remembers: nothing from before the forgotten ones is kept.
++        for number in 0..300 {
++            forgotten.note(&format!("{number}.example"));
++        }
++        assert!(!forgotten.may_keep(&url("a.example"), before));
++        assert!(!forgotten.may_keep(&url("b.example"), before));
++        assert!(forgotten.may_keep(&url("a.example"), forgotten.now()));
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/connector.rs b/servo-net/connector.rs
 --- a/servo-net/connector.rs
 +++ b/servo-net/connector.rs
@@ -1312,7 +1516,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  // Undo the removal.
                  cookies.push(c);
                  Err(RemoveCookieError::NonHTTP)
-@@ -177,12 +184,22 @@
+@@ -177,12 +184,47 @@
              // This is safe because higher-level cookie accessors always call
              // `remove_expired_cookies_for_url` / `remove_all_expired_cookies`.
              // Consider whether we should instead delete the entries directly.
@@ -1321,7 +1525,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 -                    cookie.set_expiry_time_in_past();
 -                }
 -            }
--        }
 +            // (kweb) Gone, not only expired: an expired cookie is still written to the jar
 +            // on disk, value and all, until something reads that site's cookies again,
 +            // and these are cookies the user asked to be rid of (a site's "until Kite
@@ -1338,10 +1541,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            });
 +            !cookies.is_empty()
 +        });
++    }
++
++    /// (kweb) Those of the site this address is of, as far as an answer that came to this place
++    /// could have set them. Pages that listen are told.
++    pub(crate) fn forget_of_site(&mut self, url: &ServoUrl, place: &CookiePlace) {
++        let domain = reg_host(url.host_str().unwrap_or(""));
++        let Entry::Occupied(mut entry) = self.cookies_map.entry(domain) else {
++            return;
++        };
++        let cookies = entry.get_mut();
++        let mut gone: Vec<_> = cookies
++            .extract_if(.., |cookie| {
++                place.has(cookie.partition.as_deref()) &&
++                    place.source.may_have(cookie.cookie.same_site())
++            })
++            .map(|cookie| ServoCookieChange {
++                cookie,
++                type_: CookieChangeType::Deleted,
++            })
++            .collect();
++        if cookies.is_empty() {
++            entry.remove_entry();
+         }
++        gone.retain(|change| !is_cookie_expired(&change.cookie));
++        self.process_cookie_changes(&gone);
      }
  
      pub fn clear_session_cookies(&mut self) {
-@@ -218,13 +235,24 @@
+@@ -218,13 +260,24 @@
      }
  
      // http://tools.ietf.org/html/rfc6265#section-5.3
@@ -1368,7 +1596,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              // This new cookie is not allowed to overwrite an existing one.
              return;
          };
-@@ -257,14 +285,19 @@
+@@ -257,14 +310,19 @@
          let domain = reg_host(cookie.cookie.domain().as_ref().unwrap_or(&""));
          let cookies = self.cookies_map.entry(domain).or_default();
  
@@ -1392,7 +1620,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  else {
                      return;
                  };
-@@ -350,9 +383,9 @@
+@@ -350,9 +408,9 @@
      }
  
      // http://tools.ietf.org/html/rfc6265#section-5.4
@@ -1404,7 +1632,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          let reducer = |acc: String, cookie: Cookie<'static>| -> String {
              // Serialize the cookie-list into a cookie-string by processing each cookie in the cookie-list in order:
-@@ -380,9 +413,14 @@
+@@ -380,9 +438,14 @@
      }
  
      /// <https://cookiestore.spec.whatwg.org/#query-cookies>
@@ -1421,7 +1649,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          // 3. For each cookie in cookie-list, run these steps:
          // 3.2. If name is given, then run these steps:
-@@ -403,14 +441,14 @@
+@@ -403,14 +466,14 @@
      pub fn cookies_data_for_url<'a>(
          &'a mut self,
          url: &'a ServoUrl,
@@ -1438,7 +1666,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              .sorted_by(|a: &&mut ServoCookie, b: &&mut ServoCookie| {
                  // The user agent SHOULD sort the cookie-list
                  CookieStorage::cookie_comparator(a, b)
-@@ -429,10 +467,72 @@
+@@ -429,10 +492,72 @@
              .map(SiteDescriptor::new)
              .collect()
      }
@@ -1512,7 +1740,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // > The observable changes for url are the set of cookie changes to cookies in a cookie store
      // > which meet the requirements in step 1 of Cookies § Retrieval Algorithm’s steps to compute
      // > the "cookie-string from a given cookie store" with url as request-uri, for a "non-HTTP" API.
-@@ -441,7 +541,7 @@
+@@ -441,7 +566,7 @@
          .filter(|change| {
              change
                  .cookie
@@ -1521,7 +1749,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          })
          .map(|change| CookieChange {
              cookie: Serde(change.cookie.cookie.clone()),
-@@ -467,9 +567,13 @@
+@@ -467,9 +592,13 @@
      matches!(cookie.expiry_time, Some(date_time) if date_time <= SystemTime::now())
  }
  
@@ -1537,7 +1765,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          return Some(cookies.remove(index));
      }
  
-@@ -477,7 +581,7 @@
+@@ -477,7 +606,7 @@
      if !is_secure_cookie {
          return None;
      }
@@ -1546,7 +1774,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      Some(cookies.remove(index))
  }
  
-@@ -495,11 +599,13 @@
+@@ -495,11 +624,13 @@
  
  fn get_oldest_accessed(
      is_secure_cookie: bool,
@@ -1690,11 +1918,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/disk_cache.rs b/servo-net/disk_cache.rs
 --- a/servo-net/disk_cache.rs
 +++ b/servo-net/disk_cache.rs
-@@ -110,9 +110,16 @@
+@@ -17,7 +17,7 @@
+ use tokio::sync::{Mutex as TokioMutex, RwLock as TokioRwLock};
+ 
+ use crate::http_cache::{
+-    CacheEntry, CacheKey, CachedResource, HttpCacheAssignment, MemoryCacheLifecycle,
++    CacheEntry, CacheKey, CachedResource, Forgotten, HttpCacheAssignment, MemoryCacheLifecycle,
+ };
+ 
+ #[derive(MallocSizeOf)]
+@@ -54,6 +54,9 @@
+ pub(crate) struct DiskCache {
+     path: PathBuf,
+     max_size: usize,
++    /// (kweb) `HttpCache`'s.
++    #[ignore_malloc_size_of = "The memory cache's"]
++    forgotten: Arc<Forgotten>,
+     // the non constant data.
+     inner: TokioMutex<DiskCacheInner>,
+ }
+@@ -110,9 +113,17 @@
      /// TODO: Implement WAL and other sqlite pragma.
      pub(crate) fn new(
          cache_assignment: HttpCacheAssignment,
 +        dir: Option<&std::path::Path>,
++        forgotten: Arc<Forgotten>,
      ) -> (Option<Arc<DiskCache>>, MemoryCacheLifecycle) {
          // For private browsing we currently do not want to store any disk cache.
 -        let disk_cache_path = storage_dir();
@@ -1708,7 +1956,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          if let Some(disk_cache_path) = disk_cache_path &&
              cache_assignment == HttpCacheAssignment::Public
-@@ -149,9 +156,23 @@
+@@ -149,9 +160,23 @@
                  return (None, MemoryCacheLifecycle::empty());
              }
  
@@ -1732,7 +1980,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  .build_rusqlite(SqliteQueryBuilder);
  
              let (entries, size) = {
-@@ -199,7 +220,7 @@
+@@ -178,6 +203,7 @@
+                 inner: TokioMutex::new(inner),
+                 path: disk_cache_path,
+                 max_size: max_disk_cache_size,
++                forgotten,
+             });
+ 
+             (
+@@ -199,7 +225,7 @@
              // we lock the metadata before we update the sqlite database so that
              // the database and metadata are consistent when this lock is released.
              let mut inner = self.inner.lock().await;
@@ -1741,7 +1997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _span = profile_traits::trace_span!("query disk cache").entered();
                  let (query, query_values) = Query::select()
                      .columns([DiskCacheTable::Data])
-@@ -225,7 +246,7 @@
+@@ -225,7 +251,7 @@
                      return None;
                  }
  
@@ -1750,7 +2006,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              };
  
              {
-@@ -234,13 +255,10 @@
+@@ -234,13 +260,10 @@
                      .entries
                      .iter()
                      .position(|metadata| metadata.key == key);
@@ -1768,7 +2024,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  }
              }
              bytes
-@@ -305,13 +323,21 @@
+@@ -255,9 +278,14 @@
+         Some(deserialized_vec_cached_response)
+     }
+ 
+-    /// Stores a [`CacheEntry`]` to disk.
++    /// (kweb) What `store` is to be told, as an entry leaves the memory.
++    pub(crate) fn now(&self) -> u64 {
++        self.forgotten.now()
++    }
++
++    /// Stores a [`CacheEntry`]` to disk. (kweb) `since`: when it was taken from memory.
+     #[servo_tracing::instrument(skip(self))]
+-    pub(crate) async fn store(&self, key: CacheKey, entry: CacheEntry) {
++    pub(crate) async fn store(&self, key: CacheKey, entry: CacheEntry, since: u64) {
+         let entry = entry.read().await;
+         let data_to_serialize: Vec<&CachedResource> = entry
+             .iter()
+@@ -270,6 +298,10 @@
+ 
+         {
+             let mut inner = self.inner.lock().await;
++            // (kweb) (Under the lock, which `forget_host` takes too.)
++            if !self.forgotten.may_keep(key.url(), since) {
++                return;
++            }
+             let data_size = data.len();
+ 
+             let timestamp = SystemTime::now()
+@@ -305,13 +337,21 @@
              if let Err(e) = inner.db.execute(query.as_str(), &*params.as_params()) {
                  error!("Could not insert cache data. Error {}", e);
              }
@@ -1793,7 +2077,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
          self.delete_until_cache_size().await;
      }
-@@ -321,11 +347,19 @@
+@@ -321,11 +361,19 @@
      async fn delete_until_cache_size(&self) {
          let mut inner = self.inner.lock().await;
          let mut keys_to_delete = vec![];
@@ -1817,7 +2101,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
  
          let keys_ref = keys_to_delete.iter().map(|key| key.as_ref());
-@@ -343,28 +377,6 @@
+@@ -343,26 +391,32 @@
          }
      }
  
@@ -1830,7 +2114,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 -            .build_rusqlite(SqliteQueryBuilder);
 -        let Ok(mut st) = conn.prepare(size.as_str()) else {
 -            return None;
--        };
++    /// (kweb) Deletes what this host answered.
++    pub(crate) async fn forget_host(&self, host: &str) {
++        let mut inner = self.inner.lock().await;
++        let inner = &mut *inner;
++        let (gone, stay): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut inner.entries)
++            .into_iter()
++            .partition(|entry| entry.key.url().host_str() == Some(host));
++        inner.entries = stay;
++        if gone.is_empty() {
++            return;
++        }
++        let delete = || -> rusqlite::Result<()> {
++            let all = inner.db.unchecked_transaction()?;
++            {
++                let mut one = all.prepare("DELETE FROM disk_cache WHERE key = ?1")?;
++                for entry in &gone {
++                    one.execute([entry.key.as_ref()])?;
++                }
++            }
++            all.commit()
+         };
 -
 -        // According to the sqlite documentation we will return NULL on an empty table.
 -        let query_result =
@@ -1840,12 +2144,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 -            None
 -        } else {
 -            query_result.ok()
--        }
--    }
--
++        if let Err(error) = delete() {
++            error!("Could not delete a site's answers from the disk cache: {error}");
+         }
++        let size: usize = gone.iter().map(|entry| entry.size).sum();
++        inner.size = inner.size.saturating_sub(size);
+     }
+ 
      /// Clears the disk cache.
-     /// Should only be called in sync context and will panic.
-     #[servo_tracing::instrument(skip(self))]
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/dns.rs b/servo-net/dns.rs
 --- a/servo-net/dns.rs
 +++ b/servo-net/dns.rs
@@ -2131,6 +2437,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          TokioOneshotSender<Option<AuthenticationResponse>>,
      ),
      /// Response to an asynchronous request from SiteDataManager with cookies result.
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/fetch/cors_cache.rs b/servo-net/fetch/cors_cache.rs
+--- a/servo-net/fetch/cors_cache.rs
++++ b/servo-net/fetch/cors_cache.rs
+@@ -216,6 +216,12 @@
+         self.0.push(entry);
+     }
+ 
++    /// (kweb) What the host of this address answered, on any port.
++    pub(crate) fn forget_host(&mut self, url: &ServoUrl) {
++        self.0
++            .retain(|entry| entry.url.host_str() != url.host_str());
++    }
++
+     /// <https://fetch.spec.whatwg.org/#concept-cache-clear>
+     pub(crate) fn clear_entries_for_origin_and_url(&mut self, origin: &Origin, url: &ServoUrl) {
+         // > To clear cache entries, given a request,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/fetch/fetch_params.rs b/servo-net/fetch/fetch_params.rs
 --- a/servo-net/fetch/fetch_params.rs
 +++ b/servo-net/fetch/fetch_params.rs
@@ -3023,7 +3345,85 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/http_cache.rs b/servo-net/http_cache.rs
 --- a/servo-net/http_cache.rs
 +++ b/servo-net/http_cache.rs
-@@ -316,10 +316,15 @@
+@@ -32,7 +32,10 @@
+ use servo_arc::Arc;
+ use servo_config::pref;
+ use servo_url::ServoUrl;
+-use tokio::sync::mpsc::{UnboundedSender as TokioSender, unbounded_channel as unbounded};
++use tokio::sync::mpsc::{
++    UnboundedReceiver as TokioReceiver, UnboundedSender as TokioSender,
++    unbounded_channel as unbounded,
++};
+ use tokio::sync::{OwnedRwLockWriteGuard, RwLock as TokioRwLock};
+ 
+ use crate::disk_cache::DiskCache;
+@@ -124,6 +127,11 @@
+         }
+     }
+ 
++    /// (kweb)
++    pub(crate) fn url(&self) -> &ServoUrl {
++        &self.url
++    }
++
+     /// Create a cache-key from a resolved URL.
+     pub fn from_url(url: ServoUrl) -> CacheKey {
+         CacheKey { url }
+@@ -292,6 +300,53 @@
+     /// cached responses.
+     entries: QuickCache,
+     disk_cache: Option<std::sync::Arc<DiskCache>>,
++    /// (kweb)
++    forgotten: std::sync::Arc<Forgotten>,
++}
++
++/// (kweb) The hosts whose answers a site has had forgotten (`forget_host`), and when: what was
++/// asked for before that is not kept when it comes, nor what was on its way from memory to disk
++/// or back. Counted, not timed.
++#[derive(Default)]
++pub(crate) struct Forgotten(ParkingLotMutex<ForgottenHosts>);
++
++#[derive(Default)]
++struct ForgottenHosts {
++    now: u64,
++    /// Those before it are not known any more: nothing from before is kept.
++    known_since: u64,
++    hosts: std::collections::VecDeque<(String, u64)>,
++}
++
++impl Forgotten {
++    /// How many are remembered; the oldest go first.
++    const MOST: usize = 256;
++
++    pub(crate) fn now(&self) -> u64 {
++        self.0.lock().now
++    }
++
++    pub(crate) fn note(&self, host: &str) {
++        let mut all = self.0.lock();
++        all.now += 1;
++        let now = all.now;
++        all.hosts.retain(|(known, _)| known != host);
++        all.hosts.push_back((host.to_owned(), now));
++        if all.hosts.len() > Self::MOST &&
++            let Some((_, when)) = all.hosts.pop_front()
++        {
++            all.known_since = when;
++        }
++    }
++
++    /// Whether what was asked for, or taken, at that time may be put in a cache now.
++    pub(crate) fn may_keep(&self, url: &ServoUrl, since: u64) -> bool {
++        let all = self.0.lock();
++        since >= all.known_since &&
++            all.hosts
++                .iter()
++                .all(|(host, when)| *when <= since || Some(host.as_str()) != url.host_str())
++    }
+ }
+ 
+ impl std::fmt::Debug for HttpCache {
+@@ -316,10 +371,16 @@
  impl HttpCache {
      /// Create a new HttpCache with [`HttpCacheAssignment`]
      pub fn new(assignment: HttpCacheAssignment) -> Self {
@@ -3036,11 +3436,67 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              .try_into()
              .expect("http_cache_size needs to fit into u64");
 -        let (disk_cache, lifecycle) = DiskCache::new(assignment);
-+        let (disk_cache, lifecycle) = DiskCache::new(assignment, dir);
++        let forgotten = std::sync::Arc::new(Forgotten::default());
++        let (disk_cache, lifecycle) = DiskCache::new(assignment, dir, forgotten.clone());
          let memory_cache = Cache::with(
              size,
              size as u64,
-@@ -662,7 +667,11 @@
+@@ -331,6 +392,7 @@
+         Self {
+             entries: memory_cache,
+             disk_cache,
++            forgotten,
+         }
+     }
+ 
+@@ -344,9 +406,10 @@
+     pub async fn drain_to_disk(&self) {
+         if let Some(disk_cache) = &self.disk_cache {
+             log::info!("Storing http cache to disk");
++            let since = self.forgotten.now();
+             let entries: Vec<_> = self.entries.drain().collect();
+             for (key, entry) in entries {
+-                disk_cache.store(key, entry).await;
++                disk_cache.store(key, entry, since).await;
+             }
+         }
+     }
+@@ -383,7 +446,8 @@
+         info!("Evicting {key:?} from memory cache");
+         if let Some(disk_cache_data) = &self.disk_cache {
+             let disk_cache_data = disk_cache_data.clone();
+-            tokio::spawn(async move { disk_cache_data.store(key, value).await });
++            let since = disk_cache_data.now();
++            tokio::spawn(async move { disk_cache_data.store(key, value, since).await });
+         }
+     }
+ }
+@@ -621,6 +685,15 @@
+     expires
+ }
+ 
++/// (kweb) For who waits for an entry whose body is still coming. The entry alone has the sender:
++/// if it goes out of the cache meanwhile (pushed out, or cleared), the channel ends, and what waits
++/// asks the server (`wait_for_inflight_requests`). With a sender here too, as Servo had it, it
++/// waited for ever.
++fn waits_for_entry(receiver: TokioReceiver<Data>) -> DoneChannel {
++    let (nobodys, _) = unbounded();
++    Some((nobodys, receiver))
++}
++
+ /// Create a CachedResponse from a request and a CachedResource.
+ fn create_cached_response(
+     request: &Request,
+@@ -639,7 +712,7 @@
+     if let ResponseBody::Receiving(_) = *cached_resource.body.lock() {
+         debug!("existing body is in progress");
+         let (done_sender, done_receiver) = unbounded();
+-        *done_chan = Some((done_sender.clone(), done_receiver));
++        *done_chan = waits_for_entry(done_receiver);
+         cached_resource.awaiting_body.lock().push(done_sender);
+     }
+     response
+@@ -662,7 +735,11 @@
      // TODO: take must-revalidate into account <https://tools.ietf.org/html/rfc7234#section-5.2.2.1>
      // TODO: if this cache is to be considered shared, take proxy-revalidate into account
      // <https://tools.ietf.org/html/rfc7234#section-5.2.2.7>
@@ -3053,7 +3509,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // - fresh: return immediately, no validation.
      // - stale:
-@@ -972,6 +981,8 @@
+@@ -959,7 +1036,7 @@
+         };
+         match in_progress_channel {
+             Some((done_sender, done_receiver)) => {
+-                *done_chan = Some((done_sender.clone(), done_receiver));
++                *done_chan = waits_for_entry(done_receiver);
+                 cached_resource.awaiting_body.lock().push(done_sender);
+             },
+             None => *done_chan = None,
+@@ -972,6 +1049,8 @@
              Response::new(cached_resource.metadata.final_url.clone(), resource_timing);
  
          constructed_response.body = cached_resource.body.clone();
@@ -3062,6 +3527,71 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          constructed_response
              .status
+@@ -1089,6 +1168,48 @@
+         }
+     }
+ 
++    /// (kweb) Forgets what the host of this address answered, on any port, in memory and on disk,
++    /// and what is still to come of what it was asked before.
++    pub async fn forget_host(&self, url: &ServoUrl) {
++        let Some(host) = url.host_str() else {
++            return;
++        };
++        self.forgotten.note(host);
++        self.entries
++            .retain(|key, _| key.url.host_str() != Some(host));
++        if let Some(disk_cache) = &self.disk_cache {
++            disk_cache.forget_host(host).await;
++        }
++    }
++
++    /// (kweb) What `keep` is to be told: before the server is asked.
++    pub fn now(&self) -> u64 {
++        self.forgotten.now()
++    }
++
++    /// (kweb) `CachedResourcesOrGuard::insert`, unless the site has had its answers forgotten since
++    /// this one was asked for (or with this very one).
++    pub fn keep(
++        &self,
++        entry: CachedResourcesOrGuard<'_>,
++        request: &Request,
++        response: &Response,
++        since: u64,
++    ) {
++        let key = CacheKey::new(request);
++        if self.forgotten.may_keep(&key.url, since) {
++            entry.insert(request, response);
++            self.unless_forgotten(&key, since);
++        }
++    }
++
++    /// (kweb) (It may have been forgotten in this moment.)
++    fn unless_forgotten(&self, key: &CacheKey, since: u64) {
++        if !self.forgotten.may_keep(&key.url, since) {
++            self.entries.remove(key);
++        }
++    }
++
+     /// Insert a response for `request` into the cache (used by tests that need direct access).
+     pub async fn store(&self, request: &Request, response: &Response) {
+         let guard = self.get_or_guard(CacheKey::new(request)).await;
+@@ -1157,12 +1278,14 @@
+         let guard = guard_or_value.unwrap_err();
+ 
+         if let Some(disk_cache) = &self.disk_cache {
+-            if let Some(response) = disk_cache.get(entry_key).await {
++            let since = self.forgotten.now();
++            if let Some(response) = disk_cache.get(entry_key.clone()).await {
+                 if guard.insert(response.clone()).is_err() {
+                     error!(
+                         "Cache guard is invalid. This should not happen. Cache will be in inconsistent state."
+                     );
+                 }
++                self.unless_forgotten(&entry_key, since);
+                 let response = response.write_owned().await;
+                 CachedResourcesOrGuard::Value(response)
+             } else {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/http_loader.rs b/servo-net/http_loader.rs
 --- a/servo-net/http_loader.rs
 +++ b/servo-net/http_loader.rs
@@ -3083,7 +3613,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      RedirectStartValue, ReferrerPolicy, ResourceAttribute, ResourceFetchTiming,
      ResourceFetchTimingContainer, ResourceTimeValue, ResourceTimingType, ServoCipherSuite,
      ServoNamedGroup, ServoProtocolVersion, TlsSecurityInfo, TlsSecurityState,
-@@ -98,11 +98,14 @@
+@@ -98,11 +98,15 @@
  use crate::fetch::headers::{SecFetchDest, SecFetchMode, SecFetchSite, SecFetchUser};
  use crate::fetch::methods::{Data, DoneChannel, FetchContext, Target, fetch, main_fetch};
  use crate::hsts::HstsList;
@@ -3093,13 +3623,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      invalidate_cached_resources, refresh,
  };
 -use crate::resource_thread::{AuthCache, AuthCacheEntry};
++use crate::protocols::is_url_potentially_trustworthy;
 +use crate::resource_thread::AuthCache;
 +use crate::service_workers::OfWorker;
 +use crate::signin::{self, SignedIn};
  use crate::websocket_loader::start_websocket;
  
  #[cfg(feature = "devtools")]
-@@ -129,7 +132,11 @@
+@@ -129,9 +133,15 @@
      pub auth_cache: RwLock<AuthCache>,
      pub cors_cache: RwLock<CorsCache>,
      pub history_states: RwLock<FxHashMap<HistoryStateId, Vec<u8>>>,
@@ -3110,8 +3641,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    pub firefox_client: ServoClient,
      pub override_manager: CertificateErrorOverrideManager,
      pub embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
++    /// (kweb) Whose data this is.
++    pub set: net_traits::site_data::Set,
  }
-@@ -163,11 +170,12 @@
+ 
+ impl HttpState {
+@@ -163,11 +173,12 @@
      async fn request_authentication(
          &self,
          request: &Request,
@@ -3126,7 +3661,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          // If this is not actually a navigation request return None.
          if request.mode != RequestMode::Navigate {
-@@ -178,8 +186,11 @@
+@@ -178,8 +189,11 @@
          self.embedder_proxy
              .send(NetToEmbedderMsg::RequestAuthentication(
                  webview_id,
@@ -3139,7 +3674,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  sender,
              ));
          receiver.await.ok()?
-@@ -203,9 +214,20 @@
+@@ -203,9 +217,20 @@
              Destination::Document | Destination::Frame | Destination::IFrame => {
                  DOCUMENT_ACCEPT_HEADER_VALUE
              },
@@ -3163,7 +3698,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Destination::Json => HeaderValue::from_static("application/json,*/*;q=0.5"),
              Destination::Style => HeaderValue::from_static("text/css,*/*;q=0.1"),
              Destination::Text => HeaderValue::from_static("text/plain,*/*;q=0.5"),
-@@ -362,22 +384,273 @@
+@@ -362,22 +387,273 @@
      url: &ServoUrl,
      headers: &mut HeaderMap,
      cookie_jar: &RwLock<CookieStorage>,
@@ -3442,7 +3977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  }
  
-@@ -385,6 +658,7 @@
+@@ -385,6 +661,7 @@
      url: &ServoUrl,
      headers: &HeaderMap,
      cookie_jar: &RwLock<CookieStorage>,
@@ -3450,7 +3985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  ) {
      for cookie in headers.get_all(header::SET_COOKIE) {
          let cookie_bytes = cookie.as_bytes();
-@@ -392,7 +666,7 @@
+@@ -392,7 +669,7 @@
              continue;
          }
          if let Ok(cookie_str) = std::str::from_utf8(cookie_bytes) {
@@ -3459,7 +3994,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
      }
  }
-@@ -432,21 +706,32 @@
+@@ -432,21 +709,32 @@
      }
  }
  
@@ -3505,7 +4040,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  /// Messages from the IPC route to the fetch worker,
-@@ -456,6 +741,8 @@
+@@ -456,6 +744,8 @@
      Chunk(GenericSharedMemory),
      /// Body is done.
      Done,
@@ -3514,7 +4049,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  /// The stream side of the body passed to hyper.
-@@ -504,6 +791,19 @@
+@@ -504,6 +794,19 @@
              },
          }
      }
@@ -3534,7 +4069,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  fn request_body_stream_closed_error(action: &str) -> NetworkError {
-@@ -529,12 +829,69 @@
+@@ -529,12 +832,69 @@
  
  const FRAGMENT: &AsciiSet = &CONTROLS.add(b'|').add(b'{').add(b'}');
  
@@ -3604,7 +4139,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      body_sender: Option<StdArc<Mutex<Option<IpcSender<BodyChunkRequest>>>>>,
      request_id: Option<&Uuid>,
      context: &FetchContext,
-@@ -551,6 +908,17 @@
+@@ -551,6 +911,17 @@
          )
      };
  
@@ -3622,7 +4157,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let method = &fetch_params.request.method;
      let source_is_null = fetch_params
          .request
-@@ -565,6 +933,10 @@
+@@ -565,6 +936,10 @@
      // https://url.spec.whatwg.org/#percent-encoded-bytes
      let encoded_url = utf8_percent_encode(url.as_str(), FRAGMENT).to_string();
  
@@ -3633,7 +4168,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let request = if let Some(chunk_requester) = body_sender {
          let (sink, stream) = if source_is_null {
              // Step 4.2 of https://fetch.spec.whatwg.org/#concept-http-network-fetch
-@@ -597,6 +969,7 @@
+@@ -597,6 +972,7 @@
  
          let body = match stream {
              BodyStream::Chunked(receiver) => {
@@ -3641,7 +4176,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let stream = ReceiverStream::new(receiver);
                  BoxBody::new(http_body_util::StreamBody::new(stream))
              },
-@@ -609,10 +982,17 @@
+@@ -609,10 +985,17 @@
                              body.extend_from_slice(&bytes);
                          },
                          Some(BodyChunk::Done) => break,
@@ -3661,7 +4196,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              },
          };
          HyperRequest::builder()
-@@ -630,6 +1010,24 @@
+@@ -630,6 +1013,24 @@
              )
      };
  
@@ -3686,7 +4221,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // TODO(#21261) connect_start: set if a persistent connection is *not* used and the last non-redirected
      // fetch passes the timing allow check
      let connect_start = CrossProcessInstant::now();
-@@ -647,12 +1045,6 @@
+@@ -647,12 +1048,6 @@
              .set_attribute(ResourceAttribute::SecureConnectionStart);
      }
  
@@ -3699,7 +4234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let connect_end = CrossProcessInstant::now();
      fetch_params
          .timing_info
-@@ -677,11 +1069,14 @@
+@@ -677,11 +1072,14 @@
      fetch_params
          .timing_info
          .set_attribute(ResourceAttribute::RequestStart);
@@ -3717,7 +4252,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              #[cfg(feature = "devtools")]
              let msg = if let Some(request_id) = request_id {
                  let send_end = CrossProcessInstant::now();
-@@ -724,7 +1119,11 @@
+@@ -724,7 +1122,11 @@
              };
  
              future::ready(Ok((
@@ -3730,7 +4265,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  #[cfg(feature = "devtools")]
                  msg,
                  #[cfg(not(feature = "devtools"))]
-@@ -794,7 +1193,8 @@
+@@ -794,7 +1196,8 @@
          body_port,
          Box::new(move |message| {
              info!("Received message");
@@ -3740,7 +4275,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  BodyChunkResponse::Chunk(bytes) => bytes,
                  BodyChunkResponse::Done => {
                      // Step 2.2.2. If fetchParams’s process request end-of-body is non-null,
-@@ -822,7 +1222,7 @@
+@@ -822,7 +1225,7 @@
                          );
                      }
                      if let Some(sink) = sink.take() {
@@ -3749,7 +4284,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      }
  
                      return;
-@@ -896,56 +1296,26 @@
+@@ -896,56 +1299,26 @@
      // Step 1. Let request be fetchParams’s request.
      let request = &mut fetch_params.request;
  
@@ -3820,7 +4355,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 4. If response is null, then:
      if response.is_none() {
-@@ -999,6 +1369,18 @@
+@@ -999,6 +1372,18 @@
          )
          .await;
  
@@ -3839,7 +4374,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // Step 4.4. If request’s response tainting is "cors" and a CORS check for request
          // and response returns failure, then return a network error.
          if cors_flag && cors_check(&fetch_params.request, &fetch_result).is_err() {
-@@ -1007,7 +1389,15 @@
+@@ -1007,7 +1392,15 @@
  
          // Step 4.5. If the TAO check for request and response returns failure,
          // then set request’s timing allow failed flag.
@@ -3856,7 +4391,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              fetch_params.timing_info.inner().mark_timing_check_failed();
          }
          fetch_result.return_internal = false;
-@@ -1060,7 +1450,10 @@
+@@ -1060,7 +1453,10 @@
              RedirectMode::Manual => {
                  // Step 6.3."manual".1. If request’s mode is "navigate", then set fetchParams’s controller’s
                  // next manual redirect steps to run HTTP-redirect fetch given fetchParams and response.
@@ -3868,7 +4403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      // TODO: We don't implement Fetch controller. Instead, we update the location url
                      // of the response here and don't call `http_redirect_fetch`. That's get called later.
                      // Once we have a fetch controller here, we should update the code as specced.
-@@ -1419,11 +1812,15 @@
+@@ -1419,11 +1815,15 @@
                  fetch_params.timing_info.clone(),
              ),
          );
@@ -3884,7 +4419,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 8.3: Let includeCredentials be true if one of:
      let include_credentials = match http_request.credentials_mode {
          // request’s credentials mode is "include"
-@@ -1518,7 +1915,9 @@
+@@ -1518,7 +1918,9 @@
          Referrer::Client(ref http_request_referrer) => {
              // Step 8.11.1: Let referrerValue be httpRequest’s referrer, serialized and isomorphic
              // encoded.
@@ -3895,7 +4430,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  // Step 8.11.2: Append (`Referer`, referrerValue) to httpRequest’s header list.
                  http_request.headers.typed_insert(referer);
              } else {
-@@ -1548,9 +1947,52 @@
+@@ -1548,9 +1950,52 @@
      // Step 8.15: If httpRequest’s header list does not contain `User-Agent`, then user agents
      // should append (`User-Agent`, default `User-Agent` value) to httpRequest’s header list.
      if !http_request.headers.contains_key(header::USER_AGENT) {
@@ -3951,7 +4486,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  
      // Steps 8.16 to 8.18
-@@ -1579,37 +2021,26 @@
+@@ -1579,37 +2024,26 @@
          // Substep 1
          // TODO http://mxr.mozilla.org/servo/source/components/net/http_loader.rs#504
          // XXXManishearth http_loader has block_cookies: support content blocking here too
@@ -4001,16 +4536,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              }
          }
      }
-@@ -1639,7 +2070,7 @@
+@@ -1639,7 +2073,9 @@
              // Step 10.2 Let forwardResponse be the result of running HTTP-network fetch given httpFetchParams,
              // includeCredentials, and isNewConnectionFetch.
              drop(cache_guard);
 -            let forward_response =
++            // (kweb) (What `Clear-Site-Data` has forgotten since is not kept.)
++            let since = context.state.http_cache.now();
 +            let mut forward_response =
                  http_network_fetch(http_fetch_params, include_credentials, done_chan, context)
                      .await;
  
-@@ -1678,14 +2109,29 @@
+@@ -1678,14 +2114,29 @@
                          response.cache_state = CacheState::Validated;
                      },
                      // The validated entry was no longer in the cache when we expected it to be.
@@ -4041,8 +4578,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              if response.is_none() {
                  // Step 10.5.1 Set response to forwardResponse.
                  let forward_response = response.insert(forward_response);
-@@ -1698,7 +2144,12 @@
-                     cache_guard.insert(http_request, forward_response);
+@@ -1695,10 +2146,20 @@
+                 if http_request.cache_mode != CacheMode::NoStore {
+                     // Step 10.5.2 Store httpRequest and forwardResponse in httpCache, as per the
+                     //             "Storing Responses in Caches" chapter of HTTP Caching.
+-                    cache_guard.insert(http_request, forward_response);
++                    context.state.http_cache.keep(
++                        cache_guard,
++                        http_request,
++                        forward_response,
++                        since,
++                    );
                  }
              }
 -            false
@@ -4055,7 +4601,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          } else {
              true
          }
-@@ -1709,12 +2160,38 @@
+@@ -1709,12 +2170,42 @@
          // we must wait for it to finish in case it is still receiving from the network.
          // Note: this means only the fetch from which the original network response originated
          // will be able to stream it; all others receive a cached response in one chunk.
@@ -4066,13 +4612,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            http_request.headers.remove(header::IF_NONE_MATCH);
 +            http_request.headers.remove(header::IF_MODIFIED_SINCE);
 +            let request_key = CacheKey::new(http_request);
++            let since = context.state.http_cache.now();
 +            let whole =
 +                http_network_fetch(http_fetch_params, include_credentials, done_chan, context)
 +                    .await;
 +            let http_request = &http_fetch_params.request;
 +            if http_request.cache_mode != CacheMode::NoStore {
 +                let entry = context.state.http_cache.get_or_guard(request_key).await;
-+                entry.insert(http_request, &whole);
++                context
++                    .state
++                    .http_cache
++                    .keep(entry, http_request, &whole, since);
 +            }
 +            response = Some(whole);
 +        }
@@ -4095,7 +4645,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 11. Set response’s URL list to a clone of httpRequest’s URL list.
      response.url_list = http_request
          .url_list
-@@ -1735,14 +2212,70 @@
+@@ -1735,14 +2226,70 @@
      // TODO(#33616): Figure out what to do with request window objects
      // NOTE: Requiring a WWW-Authenticate header here is ad-hoc, but seems to match what other browsers are
      // doing. See Step 14.1.
@@ -4171,7 +4721,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          // Step 14.2 If request’s body is non-null, then:
          // “If request’s body’s source is null, then return a network error.”
-@@ -1753,33 +2286,7 @@
+@@ -1753,33 +2300,7 @@
          {
              return Response::network_error(NetworkError::ConnectionFailure);
          }
@@ -4206,7 +4756,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          // Make sure this is set to None,
          // since we're about to start a new `http_network_or_cache_fetch`.
-@@ -1797,60 +2304,9 @@
+@@ -1797,60 +2318,9 @@
      }
  
      // Step 15. If response’s status is 407, then:
@@ -4270,7 +4820,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // TODO(#33616): Step 16. If all of the following are true:
      // * response’s status is 421
-@@ -1968,6 +2424,44 @@
+@@ -1968,6 +2438,44 @@
      guard_result
  }
  
@@ -4315,7 +4865,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  /// The cached (stale) response has already been returned to the caller; here we
  /// fire off an independent fetch whose only purpose is to refresh the stored response.
  fn spawn_stale_while_revalidate(
-@@ -2006,7 +2500,13 @@
+@@ -2006,7 +2514,13 @@
  
  /// Wait for a cached response from channel.
  /// Happens when a fetch gets a cache hit, and the resource is pending completion from the network.
@@ -4330,7 +4880,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      if let Some(ref mut ch) = *done_chan {
          // The cache constructed a response with a body of ResponseBody::Receiving.
          // We wait for the response in the cache to "finish",
-@@ -2027,6 +2527,9 @@
+@@ -2021,12 +2535,20 @@
+                     // The response was cancelled while the fetch was ongoing.
+                     break;
+                 },
+-                None => panic!("HTTP cache should always send Done or Cancelled"),
++                // (kweb) Its entry is out of the cache (pushed out, all of it cleared, or its
++                // site's `Clear-Site-Data`): asked for anew.
++                None => {
++                    *done_chan = None;
++                    return false;
++                },
+             }
+         }
      }
      // Set done_chan back to None, it's cache-related usefulness ends here.
      *done_chan = None;
@@ -4340,17 +4902,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  /// <https://fetch.spec.whatwg.org/#cross-origin-resource-policy-check>
-@@ -2193,6 +2696,9 @@
+@@ -2193,6 +2715,12 @@
  
      // Step 1: Let request be fetchParams’s request.
      let request = &mut fetch_params.request;
 +    // (kweb) Which cookies the answer may set (below).
 +    let cookies_from =
 +        net_traits::cookie_sites::Asked::from(&*request).may_set(&request.current_url());
++    // (kweb) And, if it says `Clear-Site-Data`, do away with.
++    let may_clear =
++        net_traits::cookie_sites::Asked::from(&*request).may_clear(&request.current_url());
  
      // TODO Step 2. If request’s client is offline, then return a network error.
  
-@@ -2244,10 +2750,20 @@
+@@ -2244,10 +2772,20 @@
                  )
              };
  
@@ -4371,7 +4936,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              );
              tls_config.alpn_protocols = vec!["http/1.1".into()];
  
-@@ -2284,16 +2800,42 @@
+@@ -2284,16 +2822,42 @@
                  fetch_params,
                  &context.state.client,
                  &url,
@@ -4416,7 +4981,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              };
              (response_stream, msg)
          },
-@@ -2358,6 +2900,48 @@
+@@ -2358,6 +2922,48 @@
      response.referrer = request.referrer.to_url().cloned();
      response.referrer_policy = request.referrer_policy;
  
@@ -4465,7 +5030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let response_body = response.body.clone();
  
      // We're about to spawn a future to be waited on here
-@@ -2414,12 +2998,43 @@
+@@ -2414,12 +3020,43 @@
      let _ = done_sender.send(Data::ContentLength(prealloc_size));
      *response_body.lock() = ResponseBody::Receiving(Vec::with_capacity(prealloc_size));
      let response_body2 = response_body.clone();
@@ -4511,7 +5076,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      *response_body_accumulator.lock() = ResponseBody::Done(vec![]);
                      let _ = done_sender.send(Data::Cancelled);
                      return future::ready(Err(std::io::Error::new(
-@@ -2442,6 +3057,7 @@
+@@ -2442,6 +3079,7 @@
                  };
                  // This allocation may be retained by the http-cache.
                  completed_body.shrink_to_fit();
@@ -4519,7 +5084,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  // If devtools is disabled avoid cloning, since the result would
                  // be unused anyway.
                  #[cfg(feature = "devtools")]
-@@ -2455,6 +3071,8 @@
+@@ -2455,6 +3093,8 @@
                  } else {
                      None
                  };
@@ -4528,7 +5093,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  *body = ResponseBody::Done(completed_body);
                  #[cfg(feature = "devtools")]
                  send_response_values_to_devtools(
-@@ -2466,16 +3084,39 @@
+@@ -2466,16 +3106,39 @@
                      devtools_chan,
                  );
                  timing_ptr2.set_attribute(ResourceAttribute::ResponseEnd);
@@ -4568,7 +5133,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  }
                  debug!("finished response for {:?}", url2);
                  let mut body = response_body2.lock();
-@@ -2485,6 +3126,9 @@
+@@ -2485,6 +3148,9 @@
                  };
                  *body = ResponseBody::Done(completed_body);
                  timing_ptr3.set_attribute(ResourceAttribute::ResponseEnd);
@@ -4578,7 +5143,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  let _ = done_sender3.send(Data::Done);
              }),
      );
-@@ -2506,8 +3150,13 @@
+@@ -2506,8 +3172,13 @@
  
      // TODO this step isn't possible yet
      // Step 15
@@ -4594,7 +5159,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
      context
          .state
-@@ -2569,6 +3218,9 @@
+@@ -2515,6 +3186,11 @@
+         .write()
+         .update_hsts_list_from_response(&url, &response.headers);
+ 
++    // (kweb) https://w3c.github.io/webappsec-clear-site-data/#fetch-integration
++    if credentials_flag && is_url_potentially_trustworthy(&context.protocols, &url) {
++        crate::clear_site_data::heed(&response.headers, &url, may_clear, &context.state).await;
++    }
++
+     // TODO these steps
+     // Step 16
+     // Substep 1
+@@ -2569,6 +3245,9 @@
      preflight
          .headers
          .insert(ACCEPT, HeaderValue::from_static("*/*"));
@@ -4604,7 +5181,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 3. Append (`Access-Control-Request-Method`, request’s method) to preflight’s header list.
      preflight
-@@ -2919,8 +3571,24 @@
+@@ -2919,8 +3598,24 @@
      set_the_sec_fetch_user_header(r);
  }
  
@@ -4629,7 +5206,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      match http_request.cache_mode {
          // Step 8.16: If httpRequest’s cache mode is "default" and httpRequest’s header list
          // contains `If-Modified-Since`, `If-None-Match`, `If-Unmodified-Since`, `If-Match`, or
-@@ -2938,7 +3606,12 @@
+@@ -2938,7 +3633,12 @@
          // header list.
          // TODO: Implement request's prevent no-cache cache-control header modification flag
          // https://fetch.spec.whatwg.org/#no-cache-prevent-cache-control
@@ -4643,7 +5220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              http_request
                  .headers
                  .typed_insert(CacheControl::new().with_max_age(Duration::from_secs(0)));
-@@ -2996,9 +3669,12 @@
+@@ -2996,9 +3696,12 @@
  fn set_the_sec_fetch_site_header(r: &mut Request) {
      // The webappsec spec seems to have a similar issue as
      // https://github.com/whatwg/fetch/issues/1773
@@ -4658,7 +5235,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 1. Assert: r’s current url is a potentially trustworthy URL.
      debug_assert!(r.current_url().is_potentially_trustworthy());
-@@ -3007,8 +3683,19 @@
+@@ -3007,8 +3710,19 @@
      // Step 3. Set header’s value to same-origin.
      let mut header = SecFetchSite::SameOrigin;
  
@@ -4679,7 +5256,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 5. If header’s value is not none, then for each url in r’s url list:
      if header != SecFetchSite::None {
-@@ -3041,7 +3728,26 @@
+@@ -3041,7 +3755,26 @@
      debug_assert!(r.current_url().is_potentially_trustworthy());
  
      // Step 2. If r is not a navigation request, or if r’s user-activation is false, return.
@@ -6445,12 +7022,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/lib.rs b/servo-net/lib.rs
 --- a/servo-net/lib.rs
 +++ b/servo-net/lib.rs
-@@ -5,10 +5,13 @@
+@@ -5,10 +5,14 @@
  #![deny(unsafe_code)]
  
  pub mod async_runtime;
 +mod cbc;
 +pub mod certificates;
++mod clear_site_data;
  pub mod connector;
  pub mod cookie;
  pub mod cookie_storage;
@@ -6459,7 +7037,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  mod devtools;
  mod disk_cache;
  pub mod embedder;
-@@ -18,11 +21,18 @@
+@@ -18,11 +22,18 @@
  pub mod http_cache;
  pub mod http_loader;
  pub mod image_cache;
@@ -7034,10 +7612,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
  use cookie::Cookie;
  use embedder_traits::GenericEmbedderProxy;
-@@ -22,8 +23,9 @@
- use net_traits::pub_domains::public_suffix_list_size_of;
+@@ -19,11 +20,13 @@
+ use malloc_size_of_derive::MallocSizeOf;
+ use net_traits::blob_url_store::{BlobTokenCommunicator, parse_blob_url};
+ use net_traits::filemanager_thread::FileTokenCheck;
+-use net_traits::pub_domains::public_suffix_list_size_of;
++use net_traits::pub_domains::{public_suffix_list_size_of, registered_domain_name};
  use net_traits::request::{Destination, PreloadEntry, PreloadId, RequestBuilder, RequestId};
  use net_traits::response::{Response, ResponseInit};
++use net_traits::site_data::Set;
 +use net_traits::theirs::Shield;
  use net_traits::{
 -    AsyncRuntime, CookieData, CookieSource, CoreResourceMsg, CoreResourceThread,
@@ -7045,7 +7628,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      CustomResponseMediator, DiscardFetch, FetchChannels, FetchTaskTarget, NetworkError,
      ResourceFetchTiming, ResourceThreads, ResourceTimingType, WebSocketDomAction,
      WebSocketNetworkEvent,
-@@ -164,6 +166,7 @@
+@@ -114,6 +117,7 @@
+         ca_certificates,
+         ignore_certificate_errors,
+         protocols,
++        String::new(),
+     );
+     (
+         ResourceThreads::new(public_core),
+@@ -133,6 +137,8 @@
+     ca_certificates: CACertificates<'static>,
+     ignore_certificate_errors: bool,
+     protocols: Arc<ProtocolRegistry>,
++    // (kweb) The container whose they are; empty: none.
++    container: String,
+ ) -> (CoreResourceThread, CoreResourceThread) {
+     let (public_setup_chan, public_setup_port) = generic_channel::channel().unwrap();
+     let (private_setup_chan, private_setup_port) = generic_channel::channel().unwrap();
+@@ -159,11 +165,13 @@
+             let mut channel_manager = ResourceChannelManager {
+                 resource_manager,
+                 config_dir,
++                container,
+                 ca_certificates,
+                 ignore_certificate_errors,
                  cancellation_listeners: Default::default(),
              };
  
@@ -7053,7 +7659,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              mem_profiler_chan.run_with_memory_reporting(
                  || {
                      channel_manager.start(
-@@ -176,7 +179,12 @@
+@@ -176,7 +184,12 @@
                          embedder_proxy,
                      )
                  },
@@ -7067,9 +7673,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  report_chan,
                  CoreResourceMsg::CollectMemoryReport,
              );
-@@ -200,29 +208,38 @@
+@@ -188,6 +201,8 @@
+ struct ResourceChannelManager {
+     resource_manager: CoreResourceManager,
+     config_dir: Option<PathBuf>,
++    /// (kweb) See `new_core_resource_thread`.
++    container: String,
+     ca_certificates: CACertificates<'static>,
+     ignore_certificate_errors: bool,
+     cancellation_listeners: FxHashMap<RequestId, Weak<CancellationListener>>,
+@@ -199,32 +214,46 @@
+     ca_certificates: CACertificates<'static>,
      ignore_certificate_errors: bool,
      embedder_proxy: GenericEmbedderProxy<NetToEmbedderMsg>,
++    container: String,
  ) -> (Arc<HttpState>, Arc<HttpState>) {
 -    let auth_cache = config_dir
 -        .and_then(|config_dir| servo_base::read_json_from_file(config_dir, "auth_cache.json").ok())
@@ -7121,8 +7738,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        ),
          override_manager,
          embedder_proxy: embedder_proxy.clone(),
++        set: Set {
++            private: false,
++            container: container.clone(),
++        },
      };
-@@ -235,16 +252,68 @@
+ 
+     let override_manager = CertificateErrorOverrideManager::new();
+@@ -235,16 +264,72 @@
          cors_cache: RwLock::new(CorsCache::default()),
          history_states: RwLock::new(FxHashMap::default()),
          http_cache: HttpCache::new(HttpCacheAssignment::Private),
@@ -7141,6 +7764,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        ),
          override_manager,
          embedder_proxy,
++        set: Set {
++            private: true,
++            container,
++        },
      };
  
 -    (Arc::new(http_state), Arc::new(private_http_state))
@@ -7197,7 +7824,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  }
  
  impl ResourceChannelManager {
-@@ -305,7 +374,10 @@
+@@ -264,6 +349,7 @@
+             self.ca_certificates.clone(),
+             self.ignore_certificate_errors,
+             embedder_proxy,
++            self.container.clone(),
+         );
+ 
+         let mut rx_set = GenericReceiverSet::new();
+@@ -305,7 +391,10 @@
                                  .filemanager
                                  .get_token_for_file(&refresh_request.blob_id, true)
                              else {
@@ -7209,7 +7844,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                              };
                              let _ = refresh_request.new_token_sender.send(refreshed_token);
                          } else if id == reporter_id {
-@@ -398,6 +470,18 @@
+@@ -398,6 +487,18 @@
                  FetchChannels::ResponseMsg(sender) => {
                      let cancellation_listener =
                          self.get_or_create_cancellation_listener(request_builder.id);
@@ -7228,7 +7863,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      self.resource_manager.fetch(
                          request_builder,
                          None,
-@@ -423,14 +507,26 @@
+@@ -423,14 +524,26 @@
                          protocols,
                      )
                  },
@@ -7263,7 +7898,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              },
              CoreResourceMsg::Cancel(request_ids) => {
                  for cancellation_listener in request_ids
-@@ -456,6 +552,10 @@
+@@ -456,6 +569,10 @@
                      .cookie_jar
                      .write()
                      .clear_storage(request.as_ref());
@@ -7274,7 +7909,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  if let Some(sender) = sender {
                      let _ = sender.send(());
                  }
-@@ -471,6 +571,17 @@
+@@ -471,6 +588,17 @@
              CoreResourceMsg::FetchRedirect(request_builder, res_init, sender) => {
                  let cancellation_listener =
                      self.get_or_create_cancellation_listener(request_builder.id);
@@ -7292,7 +7927,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  self.resource_manager.fetch(
                      request_builder,
                      Some(res_init),
-@@ -484,28 +595,32 @@
+@@ -484,28 +612,32 @@
                  self.resource_manager.set_cookie_for_url(
                      &request,
                      cookie.into_inner().to_owned(),
@@ -7331,7 +7966,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      http_state,
                  );
                  http_state
-@@ -513,35 +628,35 @@
+@@ -513,35 +645,35 @@
                      .read()
                      .send_response(cookie_store_id, CookieData::Set(Ok(())));
              },
@@ -7374,7 +8009,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      .into_iter()
                      .map(Serde)
                      .collect();
-@@ -550,8 +665,9 @@
+@@ -550,8 +682,9 @@
              CoreResourceMsg::EmbedderGetCookiesForUrl(operation_id, url, source) => {
                  let mut cookie_jar = http_state.cookie_jar.write();
                  cookie_jar.remove_expired_cookies_for_url(&url);
@@ -7386,7 +8021,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  http_state.embedder_proxy.send(
                      NetToEmbedderMsg::EmbedderCookieOperationResponseWithCookies(
                          operation_id,
-@@ -563,7 +679,7 @@
+@@ -563,7 +696,7 @@
                  self.resource_manager.set_cookie_for_url(
                      &url,
                      cookie.into_inner(),
@@ -7395,7 +8030,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      http_state,
                  );
                  http_state
-@@ -588,11 +704,11 @@
+@@ -588,11 +721,11 @@
                          operation_id,
                      ));
              },
@@ -7409,7 +8044,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              },
              CoreResourceMsg::RemoveCookieListener(cookie_store_id) => {
                  http_state
-@@ -610,6 +726,18 @@
+@@ -610,6 +743,18 @@
                  cookie_jar.remove_all_expired_cookies();
                  sender.send_or_ignore(cookie_jar.cookie_site_descriptors());
              },
@@ -7428,7 +8063,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              CoreResourceMsg::GetHistoryState(history_state_id, consumer) => {
                  let history_states = http_state.history_states.read();
                  consumer.send_or_ignore(history_states.get(&history_state_id).cloned());
-@@ -651,10 +779,15 @@
+@@ -651,10 +796,15 @@
              },
              CoreResourceMsg::Exit(sender) => {
                  if let Some(ref config_dir) = self.config_dir {
@@ -7448,7 +8083,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                      let hsts = http_state.hsts_list.read();
                      servo_base::write_json_to_file(&*hsts, config_dir, "hsts_list.json");
                  }
-@@ -679,25 +812,11 @@
+@@ -679,33 +829,32 @@
      }
  }
  
@@ -7456,29 +8091,38 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 -pub struct AuthCacheEntry {
 -    pub user_name: String,
 -    pub password: String,
--}
--
++/// (kweb) What the user has signed in with at servers that ask for it themselves, by origin
++/// (`signin.rs`).
++#[derive(Clone, Debug, Default, MallocSizeOf)]
++pub struct AuthCache {
++    pub entries: HashMap<String, crate::signin::SignedIn>,
+ }
+ 
 -impl Default for AuthCache {
 -    fn default() -> Self {
 -        Self {
 -            version: 1,
 -            entries: HashMap::new(),
 -        }
--    }
--}
--
--#[derive(Clone, Debug, Deserialize, Serialize, MallocSizeOf)]
-+/// (kweb) What the user has signed in with at servers that ask for it themselves, by origin
-+/// (`signin.rs`).
-+#[derive(Clone, Debug, Default, MallocSizeOf)]
- pub struct AuthCache {
--    pub version: u32,
--    pub entries: HashMap<String, AuthCacheEntry>,
-+    pub entries: HashMap<String, crate::signin::SignedIn>,
++impl AuthCache {
++    /// Those of all hosts of the site this address is of.
++    pub(crate) fn forget_site_of(&mut self, url: &ServoUrl) {
++        let site = registered_domain_name(url);
++        self.entries.retain(|origin, _| {
++            ServoUrl::parse(origin).is_ok_and(|origin| registered_domain_name(&origin) != site)
++        });
+     }
  }
  
+-#[derive(Clone, Debug, Deserialize, Serialize, MallocSizeOf)]
+-pub struct AuthCache {
+-    pub version: u32,
+-    pub entries: HashMap<String, AuthCacheEntry>,
+-}
+-
  #[cfg(feature = "devtools")]
-@@ -706,6 +825,9 @@
+ type DevtoolsMessage = devtools_traits::DevtoolsControlMsg;
+ 
  #[cfg(not(feature = "devtools"))]
  type DevtoolsMessage = ();
  
@@ -7488,7 +8132,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  pub struct CoreResourceManager {
      devtools_sender: Option<crossbeam_channel::Sender<DevtoolsMessage>>,
      sw_managers: HashMap<ImmutableOrigin, GenericSender<CustomResponseMediator>>,
-@@ -744,6 +866,25 @@
+@@ -744,6 +893,25 @@
          preload_id: PreloadId,
          response: Response,
      ) {
@@ -7514,7 +8158,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // https://html.spec.whatwg.org/multipage/#preload
          // Step 11.1. If bodyBytes is a byte sequence, then set response's body to bodyBytes as a body.
          // Step 11.2. Otherwise, set response to a network error.
-@@ -770,12 +911,12 @@
+@@ -770,12 +938,12 @@
          &mut self,
          request: &ServoUrl,
          cookie: Cookie<'static>,
@@ -7530,7 +8174,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
      }
  
-@@ -811,6 +952,12 @@
+@@ -811,6 +979,12 @@
              "blob" => {
                  if let Some(token) = request.current_url_with_blob_claim().token() {
                      (FileTokenCheck::Required(token.token), Some(token.file_id))
@@ -7543,7 +8187,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  } else if let Ok(id) = parse_blob_url(&url) {
                      // See https://github.com/servo/servo/issues/25226
                      log::warn!(
-@@ -830,8 +977,9 @@
+@@ -830,8 +1004,9 @@
          let preloaded_resources = self.preloaded_resources.clone();
          if let Some(ref preload_id) = request.preload_id {
              let mut preloaded_resources = self.preloaded_resources.lock().unwrap();
@@ -9336,7 +9980,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/tests/main.rs b/servo-net/tests/main.rs
 --- a/servo-net/tests/main.rs
 +++ b/servo-net/tests/main.rs
-@@ -117,11 +117,24 @@
+@@ -117,13 +117,27 @@
          cors_cache: RwLock::new(net::fetch::cors_cache::CorsCache::default()),
          history_states: RwLock::new(FxHashMap::default()),
          http_cache: net::http_cache::HttpCache::new(net::http_cache::HttpCacheAssignment::Public),
@@ -9365,7 +10009,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        ),
          override_manager,
          embedder_proxy: fc.unwrap_or_else(|| create_generic_embedder_proxy()),
++        set: Default::default(),
      }
+ }
+ 
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/tests/resource_thread.rs b/servo-net/tests/resource_thread.rs
+--- a/servo-net/tests/resource_thread.rs
++++ b/servo-net/tests/resource_thread.rs
+@@ -33,6 +33,7 @@
+         CACertificates::Default,
+         false, /* ignore_certificate_errors */
+         std::sync::Arc::new(ProtocolRegistry::default()),
++        String::new(),
+     );
+     resource_thread.send(CoreResourceMsg::Exit(sender)).unwrap();
+     receiver.recv().unwrap();
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/websocket_loader.rs b/servo-net/websocket_loader.rs
 --- a/servo-net/websocket_loader.rs
 +++ b/servo-net/websocket_loader.rs
@@ -9378,7 +10036,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
  use servo_base::generic_channel::CallbackSetter;
  use servo_url::ServoUrl;
-@@ -38,7 +38,7 @@
+@@ -38,10 +38,11 @@
  use tungstenite::{ClientRequestBuilder, Message};
  
  use crate::async_runtime::spawn_task;
@@ -9387,7 +10045,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  use crate::cookie::ServoCookie;
  use crate::hosts::replace_host;
  use crate::http_loader::HttpState;
-@@ -103,7 +103,10 @@
++use crate::protocols::is_url_potentially_trustworthy;
+ 
+ /// Create a Request object for the initial HTTP request.
+ /// This request contains `Origin`, `Sec-WebSocket-Protocol`, `Authorization`,
+@@ -103,7 +104,10 @@
  
      let mut cookie_jar = http_state.cookie_jar.write();
      cookie_jar.remove_expired_cookies_for_url(&request.url);
@@ -9399,7 +10061,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          headers.insert("Cookie", HeaderValue::from_str(&cookie_list)?);
      }
  
-@@ -125,6 +128,7 @@
+@@ -125,6 +129,7 @@
      response: &Response,
      resource_url: &ServoUrl,
      protocols: &[String],
@@ -9407,7 +10069,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  ) -> Result<Option<String>, Error> {
      trace!("processing websocket http response for {}", resource_url);
      let mut protocol_in_use = None;
-@@ -147,9 +151,9 @@
+@@ -147,9 +152,9 @@
          }
          if let Ok(s) = std::str::from_utf8(cookie_bytes) &&
              let Some(cookie) =
@@ -9419,15 +10081,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          }
      }
  
-@@ -322,6 +326,7 @@
+@@ -322,6 +327,8 @@
      let mut dom_receiver = setup_dom_listener(dom_action_receiver, initiated_close.clone());
  
      let url = client.url();
 +    let cookies_from = net_traits::cookie_sites::Asked::from(client).may_set(&url);
++    let may_clear = net_traits::cookie_sites::Asked::from(client).may_clear(&url);
      let host = replace_host(url.host_str().expect("URL has no host"));
      let mut net_url = client.url().into_url();
      net_url
-@@ -337,8 +342,16 @@
+@@ -337,8 +344,16 @@
  
      // Race the entire connection attempt (including DNS, TCP and TLS) against
      // cancellation, so a stalled handshake cannot retain the DOM callback.
@@ -9446,7 +10109,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          let socket = try_socket.map_err(Error::Io)?;
          let connector = TlsConnector::from(Arc::new(tls_config));
  
-@@ -360,6 +373,16 @@
+@@ -360,6 +375,16 @@
  
          client_async_tls_with_connector_and_config(builder, socket, Some(connector), None).await
      };
@@ -9463,12 +10126,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      let (stream, response) = select! {
          biased;
          // No messages can be sent while CONNECTING, so the first DOM action
-@@ -368,7 +391,7 @@
+@@ -368,7 +393,11 @@
          result = connection => result?,
      };
  
 -    let protocol_in_use = process_ws_response(&http_state, &response, &url, protocols)?;
 +    let protocol_in_use = process_ws_response(&http_state, &response, &url, protocols, &cookies_from)?;
++    // (kweb) (The user's cookies went along.)
++    if is_url_potentially_trustworthy(&Default::default(), &url) {
++        crate::clear_site_data::heed(response.headers(), &url, may_clear, &http_state).await;
++    }
  
      if !initiated_close.load(Ordering::SeqCst) {
          if resource_event_sender

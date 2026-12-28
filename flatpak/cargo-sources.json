@@ -9128,19 +9128,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/servo-storage-traits/servo-storage-traits-0.9.0.crate",
-    "sha256": "97f4e7f57e434f65c07a0f284614501f76faa070c4e3c903a7e8c6213ccd3a17",
-    "dest": "cargo/vendor/servo-storage-traits-0.9.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"97f4e7f57e434f65c07a0f284614501f76faa070c4e3c903a7e8c6213ccd3a17\", \"files\": {}}",
-    "dest": "cargo/vendor/servo-storage-traits-0.9.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/servo-timers/servo-timers-0.9.0.crate",
     "sha256": "41d4df57bface31c1dfa2bc548f6cecca025e315a67895b5901dabae274ef08d",
     "dest": "cargo/vendor/servo-timers-0.9.0"

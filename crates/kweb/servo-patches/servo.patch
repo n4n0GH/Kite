@@ -1,7 +1,15 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/lib.rs b/servo/lib.rs
 --- a/servo/lib.rs
 +++ b/servo/lib.rs
-@@ -116,8 +116,13 @@
+@@ -58,6 +58,7 @@
+ mod responders;
+ mod servo;
+ mod servo_delegate;
++mod site_data_cleaner;
+ mod site_data_manager;
+ mod user_content_manager;
+ mod webview;
+@@ -116,8 +117,13 @@
  pub use crate::geolocation_delegate::{GeolocationDelegate, PositionRequest, PositionWatch};
  pub use crate::network_manager::{CacheEntry, NetworkManager};
  #[cfg(feature = "multiprocess")]
@@ -89,7 +97,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
                          pipeline_id,
                          constellation_proxy: self.constellation_proxy.clone(),
                          response_sent: false,
-@@ -1080,6 +1105,46 @@
+@@ -1080,6 +1105,47 @@
          });
  
          let protocols = Arc::new(protocols);
@@ -121,6 +129,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
 +                    net::connector::CACertificates::default(),
 +                    ignore_certificate_errors,
 +                    protocols.clone(),
++                    name.to_owned(),
 +                );
 +                let storage = new_storage_thread_group(
 +                    mem_profiler_chan.clone(),
@@ -136,7 +145,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          let (public_resource_threads, private_resource_threads, async_runtime) =
              new_resource_threads(
                  devtools_sender.clone(),
-@@ -1092,11 +1157,25 @@
+@@ -1092,10 +1158,29 @@
                  protocols.clone(),
              );
  
@@ -149,7 +158,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
              opts.config_dir.clone(),
              opts.temporary_storage,
 +            "public",
-         );
++        );
 +        // (kweb) Its files (the registry of the private pages' storage, their IndexedDB
 +        // databases) in the folder the embedder gave for them and removes afterwards
 +        // (`set_private_storage_folder`); without one in a temporary folder, as before.
@@ -160,10 +169,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
 +            ),
 +            None => new_storage_thread_group(mem_profiler_chan.clone(), None, true, "private"),
 +        };
++        crate::site_data_cleaner::start(
++            public_storage_threads.clone(),
++            private_storage_threads.clone(),
++            constellation_proxy.sender(),
+         );
  
          create_constellation(
-             embedder_to_constellation_receiver,
-@@ -1114,6 +1193,7 @@
+@@ -1114,6 +1199,7 @@
              async_runtime,
              public_storage_threads.clone(),
              private_storage_threads.clone(),
@@ -171,7 +184,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          );
  
          net::connector::prewarm_tls();
-@@ -1190,6 +1270,15 @@
+@@ -1190,6 +1276,15 @@
          log::set_max_level(filter);
      }
  
@@ -187,7 +200,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
      pub fn create_memory_report(&self, snd: GenericCallback<MemoryReportResult>) {
          self.0
              .constellation_proxy
-@@ -1309,8 +1398,9 @@
+@@ -1309,8 +1404,9 @@
          event_loop_waker_clone.wake();
      };
  
@@ -199,7 +212,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
      let cross_process_paint_api = CrossProcessPaintApi::new(generic_callback);
      let paint_proxy = PaintProxy {
          sender,
-@@ -1339,6 +1429,7 @@
+@@ -1339,6 +1435,7 @@
      async_runtime: Box<dyn net_traits::AsyncRuntime>,
      public_storage_threads: StorageThreads,
      private_storage_threads: StorageThreads,
@@ -207,7 +220,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  ) {
      // Global configuration options, parsed from the command line.
      let opts = opts::get();
-@@ -1367,6 +1458,7 @@
+@@ -1367,6 +1464,7 @@
          private_resource_threads,
          public_storage_threads,
          private_storage_threads,
@@ -215,7 +228,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          time_profiler_chan,
          mem_profiler_chan,
          #[cfg(feature = "webxr")]
-@@ -1376,8 +1468,6 @@
+@@ -1376,8 +1474,6 @@
          #[cfg(feature = "webgl")]
          webgl_threads: Some(paint.webgl_threads()),
          webrender_external_image_id_manager: paint.webrender_external_image_id_manager(),
@@ -224,7 +237,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
          async_runtime,
          privileged_urls,
          wake_lock_provider: Box::new(DefaultWakeLockDelegate),
-@@ -1419,33 +1509,61 @@
+@@ -1419,33 +1515,61 @@
      }
  }
  
@@ -306,7 +319,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  
      // Enter the sandbox if necessary.
      if opts::get().sandbox {
-@@ -1453,53 +1571,103 @@
+@@ -1453,53 +1577,103 @@
      }
  
      let _js_engine_setup = script::init();
@@ -367,10 +380,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
 +        }
 +        let _ = thread.join();
 +    }
-+
-+    StyleThreadPool::shutdown();
  
 -            set_logger(
++    StyleThreadPool::shutdown();
++
 +    // Shut down the `FetchThread` if it had been started in the course of execution.
 +    FetchThread::exit();
 +}
@@ -448,6 +461,104 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/ser
  }
  
  #[cfg(all(
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/site_data_cleaner.rs b/servo/site_data_cleaner.rs
+--- a/servo/site_data_cleaner.rs
++++ b/servo/site_data_cleaner.rs
+@@ -0,0 +1,94 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) Does what a site's `Clear-Site-Data` asks for beside the network's own (cookies and the
++//! cache, which servo-net sees to itself): what scripts of its origin keep, in the set of threads
++//! the answer came to (private windows', a container's, all others'), and its pages that are kept
++//! for Back and Forward. One after another, on a thread of its own: each part is waited for.
++
++use std::sync::mpsc;
++
++use servo_constellation_traits::EmbedderToConstellationMessage;
++use crossbeam_channel::Sender;
++use net_traits::service_workers::keeper as service_workers;
++use net_traits::site_data::{self, Clearing};
++use storage_traits::StorageThreads;
++
++use crate::site_data_manager::CONTAINER_SETS;
++
++pub(crate) fn start(
++    public: StorageThreads,
++    private: StorageThreads,
++    constellation: Sender<EmbedderToConstellationMessage>,
++) {
++    let (sender, receiver) = mpsc::channel::<(Clearing, Box<dyn FnOnce() + Send>)>();
++    let begun = std::thread::Builder::new()
++        .name("SiteDataCleaner".to_owned())
++        .spawn(move || {
++            while let Ok((clearing, done)) = receiver.recv() {
++                let threads = if clearing.set.private {
++                    Some(private.clone())
++                } else if clearing.set.container.is_empty() {
++                    Some(public.clone())
++                } else {
++                    let sets = CONTAINER_SETS.lock().unwrap_or_else(|e| e.into_inner());
++                    sets.get(&clearing.set.container).map(|(_, storage)| storage.clone())
++                };
++                if let Some(threads) = threads {
++                    clear(clearing, threads, &constellation);
++                }
++                done();
++            }
++        });
++    if begun.is_ok() {
++        // (An engine that ends leaves it to the next to be replaced; the thread ends then.)
++        site_data::set_cleaner(move |clearing, done| {
++            if let Err(mpsc::SendError((_, done))) = sender.send((clearing, done)) {
++                done();
++            }
++        });
++    }
++}
++
++fn clear(
++    clearing: Clearing,
++    threads: StorageThreads,
++    constellation: &Sender<EmbedderToConstellationMessage>,
++) {
++    let Clearing {
++        origin,
++        set,
++        at_home,
++        within,
++        storage,
++        pages,
++    } = clearing;
++    if !origin.is_tuple() {
++        return;
++    }
++    let mut had = Default::default();
++    if storage {
++        // The workers first: one that goes on would fill what is emptied.
++        let name = origin.ascii_serialization().into_owned();
++        let within = (!at_home).then_some(within).flatten();
++        if at_home || within.is_some() {
++            service_workers::clear_origin(&name, &set.container, set.private, within);
++        }
++        if at_home {
++            had = threads.forget_webstorage(origin.clone());
++            threads.forget_databases(Some(vec![name.clone()]));
++            script::opfs::clear_origin(&name, &set.container, set.private);
++        }
++    }
++    let pages = pages && at_home;
++    if pages || had.local || !had.sessions_of.is_empty() {
++        let _ = constellation.send(EmbedderToConstellationMessage::SiteDataCleared {
++            origin,
++            private: set.private,
++            container: set.container,
++            pages,
++            had,
++        });
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/site_data_manager.rs b/servo/site_data_manager.rs
 --- a/servo/site_data_manager.rs
 +++ b/servo/site_data_manager.rs
@@ -463,10 +574,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
  pub struct SiteDataManager {
      public_resource_threads: ResourceThreads,
      private_resource_threads: ResourceThreads,
-@@ -228,6 +233,56 @@
+@@ -228,6 +233,77 @@
          }
      }
  
++    /// (kweb) Does away with the databases (IndexedDB) of the origins whose host is `wanted`, or
++    /// of all, in the public set and the private one, as `clear_site_data` does with the rest.
++    /// The other calls left them: a site that was cleared while the engine ran kept them.
++    pub fn clear_databases(&self, wanted: Option<&dyn Fn(&str) -> bool>) {
++        for threads in [&self.public_storage_threads, &self.private_storage_threads] {
++            let origins = wanted.map(|wanted| {
++                let mut origins = threads.database_origins();
++                origins.retain(|origin| {
++                    let url = ServoUrl::parse(origin).ok();
++                    url.is_some_and(|url| url.host_str().is_some_and(wanted))
++                });
++                origins
++            });
++            if origins.as_ref().is_none_or(|origins| !origins.is_empty()) {
++                threads.forget_databases(origins);
++            }
++        }
++    }
++
 +    /// (kweb) Forgets the cookies and web storage (`cookies_and_storage`) and/or the cache
 +    /// of a container's set (made this session; `false` if it wasn't, its files then not
 +    /// in use: the embedder deletes them).
@@ -476,6 +606,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
 +        };
 +        if cookies_and_storage {
 +            resource_threads.clear_cookies();
++            storage_threads.forget_databases(None);
 +            for kind in [WebStorageType::Local, WebStorageType::Session] {
 +                let sites: Vec<String> = storage_threads
 +                    .webstorage_origins(kind)
@@ -501,6 +632,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
 +    pub fn clear_private_data(&self) {
 +        self.private_resource_threads.clear_cookies();
 +        self.private_resource_threads.clear_cache();
++        self.private_storage_threads.forget_databases(None);
 +        for kind in [WebStorageType::Local, WebStorageType::Session] {
 +            let sites: Vec<String> = self
 +                .private_storage_threads
@@ -520,7 +652,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
      /// Clears all cookies from both the public and private cookie jars.
      ///
      /// An optional callback is provided for async operation.
-@@ -278,6 +333,17 @@
+@@ -278,6 +354,17 @@
          }
      }
  

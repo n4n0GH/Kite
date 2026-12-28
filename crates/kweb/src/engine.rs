@@ -627,6 +627,8 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     let names: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     sites.clear_site_data(&names, all);
+                    sites.clear_databases(None);
+                    script::opfs::clear(None);
                     service_workers::clear(None);
                     servo.network_manager().clear_cache();
                 }
@@ -639,6 +641,7 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         let names: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
                         let names: Vec<&str> = names.iter().map(String::as_str).collect();
                         sites.clear_site_data(&names, all);
+                        sites.clear_databases(None);
                         script::opfs::clear(None);
                         service_workers::clear(None);
                     }
@@ -686,8 +689,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     if !names.is_empty() {
                         sites.clear_site_data(&names, all);
                     }
-                    // (The origin private file system's files, by the same sites.)
+                    // (Databases and the origin private file system's files, by the same sites.)
                     let is_of_them = |host: &str| matches(net_traits::pub_domains::reg_suffix(host)) || matches(host);
+                    sites.clear_databases(Some(&is_of_them));
                     script::opfs::clear_sites(&is_of_them);
                     net_traits::window_access::forget(None, Some(&is_of_them));
                     service_workers::clear_sites(move |host: &str| of_site(&hosts, net_traits::pub_domains::reg_suffix(host)) || of_site(&hosts, host));

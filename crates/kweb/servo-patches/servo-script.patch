@@ -113,7 +113,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/cache_api.rs b/servo-script/cache_api.rs
 --- a/servo-script/cache_api.rs
 +++ b/servo-script/cache_api.rs
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,262 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -291,9 +291,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +}
 +
 +/// The entries that match (all of them for no request), in order.
-+pub(crate) fn query(cache: &Path, asked: Option<&Asked>, options: Options) -> Vec<Entry> {
++pub(crate) fn query(cache: &Path, asked: Option<&Asked>, options: Options) -> Result<Vec<Entry>, Error> {
 +    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-+    read_entries(cache).into_iter().filter(|e| asked.is_none_or(|a| matches(a, e, options))).collect()
++    is_there(cache)?;
++    Ok(read_entries(cache).into_iter().filter(|e| asked.is_none_or(|a| matches(a, e, options))).collect())
++}
++
++/// A cache deleted by its page keeps its folder until the next start; one that has none was
++/// cleared with its site's data, and its object says so, as in Chromium.
++fn is_there(cache: &Path) -> Result<(), Error> {
++    match kweb_files::is_dir(cache) {
++        true => Ok(()),
++        false => Err(Error::NotFound(Some("The cache is not there any more: the site's data was cleared".into()))),
++    }
 +}
 +
 +pub(crate) fn body(cache: &Path, entry: &Entry) -> Option<Vec<u8>> {
@@ -303,10 +313,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +/// Puts entries in, each in place of those that match its request (all or none of them).
 +pub(crate) fn put(cache: &Path, new: Vec<(Entry, Option<Vec<u8>>)>) -> Result<(), Error> {
 +    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-+    if !kweb_files::is_dir(cache) {
-+        // (A cache deleted meanwhile: its object goes on, with nothing kept.)
-+        return Ok(());
-+    }
++    is_there(cache)?;
 +    let fail = || Error::Operation(Some("The cache could not be written".into()));
 +    let mut entries = read_entries(cache);
 +    let mut gone = Vec::new();
@@ -332,6 +339,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +/// Deletes the entries that match; whether there were any.
 +pub(crate) fn remove(cache: &Path, asked: &Asked, options: Options) -> Result<bool, Error> {
 +    let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
++    is_there(cache)?;
 +    let entries = read_entries(cache);
 +    let (gone, kept): (Vec<Entry>, Vec<Entry>) = entries.into_iter().partition(|e| matches(asked, e, options));
 +    if gone.is_empty() {
@@ -59091,7 +59099,77 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/indexeddb/idbdatabase.rs b/servo-script/dom/indexeddb/idbdatabase.rs
 --- a/servo-script/dom/indexeddb/idbdatabase.rs
 +++ b/servo-script/dom/indexeddb/idbdatabase.rs
-@@ -265,7 +265,7 @@
+@@ -25,6 +25,7 @@
+ use crate::dom::bindings::root::{DomRoot, MutNullableDom};
+ use crate::dom::bindings::str::DOMString;
+ use crate::dom::domstringlist::DOMStringList;
++use crate::dom::event::{Event, EventBubbles, EventCancelable};
+ use crate::dom::eventtarget::EventTarget;
+ use crate::dom::globalscope::GlobalScope;
+ use crate::dom::indexeddb::idbobjectstore::{IDBObjectStore, IDBObjectStoreAbortState};
+@@ -50,6 +51,8 @@
+     // Flags
+     /// <https://w3c.github.io/IndexedDB/#connection-close-pending-flag>
+     close_pending: Cell<bool>,
++    /// (kweb) It was closed by force, and its `close` event waits for its transactions to end.
++    close_is_due: Cell<bool>,
+ }
+ 
+ impl IDBDatabase {
+@@ -69,6 +72,7 @@
+             ),
+             upgrade_transaction: Default::default(),
+             close_pending: Cell::new(false),
++            close_is_due: Cell::new(false),
+         }
+     }
+ 
+@@ -194,6 +198,44 @@
+         );
+     }
+ 
++    /// (kweb) <https://w3c.github.io/IndexedDB/#closing-connection> with the forced flag: its
++    /// database is gone already, for the user or the site have done away with what it kept.
++    /// `transactions`: those of it that have not ended, but for one that upgrades it.
++    pub(crate) fn close_by_force(
++        &self,
++        cx: &mut JSContext,
++        mut transactions: Vec<DomRoot<IDBTransaction>>,
++    ) {
++        // (The page closed it itself: no event. What it still does comes to nothing.)
++        let closed_itself = self.close_pending.replace(true);
++        transactions.extend(self.upgrade_transaction.get());
++        for transaction in &transactions {
++            transaction.end_with_its_database(cx);
++        }
++        if closed_itself {
++            return;
++        }
++        self.close_is_due.set(true);
++        if transactions.is_empty() {
++            self.fire_close_if_due(cx, true);
++        }
++    }
++
++    /// (kweb) Step 4 of it: once all its transactions have ended.
++    pub(crate) fn fire_close_if_due(&self, cx: &mut JSContext, all_have_ended: bool) {
++        if !all_have_ended || !self.close_is_due.replace(false) {
++            return;
++        }
++        let event = Event::new(
++            cx,
++            &self.global(),
++            Atom::from("close"),
++            EventBubbles::DoesNotBubble,
++            EventCancelable::NotCancelable,
++        );
++        event.fire(cx, self.upcast());
++    }
++
+     /// <https://w3c.github.io/IndexedDB/#close-a-database-connection>
+     pub(crate) fn close_a_database_connection(&self, _forced: bool) {
+         // Step 1: Set connection’s close pending flag to true.
+@@ -265,7 +307,7 @@
          // stores named in scope.
          let durability = options.durability;
          let scope = DOMStringList::new(cx, &self.global(), scope);
@@ -59103,7 +59181,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/indexeddb/idbfactory.rs b/servo-script/dom/indexeddb/idbfactory.rs
 --- a/servo-script/dom/indexeddb/idbfactory.rs
 +++ b/servo-script/dom/indexeddb/idbfactory.rs
-@@ -337,16 +337,17 @@
+@@ -32,6 +32,7 @@
+ use crate::dom::bindings::trace::HashMapTracedValues;
+ use crate::dom::event::{Event, EventBubbles, EventCancelable};
+ use crate::dom::globalscope::GlobalScope;
++use crate::dom::indexeddb::idbdatabase::IDBDatabase;
+ use crate::dom::indexeddb::idbopendbrequest::IDBOpenDBRequest;
+ use crate::dom::indexeddb::key::{convert_value_to_key, map_backend_error_to_dom_error};
+ use crate::dom::promise::Promise;
+@@ -79,6 +80,17 @@
+         txn.set_registered_in_global();
+     }
+ 
++    /// (kweb) Those of this connection that have not ended.
++    pub(crate) fn transactions_of(&self, connection: &IDBDatabase) -> Vec<DomRoot<IDBTransaction>> {
++        let map = self.indexeddb_transactions.borrow();
++        map.get(&DBName(String::from(connection.get_name())))
++            .into_iter()
++            .flatten()
++            .filter(|transaction| !transaction.is_finished() && transaction.get_db() == connection)
++            .map(|transaction| transaction.as_rooted())
++            .collect()
++    }
++
+     pub(crate) fn unregister_indexeddb_transaction(&self, txn: &IDBTransaction) {
+         let db_name = DBName(String::from(txn.get_db_name()));
+         let mut map = self.indexeddb_transactions.borrow_mut();
+@@ -337,16 +349,17 @@
                  old_version,
              } => {
                  let global = self.global();
@@ -59126,6 +59230,84 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  // Step 10.3: Wait for all of the events to be fired.
                  // Note: backend is at this step; sending a message to continue algo there.
+@@ -380,6 +393,15 @@
+                 // Step 10.4: fire a version change event named blocked at request with db’s version and version.
+                 request.dispatch_blocked(cx, old_version, Some(version));
+             },
++            ConnectionMsg::ForcedClose { name, id } => {
++                // (kweb) (None: it closed, or was not made yet.)
++                let connection = self
++                    .get_request(name, &id)
++                    .and_then(|request| request.pending_connection());
++                if let Some(connection) = connection {
++                    connection.close_by_force(cx, self.transactions_of(&connection));
++                }
++            },
+             ConnectionMsg::TxnMaybeCommit { db_name, txn } => {
+                 let factory = Trusted::new(self);
+                 self.global()
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/indexeddb/idbrequest.rs b/servo-script/dom/indexeddb/idbrequest.rs
+--- a/servo-script/dom/indexeddb/idbrequest.rs
++++ b/servo-script/dom/indexeddb/idbrequest.rs
+@@ -159,6 +159,10 @@
+             .transaction
+             .get()
+             .expect("Request unexpectedly has no transaction");
++        // (kweb) Too late: it fails with its transaction, whatever the answer was.
++        if transaction.is_aborted() {
++            return;
++        }
+         // Substep 1: Set the result of request to result.
+         request.set_ready_state_done();
+ 
+@@ -306,14 +310,13 @@
+             Self::send_request_handled(cx, &transaction, self.request_id);
+         } else {
+             // FIXME:(arihant2math) dispatch correct error
++            // (kweb) (Its database was done away with.)
++            let error = match result {
++                Err(BackendError::Abort) => Error::Abort(None),
++                _ => Error::Data(None),
++            };
+             // Substep 2
+-            Self::handle_async_request_error(
+-                &global,
+-                cx,
+-                request,
+-                Error::Data(None),
+-                self.request_id,
+-            );
++            Self::handle_async_request_error(&global, cx, request, error, self.request_id);
+         }
+     }
+ 
+@@ -456,6 +459,26 @@
+         self.ready_state.set(IDBRequestReadyState::Pending);
+     }
+ 
++    /// (kweb) Whether it has no answer yet.
++    pub(crate) fn is_pending(&self) -> bool {
++        !self.is_done()
++    }
++
++    /// (kweb) <https://w3c.github.io/IndexedDB/#abort-a-transaction>, step 5.
++    pub(crate) fn fail_with_its_transaction(&self, cx: &mut JSContext) {
++        self.set_ready_state_done();
++        self.set_result(HandleValue::undefined());
++        self.set_error(cx, Some(Error::Abort(None)));
++        let event = Event::new(
++            cx,
++            &self.global(),
++            Atom::from("error"),
++            EventBubbles::Bubbles,
++            EventCancelable::Cancelable,
++        );
++        event.fire(cx, self.upcast());
++    }
++
+     fn is_done(&self) -> bool {
+         self.ready_state.get() == IDBRequestReadyState::Done
+     }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/indexeddb/idbtransaction.rs b/servo-script/dom/indexeddb/idbtransaction.rs
 --- a/servo-script/dom/indexeddb/idbtransaction.rs
 +++ b/servo-script/dom/indexeddb/idbtransaction.rs
@@ -59182,6 +59364,86 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://w3c.github.io/IndexedDB/#transaction-lifecycle>
+@@ -518,6 +526,22 @@
+         }
+     }
+ 
++    /// (kweb) Its database is gone (`IDBDatabase::close_by_force`).
++    pub(crate) fn end_with_its_database(&self, cx: &mut JSContext) {
++        if self.finished.get() || self.abort_initiated.get() {
++            return;
++        }
++        self.active.set(false);
++        self.initiate_abort(cx, Error::Abort(None));
++        self.request_backend_abort();
++    }
++
++    /// (kweb) It has failed, and all its requests that have no answer yet are to fail with it
++    /// (`finalize_abort`).
++    pub(crate) fn is_aborted(&self) -> bool {
++        self.abort_initiated.get()
++    }
++
+     pub(crate) fn request_backend_abort(&self) {
+         if self.abort_requested.get() {
+             return;
+@@ -573,7 +597,23 @@
+             .dom_manipulation_task_source()
+             .queue(task!(send_abort_notification: move |cx| {
+                 let this = this.root();
++                // (kweb) (It was told twice.)
++                if this.finished.get() {
++                    return;
++                }
+                 this.active.set(false);
++                // (kweb) https://w3c.github.io/IndexedDB/#abort-a-transaction
++                // Step 5: the requests that have no answer yet fail. They were left without one.
++                let left: Vec<DomRoot<IDBRequest>> = this
++                    .requests
++                    .borrow()
++                    .iter()
++                    .filter(|request| request.is_pending())
++                    .map(|request| request.as_rooted())
++                    .collect();
++                for request in left {
++                    request.fail_with_its_transaction(cx);
++                }
+                 if this.mode == IDBTransactionMode::Versionchange {
+                     if let Some(old_version) = this.version_change_old_version.get() {
+                         // IndexedDB §5.8 "Aborting an upgrade transaction":
+@@ -615,14 +655,19 @@
+                 this.version_change_old_version.set(None);
+                 this.version_change_old_object_store_names.safe_borrow_mut(cx.no_gc()).take();
+                 this.notify_backend_transaction_finished();
++                let factory = this.global().ensure_indexeddb_factory(cx);
+                 if this.registered_in_global.get() {
+-                    this.global().ensure_indexeddb_factory(cx).unregister_indexeddb_transaction(&this);
++                    factory.unregister_indexeddb_transaction(&this);
+                 }
++                // (kweb)
++                let last = factory.transactions_of(&this.db).is_empty();
++                this.db.fire_close_if_due(cx, last);
+             }));
+     }
+ 
+     pub(crate) fn finalize_commit(&self) {
+-        if self.finished.get() {
++        // (kweb) (Its database went meanwhile.)
++        if self.finished.get() || self.abort_initiated.get() {
+             return;
+         }
+         self.dispatch_complete();
+@@ -634,6 +679,10 @@
+         global.task_manager().database_access_task_source().queue(
+             task!(send_complete_notification: move |cx| {
+                 let this = this.root();
++                // (kweb) (As above.)
++                if this.finished.get() || this.abort_initiated.get() {
++                    return;
++                }
+                 this.committing.set(false);
+                 this.commit_started.set(false);
+                 this.version_change_old_version.set(None);
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/intersectionobserver/intersectionobserver.rs b/servo-script/dom/intersectionobserver/intersectionobserver.rs
 --- a/servo-script/dom/intersectionobserver/intersectionobserver.rs
 +++ b/servo-script/dom/intersectionobserver/intersectionobserver.rs
@@ -72916,7 +73178,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/serviceworker/cache.rs b/servo-script/dom/serviceworker/cache.rs
 --- a/servo-script/dom/serviceworker/cache.rs
 +++ b/servo-script/dom/serviceworker/cache.rs
-@@ -2,233 +2,440 @@
+@@ -2,233 +2,455 @@
   * License, v. 2.0. If a copy of the MPL was not distributed with this
   * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
  
@@ -73134,8 +73396,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +/// Steps for when a promise settles.
 +type Steps = Rc<dyn Fn(&mut CurrentRealm, HandleValue)>;
- 
--        *self.callback.borrow_mut() = Some(callback.clone());
++
 +#[derive(JSTraceable, MallocSizeOf)]
 +struct Settled {
 +    #[ignore_malloc_size_of = "callbacks"]
@@ -73154,17 +73415,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    promise.append_native_handler(cx, &handler);
 +}
  
--        callback
+-        *self.callback.borrow_mut() = Some(callback.clone());
 +fn check_request(asked: &Asked, op: &str) -> Result<(), Error> {
 +    if !(asked.url.starts_with("http:") || asked.url.starts_with("https:")) {
 +        return Err(type_error(format!("{op}: Request URL {} must be either http:// or https://.", asked.url)));
-     }
++    }
 +    if asked.method != "GET" {
 +        return Err(type_error(format!("{op}: Invalid request method {}.", asked.method)));
 +    }
 +    Ok(())
 +}
-+
+ 
+-        callback
 +/// Whether a response can be kept (`op` for errors: Firefox names put's, not add's).
 +fn check_response(entry: &Entry, status: u16, op: Option<&str>) -> Result<(), Error> {
 +    let prefix = op.map(|op| format!("{op}: ")).unwrap_or_default();
@@ -73180,7 +73442,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +    if cache_api::vary_names(&entry.response_headers).iter().any(|f| f == "*") {
 +        return Err(type_error(format!("{}: Invalid Response object with a 'Vary: *' header.", op.unwrap_or("Cache.add"))));
-+    }
+     }
 +    Ok(())
 +}
  
@@ -73300,12 +73562,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let promise = Promise::new_in_realm(realm);
 +        let global = self.global();
 +        match request_of(realm, &global, request, "Cache.match") {
-+            Ok((_, asked)) => match cache_api::query(&self.folder, Some(&asked), options_of(options)).first() {
-+                Some(entry) => {
-+                    let response = response_of(realm, &global, &self.folder, entry);
-+                    promise.resolve_native(realm, &response);
++            Ok((_, asked)) => match cache_api::query(&self.folder, Some(&asked), options_of(options)) {
++                Ok(found) => match found.first() {
++                    Some(entry) => {
++                        let response = response_of(realm, &global, &self.folder, entry);
++                        promise.resolve_native(realm, &response);
++                    },
++                    None => promise.resolve_native(realm, &()),
 +                },
-+                None => promise.resolve_native(realm, &()),
++                Err(error) => promise.reject_error(realm, error),
              },
 -            CacheStorageThreadResponse::DeleteCacheResult(_result) => debug_assert!(
 -                false,
@@ -73320,7 +73585,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -                "Unexpected OpenCacheResult response in Cache handle_response."
 -            ),
 +            Err(error) => promise.reject_error(realm, error),
-+        }
+         }
 +        promise
 +    }
 +
@@ -73335,7 +73600,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                return promise;
 +            },
 +        };
-+        let found = cache_api::query(&self.folder, asked.as_ref(), options_of(options));
++        let found = match cache_api::query(&self.folder, asked.as_ref(), options_of(options)) {
++            Ok(found) => found,
++            Err(error) => {
++                promise.reject_error(realm, error);
++                return promise;
++            },
++        };
 +        let responses: Vec<DomRoot<Response>> = found.iter().map(|e| response_of(realm, &global, &self.folder, e)).collect();
 +        promise.resolve_native(realm, &responses);
 +        promise
@@ -73364,7 +73635,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        match request_of(realm, &global, request, "Cache.delete").and_then(|(_, a)| cache_api::remove(&self.folder, &a, options_of(options))) {
 +            Ok(removed) => promise.resolve_native(realm, &removed),
 +            Err(error) => promise.reject_error(realm, error),
-         }
++        }
 +        promise
 +    }
 +
@@ -73529,7 +73800,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                return promise;
 +            },
 +        };
-+        let found = cache_api::query(&self.folder, asked.as_ref(), options_of(options));
++        let found = match cache_api::query(&self.folder, asked.as_ref(), options_of(options)) {
++            Ok(found) => found,
++            Err(error) => {
++                promise.reject_error(realm, error);
++                return promise;
++            },
++        };
 +        let requests: Vec<DomRoot<Request>> = found.iter().filter_map(|e| request_from(realm, &global, e)).collect();
 +        promise.resolve_native(realm, &requests);
          promise
@@ -73692,7 +73969,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 -                // Note: promise resolved with the result obtained in parallel.
 -                promise.resolve_native(cx, &has_cache);
 +            Ok(names.iter().filter_map(|name| cache_api::find(&origin, name)).find_map(|folder| {
-+                let entry = cache_api::query(&folder, Some(&asked), options_of(&options.parent)).into_iter().next()?;
++                let entry = cache_api::query(&folder, Some(&asked), options_of(&options.parent)).ok()?.into_iter().next()?;
 +                Some((folder, entry))
 +            }))
 +        });
@@ -136800,7 +137077,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/opfs.rs b/servo-script/opfs.rs
 --- a/servo-script/opfs.rs
 +++ b/servo-script/opfs.rs
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,318 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -136941,6 +137218,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    let Some(root) = ROOT.get().flatten() else { return };
 +    for kind in KINDS {
 +        clear_sites_of(&root.join(kind), matches);
++    }
++}
++
++/// Forgets what this origin (`ascii_serialization`) keeps this way, as its own answer asks for
++/// (`Clear-Site-Data`), in a container (or, empty, in none) or in private windows. Not what the
++/// Widevine CDM keeps, as in Firefox: that is its own, and a device's identity more than data.
++pub fn clear_origin(origin: &str, container: &str, private: bool) {
++    let base = match (ROOT.get().flatten(), PRIVATE_ROOT.get().flatten()) {
++        (_, Some(root)) if private => root,
++        (Some(root), _) if !private && container.is_empty() => root,
++        (Some(root), _) if !private => container_folder(&root, container),
++        _ => return,
++    };
++    let folder = origin.replace(['/', '\\'], "_");
++    for kind in ["opfs", "caches"] {
++        let folder = base.join(kind).join(&folder);
++        // (Its page may be writing in it.)
++        for _ in 0..20 {
++            match std::fs::remove_dir_all(&folder) {
++                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
++                    std::thread::sleep(std::time::Duration::from_millis(5));
++                },
++                _ => break,
++            }
++        }
 +    }
 +}
 +
