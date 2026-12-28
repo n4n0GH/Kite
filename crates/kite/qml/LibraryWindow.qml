@@ -337,8 +337,25 @@ ManagerWindow {
         Kirigami.ScrollablePage {
             id: dp
             title: "Downloads"
-            property var items: JSON.parse(Browser.downloads())
-            Connections { target: Browser; function onDownloadsChanged() { dp.items = JSON.parse(Browser.downloads()) } }
+            // The list is made anew only when something in it comes, goes or becomes another
+            // thing, not with every bit that arrives: the rows would be new ones each time,
+            // and a press on a button of theirs lost. Those under way follow the download
+            // itself (`request`, of Main.activeDownloads), as in the toolbar's panel.
+            property var items: []
+            property string _shape: ""
+            function reload() {
+                const now = JSON.parse(Browser.downloads())
+                const shape = JSON.stringify(now.map(i => i.state === "in_progress" ? [i.id, i.path] : [i.id, i.path, i.state, i.total]))
+                if (shape === _shape) return
+                _shape = shape
+                items = now
+            }
+            Component.onCompleted: reload()
+            Connections { target: Browser; function onDownloadsChanged() { dp.reload() } }
+            // (Counted, as activeDownloads is changed in place: a download is in the list
+            // before it is there.)
+            property int _begun: 0
+            Connections { target: w.app; function onDownloadBegan() { dp._begun++ } }
             actions: [
                 Kirigami.Action { text: "Open Folder"; icon.name: "folder-open"; onTriggered: Qt.openUrlExternally("file://" + w.app.setting("downloads.directory")) },
                 Kirigami.Action { text: "Clear List"; icon.name: "edit-clear-list"; enabled: dp.items.some(i => i.state !== "in_progress"); onTriggered: Browser.clearDownloads() }
@@ -347,7 +364,13 @@ ManagerWindow {
                 model: dp.items
                 Kirigami.PlaceholderMessage { anchors.centerIn: parent; visible: dp.items.length === 0; icon.name: "download"; text: "No downloads" }
                 delegate: QQC2.ItemDelegate {
+                    id: row
                     required property var modelData
+                    readonly property var request: { dp._begun; return modelData.state === "in_progress" && w.app.activeDownloads[modelData.id] || null }
+                    // Broken off, and about to be tried again (Main.downloadsWaiting).
+                    readonly property bool waiting: !!request && !!w.app.downloadsWaiting[modelData.id]
+                    readonly property real received: request ? request.receivedBytes : modelData.received
+                    readonly property real total: request ? request.totalBytes : modelData.total
                     width: ListView.view.width
                     contentItem: RowLayout {
                         spacing: Kirigami.Units.largeSpacing
@@ -356,16 +379,26 @@ ManagerWindow {
                             Layout.fillWidth: true
                             spacing: 2
                             QQC2.Label { text: modelData.path.substring(modelData.path.lastIndexOf("/") + 1); textFormat: Text.PlainText; elide: Text.ElideMiddle; Layout.fillWidth: true; font.bold: true }
-                            QQC2.ProgressBar { visible: modelData.state === "in_progress"; Layout.fillWidth: true; from: 0; to: Math.max(1, modelData.total); value: modelData.received; indeterminate: modelData.total <= 0 }
+                            QQC2.ProgressBar { visible: modelData.state === "in_progress"; Layout.fillWidth: true; from: 0; to: Math.max(1, row.total); value: row.received; indeterminate: row.total <= 0 && !row.waiting && !(row.request && row.request.isPaused) }
                             QQC2.Label {
                                 font: Kirigami.Theme.smallFont; opacity: 0.75
                                 elide: Text.ElideRight; Layout.fillWidth: true
-                                text: modelData.state === "in_progress" ? (w.app.downloadsWaiting[modelData.id] ? "Connection lost, trying again — " : "") + w.app.formatBytes(modelData.received) + " of " + w.app.formatBytes(modelData.total)
+                                text: row.request ? (row.waiting ? "Connection lost, trying again — " : "") + w.app.downloadProgressText(row.request)
+                                    : modelData.state === "in_progress" ? w.app.formatBytes(modelData.received) + " of " + w.app.formatBytes(modelData.total)
                                     : modelData.state === "complete" ? w.app.formatBytes(modelData.total) + " — " + Browser.hostOf(modelData.url)
                                     : modelData.state === "cancelled" ? "Cancelled" : w.app.downloadFailedText(modelData.id)
                                 textFormat: Text.PlainText
                             }
                         }
+                        KiteToolButton {
+                            // (Not for one that can't be paused: a kweb page's, KwebDownload.qml.)
+                            readonly property bool paused: !!row.request && row.request.isPaused
+                            visible: !!row.request && row.request.canPause !== false && !row.waiting
+                            icon.name: paused ? "media-playback-start" : "media-playback-pause"
+                            onClicked: paused ? row.request.resume() : row.request.pause()
+                            QQC2.ToolTip.text: paused ? "Resume" : "Pause"; QQC2.ToolTip.visible: hovered
+                        }
+                        KiteToolButton { icon.name: "dialog-cancel"; visible: !!row.request; onClicked: row.request.cancel(); QQC2.ToolTip.text: "Cancel"; QQC2.ToolTip.visible: hovered }
                         KiteToolButton { icon.name: "document-open-symbolic"; visible: modelData.state === "complete"; onClicked: Qt.openUrlExternally(w.app.fileUrl(modelData.path)); QQC2.ToolTip.text: "Open"; QQC2.ToolTip.visible: hovered }
                         KiteToolButton { icon.name: "folder-open"; visible: modelData.state === "complete"; onClicked: w.app.showInFolder(modelData.path); QQC2.ToolTip.text: "Show in folder"; QQC2.ToolTip.visible: hovered }
                         KiteToolButton { icon.name: "view-refresh"; visible: modelData.state === "interrupted"; onClicked: w.app.retryDownload(modelData.id); QQC2.ToolTip.text: "Try again"; QQC2.ToolTip.visible: hovered }
