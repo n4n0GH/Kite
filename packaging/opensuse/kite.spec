@@ -104,7 +104,7 @@ Recommends:     kwallet6
 Recommends:     kf6-knotifications-imports
 Recommends:     kf6-purpose
 Recommends:     kf6-syntax-highlighting-imports
-# The YouTube Download plugin.
+# The Video Download plugin.
 Suggests:       yt-dlp
 
 %description

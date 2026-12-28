@@ -1,7 +1,7 @@
 # Native plugins
 
 Plugins are optional features that run as part of Kite. Mouse Gestures, Vim Keys,
-Picture-in-Picture, Plasma Integration, Reader View, YouTube Download and Translate are plugins that ship with Kite, in `crates/kite/plugins/`. Anyone can write one and
+Picture-in-Picture, Plasma Integration, Reader View, Video Download and Translate are plugins that ship with Kite, in `crates/kite/plugins/`. Anyone can write one and
 hand it out as a file, and users install it with **Settings → Plugins & Extensions → Install Plugin
 from File…**. Users switch plugins on and off there. The toolbar's extensions panel lists those that are on, with a button to their settings.
 
@@ -176,14 +176,16 @@ Plugins can't. There's no general way to start a program, on purpose: a plugin i
 a plugin's reach (reading pages, settings, the network) does not add up to. When a plugin needs a
 specific tool, Kite adds a runner locked to that tool, and nothing else.
 
-The one so far is `YtDownloader` (in `org.kde.kite`), for the YouTube Download plugin. It runs only
+The one so far is `YtDownloader` (in `org.kde.kite`), for the Video Download plugin. It runs only
 `yt-dlp`, found on `PATH` (never a path a plugin names), and Kite builds every argument: a plugin asks it
-to save a URL at a quality into a folder, Kite checks the URL is a YouTube video and rebuilds it, checks
-the quality against a fixed list, and runs yt-dlp with arguments it wrote, and without any configuration
-file (`--ignore-config`: yt-dlp reads one from the folder it saves to, and such a file can name a program
-to run; the user's own yt-dlp configuration is left out with it). So the most a plugin can make
-it do is save a YouTube video; it can't be turned into a way to run something else. Adding a tool means
-adding a runner like it in Rust (`crates/kite/src/ytdlp.rs`), not a general one.
+to save a URL at a quality into a folder, Kite checks the URL is a YouTube video or a post on X (Twitter)
+and rebuilds it, checks the quality against a fixed list, and runs yt-dlp with arguments it wrote, and
+without any configuration file (`--ignore-config`: yt-dlp reads one from the folder it saves to, and such a
+file can name a program to run; the user's own yt-dlp configuration is left out with it). For a post on X,
+yt-dlp may use only its parts for X (`--use-extractors`): it follows the link in a post that has no video,
+and the post's author could name any address there, one in the user's own network included. So the most a
+plugin can make it do is save a video from these two sites; it can't be turned into a way to run something
+else. Adding a tool means adding a runner like it in Rust (`crates/kite/src/ytdlp.rs`), not a general one.
 
 `Translator` (in `org.kde.kite`, `crates/kite/src/translator.rs`) is the same idea for the Translate
 plugin, though it starts no program: it translates text between two languages on the computer

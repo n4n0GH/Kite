@@ -3804,7 +3804,7 @@ const PLUGIN_SETTINGS_PAGES: &[(&str, &str, &str)] = &[
     ("pip", "Picture-in-Picture", include_str!("../plugins/pip/PipSettings.qml")),
     ("plasma-integration", "Plasma Integration", include_str!("../plugins/plasma-integration/PlasmaSettings.qml")),
     ("reader-view", "Reader View", include_str!("../plugins/reader-view/ReaderViewSettings.qml")),
-    ("youtube-download", "YouTube Download", include_str!("../plugins/youtube-download/YouTubeDownloadSettings.qml")),
+    ("youtube-download", "Video Download", include_str!("../plugins/youtube-download/YouTubeDownloadSettings.qml")),
     ("translate", "Translate", include_str!("../plugins/translate/TranslateSettings.qml")),
 ];
 

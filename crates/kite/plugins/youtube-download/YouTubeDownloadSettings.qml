@@ -6,7 +6,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "ytdl.js" as Ytdl
 
-// Settings → Plugins & Extensions → YouTube Download: whether yt-dlp (and
+// Settings → Plugins & Extensions → Video Download: whether yt-dlp (and
 // ffmpeg) are there, and where and how videos are saved.
 ColumnLayout {
     id: root

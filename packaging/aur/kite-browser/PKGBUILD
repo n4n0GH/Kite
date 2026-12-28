@@ -16,7 +16,7 @@ depends=(qt6-base qt6-declarative qt6-webengine qt6-webchannel qt6-positioning
          hicolor-icon-theme)
 makedepends=(cargo clang cmake gperf llvm python unzip)
 optdepends=('kwallet: saved passwords and sealed cookies'
-            'yt-dlp: the YouTube Download plugin'
+            'yt-dlp: the Video Download plugin'
             'plasma-integration: Plasma Integration plugin (media controls, KDE Connect, KRunner)')
 provides=(kite-browser)
 conflicts=(kite-browser-bin)

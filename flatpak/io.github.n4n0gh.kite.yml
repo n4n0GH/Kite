@@ -93,9 +93,9 @@ cleanup-commands:
   - /app/cleanup-BaseApp.sh
 
 modules:
-  # The YouTube Download plugin runs yt-dlp, which must be inside the sandbox.
+  # The Video Download plugin runs yt-dlp, which must be inside the sandbox.
   # (ffmpeg is in the runtime.) A release of yt-dlp is a Python program in one
-  # file; bump it when YouTube changes and the plugin stops working.
+  # file; bump it when YouTube or X changes and the plugin stops working.
   - name: yt-dlp
     buildsystem: simple
     build-commands:

@@ -5,9 +5,9 @@ import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "ytdl.js" as Ytdl
 
-// YouTube Download in a browser window: on a YouTube video's page, a button in
-// the address bar (only while yt-dlp is installed), and its popup to save the
-// video and follow the download. The downloads themselves run in
+// Video Download in a browser window: on the page of a YouTube video or of a post on
+// X, a button in the address bar (only while yt-dlp is installed), and its popup to
+// save the video and follow the download. The downloads themselves run in
 // YouTubeDownloadApp.qml.
 Item {
     id: root
@@ -41,13 +41,14 @@ Item {
 
     function runAction(id) {
         if (id !== "youtube-download.download") return
-        if (!store || store.program === "") { win.toast("YouTube Download: yt-dlp isn't installed", plugin.icon); return }
-        if (!video) { win.toast("YouTube Download: this isn't a YouTube video", plugin.icon); return }
+        if (!store || store.program === "") { win.toast("Video Download: yt-dlp isn't installed", plugin.icon); return }
+        if (!video) { win.toast("Video Download: this is neither a YouTube video nor a post on X", plugin.icon); return }
         download(app.pluginSetting(plugin, "quality"))
     }
     function download(quality) {
-        if (store.start(video, Ytdl.titleOf(tab.title), quality)) win.toast("Downloading “" + Ytdl.titleOf(tab.title) + "”", plugin.icon)
-        else win.toast("YouTube Download: yt-dlp didn't start", plugin.icon)
+        const title = Ytdl.titleOf(tab.title)
+        if (store.start(video, title, quality)) win.toast(title ? "Downloading “" + title + "”" : "Downloading the video", plugin.icon)
+        else win.toast("Video Download: yt-dlp didn't start", plugin.icon)
     }
 
     function openPopup(button) {
@@ -130,7 +131,13 @@ Item {
                 Layout.fillWidth: true
                 visible: !!root.job && root.job.state === "done"
                 wrapMode: Text.Wrap
-                text: root.job && root.job.file ? "Saved as “" + root.job.file.substring(root.job.file.lastIndexOf("/") + 1) + "”." : ""
+                text: {
+                    if (!root.job || !root.job.file) return ""
+                    const name = "“" + root.job.file.substring(root.job.file.lastIndexOf("/") + 1) + "”"
+                    return (root.job.files > 1 ? root.job.files + " videos saved, the last as " + name : "Saved as " + name) + "."
+                        + (root.job.error ? "\n" + root.job.error : "")
+                }
+                textFormat: Text.PlainText
             }
 
             RowLayout {

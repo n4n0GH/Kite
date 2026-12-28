@@ -1,9 +1,10 @@
-//! `YtDownloader` — the only thing the YouTube Download plugin can run, and all
+//! `YtDownloader` — the only thing the Video Download plugin can run, and all
 //! it can run is yt-dlp. Narrowed on purpose: plugins are fully trusted
 //! (docs/plugins.md), so a general "run a program" door would hand a malicious
 //! plugin a shell. Here Rust picks the program (yt-dlp on PATH, never a path a
-//! plugin chose), validates the URL to a YouTube video it rebuilds itself, and
-//! builds every argument, so the worst a plugin can do is save a YouTube video.
+//! plugin chose), validates the URL to a YouTube video or a post on X (Twitter)
+//! that it rebuilds itself, and builds every argument, so the worst a plugin can
+//! do is save a video from there.
 //!
 //! The program runs in a process group of its own, so stopping it stops what it
 //! started (yt-dlp's ffmpeg); dropping the object stops everything.
@@ -34,9 +35,9 @@ pub mod qobject {
         #[cxx_name = "checkTools"]
         fn check_tools(self: Pin<&mut YtDownloader>);
 
-        /// Starts saving the YouTube video at `url` in `quality` (one of
-        /// best|1080|720|480|audio) to `folder`. False when yt-dlp is missing,
-        /// the URL isn't a YouTube video, or one is already running for it.
+        /// Starts saving the YouTube video, or the videos of the post on X, at `url`
+        /// in `quality` (one of best|1080|720|480|audio) to `folder`. False when
+        /// yt-dlp is missing, the URL is neither, or one is already running for it.
         #[qinvokable]
         fn start(self: Pin<&mut YtDownloader>, url: &QString, quality: &QString, folder: &QString) -> bool;
         /// Stops the download of `url` (and what it started).
@@ -50,7 +51,7 @@ pub mod qobject {
         /// Bytes so far and in total (0 when not yet known), for `url`.
         #[qsignal]
         fn progress(self: Pin<&mut YtDownloader>, url: QString, done: f64, total: f64);
-        /// The file `url` was saved to.
+        /// A file of `url` was saved (a post on X can have several videos).
         #[qsignal]
         fn saved(self: Pin<&mut YtDownloader>, url: QString, path: QString);
         /// Something yt-dlp reported going wrong for `url`.
@@ -97,9 +98,56 @@ fn on_path(name: &str) -> Option<PathBuf> {
 }
 
 /// The canonical address of the one video a YouTube URL shows (its id is 11 of
-/// `A-Za-z0-9_-`), rebuilt by us so only ever `https://www.youtube.com/watch?v=<id>`
-/// reaches yt-dlp — never whatever a page or plugin passed. None for anything else.
+/// `A-Za-z0-9_-`), or of a post on X (its id a number), rebuilt by us so only ever
+/// `https://www.youtube.com/watch?v=<id>` or `https://x.com/i/status/<id>` (with
+/// `/video/<n>`, if one of its videos is open) reaches yt-dlp — never whatever a page or
+/// plugin passed. None for anything else. (ytdl.js has the same rules, for the button.)
 pub fn canonical_video(url: &str) -> Option<String> {
+    canonical_youtube(url).or_else(|| canonical_post(url))
+}
+
+const X_POST: &str = "https://x.com/i/status/";
+
+fn canonical_post(url: &str) -> Option<String> {
+    // A number as X writes them: digits, not more than a 64-bit one has, no zero first.
+    fn number(s: &str, longest: usize) -> Option<&str> {
+        ((1..=longest).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0')).then_some(s)
+    }
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let (host, path) = rest.split_once('/')?;
+    let host = host.to_ascii_lowercase();
+    let host = ["www.", "mobile.", "m."].iter().find_map(|sub| host.strip_prefix(sub)).unwrap_or(&host);
+    if !matches!(host, "x.com" | "twitter.com") {
+        return None;
+    }
+    let mut parts = path.split(['?', '#']).next()?.split('/');
+    // <user>/status/<id>, i/status/<id> or i/web/status/<id>
+    let user = parts.next().filter(|user| !user.is_empty())?;
+    let mut next = parts.next()?;
+    if user == "i" && next == "web" {
+        next = parts.next()?;
+    }
+    let id = number(parts.next().filter(|_| next == "status")?, 19)?;
+    let which = match (parts.next(), parts.next()) {
+        (Some("video"), Some(n)) => number(n, 1),
+        _ => None,
+    };
+    Some(which.map_or(format!("{X_POST}{id}"), |n| format!("{X_POST}{id}/video/{n}")))
+}
+
+/// Whether a child's profile may save the video at `url` (a canonical address): yt-dlp
+/// fetches from the site itself, past the site filter and past the address that keeps
+/// YouTube to its restricted mode. So not where the site is blocked, and not from YouTube
+/// with safe search on. (X has no such mode.)
+fn fine_for_a_child(url: &str, safe_search: bool, blocked: impl Fn(&str) -> bool) -> bool {
+    if url.starts_with(X_POST) {
+        !blocked("x.com")
+    } else {
+        !safe_search && !blocked("www.youtube.com")
+    }
+}
+
+fn canonical_youtube(url: &str) -> Option<String> {
     fn id_char(c: char) -> bool {
         c.is_ascii_alphanumeric() || c == '_' || c == '-'
     }
@@ -156,8 +204,16 @@ fn build_args(url: &str, folder: &str, quality: &str, ffmpeg: bool, js_runtime: 
         s("-P"),
         s(folder),
         s("-o"),
-        s("%(title)s [%(id)s].%(ext)s"),
+        // (180 bytes of the title at most: a file's name can have 255, and a hundred
+        // Japanese characters are 300.)
+        s("%(title).180B [%(id)s].%(ext)s"),
     ];
+    // A post on X without a video of its own, but with a link, would send yt-dlp to that
+    // link: any address the post's author likes, this computer's own network included, and
+    // past a child's site filter. So only its parts for X itself.
+    if url.starts_with(X_POST) {
+        a.extend([s("--use-extractors"), s("twitter,twitter:broadcast,twitter:spaces")]);
+    }
     if !js_runtime.is_empty() {
         a.push(s("--js-runtimes"));
         a.push(s(js_runtime));
@@ -172,12 +228,15 @@ fn build_args(url: &str, folder: &str, quality: &str, ffmpeg: bool, js_runtime: 
     let height = matches!(quality, "1080" | "720" | "480").then_some(quality);
     if quality == "audio" {
         a.extend(if ffmpeg { ["-f", "ba/b", "-x"].iter() } else { ["-f", "ba[ext=m4a]/ba/b"].iter() }.map(|x| s(x)));
-    } else if let Some(h) = height {
-        a.push(s("-f"));
-        a.push(if ffmpeg { format!("bv*[height<={h}]+ba/b[height<={h}]/b") } else { format!("b[height<={h}]/b") });
     } else if !ffmpeg {
         a.push(s("-f"));
         a.push(s("b"));
+    }
+    if let Some(h) = height {
+        // The best up to that, else the next above. ("res" is the shorter side: an upright
+        // video of 720 x 1280 is a 720p one, too.)
+        a.push(s("-S"));
+        a.push(format!("res:{h}"));
     }
     // The URL is positional and built by us, but keep it past `--` all the same.
     a.push(s("--"));
@@ -202,9 +261,24 @@ fn read_line(line: &str) -> Option<Line> {
     if let Some(rest) = line.strip_prefix("ERROR: ") {
         // Drop yt-dlp's "[youtube] <id>: " lead-in.
         let msg = rest.splitn(2, ": ").last().unwrap_or(rest);
-        return Some(Line::Error(msg.to_owned()));
+        return Some(Line::Error(in_plain_words(msg)));
     }
     None
+}
+
+/// What yt-dlp says went wrong, without its advice for the command line.
+fn in_plain_words(msg: &str) -> String {
+    if msg.starts_with("No video could be found in this tweet") {
+        return "There's no video in this post.".to_owned();
+    }
+    if msg.starts_with("NSFW tweet") || msg.starts_with("You are not authorized to view this protected tweet") {
+        return "X shows this post only to people who are signed in, which yt-dlp isn't.".to_owned();
+    }
+    if let Some((_, address)) = msg.split_once("No suitable extractor").and_then(|(_, rest)| rest.split_once("found for URL ")) {
+        let host = address.split("://").nth(1).and_then(|rest| rest.split(['/', '?', '#']).next()).unwrap_or(address);
+        return format!("The post leads to another site ({host}). Only X's own videos are saved.");
+    }
+    msg.split(" Use --").next().unwrap_or(msg).to_owned()
 }
 
 /// Reads lines (ended by \n or by \r, as progress lines are) until the end.
@@ -245,17 +319,15 @@ impl qobject::YtDownloader {
 
     fn start(mut self: Pin<&mut Self>, url: &QString, quality: &QString, folder: &QString) -> bool {
         let Some(url) = canonical_video(&url.to_string()) else {
-            log::warn!("YtDownloader.start: not a YouTube video URL");
+            log::warn!("YtDownloader.start: neither a YouTube video nor a post on X");
             return false;
         };
         if self.active.contains_key(&url) {
             return false;
         }
-        // A child's profile: yt-dlp fetches from YouTube itself, past the site filter and
-        // past the address that keeps YouTube to its restricted mode. So not where
-        // YouTube is blocked, and not with safe search on.
         let parental = &crate::state::app().parental;
-        if parental.restrictions().is_some_and(|r| r.safe_search) || (parental.filter.is_on() && parental.filter.check("www.youtube.com").is_some()) {
+        let safe_search = parental.restrictions().is_some_and(|r| r.safe_search);
+        if !fine_for_a_child(&url, safe_search, |host| parental.filter.is_on() && parental.filter.check(host).is_some()) {
             log::warn!("YtDownloader.start: not in this profile (parental controls)");
             return false;
         }
@@ -373,6 +445,61 @@ mod tests {
     }
 
     #[test]
+    fn posts_on_x_and_only_those() {
+        let v = "https://x.com/i/status/1790637656616943991";
+        for yes in [
+            "https://x.com/historyinmemes/status/1790637656616943991",
+            "https://twitter.com/historyinmemes/status/1790637656616943991?s=20",
+            "https://mobile.twitter.com/historyinmemes/status/1790637656616943991/",
+            "https://www.x.com/i/status/1790637656616943991#top",
+            "https://x.com/i/web/status/1790637656616943991",
+            "https://x.com/historyinmemes/status/1790637656616943991/photo/1",
+        ] {
+            assert_eq!(canonical_video(yes).as_deref(), Some(v), "{yes}");
+        }
+        assert_eq!(canonical_video("https://x.com/a/status/20/video/2").as_deref(), Some("https://x.com/i/status/20/video/2"));
+        for no in [
+            "https://x.com/",
+            "https://x.com/home",
+            "https://x.com/historyinmemes",
+            "https://x.com/a/status/",
+            "https://x.com/a/status/12ab",
+            "https://x.com/a/status/020",
+            "https://x.com/a/status/12345678901234567890",
+            "https://x.com//status/20",
+            "https://x.com/a/likes/20",
+            "https://notx.com/a/status/20",
+            "https://x.com.evil.example/a/status/20",
+            "https://evil.example/?u=https://x.com/a/status/20",
+            "https://x.com@evil.example/a/status/20",
+            "https://x.com:8443/a/status/20",
+            "https://x.com/a/status/$(id)",
+        ] {
+            assert_eq!(canonical_video(no), None, "{no}");
+        }
+    }
+
+    #[test]
+    fn a_child_saves_only_from_sites_open_to_it() {
+        let (video, post) = ("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "https://x.com/i/status/20");
+        let none = |_: &str| false;
+        assert!(fine_for_a_child(video, false, none) && fine_for_a_child(post, false, none));
+        assert!(!fine_for_a_child(video, true, none) && fine_for_a_child(post, true, none));
+        assert!(!fine_for_a_child(post, false, |host| host == "x.com") && fine_for_a_child(video, false, |host| host == "x.com"));
+        assert!(!fine_for_a_child(video, false, |host| host == "www.youtube.com"));
+        // A profile open to the parent's list alone, with x.com on it.
+        assert!(fine_for_a_child(post, true, |host| host != "x.com"));
+    }
+
+    #[test]
+    fn a_post_cannot_send_yt_dlp_to_another_site() {
+        let args = |url: &str| build_args(url, "d", "best", true, "", &kite_core::net::Route::System);
+        let a = args(&canonical_video("https://x.com/a/status/20").unwrap());
+        assert_eq!(a[a.iter().position(|x| x == "--use-extractors").unwrap() + 1], "twitter,twitter:broadcast,twitter:spaces");
+        assert!(!args("https://www.youtube.com/watch?v=dQw4w9WgXcQ").iter().any(|x| x == "--use-extractors"));
+    }
+
+    #[test]
     fn built_args_put_the_url_last_and_pick_formats() {
         let a = build_args("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "/home/u/Downloads", "best", true, "", &kite_core::net::Route::System);
         assert_eq!(&a[a.len() - 2..], &["--".to_owned(), "https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_owned()]);
@@ -393,8 +520,12 @@ mod tests {
             a.iter().position(|x| x == "-f").map(|i| a[i + 1].clone())
         };
         assert_eq!(fmt("best", false).as_deref(), Some("b"));
-        assert_eq!(fmt("720", true).as_deref(), Some("bv*[height<=720]+ba/b[height<=720]/b"));
-        assert_eq!(fmt("720", false).as_deref(), Some("b[height<=720]/b"));
+        assert_eq!((fmt("720", true), fmt("720", false).as_deref()), (None, Some("b")));
+        let sort = |q| {
+            let a = build_args("u", "d", q, true, "", &kite_core::net::Route::System);
+            a.iter().position(|x| x == "-S").map(|i| a[i + 1].clone())
+        };
+        assert_eq!((sort("720").as_deref(), sort("best"), sort("audio")), (Some("res:720"), None, None));
         assert!(build_args("u", "d", "audio", true, "", &kite_core::net::Route::System).iter().any(|x| x == "-x"));
         assert!(!build_args("u", "d", "audio", false, "", &kite_core::net::Route::System).iter().any(|x| x == "-x"));
         assert_eq!(
@@ -410,6 +541,20 @@ mod tests {
         assert!(matches!(read_line(&format!("{PROGRESS} 1024 NA")), Some(Line::Progress(d, t)) if d == 1024.0 && t == 0.0));
         assert!(matches!(read_line(&format!("{SAVED} /home/u/A [b].mp4")), Some(Line::Saved(p)) if p == "/home/u/A [b].mp4"));
         assert!(matches!(read_line("ERROR: [youtube] dQw4w9WgXcQ: Video unavailable"), Some(Line::Error(m)) if m == "Video unavailable"));
+        let error = |line: &str| match read_line(line) {
+            Some(Line::Error(m)) => m,
+            _ => panic!("{line}"),
+        };
+        assert_eq!(error("ERROR: [twitter] 20: No video could be found in this tweet"), "There's no video in this post.");
+        assert_eq!(
+            error("ERROR: No suitable extractor found for URL https://player.vimeo.com/video/551578322?h=b9"),
+            "The post leads to another site (player.vimeo.com). Only X's own videos are saved."
+        );
+        assert!(error("ERROR: [twitter] 20: NSFW tweet requires authentication. Use --cookies, --cookies-from-browser").contains("signed in"));
+        assert_eq!(
+            error("ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm your age. Use --cookies-from-browser or --cookies for the authentication. See x"),
+            "Sign in to confirm your age."
+        );
         assert!(read_line("[download] Destination: x").is_none());
         let mut lines = Vec::new();
         each_line(&b"one\ntwo\r50%\r60%\n\nend"[..], |l| lines.push(l.to_owned()));

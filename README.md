@@ -93,7 +93,7 @@ in December 2026 it goes up to 6.10.
 * **Plugins:** optional features built into Kite, off until you want them (Settings → Plugins, or
   the command palette). So far: mouse gestures, with the button to choose and strokes of your own to record; and Vim keys,
   to scroll, follow links by typing their labels, open addresses and handle tabs from the keyboard;
-  and YouTube Download, a button in the address bar on YouTube videos that saves them with
+  and Video Download, a button in the address bar on YouTube videos and on posts on X (Twitter) that saves the videos with
   [yt-dlp](https://github.com/yt-dlp/yt-dlp) (when it's installed), in the quality you choose;
   and Translate, "Translate Selection" in the page's context menu, translated on your computer
   with Firefox's translation models (downloaded from Mozilla once per pair of languages).
@@ -271,7 +271,7 @@ flatpak run io.github.n4n0gh.kite
 The manifest, `flatpak/io.github.n4n0gh.kite.yml`, builds on the KDE runtime and Flathub's QtWebEngine base app
 (the runtime has no QtWebEngine of its own), with Rust from the SDK's extension. The build is offline:
 `flatpak/cargo-sources.json` lists every crate, and has to be made again after `Cargo.lock` changes,
-with `flatpak/update-cargo-sources.py`. yt-dlp, for the YouTube Download plugin, is bundled, as nothing
+with `flatpak/update-cargo-sources.py`. yt-dlp, for the Video Download plugin, is bundled, as nothing
 outside the sandbox can be run. The Hello application style is built in, pinned to a release of Hello:
 `flatpak/update-hello.py` moves it to Hello's latest.
 

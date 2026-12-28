@@ -11,7 +11,7 @@ license=(GPL-3.0-or-later)
 # (The AppImage runtime mounts itself with FUSE.)
 depends=(fuse3 hicolor-icon-theme)
 optdepends=('kwallet: saved passwords and sealed cookies'
-            'yt-dlp: the YouTube Download plugin'
+            'yt-dlp: the Video Download plugin'
             'plasma-integration: Plasma Integration plugin (media controls, KDE Connect, KRunner)')
 provides=(kite-browser)
 conflicts=(kite-browser)

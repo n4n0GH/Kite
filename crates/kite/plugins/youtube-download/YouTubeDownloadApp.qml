@@ -2,7 +2,7 @@ import QtQuick
 import org.kde.kite
 import "ytdl.js" as Ytdl
 
-// YouTube Download for the whole browser: runs the downloads through the
+// Video Download (YouTube and X) for the whole browser: runs the downloads through the
 // yt-dlp-only runner (YtDownloader), so they go on whichever window started
 // them (YouTubeDownloadWindow.qml shows them). Turning the plugin off, or
 // quitting, stops them.
@@ -22,7 +22,8 @@ Item {
     function folder() { return app.pluginSetting(plugin, "folder") || app.setting("downloads.directory") }
 
     // The downloads of this session, newest last: {url, title, quality, state
-    // ("running" | "done" | "failed" | "stopped"), done, total, part, file, error}.
+    // ("running" | "done" | "failed" | "stopped"), done, total, part, file (the last
+    // one saved), files (how many: a post on X can have several videos), error}.
     // Replaced, not changed in place, so what shows them follows.
     property var downloads: []
     function find(url) {
@@ -44,17 +45,21 @@ Item {
             // (Video, then audio: each counts from the start.)
             if (d) root.update(url, {done: done, total: total, part: done < d.done ? d.part + 1 : d.part})
         }
-        onSaved: (url, path) => root.update(url, {file: path})
+        onSaved: (url, path) => {
+            const d = root.find(url)
+            if (d) root.update(url, {file: path, files: d.files + 1, done: 0, total: 0, part: 1})
+        }
         onFailed: (url, message) => root.update(url, {error: message})
         onFinished: (url, code) => {
             const d = root.find(url)
             if (!d) return
-            const state = code === 0 && d.file ? "done" : root.stopping[url] ? "stopped" : "failed"
+            // (Some of a post's videos are better than none: then what went wrong is said too.)
+            const state = d.file && !root.stopping[url] ? "done" : root.stopping[url] ? "stopped" : "failed"
             delete root.stopping[url]
             root.update(url, {state: state, error: state === "failed" && !d.error ? "yt-dlp stopped with code " + code + "." : d.error})
             if (state === "done") {
                 const file = d.file
-                root.app.showNotification("Video saved", file.substring(file.lastIndexOf("/") + 1), "", () => root.showFile(file), null,
+                root.app.showNotification(d.files > 1 ? d.files + " videos saved" : "Video saved", file.substring(file.lastIndexOf("/") + 1), "", () => root.showFile(file), null,
                                           [{label: "Show in Folder", run: token => root.showFolder(file, token)}])
             } else if (state === "failed") {
                 root.app.showNotification("Video not saved", d.title + ": " + root.find(url).error, "", null, null, [])
@@ -70,7 +75,7 @@ Item {
         const old = find(url)
         if (!program || (old && old.state === "running")) return false
         if (!engine.start(url, quality, folder())) return false
-        downloads = downloads.filter(d => d.url !== url).concat([{url: url, title: title || url, quality: quality, state: "running", done: 0, total: 0, part: 1, file: "", error: ""}])
+        downloads = downloads.filter(d => d.url !== url).concat([{url: url, title: title || url, quality: quality, state: "running", done: 0, total: 0, part: 1, file: "", files: 0, error: ""}])
         return true
     }
     // Stops a download (what it saved so far stays, as yt-dlp's .part file).

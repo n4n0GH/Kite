@@ -1,7 +1,7 @@
 {
     "id": "youtube-download",
-    "name": "YouTube Download",
-    "description": "Save the YouTube video you're watching, with yt-dlp: a download button appears in the address bar on video pages. Needs yt-dlp installed, and ffmpeg for the best quality.",
+    "name": "Video Download",
+    "description": "Save the video you're watching on YouTube or X (Twitter), with yt-dlp: a download button appears in the address bar on YouTube's video pages and on X's posts. Needs yt-dlp installed, and ffmpeg for the best quality.",
     "icon": "download",
     "defaultEnabled": false,
     "app": "plugins/youtube-download/YouTubeDownloadApp.qml",

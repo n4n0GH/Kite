@@ -112,8 +112,10 @@ search engine, DuckDuckGo takes its place. With a proxy set in Kite, names are r
 proxy and this doesn't hold.
 
 Two things would go around it, as Kite or a program it starts asks the site itself, by its usual
-name: search suggestions in the address bar, and the YouTube Download plugin. Neither works in a
-child's profile while safe search is on (the plugin also not where YouTube is blocked).
+name: search suggestions in the address bar, and the Video Download plugin. Neither works in a
+child's profile while safe search is on, the plugin for YouTube, that is: X has no safe search, and
+what it shows only to people who are signed in yt-dlp doesn't get. Where YouTube or X is blocked,
+the plugin saves nothing from there.
 
 **The parent's own lists.** "Always allowed" and "Always blocked" sites, and "Open only the sites
 allowed below" for a profile that should reach a handful of sites and nothing else. The parent's
