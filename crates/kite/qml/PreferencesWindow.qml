@@ -2798,9 +2798,9 @@ ManagerWindow {
                     delegate: ListRow {
                         id: entry
                         required property var modelData
-                        // On or off as shown; what's applied is pluginEnabled().
-                        readonly property bool applied: w.app.pluginEnabled(modelData)
-                        property bool on: applied
+                        // On or off as shown; what's applied is pluginEnabled(), asked anew each
+                        // time: it changes with every Apply while the page stays open.
+                        property bool on: w.app.pluginEnabled(modelData)
                         readonly property string change: "plugin:" + modelData.id
                         RowLayout {
                             spacing: Kirigami.Units.largeSpacing
@@ -2826,7 +2826,7 @@ ManagerWindow {
                                 checked: entry.on
                                 onToggled: {
                                     entry.on = checked
-                                    if (checked === entry.applied) w.unstage(entry.change)
+                                    if (checked === w.app.pluginEnabled(entry.modelData)) w.unstage(entry.change)
                                     else { const plugin = entry.modelData, on = checked; w.stage(entry.change, () => w.app.setPluginEnabled(plugin, on)) }
                                 }
                             }
