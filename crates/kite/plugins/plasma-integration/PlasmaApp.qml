@@ -37,6 +37,8 @@ Item {
             // (Not interruptReasonString: a lost connection has it "canceled by the user".)
             Browser.plasmaJobFinished(id, state, download.receivedBytes, state === "interrupted" ? "The download was interrupted" : "")
             if (state !== "complete") delete root.jobs[id]
+            // (A plugin's download may end under another name than it began with.)
+            else root.jobs[id] = download.downloadDirectory + "/" + download.downloadFileName
         }
     }
     Connections {

@@ -894,8 +894,9 @@ QtObject {
         if (quitting) return
         if (askBeforeQuit(() => quit(sessionSaved))) return
         quitting = true
-        // (What failed downloads kept to go on from is of no use to the next run.)
-        for (const id of Object.keys(failedDownloads)) dropFailedDownload(Number(id))
+        // (What failed downloads kept to go on from is of no use to the next run, but for
+        // plugins', which can.)
+        for (const id of Object.keys(failedDownloads)) if (!failedDownloads[id].by) dropFailedDownload(Number(id))
         if (!sessionSaved) saveSession()
         Browser.setRunning(false)
         Browser.deleteSessionCookies()
@@ -1549,7 +1550,8 @@ QtObject {
     property var activeDownloads: ({})
     property var pendingDownloadNames: ({})
     // Downloads that failed and can be gone on with (startDownload), for as long as Kite
-    // runs and they are in the list of downloads: id → {again(), drop()}.
+    // runs and they are in the list of downloads: id → {again(), drop(), by, why} (the last
+    // two for a plugin's: its id, and what it said went wrong).
     property var failedDownloads: ({})
     // Those under way that broke off and are about to be tried again by themselves
     // ("downloads.autoRetry"): id → true. (A new object with each change, for what
@@ -1560,6 +1562,16 @@ QtObject {
     // "under way" in the list for good.
     property Component _kwebDownloadComponent: Component { KwebDownload {} }
     function newKwebDownload(properties) { return _kwebDownloadComponent.createObject(app, properties) }
+    // For plugins: a download the plugin does itself, put into the list with all others
+    // (PluginDownload.qml says what it has to have for that). `properties`: url,
+    // downloadDirectory, downloadFileName, mimeType, how, recordId.
+    property Component _pluginDownloadComponent: Component { PluginDownload {} }
+    function addDownload(plugin, properties, inPrivate) {
+        const d = _pluginDownloadComponent.createObject(app, Object.assign({app: app, by: plugin.id}, properties))
+        if (inPrivate) _privateDownloads.push(d)
+        startDownload(d)
+        return d
+    }
     property Component _downloadTimerComponent: Component { Timer { property var then; onTriggered: { const f = then; destroy(); f() } } }
     // Whether trying again by itself can help: not where the file could not be written
     // or the server refused (QtWebEngine's reasons; kweb's stand-in has the two it knows).
@@ -1575,10 +1587,23 @@ QtObject {
     // anew, under the same name if it is free.
     function retryDownload(id) {
         const failed = failedDownloads[id]
-        if (failed) { failed.again(); return }
-        const rec = JSON.parse(Browser.downloads()).find(r => r.id === id)
+        const rec = failed ? null : JSON.parse(Browser.downloads()).find(r => r.id === id)
         const w = activeWindow || windows[0]
+        // (A plugin's: by that plugin, or not at all. Its address is no file's.)
+        const by = failed ? failed.by : rec ? rec.by : ""
+        if (by && !pluginAppItem(by)) {
+            const plugin = plugins.find(p => p.id === by)
+            if (w) w.toast((plugin ? plugin.name : "The plugin this download is from") + " is turned off. To go on with this download, turn it on in Settings.", "dialog-warning")
+            return
+        }
+        if (failed) { failed.again(); return }
         if (!rec || rec.state !== "interrupted" || !w) return
+        if (by) {
+            const at = rec.path.lastIndexOf("/")
+            const d = addDownload({id: by}, {recordId: rec.id, how: rec.how || "", url: rec.url, mimeType: rec.mime, downloadDirectory: rec.path.substring(0, at), downloadFileName: rec.path.substring(at + 1)}, rec.private)
+            pluginAppItem(by).resumeDownload(d)
+            return
+        }
         if (!/^https?:/i.test(rec.url)) { w.toast("That download can't be started again from here.", "dialog-warning"); return }
         Browser.removeDownload(id)
         pendingDownloadNames[rec.url] = rec.path.substring(rec.path.lastIndexOf("/") + 1)
@@ -1650,9 +1675,10 @@ QtObject {
             {label: "Open Folder", run: token => showInFolder(path, token)},
         ], setting("downloads.notificationTimeout"))
     }
-    function notifyDownloadFailed(id, path, nameless) {
+    // (`why`: of a plugin's, in its words.)
+    function notifyDownloadFailed(id, path, nameless, why) {
         if (!setting("downloads.notifications")) return
-        showNotification("Download failed", nameless ? "" : path.substring(path.lastIndexOf("/") + 1), "", null, null, [
+        showNotification("Download failed", nameless ? "" : path.substring(path.lastIndexOf("/") + 1) + (why ? "\n" + why : ""), "", null, null, [
             {label: "Try Again", run: () => retryDownload(id)},
         ], setting("downloads.notificationTimeout"))
     }
@@ -1663,6 +1689,13 @@ QtObject {
         while (n >= 1024 && i < u.length - 1) { n /= 1024; i++ }
         return n.toFixed(i ? 1 : 0) + " " + u[i]
     }
+    // How far a download is, for people. (`request`: of activeDownloads.)
+    function downloadProgressText(request) {
+        if (request.note && !request.isPaused) return request.note
+        return (request.isPaused ? "Paused — " : "") + formatBytes(request.receivedBytes) + (request.totalIsEstimate ? " of about " : " of ") + formatBytes(request.totalBytes)
+    }
+    // "Failed", and why where a plugin said so (of this run).
+    function downloadFailedText(id) { const f = failedDownloads[id]; return "Failed" + (f && f.why ? " — " + f.why : "") }
     function onDownloadRequested(download) {
         const url = download.url.toString()
         closeRetryTab(download)
@@ -1764,9 +1797,14 @@ QtObject {
     function startDownload(download) {
         const inPrivate = _privateDownloads.includes(download)
         _privateDownloads = _privateDownloads.filter(d => d !== download)
-        const id = Browser.downloadUpdate(JSON.stringify({id: 0, private: inPrivate, url: download.url.toString(),
-            path: download.downloadDirectory + "/" + download.downloadFileName, mime: download.mimeType,
-            total: download.totalBytes, received: 0, state: "in_progress"}))
+        // (A plugin's says whose it is, may go on in the place of one that failed in an
+        // earlier run, and may end under another name than it began with.)
+        const by = download.by || ""
+        const pathNow = () => download.downloadDirectory + "/" + download.downloadFileName
+        const id = Browser.downloadUpdate(JSON.stringify({id: by ? download.recordId : 0, private: inPrivate, url: download.url.toString(),
+            path: pathNow(), mime: download.mimeType,
+            total: download.totalBytes, received: 0, state: "in_progress", by: by, how: by ? download.how : ""}))
+        if (by) download.recordId = id
         activeDownloads[id] = download
         download.accept()
         downloadBegan(id, download, inPrivate)
@@ -1785,8 +1823,9 @@ QtObject {
         // new, each after a longer wait), still under way to all that show it; then, or
         // without that setting, it has failed (`failed`), and is kept so that the user
         // can ask for it again (failedDownloads, retryDownload) until it leaves the list.
-        const path = download.downloadDirectory + "/" + download.downloadFileName
-        const record = st => Browser.downloadUpdate(JSON.stringify({id: id, received: download.receivedBytes, total: download.totalBytes, state: st}))
+        const path = pathNow()
+        const record = st => Browser.downloadUpdate(JSON.stringify(Object.assign({id: id, received: download.receivedBytes, total: download.totalBytes, state: st},
+            by ? {path: pathNow(), mime: download.mimeType, how: download.how} : {})))
         const interrupted = () => download.state === WebEngineDownloadRequest.DownloadInterrupted
         const mayNotify = () => !claimedDownloads[id] && (!inPrivate || setting("privacy.privateNotifications"))
         let ended = false, failed = false, tries = 0, most = 0, timer = null
@@ -1811,26 +1850,28 @@ QtObject {
             delete failedDownloads[id]
             // (One that had failed was told of as ended then.)
             if (!failed) downloadEnded(id, download, st)
-            if (st === "complete" && mayNotify()) notifyDownloadComplete(path, inPrivate)
+            if (st === "complete" && mayNotify()) notifyDownloadComplete(by ? pathNow() : path, inPrivate)
             else if (st === "interrupted" && !failed && mayNotify()) notifyDownloadFailed(id, path, inPrivate)
             delete claimedDownloads[id]
         }
         const giveUp = () => {
             stopWaiting()
             failed = true
+            const why = by ? download.interruptReasonString : ""
+            // (Before the list hears of it, which shows why.)
+            failedDownloads[id] = {again: again, drop: drop, by: by, why: why}
             record("interrupted")
             delete activeDownloads[id]
-            failedDownloads[id] = {again: again, drop: drop}
             downloadEnded(id, download, "interrupted")
-            if (mayNotify()) notifyDownloadFailed(id, path, inPrivate)
+            if (mayNotify()) notifyDownloadFailed(id, path, inPrivate, why)
             delete claimedDownloads[id]
         }
         const tryAgain = () => {
             stopWaiting()
             download.resume()
-            // (kweb's says at once that it cannot be fetched again; QtWebEngine's says
-            // nothing then and stays as it is, which is found out after a while.)
-            if (download.kwebId !== undefined && interrupted()) { giveUp(); return }
+            // (kweb's and a plugin's say at once that they cannot be fetched again; QtWebEngine's
+            // says nothing then and stays as it is, which is found out after a while.)
+            if ((download.kwebId !== undefined || by) && interrupted()) { giveUp(); return }
             wait(20, () => { if (interrupted()) broke() })
         }
         const broke = () => {

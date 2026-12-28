@@ -136,11 +136,15 @@ KiteToolButton {
                         QQC2.Label {
                             font: Kirigami.Theme.smallFont
                             opacity: 0.7
-                            text: row.request ? (row.waiting ? "Connection lost, trying again — " : row.request.isPaused ? "Paused — " : "") + button.win.app.formatBytes(row.request.receivedBytes) + " of " + button.win.app.formatBytes(row.request.totalBytes)
+                            text: row.request ? (row.waiting ? "Connection lost, trying again — " : "") + button.win.app.downloadProgressText(row.request)
                                 : row.complete ? button.win.app.formatBytes(row.record.total) + " — " + Browser.hostOf(row.record.url)
-                                : "Failed"
+                                : button.win.app.downloadFailedText(row.record.id)
+                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                             Layout.fillWidth: true
+                            // (Why it failed can be longer than there is room.)
+                            QQC2.ToolTip.text: text; QQC2.ToolTip.visible: truncated && detailHover.hovered; QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                            HoverHandler { id: detailHover }
                         }
                     }
                     // Under way.

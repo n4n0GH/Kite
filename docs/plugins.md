@@ -130,6 +130,31 @@ items, so look it up once they're all there (`Qt.callLater` in `Component.onComp
 `win.tabClosed(tabId)` when one closes, and `win.pageLoaded(tab)` each time a tab's page has finished
 loading. What it shows over a tab's page goes in `tab.pageArea`.
 
+### Downloads of its own
+
+What a plugin saves with a way of its own can be one of Kite's downloads: in the downloads panel, the
+Library and Plasma's job list, with pause, cancel and "Try again", going on when its tab is closed. The
+app item calls `app.addDownload(plugin, properties, inPrivate)`, with `url`, `downloadDirectory`,
+`downloadFileName`, `mimeType` and `how` (what the plugin needs to know to go on with it in a later run; it's
+kept in the list), and gets a `PluginDownload` back:
+
+| It has | For |
+|---|---|
+| `progress(received, total, estimate)` | How far it is, in bytes. `estimate`: the total is only about right |
+| `note` | What to show in place of the sizes ("Starting…"); empty again once they tell |
+| `complete(path, size)` | The file is there. Its name may differ from the one it began with |
+| `fail(why, again)` | It broke off, and why, for the user. `again`: Kite may try again by itself (a lost connection) |
+
+And the app item needs these functions, which are given the `PluginDownload`:
+
+| Function | Is asked |
+|---|---|
+| `pauseDownload(d)` | To stop for now, keeping what there is |
+| `resumeDownload(d)` | To go on: with a paused one, one that failed, or one of an earlier run (then `url`, `how`, `downloadDirectory` and `downloadFileName` are all there is to know it by) |
+| `cancelDownload(d)` | To stop, and take away what there is of the file |
+
+`plugins/youtube-download/YouTubeDownloadApp.qml` does it with yt-dlp.
+
 ### The settings page
 
 It's given `app` and `plugin`, and is shown under the **Configure** button:
@@ -414,7 +439,7 @@ The existing plugins are the best reference:
 | `plugins/gestures/` | The window item using a hook in `bootstrap.cpp`, tested logic in `strokes.js`, and a large settings page |
 | `plugins/vim-keys/` | Frames, updating already open tabs, its own `VimBar.qml`, and a page script built from several files |
 | `plugins/plasma-integration/` | A page script in the page's own world beside one in Kite's, context menu items, and talking to the desktop (`kite_core::plasma`) |
-| `plugins/youtube-download/` | An address bar button with a popup (`locationButtons`), work shared by all windows in its app item (`app.pluginAppItem`), and a tool-locked runner (`YtDownloader`, `crates/kite/src/ytdlp.rs`) instead of a general one |
+| `plugins/youtube-download/` | An address bar button with a popup (`locationButtons`), work shared by all windows in its app item (`app.pluginAppItem`), downloads of its own in Kite's list (`app.addDownload`), and a tool-locked runner (`YtDownloader`, `crates/kite/src/ytdlp.rs`) instead of a general one |
 | `plugins/translate/` | A context menu item (`contextItems`, placed by `info.position`), a panel over the page in `tab.pageArea`, an engine shared by all windows in its app item, and a bounded runner that isn't a program (`Translator`) |
 | `plugins/reader-view/` | A part in every tab (`win.tabOpened`, `tab.pageArea`), scripts run in pages only when needed (`Browser.pluginFile`), a settings page sharing its controls with the page's, and a service Kite keeps for it (`kite:reader`, `kite_core::reader`) |
 

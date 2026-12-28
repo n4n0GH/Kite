@@ -3622,6 +3622,8 @@ mod tests {
             started: 0,
             finished: 1,
             private,
+            by: String::new(),
+            how: String::new(),
         };
         let opens = |fx: &[Effect]| {
             fx.iter()

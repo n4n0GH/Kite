@@ -11,7 +11,7 @@
 
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -40,20 +40,30 @@ pub mod qobject {
         /// yt-dlp is missing, the URL is neither, or one is already running for it.
         #[qinvokable]
         fn start(self: Pin<&mut YtDownloader>, url: &QString, quality: &QString, folder: &QString) -> bool;
-        /// Stops the download of `url` (and what it started).
+        /// Stops the download of `url` (and what it started). What it has so far stays:
+        /// start() goes on from there.
         #[qinvokable]
         fn stop(self: Pin<&mut YtDownloader>, url: &QString);
+        /// Stops it, if it runs, and takes away what it has so far of an unfinished file.
+        #[qinvokable]
+        fn discard(self: Pin<&mut YtDownloader>, url: &QString);
 
         /// yt-dlp (its path, or "" when missing), its version (or ""), and
         /// whether ffmpeg is installed.
         #[qsignal]
         fn tools(self: Pin<&mut YtDownloader>, found: QString, version: QString, ffmpeg: bool);
-        /// Bytes so far and in total (0 when not yet known), for `url`.
+        /// A video of `url` is about to be saved as `path` (a post on X can have several,
+        /// one after the other; audio may get another ending). `there`: such a file is
+        /// there already, which yt-dlp leaves as it is.
         #[qsignal]
-        fn progress(self: Pin<&mut YtDownloader>, url: QString, done: f64, total: f64);
-        /// A file of `url` was saved (a post on X can have several videos).
+        fn begun(self: Pin<&mut YtDownloader>, url: QString, path: QString, there: bool);
+        /// Bytes so far and in total (0 when not yet known) of that video, its picture and
+        /// sound taken together. `exact`: the total is more than an estimate.
         #[qsignal]
-        fn saved(self: Pin<&mut YtDownloader>, url: QString, path: QString);
+        fn progress(self: Pin<&mut YtDownloader>, url: QString, done: f64, total: f64, exact: bool);
+        /// It is saved, with this many bytes. `already`: it was there before.
+        #[qsignal]
+        fn saved(self: Pin<&mut YtDownloader>, url: QString, path: QString, size: f64, already: bool);
         /// Something yt-dlp reported going wrong for `url`.
         #[qsignal]
         fn failed(self: Pin<&mut YtDownloader>, url: QString, message: QString);
@@ -70,6 +80,10 @@ pub mod qobject {
 pub struct YtDownloaderRust {
     // url (canonical) -> the process group leader's pid, while it runs.
     active: HashMap<String, u32>,
+    // url -> where the video it was at was to go: begun, not saved.
+    unfinished: HashMap<String, PathBuf>,
+    // Those running that are to leave nothing behind (discard()).
+    discarded: HashSet<String>,
 }
 
 impl Drop for YtDownloaderRust {
@@ -181,6 +195,8 @@ fn canonical_youtube(url: &str) -> Option<String> {
 }
 
 const PROGRESS: &str = "kite-progress";
+const PARTS: &str = "kite-parts";
+const BEGUN: &str = "kite-begun";
 const SAVED: &str = "kite-saved";
 
 /// yt-dlp's arguments for `url` (already canonical) to `folder` in `quality`.
@@ -198,7 +214,13 @@ fn build_args(url: &str, folder: &str, quality: &str, ffmpeg: bool, js_runtime: 
         s("--no-playlist"),
         s("--progress"),
         s("--progress-template"),
-        format!("download:{PROGRESS} %(progress.downloaded_bytes)s %(progress.total_bytes,progress.total_bytes_estimate)s"),
+        format!("download:{PROGRESS} %(info.format_id)s %(progress.status)s %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s"),
+        s("--progress-delta"),
+        s("0.25"),
+        s("--print"),
+        format!("before_dl:{PARTS} %(requested_formats.:.{{format_id,filesize,filesize_approx}})j"),
+        s("--print"),
+        format!("before_dl:{BEGUN} %(filesize)s %(filesize_approx)s %(filename)s"),
         s("--print"),
         format!("after_move:{SAVED} %(filepath)s"),
         s("-P"),
@@ -245,25 +267,100 @@ fn build_args(url: &str, folder: &str, quality: &str, ffmpeg: bool, js_runtime: 
 }
 
 /// What a line yt-dlp printed means, for the queued readers below.
-enum Line {
-    Progress(f64, f64),
-    Saved(String),
+#[derive(Debug, PartialEq)]
+enum Event {
+    Begun { path: String },
+    Progress { done: f64, total: f64, exact: bool },
+    Saved { path: String },
     Error(String),
 }
-fn read_line(line: &str) -> Option<Line> {
-    if let Some(rest) = line.strip_prefix(&format!("{PROGRESS} ")) {
-        let mut it = rest.split(' ').map(|n| n.parse::<f64>().unwrap_or(0.0));
-        return Some(Line::Progress(it.next().unwrap_or(0.0), it.next().unwrap_or(0.0)));
+
+/// One of the files a video comes in (its picture, its sound), joined in the end.
+#[derive(Default)]
+struct Part {
+    format: String,
+    done: f64,
+    total: f64,
+    exact: bool,
+}
+
+/// Follows what yt-dlp prints, video after video.
+#[derive(Default)]
+struct Reader {
+    parts: Vec<Part>,
+    // Something of this video was fetched, in this run.
+    fetched: bool,
+}
+
+impl Reader {
+    fn read(&mut self, line: &str) -> Option<Event> {
+        let (what, rest) = line.split_once(' ')?;
+        // ("NA" where yt-dlp doesn't know.)
+        let number = |n: Option<&str>| n.and_then(|n| n.parse::<f64>().ok()).filter(|n| *n > 0.0);
+        match what {
+            PARTS => {
+                let known: Vec<serde_json::Value> = serde_json::from_str(rest).unwrap_or_default();
+                self.fetched = false;
+                self.parts = known
+                    .iter()
+                    .map(|p| {
+                        let size = p["filesize"].as_f64();
+                        Part {
+                            format: p["format_id"].as_str().unwrap_or_default().to_owned(),
+                            done: 0.0,
+                            total: size.or(p["filesize_approx"].as_f64()).unwrap_or(0.0),
+                            exact: size.is_some(),
+                        }
+                    })
+                    .collect();
+                None
+            }
+            BEGUN => {
+                let mut it = rest.splitn(3, ' ');
+                let (size, about) = (number(it.next()), number(it.next()));
+                let path = it.next()?.to_owned();
+                // (One file with everything: what comes is all of it.)
+                if self.parts.is_empty() {
+                    self.parts.push(Part { total: size.or(about).unwrap_or(0.0), exact: size.is_some(), ..Part::default() });
+                }
+                Some(Event::Begun { path })
+            }
+            PROGRESS => {
+                let mut it = rest.split(' ');
+                let (format, status) = (it.next()?, it.next()?);
+                let (done, total, about) = (number(it.next()), number(it.next()), number(it.next()));
+                let at = self.parts.iter().position(|p| p.format == format).or_else(|| self.parts.iter().position(|p| p.format.is_empty()));
+                let at = at.unwrap_or_else(|| {
+                    self.parts.push(Part::default());
+                    self.parts.len() - 1
+                });
+                let part = &mut self.parts[at];
+                part.format = format.to_owned();
+                if let Some(total) = total {
+                    (part.total, part.exact) = (total, true);
+                } else if let Some(about) = about.filter(|_| !part.exact) {
+                    part.total = about;
+                }
+                self.fetched |= done.is_some();
+                // (One that is there from before is "finished" without a number.)
+                part.done = done.unwrap_or(if status == "finished" { part.total } else { part.done });
+                if status == "finished" {
+                    (part.total, part.exact) = (part.done, true);
+                }
+                part.total = part.total.max(if part.total > 0.0 { part.done } else { 0.0 });
+                // (A total that leaves one out would be one to run past.)
+                let sum = |of: fn(&Part) -> f64| self.parts.iter().map(of).sum::<f64>();
+                Some(Event::Progress { done: sum(|p| p.done), total: sum(|p| p.total), exact: self.parts.iter().all(|p| p.exact) })
+            }
+            SAVED => Some(Event::Saved { path: rest.to_owned() }),
+            "ERROR:" => {
+                // Drop yt-dlp's "[youtube] <id>: " lead-in.
+                let msg = rest.splitn(2, ": ").last().unwrap_or(rest);
+                Some(Event::Error(in_plain_words(msg)))
+            }
+            _ => None,
+        }
     }
-    if let Some(rest) = line.strip_prefix(&format!("{SAVED} ")) {
-        return Some(Line::Saved(rest.to_owned()));
-    }
-    if let Some(rest) = line.strip_prefix("ERROR: ") {
-        // Drop yt-dlp's "[youtube] <id>: " lead-in.
-        let msg = rest.splitn(2, ": ").last().unwrap_or(rest);
-        return Some(Line::Error(in_plain_words(msg)));
-    }
-    None
 }
 
 /// What yt-dlp says went wrong, without its advice for the command line.
@@ -373,20 +470,33 @@ impl qobject::YtDownloader {
             let thread = self.qt_thread();
             let url = url.clone();
             readers.push(std::thread::spawn(move || {
-                each_line(stream, |line| match read_line(line) {
-                    Some(Line::Progress(done, total)) => {
-                        let url = url.clone();
-                        let _ = thread.queue(move |o| o.progress(QString::from(&url), done, total));
-                    }
-                    Some(Line::Saved(path)) => {
-                        let url = url.clone();
-                        let _ = thread.queue(move |o| o.saved(QString::from(&url), QString::from(&path)));
-                    }
-                    Some(Line::Error(msg)) => {
-                        let url = url.clone();
-                        let _ = thread.queue(move |o| o.failed(QString::from(&url), QString::from(&msg)));
-                    }
-                    None => {}
+                // (Errors come on the one stream, all else on the other, in order.)
+                let mut reader = Reader::default();
+                let mut there = false;
+                each_line(stream, |line| {
+                    let Some(event) = reader.read(line) else { return };
+                    let url = url.clone();
+                    let _ = match event {
+                        Event::Begun { path } => {
+                            there = Path::new(&path).exists();
+                            thread.queue(move |mut o| {
+                                if !there {
+                                    o.as_mut().rust_mut().unfinished.insert(url.clone(), PathBuf::from(&path));
+                                }
+                                o.begun(QString::from(&url), QString::from(&path), there)
+                            })
+                        }
+                        Event::Progress { done, total, exact } => thread.queue(move |o| o.progress(QString::from(&url), done, total, exact)),
+                        Event::Saved { path } => {
+                            let size = std::fs::metadata(&path).map_or(0, |m| m.len()) as f64;
+                            let already = there && !reader.fetched;
+                            thread.queue(move |mut o| {
+                                o.as_mut().rust_mut().unfinished.remove(&url);
+                                o.saved(QString::from(&url), QString::from(&path), size, already)
+                            })
+                        }
+                        Event::Error(msg) => thread.queue(move |o| o.failed(QString::from(&url), QString::from(&msg))),
+                    };
                 })
             }));
         }
@@ -398,6 +508,9 @@ impl qobject::YtDownloader {
             }
             let _ = thread.queue(move |mut o| {
                 o.as_mut().rust_mut().active.remove(&url);
+                if o.as_mut().rust_mut().discarded.remove(&url) {
+                    o.as_mut().remove_unfinished(&url);
+                }
                 o.finished(QString::from(&url), code);
             });
         });
@@ -409,6 +522,23 @@ impl qobject::YtDownloader {
             if let Some(pid) = self.active.get(&url) {
                 stop_group(*pid);
             }
+        }
+    }
+
+    fn discard(mut self: Pin<&mut Self>, url: &QString) {
+        let Some(url) = canonical_video(&url.to_string()) else { return };
+        if let Some(pid) = self.active.get(&url).copied() {
+            // (Once it has ended: it could still write.)
+            self.as_mut().rust_mut().discarded.insert(url);
+            stop_group(pid);
+        } else {
+            self.remove_unfinished(&url);
+        }
+    }
+
+    fn remove_unfinished(self: Pin<&mut Self>, url: &str) {
+        if let Some(path) = self.rust_mut().unfinished.remove(url) {
+            std::thread::spawn(move || kite_core::downloads::remove_video_parts(&path));
         }
     }
 }
@@ -535,16 +665,71 @@ mod tests {
         );
     }
 
+    // As yt-dlp 2026.12.12 printed them.
+    fn told(reader: &mut Reader, line: &str) -> Event {
+        reader.read(line).unwrap_or_else(|| panic!("{line}"))
+    }
+    fn at(done: f64, total: f64, exact: bool) -> Event {
+        Event::Progress { done, total, exact }
+    }
+
+    #[test]
+    fn picture_and_sound_count_as_one() {
+        let mut r = Reader::default();
+        assert_eq!(
+            r.read(
+                r#"kite-parts [{"format_id": "398", "filesize": 700, "filesize_approx": 690}, {"format_id": "258", "filesize": 300, "filesize_approx": 299}]"#
+            ),
+            None
+        );
+        assert_eq!(told(&mut r, "kite-begun NA 1000 /v/A film [aqz].mp4"), Event::Begun { path: "/v/A film [aqz].mp4".into() });
+        assert_eq!(told(&mut r, "kite-progress 398 downloading 70 700 NA"), at(70.0, 1000.0, true));
+        assert_eq!(told(&mut r, "kite-progress 398 finished 700 700 NA"), at(700.0, 1000.0, true));
+        assert_eq!(told(&mut r, "kite-progress 258 downloading 30 300 NA"), at(730.0, 1000.0, true));
+        assert!(r.fetched);
+        assert_eq!(told(&mut r, "kite-saved /v/A film [aqz].mp4"), Event::Saved { path: "/v/A film [aqz].mp4".into() });
+        // Gone on with, the picture being there from before.
+        r.read(r#"kite-parts [{"format_id": "398", "filesize": 700}, {"format_id": "258", "filesize": 300}]"#);
+        r.read("kite-begun NA 1000 /v/A film [aqz].mp4");
+        assert_eq!(told(&mut r, "kite-progress 398 finished NA 700 NA"), at(700.0, 1000.0, true));
+        assert!(!r.fetched);
+        assert_eq!(told(&mut r, "kite-progress 258 downloading 200 300 NA"), at(900.0, 1000.0, true));
+        assert!(r.fetched);
+    }
+
+    #[test]
+    fn sizes_that_are_estimates_say_so() {
+        // A playlist (X): the size is guessed from the pieces so far, the sound's not known yet.
+        let mut r = Reader::default();
+        r.read(r#"kite-parts [{"format_id": "hls-3352"}, {"format_id": "hls-audio-128000-Audio"}]"#);
+        r.read("kite-begun NA NA /v/B [2].mp4");
+        assert_eq!(told(&mut r, "kite-progress hls-3352 downloading 848 NA 2000.5"), at(848.0, 2000.5, false));
+        assert_eq!(told(&mut r, "kite-progress hls-3352 downloading 2500 NA 2400"), at(2500.0, 2500.0, false));
+        assert_eq!(told(&mut r, "kite-progress hls-3352 finished 2600 2600 NA"), at(2600.0, 2600.0, false));
+        assert_eq!(told(&mut r, "kite-progress hls-audio-128000-Audio finished 100 100 NA"), at(2700.0, 2700.0, true));
+        // One file with everything, its size guessed at first; then the next video of the post.
+        r.read("kite-parts NA");
+        r.read("kite-begun NA 443664 /v/C #1 [3].mp4");
+        assert_eq!(told(&mut r, "kite-progress http-832 downloading 1024 164190 NA"), at(1024.0, 164190.0, true));
+        r.read("kite-parts NA");
+        r.read("kite-begun NA 218400 /v/C #2 [4].mp4");
+        assert_eq!(told(&mut r, "kite-progress http-832 downloading 0 NA NA"), at(0.0, 218400.0, false));
+        assert!(!r.fetched);
+        assert_eq!(told(&mut r, "kite-progress http-832 finished NA 54522 NA"), at(54522.0, 54522.0, true));
+        assert!(!r.fetched);
+        // Nothing known.
+        r.read("kite-parts NA");
+        r.read("kite-begun NA NA /v/D [5].mp4");
+        assert_eq!(told(&mut r, "kite-progress 0 downloading 10 NA NA"), at(10.0, 0.0, false));
+    }
+
     #[test]
     fn reads_what_yt_dlp_prints() {
-        assert!(matches!(read_line(&format!("{PROGRESS} 1024 4096")), Some(Line::Progress(d, t)) if d == 1024.0 && t == 4096.0));
-        assert!(matches!(read_line(&format!("{PROGRESS} 1024 NA")), Some(Line::Progress(d, t)) if d == 1024.0 && t == 0.0));
-        assert!(matches!(read_line(&format!("{SAVED} /home/u/A [b].mp4")), Some(Line::Saved(p)) if p == "/home/u/A [b].mp4"));
-        assert!(matches!(read_line("ERROR: [youtube] dQw4w9WgXcQ: Video unavailable"), Some(Line::Error(m)) if m == "Video unavailable"));
-        let error = |line: &str| match read_line(line) {
-            Some(Line::Error(m)) => m,
-            _ => panic!("{line}"),
+        let error = |line: &str| match Reader::default().read(line) {
+            Some(Event::Error(m)) => m,
+            other => panic!("{line}: {other:?}"),
         };
+        assert_eq!(error("ERROR: [youtube] dQw4w9WgXcQ: Video unavailable"), "Video unavailable");
         assert_eq!(error("ERROR: [twitter] 20: No video could be found in this tweet"), "There's no video in this post.");
         assert_eq!(
             error("ERROR: No suitable extractor found for URL https://player.vimeo.com/video/551578322?h=b9"),
@@ -555,7 +740,9 @@ mod tests {
             error("ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm your age. Use --cookies-from-browser or --cookies for the authentication. See x"),
             "Sign in to confirm your age."
         );
-        assert!(read_line("[download] Destination: x").is_none());
+        for other in ["[download] Destination: x", "", "kite", "kite-saved", "kite-progress x", "WARNING: x"] {
+            assert_eq!(Reader::default().read(other), None, "{other}");
+        }
         let mut lines = Vec::new();
         each_line(&b"one\ntwo\r50%\r60%\n\nend"[..], |l| lines.push(l.to_owned()));
         assert_eq!(lines, ["one", "two", "50%", "60%", "end"]);

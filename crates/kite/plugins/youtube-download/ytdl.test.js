@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const src = fs.readFileSync(path.join(__dirname, 'ytdl.js'), 'utf8').replace('.pragma library', '');
-const Y = new Function(src + '\nreturn {videoUrl, titleOf, QUALITIES, size};')();
+const Y = new Function(src + '\nreturn {videoUrl, titleOf, QUALITIES, idOf, nameOf, mimeOf, worthAnotherTry, plainly};')();
 const plugin = JSON.parse(fs.readFileSync(path.join(__dirname, 'plugin.json'), 'utf8'));
 
 test('video pages, and only those', () => {
@@ -51,8 +51,29 @@ test('the video name from the tab title', () => {
   assert.strictEqual(Y.titleOf(undefined), '');
 });
 
-test('sizes, and the qualities in the manifest', () => {
-  assert.strictEqual(Y.size(512), '512 B');
-  assert.strictEqual(Y.size(12345678), '12.3 MB');
+test('a file known again by its video, and its type', () => {
+  assert.strictEqual(Y.idOf('/v/Ultima - Test #2 [1577719236201414657].mp4'), '1577719236201414657');
+  assert.strictEqual(Y.idOf('/v/[HD] A film [a-Z_9].f1 [aqz-KE-bpKQ].webm'), 'aqz-KE-bpKQ');
+  assert.strictEqual(Y.idOf('/v/film.mp4'), '/v/film.mp4');
+  assert.strictEqual(Y.nameOf('/v/[HD] A film [aqz-KE-bpKQ].webm'), '[HD] A film');
+  assert.strictEqual(Y.mimeOf('/v/a [b].webm'), 'video/webm');
+  assert.strictEqual(Y.mimeOf('/v/a [b].opus'), 'audio/ogg');
+  assert.strictEqual(Y.mimeOf('/v/a [b].xyz'), 'video/mp4');
+});
+
+test('only a lost connection is worth another try by itself', () => {
+  for (const yes of ['Unable to download webpage: The read operation timed out', "Unable to download JSON metadata: [Errno -3] Temporary failure in name resolution",
+    'unable to download video data: HTTP Error 503: Service Unavailable', '[Errno 101] Network is unreachable', "('Connection aborted.', RemoteDisconnected('x'))", '1024 bytes read, 2048 more expected']) {
+    assert.ok(Y.worthAnotherTry(yes), yes);
+  }
+  for (const no of ["There's no video in this post.", 'Video unavailable', 'unable to download video data: HTTP Error 403: Forbidden', "yt-dlp stopped with code 1.", 'Private video. Sign in if you\'ve been granted access to this video']) {
+    assert.ok(!Y.worthAnotherTry(no), no);
+    assert.strictEqual(Y.plainly(no), no);
+  }
+  assert.strictEqual(Y.plainly('unable to download video data: [Errno 101] Network is unreachable'), 'The connection was lost.');
+  assert.strictEqual(Y.plainly('unable to download video data: HTTP Error 503: Service Unavailable'), "The site couldn't send it just now (error 503).");
+});
+
+test('the qualities in the manifest', () => {
   assert.ok(Y.QUALITIES.some((q) => q.k === plugin.settings.quality));
 });

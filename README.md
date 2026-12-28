@@ -94,7 +94,8 @@ in December 2026 it goes up to 6.10.
   the command palette). So far: mouse gestures, with the button to choose and strokes of your own to record; and Vim keys,
   to scroll, follow links by typing their labels, open addresses and handle tabs from the keyboard;
   and Video Download, a button in the address bar on YouTube videos and on posts on X (Twitter) that saves the videos with
-  [yt-dlp](https://github.com/yt-dlp/yt-dlp) (when it's installed), in the quality you choose;
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp) (when it's installed), in the quality you choose, as
+  downloads like any other: with progress, pause, and going on after a lost connection or a restart;
   and Translate, "Translate Selection" in the page's context menu, translated on your computer
   with Firefox's translation models (downloaded from Mozilla once per pair of languages).
 * **Profiles:** each with its own bookmarks, history, logins and extensions; a picker at startup when

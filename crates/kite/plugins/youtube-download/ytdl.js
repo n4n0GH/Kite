@@ -34,10 +34,32 @@ const QUALITIES = [
     {k: "audio", t: "Audio only"},
 ]
 
-// "12.3 MB" and the like.
-function size(bytes) {
-    const units = ["B", "KB", "MB", "GB"]
-    let n = Number(bytes) || 0, i = 0
-    while (n >= 1000 && i < units.length - 1) { n /= 1000; i++ }
-    return (i ? n.toFixed(1) : String(Math.round(n))) + " " + units[i]
+// What a video's file is called: "Title [id].mp4" (ytdlp.rs). The id, by which it is known
+// again if the title or the ending has changed meanwhile; and the title, for people.
+function idOf(path) {
+    const m = /\[([^\[\]]+)\]\.[^.\/]+$/.exec(String(path))
+    return m ? m[1] : String(path)
+}
+function nameOf(path) {
+    const s = String(path)
+    return s.substring(s.lastIndexOf("/") + 1).replace(/\s*\[[^\[\]]+\]\.[^.]+$/, "")
+}
+
+// A file's type, for its icon in the list of downloads.
+function mimeOf(path) {
+    const types = {mp4: "video/mp4", webm: "video/webm", mkv: "video/x-matroska", mov: "video/quicktime",
+                   m4a: "audio/mp4", mp3: "audio/mpeg", opus: "audio/ogg", ogg: "audio/ogg", aac: "audio/aac"}
+    return types[String(path).split(".").pop().toLowerCase()] || "video/mp4"
+}
+
+// Whether what yt-dlp says went wrong is the connection, so that trying again by itself
+// can help. (A video that is gone, or shown only to some, stays so.)
+function worthAnotherTry(message) {
+    return /timed out|timeout|connection|network|name resolution|resolve host|HTTP Error 5\d\d|IncompleteRead|bytes read/i.test(String(message))
+}
+// And that in plain words (yt-dlp has the system's: "[Errno 101] …").
+function plainly(message) {
+    if (!worthAnotherTry(message)) return message
+    const server = /HTTP Error (5\d\d)/i.exec(message)
+    return server ? "The site couldn't send it just now (error " + server[1] + ")." : "The connection was lost."
 }

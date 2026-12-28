@@ -362,7 +362,8 @@ ManagerWindow {
                                 elide: Text.ElideRight; Layout.fillWidth: true
                                 text: modelData.state === "in_progress" ? (w.app.downloadsWaiting[modelData.id] ? "Connection lost, trying again — " : "") + w.app.formatBytes(modelData.received) + " of " + w.app.formatBytes(modelData.total)
                                     : modelData.state === "complete" ? w.app.formatBytes(modelData.total) + " — " + Browser.hostOf(modelData.url)
-                                    : modelData.state === "cancelled" ? "Cancelled" : "Failed"
+                                    : modelData.state === "cancelled" ? "Cancelled" : w.app.downloadFailedText(modelData.id)
+                                textFormat: Text.PlainText
                             }
                         }
                         KiteToolButton { icon.name: "document-open-symbolic"; visible: modelData.state === "complete"; onClicked: Qt.openUrlExternally(w.app.fileUrl(modelData.path)); QQC2.ToolTip.text: "Open"; QQC2.ToolTip.visible: hovered }

@@ -971,6 +971,8 @@ fn native_download(d: &Value) -> Result<Value, String> {
             state: "in_progress".into(),
             started: kite_core::util::now_ms(),
             finished: 0,
+            by: String::new(),
+            how: String::new(),
         });
         id
     };

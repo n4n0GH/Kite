@@ -1946,6 +1946,8 @@ impl qobject::Browser {
                 } else {
                     old.as_ref().map(|o| o.finished).unwrap_or(0)
                 },
+                by: v["by"].as_str().map(str::to_owned).or(old.as_ref().map(|o| o.by.clone())).unwrap_or_default(),
+                how: v["how"].as_str().map(str::to_owned).or(old.as_ref().map(|o| o.how.clone())).unwrap_or_default(),
             };
             if !a.private {
                 d.upsert(rec.clone());
