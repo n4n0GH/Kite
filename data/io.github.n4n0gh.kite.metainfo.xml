@@ -35,6 +35,14 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.12" date="2026-12-28">
+      <description>
+        <p>Security fixes: the newest JavaScript engine of its line for kweb, a GStreamer of its own for the Flatpak, your system's FreeType, and the master password's key kept out of swap and crash reports.</p>
+        <p>Vertical tab lists can shrink to their icons and open over the page under the pointer. Video Download, before YouTube Download, saves videos from posts on X too, as downloads like any other: with progress, pause, cancel and another try. The Library can pause and cancel downloads as well.</p>
+        <p>Touchpads scroll kweb's pages as far as QtWebEngine's, with a speed setting for both.</p>
+        <p>In kweb, sites can have their data cleared as you sign out, forgetting a site takes its databases too, and databases that a site deletes are gone after a restart as well.</p>
+      </description>
+    </release>
     <release version="1.1.11" date="2026-12-27">
       <description>
         <p>Security fixes, some of them for faults that 1.1.10 has too. kweb, Kite's own engine, now runs the pages of each site in a sandboxed process of their own.</p>
