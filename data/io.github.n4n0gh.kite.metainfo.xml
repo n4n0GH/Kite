@@ -35,6 +35,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.13" date="2026-12-28">
+      <description>
+        <p>In kweb, pages that draw text in a web font on a canvas no longer crash their tab. That could happen since 1.1.11.</p>
+        <p>Addresses without a secure connection: a name you type gets there again, with a question first, and where the address only leads on to a secure one of the same site, Kite goes there by itself. If it leads to another site, it says to which.</p>
+        <p>Also in kweb: a muted video stays silent when it starts anew, pages that send each other round for ever end with a message, and damaged sound files can't use up the memory. Error reports have nothing of your other tabs in them.</p>
+      </description>
+    </release>
     <release version="1.1.12" date="2026-12-28">
       <description>
         <p>Security fixes: the newest JavaScript engine of its line for kweb, a GStreamer of its own for the Flatpak, your system's FreeType, and the master password's key kept out of swap and crash reports.</p>
