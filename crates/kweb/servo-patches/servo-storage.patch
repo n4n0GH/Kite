@@ -21,7 +21,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
  use std::fmt::Debug;
  use std::path::PathBuf;
  use std::str::FromStr;
-@@ -50,6 +51,8 @@
+@@ -35,6 +36,7 @@
+         bottle_id: i64,
+         name: String,
+     ) -> Result<(), ClientStorageErrorr<Self::Error>>;
++    fn databases(&mut self, bottle_id: i64) -> Result<Vec<(String, PathBuf)>, String>;
+     fn obtain_a_storage_bottle_map(
+         &mut self,
+         storage_type: StorageType,
+@@ -50,6 +52,8 @@
          permission_granted: bool,
      ) -> Result<bool, String>;
      fn estimate(&mut self, origin: ImmutableOrigin) -> Result<(u64, u64), String>;
@@ -30,7 +38,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
  }
  
  struct SqliteEngine {
-@@ -62,10 +65,43 @@
+@@ -62,10 +66,43 @@
          let db_path = base_dir.join("reg.sqlite");
          let connection = Connection::open(db_path)?;
          Self::init(&connection)?;
@@ -76,7 +84,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
      }
  
      fn memory() -> rusqlite::Result<Self> {
-@@ -79,6 +115,8 @@
+@@ -79,6 +116,8 @@
  
      fn init(connection: &Connection) -> rusqlite::Result<()> {
          connection.execute(r#"PRAGMA foreign_keys = ON;"#, [])?;
@@ -85,7 +93,30 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
          connection.execute(
              r#"CREATE TABLE IF NOT EXISTS sheds (
              id INTEGER PRIMARY KEY,
-@@ -663,6 +701,68 @@
+@@ -483,6 +522,22 @@
+         Ok((path, true))
+     }
+ 
++    fn databases(&mut self, bottle_id: i64) -> Result<Vec<(String, PathBuf)>, String> {
++        let list = || -> rusqlite::Result<Vec<(String, PathBuf)>> {
++            let mut query = self.connection.prepare(
++                "SELECT databases.name, directories.path FROM databases
++                JOIN directories ON directories.database_id = databases.id
++                WHERE databases.bottle_id = ?1;",
++            )?;
++            query
++                .query_map([bottle_id], |row| {
++                    Ok((row.get(0)?, PathBuf::from(row.get::<_, String>(1)?)))
++                })?
++                .collect()
++        };
++        list().map_err(|error| error.to_string())
++    }
++
+     /// Delete a database for the indexedDB endpoint.
+     fn delete_database(
+         &mut self,
+@@ -663,6 +718,68 @@
  
          Ok((usage, quota))
      }
@@ -154,7 +185,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
  }
  
  pub trait ClientStorageThreadFactory {
-@@ -704,7 +804,9 @@
+@@ -704,7 +821,9 @@
              .name("ClientStorageThread".to_owned())
              .spawn(move || {
                  // Keep temp_dir alive while the thread runs.
@@ -165,7 +196,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
                  let engine = SqliteEngine::new(storage_dir).unwrap_or_else(|error| {
                      warn!("Failed to initialize ClientStorage engine into storage dir: {error:?}");
                      SqliteEngine::memory().unwrap()
-@@ -787,6 +889,12 @@
+@@ -774,6 +893,9 @@
+                     let result = self.engine.delete_database(bottle_id, name);
+                     let _ = sender.send(result.map_err(|e| format!("{:?}", e)));
+                 },
++                ClientStorageThreadMessage::Databases { bottle_id, sender } => {
++                    let _ = sender.send(self.engine.databases(bottle_id));
++                },
+                 ClientStorageThreadMessage::Persisted { origin, sender } => {
+                     let _ = sender.send(self.engine.persisted(origin));
+                 },
+@@ -787,6 +909,12 @@
                  ClientStorageThreadMessage::Estimate { origin, sender } => {
                      let _ = sender.send(self.engine.estimate(origin));
                  },
@@ -178,7 +219,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
                  ClientStorageThreadMessage::Exit(sender) => {
                      let _ = sender.send(());
                      break;
-@@ -800,8 +908,67 @@
+@@ -800,8 +928,74 @@
  mod tests {
      use std::fs;
  
@@ -222,8 +263,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
 +        let (one, two) = (make(&handle, a, "one").0, make(&handle, a, "two").0);
 +        let (port, other) = (make(&handle, a8, "one").0, make(&handle, b, "one").0);
 +        let number = bottle(&handle, a);
++        let names = |handle: &ClientStorageThreadHandle, bottle| {
++            let mut all = handle.databases(bottle).recv().unwrap().unwrap();
++            all.sort();
++            all
++        };
++        assert_eq!(names(&handle, number), [("one".into(), one.clone()), ("two".into(), two.clone())]);
 +        forget(&handle, Some(vec![a.into()]));
 +        assert!(!one.exists() && !two.exists() && port.exists() && other.exists());
++        assert!(names(&handle, number).is_empty());
 +        // Its bottle has the number it had, and a database of the name is a new one.
 +        assert_eq!(bottle(&handle, a), number);
 +        assert!(make(&handle, a, "one").1);
@@ -246,7 +294,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
      /// <https://github.com/servo/servo/issues/49656>
      #[test]
      fn test_client_tmp_cleanup_with_config_dir() {
-@@ -812,10 +979,24 @@
+@@ -812,10 +1006,24 @@
              Some(config_dir.to_path_buf()),
              true,
          );
@@ -274,6 +322,36 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
 +        assert!(is_empty());
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/indexeddb/engines/sqlite.rs b/servo-storage/indexeddb/engines/sqlite.rs
+--- a/servo-storage/indexeddb/engines/sqlite.rs
++++ b/servo-storage/indexeddb/engines/sqlite.rs
+@@ -6,7 +6,7 @@
+ 
+ use log::{info, warn};
+ use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
+-use rusqlite::{Connection, Error, OptionalExtension, params};
++use rusqlite::{Connection, Error, OpenFlags, OptionalExtension, params};
+ use sea_query::{Condition, Expr, ExprTrait, IntoCondition, SqliteQueryBuilder};
+ use sea_query_rusqlite::RusqliteBinder;
+ use servo_base::threadpool::ThreadPool;
+@@ -105,6 +105,17 @@
+         })
+     }
+ 
++    /// (kweb) The version of the database in this folder, which nobody has open; none if it can't
++    /// be read. Nothing is made there, unlike in `new`.
++    pub(crate) fn version_in(folder: &Path) -> Option<u64> {
++        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
++        let connection = Connection::open_with_flags(folder.join("indexeddb.sqlite"), flags).ok()?;
++        let version: i64 = connection
++            .query_row("SELECT version FROM database LIMIT 1", [], |row| row.get(0))
++            .ok()?;
++        Some(u64::from_ne_bytes(version.to_ne_bytes()))
++    }
++
+     /// Returns whether the physical db was created as part of `new`.
+     pub(crate) fn created_db_path(&self) -> bool {
+         self.created_db_path
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/indexeddb/mod.rs b/servo-storage/indexeddb/mod.rs
 --- a/servo-storage/indexeddb/mod.rs
 +++ b/servo-storage/indexeddb/mod.rs
@@ -671,7 +749,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
          } = open_request
          else {
              return debug_assert!(
-@@ -2040,6 +2224,46 @@
+@@ -2040,8 +2224,61 @@
              );
          };
  
@@ -716,9 +794,55 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
 +        }
 +
          // Step 4: Let db be the database named name in storageKey, if one exists. Otherwise, return 0 (zero).
-         let version = if let Some(db) = self.databases.remove(&key) {
+-        let version = if let Some(db) = self.databases.remove(&key) {
++        // (kweb) Not only among those opened since the start: one that was not is on disk alone.
++        // It stayed there, and the page was told that it was deleted.
++        let db = self.databases.remove(&key);
++        let unopened = match db {
++            Some(_) => None,
++            None => proxy_map
++                .handle
++                .databases(proxy_map.bottle_id)
++                .recv()
++                .ok()
++                .and_then(Result::ok)
++                .and_then(|stored| stored.into_iter().find(|(name, _)| name == db_name)),
++        };
++        let version = if db.is_some() || unopened.is_some() {
              // Step 5: Let openConnections be the set of all connections associated with db.
-@@ -2136,6 +2360,23 @@
+             // Step6: For each entry of openConnections that does not have its close pending flag set to true,
+             // queue a database task to fire a version change event named versionchange
+@@ -2054,7 +2291,11 @@
+             // TODO: implement connections.
+ 
+             // Step 10: Let version be db’s version.
+-            let res = db.version();
++            let res = match (&db, &unopened) {
++                (Some(db), _) => db.version(),
++                (_, Some((_, folder))) => Ok(SqliteEngine::version_in(folder).unwrap_or(0)),
++                (None, None) => Ok(0),
++            };
+             let Ok(version) = res else {
+                 *processed = true;
+                 if sender
+@@ -2080,6 +2321,8 @@
+                 .delete_database(proxy_map.bottle_id, db_name.clone())
+                 .recv()
+             else {
++                // (kweb) Here and below: or the next request for the name waits for ever.
++                *processed = true;
+                 if sender
+                     .send(BackendResult::Err(BackendError::DbErr(
+                         "Failed to communicate with client storage.".to_string(),
+@@ -2091,6 +2334,7 @@
+                 return;
+             };
+             if let Err(err) = response {
++                *processed = true;
+                 if sender
+                     .send(BackendResult::Err(BackendError::DbErr(format!(
+                         "Client storage error: {err:?}"
+@@ -2136,6 +2380,23 @@
          let (can_upgrade, version) = {
              self.remove_connection(&key, &id);
  
@@ -742,6 +866,54 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
              let Some(queue) = self.connection_queues.get_mut(&key) else {
                  return;
              };
+@@ -2191,7 +2452,7 @@
+ 
+     fn handle_sync_operation(&mut self, operation: SyncOperation) {
+         match operation {
+-            SyncOperation::GetDatabases(sender, origin) => {
++            SyncOperation::GetDatabases(sender, origin, proxy_map) => {
+                 // The in-parallel steps of https://www.w3.org/TR/IndexedDB/#dom-idbfactory-databases
+ 
+                 // Step 4.1 Let databases be the set of databases in storageKey.
+@@ -2200,9 +2461,10 @@
+                 // (e.g. an "UnknownError" DOMException) and terminate these steps.
+                 // TODO: separate database and connection concepts.
+                 // For now using `self.databases`, which track connections.
++                // (kweb) And, below, those that are on disk and were not opened yet.
+ 
+                 // Step 4.2: Let result be a new list.
+-                let info_list: Vec<DatabaseInfo> = self
++                let mut info_list: Vec<DatabaseInfo> = self
+                     .databases
+                     .iter()
+                     .filter_map(|(description, info)| {
+@@ -2231,6 +2493,26 @@
+                     })
+                     .collect();
+ 
++                // (kweb) After a start nobody has opened any, and a site that deletes all of the
++                // list (as its user signs out) was told that there are none. By their names, as
++                // in Firefox and Chromium.
++                let stored = proxy_map.handle.databases(proxy_map.bottle_id).recv();
++                for (name, folder) in stored.ok().and_then(Result::ok).unwrap_or_default() {
++                    let description = IndexedDBDescription {
++                        origin: origin.clone(),
++                        name,
++                    };
++                    if !self.databases.contains_key(&description) &&
++                        let Some(version @ 1..) = SqliteEngine::version_in(&folder)
++                    {
++                        info_list.push(DatabaseInfo {
++                            name: description.name,
++                            version,
++                        });
++                    }
++                }
++                info_list.sort_by(|one, other| one.name.cmp(&other.name));
++
+                 // IndexedDB `databases()` / "get a list of databases" returns the visible list;
+                 // filtering out non-user-visible entries must not turn success into an internal error.
+                 // https://w3c.github.io/IndexedDB/#dom-idbfactory-databases
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/lib.rs b/servo-storage/lib.rs
 --- a/servo-storage/lib.rs
 +++ b/servo-storage/lib.rs

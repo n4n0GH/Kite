@@ -3131,6 +3131,10 @@ storage threads, the service workers' keeper and the private files, and tells th
 **Kite's own clearing** (a site's data, everything, on quitting, a container's) left databases that
 the running engine had: cookies and local storage went, IndexedDB stayed. It takes them the same way now.
 
+**Databases nobody has opened since the start** (2026-12-28): `indexedDB.databases()` did not list them, and
+`deleteDatabase()` said it had deleted them and did not. The IndexedDB thread knew only what it had open; it asks
+the storage's register now (`ClientStorageThreadMessage::Databases`). Test `kwebt/idblist.py`.
+
 Tests: `kwebt/clearsite.py` (77 answers beside Firefox's and Chromium's), `clearsets.py` (private windows,
 containers, an unsafe address), `clearmid.py` (an answer still coming), `ownclear.py` (Kite's own clearing).
 

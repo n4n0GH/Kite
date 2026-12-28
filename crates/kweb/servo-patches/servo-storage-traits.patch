@@ -1,7 +1,37 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage-traits/client_storage.rs b/servo-storage-traits/client_storage.rs
 --- a/servo-storage-traits/client_storage.rs
 +++ b/servo-storage-traits/client_storage.rs
-@@ -269,5 +269,14 @@
+@@ -72,6 +72,17 @@
+         receiver
+     }
+ 
++    /// (kweb) The names of the databases in this bottle, each with its folder.
++    pub fn databases(
++        &self,
++        bottle_id: i64,
++    ) -> GenericReceiver<Result<Vec<(String, PathBuf)>, String>> {
++        let (sender, receiver) = generic_channel::channel().unwrap();
++        let message = ClientStorageThreadMessage::Databases { bottle_id, sender };
++        self.sender.send(message).unwrap();
++        receiver
++    }
++
+     pub fn persisted(
+         &self,
+         origin: ImmutableOrigin,
+@@ -256,6 +267,11 @@
+         name: String,
+         sender: GenericSender<Result<(), String>>,
+     },
++    /// (kweb) See `ClientStorageThreadHandle::databases`.
++    Databases {
++        bottle_id: i64,
++        sender: GenericSender<Result<Vec<(String, PathBuf)>, String>>,
++    },
+     Persisted {
+         origin: ImmutableOrigin,
+         sender: GenericCallback<Result<bool, String>>,
+@@ -269,5 +285,14 @@
          origin: ImmutableOrigin,
          sender: GenericCallback<Result<(u64, u64), String>>,
      },
@@ -38,7 +68,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
  }
  
  #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
-@@ -660,6 +663,15 @@
+@@ -508,6 +511,8 @@
+     GetDatabases(
+         GenericCallback<BackendResult<Vec<DatabaseInfo>>>,
+         ImmutableOrigin,
++        // (kweb) Where those are that nobody has opened yet.
++        StorageProxyMap,
+     ),
+     /// Upgrades the version of the database
+     UpgradeVersion(
+@@ -660,6 +665,15 @@
          txn: u64,
      },
  

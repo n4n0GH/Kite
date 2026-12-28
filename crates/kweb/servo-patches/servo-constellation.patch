@@ -3969,7 +3969,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/gate.rs b/servo-constellation/gate.rs
 --- a/servo-constellation/gate.rs
 +++ b/servo-constellation/gate.rs
-@@ -0,0 +1,1641 @@
+@@ -0,0 +1,1642 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -4613,6 +4613,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +            // (What asks for these is Kite's own: the storage threads.)
 +            ClientStorageThreadMessage::CreateDatabase { .. } |
 +            ClientStorageThreadMessage::DeleteDatabase { .. } |
++            ClientStorageThreadMessage::Databases { .. } |
 +            ClientStorageThreadMessage::Origins(_) |
 +            ClientStorageThreadMessage::Forget { .. } |
 +            ClientStorageThreadMessage::Exit(_) => Err("have the storage's folders".into()),
@@ -4717,6 +4718,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +        IndexedDBThreadMsg::Sync(asked) => match asked {
 +            SyncOperation::OpenDatabase(_, origin, _, _, _, map) |
 +            SyncOperation::DeleteDatabase(_, origin, _, map, _) |
++            SyncOperation::GetDatabases(_, origin, map) |
 +            SyncOperation::AbortPendingUpgrades {
 +                origin,
 +                proxy_map: map,
@@ -4725,7 +4727,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +                own_bottle(map)?;
 +                origin
 +            },
-+            SyncOperation::GetDatabases(_, origin) |
 +            SyncOperation::UpgradeVersion(_, origin, ..) |
 +            SyncOperation::GetObjectStore(_, origin, ..) |
 +            SyncOperation::Commit(_, origin, ..) |
