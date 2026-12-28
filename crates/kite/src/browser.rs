@@ -96,6 +96,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "resolveInput"]
         fn resolve_input_q(self: &Browser, text: &QString) -> QString;
+        /// As `resolveInput`, for an address that is gone to now: where a name was typed alone
+        /// and https doesn't come about, http is next (`insteadOfHttps`).
+        #[qinvokable]
+        #[cxx_name = "addressToLoad"]
+        fn address_to_load_q(self: &Browser, text: &QString) -> QString;
         #[qinvokable]
         fn complete(self: &Browser, text: &QString, in_private: bool) -> QString;
         #[qinvokable]
@@ -315,8 +320,8 @@ pub mod qobject {
         fn clear_site_settings(self: Pin<&mut Browser>, host: &QString);
         /// Whether a failed page load of `url` was an HTTPS-only upgrade.
         #[qinvokable]
-        #[cxx_name = "httpsUpgradeFailed"]
-        fn https_upgrade_failed(self: &Browser, url: &QString) -> bool;
+        #[cxx_name = "insteadOfHttps"]
+        fn instead_of_https(self: &Browser, url: &QString) -> QString;
         /// Fingerprint protection for a site (js/fingerprint.js), with its
         /// noise seed.
         #[qinvokable]
@@ -1199,6 +1204,28 @@ fn midi_sessions() -> std::sync::MutexGuard<'static, std::collections::HashMap<i
 }
 
 pub fn resolve_input(text: &str) -> String {
+    address_of(action_for(text))
+}
+
+fn address_of(action: LoadAction) -> String {
+    match action {
+        LoadAction::Url(u) | LoadAction::Name(u) => u,
+        LoadAction::Search { url, .. } => url,
+        LoadAction::Invalid => String::new(),
+    }
+}
+
+/// [`resolve_input`] for an address that is gone to now: a name typed alone is remembered as
+/// one ([`crate::state::Privacy::instead_of_https`]).
+pub fn address_to_load(text: &str) -> String {
+    let action = action_for(text);
+    if let LoadAction::Name(u) | LoadAction::Url(u) = &action {
+        app().privacy.typed(u, matches!(action, LoadAction::Name(_)));
+    }
+    address_of(action)
+}
+
+fn action_for(text: &str) -> LoadAction {
     let a = app();
     let engines = search::load_engines(&a.shared.db()).unwrap_or_default();
     let (def, enabled) = {
@@ -1207,11 +1234,7 @@ pub fn resolve_input(text: &str) -> String {
     };
     let bm = a.shared.bookmarks.clone();
     let kw = move |k: &str| bm.lock().ok().and_then(|b| b.find_by_keyword(k).map(|n| n.url.clone()));
-    match search::load_action(text, &engines, &def, enabled, &kw) {
-        LoadAction::Url(u) => u,
-        LoadAction::Search { url, .. } => url,
-        LoadAction::Invalid => String::new(),
-    }
+    search::load_action(text, &engines, &def, enabled, &kw)
 }
 
 fn node_brief(n: &Node) -> Value {
@@ -1521,7 +1544,7 @@ impl qobject::Browser {
         q(&app().shared.profile.name)
     }
     fn initial_urls(&self) -> QString {
-        let urls: Vec<String> = app().initial_urls.iter().map(|u| resolve_input(u)).collect();
+        let urls: Vec<String> = app().initial_urls.iter().map(|u| address_to_load(u)).collect();
         js(&json!(urls))
     }
     fn is_private(&self) -> bool {
@@ -1531,6 +1554,9 @@ impl qobject::Browser {
     // ---- location bar -----------------------------------------------------
     fn resolve_input_q(&self, text: &QString) -> QString {
         q(resolve_input(&text.to_string()))
+    }
+    fn address_to_load_q(&self, text: &QString) -> QString {
+        q(address_to_load(&text.to_string()))
     }
 
     /// History + bookmark completions for the location bar popup.
@@ -2118,9 +2144,8 @@ impl qobject::Browser {
         #[cfg(feature = "kweb")]
         crate::push::permissions_changed();
     }
-    fn https_upgrade_failed(&self, url: &QString) -> bool {
-        let url = url.to_string();
-        url.starts_with("https:") && app().privacy.was_upgraded(&url)
+    fn instead_of_https(&self, url: &QString) -> QString {
+        q(app().privacy.instead_of_https(&url.to_string()).unwrap_or_default())
     }
     fn fingerprint_script(&self, seed: u32) -> QString {
         q(&include_str!("js/fingerprint.js").replace("__KITE_SEED__", &seed.to_string()))
@@ -2773,7 +2798,7 @@ impl qobject::Browser {
         std::thread::spawn(move || {
             instance.serve(move |r| {
                 let _ = qt.queue(move |o| {
-                    let urls: Vec<String> = r.urls.iter().map(|u| resolve_input(u)).filter(|u| !u.is_empty()).collect();
+                    let urls: Vec<String> = r.urls.iter().map(|u| address_to_load(u)).filter(|u| !u.is_empty()).collect();
                     o.started_again(js(&json!({"urls": urls, "newWindow": r.urls.is_empty(), "token": r.token})));
                 });
             });

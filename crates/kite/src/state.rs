@@ -253,6 +253,19 @@ impl App {
     }
 }
 
+/// A host whose https address was Kite's idea.
+pub struct Upgraded {
+    at: std::time::Instant,
+    /// The https address of a name that was typed alone; else HTTPS-only made https of an http
+    /// address there.
+    typed: Option<url::Url>,
+}
+
+impl Upgraded {
+    /// For how long a load that fails is taken for that one.
+    const HOLDS: std::time::Duration = std::time::Duration::from_secs(60);
+}
+
 /// Privacy settings read on every request (the interceptor runs on the UI
 /// thread, so these are atomics), and HTTPS-only's session state.
 #[derive(Default)]
@@ -265,8 +278,9 @@ pub struct Privacy {
     pub https_only: AtomicBool,
     /// Hosts the user chose to visit over plain http this session.
     pub http_allowed: Mutex<std::collections::HashSet<String>>,
-    /// Hosts recently upgraded, so a failed https load can offer the http page.
-    pub upgraded: Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    /// Hosts recently upgraded or typed as a name alone, so that a failed https load can go
+    /// back to http ([`Privacy::instead_of_https`]).
+    pub upgraded: Mutex<std::collections::HashMap<String, Upgraded>>,
     /// "privacy.siteCookieRules": the sites' cookie rules (Site Settings) apply.
     pub site_cookie_rules: AtomicBool,
     /// Host → rule (1 = allow, 2 = block, 3 = allow until Kite closes), read
@@ -328,15 +342,45 @@ impl Privacy {
             return None;
         }
         let to = kite_core::privacy::https_upgrade(url)?;
-        self.upgraded.lock().unwrap_or_else(|e| e.into_inner()).insert(host, std::time::Instant::now());
+        self.upgraded.lock().unwrap_or_else(|e| e.into_inner()).insert(host, Upgraded { at: std::time::Instant::now(), typed: None });
         Some(to)
     }
 
-    /// Whether a failed load of `url` was an HTTPS-only upgrade (in the last
-    /// minute), so the http page may be offered instead.
-    pub fn was_upgraded(&self, url: &str) -> bool {
+    /// The user typed an address, and `url` is loaded: that of a name with no scheme (`alone`),
+    /// or what they typed.
+    pub fn typed(&self, url: &str, alone: bool) {
         let host = kite_core::util::host_of(url);
-        self.upgraded.lock().unwrap_or_else(|e| e.into_inner()).get(&host).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60))
+        let mut upgraded = self.upgraded.lock().unwrap_or_else(|e| e.into_inner());
+        match url::Url::parse(url) {
+            Ok(url) if alone => {
+                upgraded.insert(host, Upgraded { at: std::time::Instant::now(), typed: Some(url) });
+            }
+            // (Now https is their word.)
+            _ if upgraded.get(&host).is_some_and(|u| u.typed.is_some()) => {
+                upgraded.remove(&host);
+            }
+            _ => {}
+        }
+    }
+
+    /// No secure connection came about for a page load of `url` (nobody answered; not: with a
+    /// certificate that isn't trusted). Where to go instead, if https was Kite's idea and not
+    /// the user's or the link's: with HTTPS-only to the page that asks whether http will do,
+    /// else to the http address at once, for a name that was typed.
+    pub fn instead_of_https(&self, url: &str) -> Option<String> {
+        let https = url::Url::parse(url).ok().filter(|u| u.scheme() == "https")?;
+        let mut http = https.clone();
+        http.set_scheme("http").ok()?;
+        let host = kite_core::util::host_of(url);
+        let mut upgraded = self.upgraded.lock().unwrap_or_else(|e| e.into_inner());
+        let known = upgraded.get(&host).filter(|u| u.at.elapsed() < Upgraded::HOLDS && u.typed.as_ref().is_none_or(|typed| *typed == https))?;
+        let typed = known.typed.is_some();
+        let https_only = self.https_only.load(Relaxed);
+        if https_only && !self.http_allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&host) {
+            return Some(format!("kite:https-only?url={}", url::form_urlencoded::byte_serialize(http.as_str().as_bytes()).collect::<String>()));
+        }
+        // (Once: a site whose http address leads back to the https one would go round for ever.)
+        (typed && upgraded.remove(&host).is_some()).then(|| http.into())
     }
 
     /// Reload the sites' cookie rules and user agents (after a site setting changed).
@@ -541,5 +585,42 @@ impl ParentalSession {
             log::info!("parental controls: {name} can't be held to safe search; searching with DuckDuckGo");
             let _ = shared.settings().set("general.searchEngine", serde_json::Value::String("DuckDuckGo".into()));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn where_to_go_when_https_does_not_work() {
+        let p = Privacy::default();
+        let instead = |url: &str| p.instead_of_https(url);
+        // An address given as https stays that.
+        assert_eq!(instead("https://a.example/x"), None);
+        // A name typed alone: http, once.
+        p.typed("https://a.example/x?y", true);
+        assert_eq!(instead("https://a.example/z"), None, "a link of the page's");
+        assert_eq!(instead("https://b.example/x?y"), None, "another site");
+        assert_eq!(instead("http://a.example/x?y"), None, "it was http that failed");
+        assert_eq!(instead("https://a.example/x?y").as_deref(), Some("http://a.example/x?y"));
+        assert_eq!(instead("https://a.example/x?y"), None, "the http address led back to https");
+        p.typed("https://a.example/x?y", true);
+        p.typed("https://a.example/x?y", false);
+        assert_eq!(instead("https://a.example/x?y"), None, "typed with https now");
+        p.typed("https://a.example:8080/", true);
+        assert_eq!(instead("https://a.example:8080/").as_deref(), Some("http://a.example:8080/"));
+        // With HTTPS-only the user is asked, for a link as well, as often as it comes to that.
+        p.https_only.store(true, Relaxed);
+        let asks = Some("kite:https-only?url=http%3A%2F%2Fa.example%2Fx".to_owned());
+        p.typed("https://a.example/x", true);
+        assert_eq!((instead("https://a.example/x"), instead("https://a.example/x")), (asks.clone(), asks));
+        assert_eq!(p.upgrade("http://c.example/").as_deref(), Some("https://c.example/"));
+        assert_eq!(instead("https://c.example/").as_deref(), Some("kite:https-only?url=http%3A%2F%2Fc.example%2F"));
+        // Told that http will do: not again this time.
+        p.allow_http("a.example");
+        assert_eq!(p.upgrade("http://a.example/x"), None);
+        assert_eq!(instead("https://a.example/x").as_deref(), Some("http://a.example/x"));
+        assert_eq!(instead("https://a.example/x"), None);
     }
 }

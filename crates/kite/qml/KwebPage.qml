@@ -5,6 +5,7 @@ import QtQuick.Dialogs as Dialogs
 import QtWebEngine
 import org.kde.kirigami as Kirigami
 import org.kde.kite
+import "postscreen.js" as Post
 
 // A tab's page when kweb shows it (Kite's own engine: crates/kweb, cpp/kwebview.h)
 // instead of QtWebEngine. WebTab makes one when the tab is to be shown by kweb and
@@ -959,16 +960,16 @@ KwebView {
         wt.plQuiet = false
         if (why) pointerFree(why)
     }
-    // HTTPS-only upgraded this page and the secure version failed: the plain http page is
-    // offered instead, as for QtWebEngine's pages (WebTab.qml).
+    // Kite made https of this address (HTTPS-only, or a name typed alone) and there is no
+    // secure connection: http instead, asked or not, as for QtWebEngine's pages (WebTab.qml).
     // (kweb's error page has the address asked for, the http one: the upgrade was made
     // inside the request, kwebview.rs.)
     // Any other load that failed for the network's reasons: the start-up screen says what
     // is known of it (PostScreen.qml), over the engine's own page for it.
     onLoadFailed: (url, certificate, reason, waitedMs, fingerprint, overridable) => {
         const secure = url.replace(/^http:/, "https:")
-        if (!certificate && Browser.httpsUpgradeFailed(secure))
-            Qt.callLater(() => wt.load("kite:https-only?url=" + encodeURIComponent(secure.replace(/^https:/, "http:"))))
+        const instead = !certificate && Post.httpMayHelp(reason, 0) ? Browser.insteadOfHttps(secure) : ""
+        if (instead) Qt.callLater(() => wt.load(instead))
         else if (certificate) wt.kwebCertificateFailed(url, fingerprint, reason, overridable)
         else
             wt.loadError = {kweb: true, url: url, shown: String(wt.url), reason: reason, code: 0, at: Date.now(), waitedMs: waitedMs}

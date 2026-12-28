@@ -112,7 +112,7 @@ QQC2.TextField {
         if (k && t.length > first.length) {
             Extensions.browserEvent("omniboxInputEntered", JSON.stringify({ext: k.ext, args: [t.substring(first.length + 1), "currentTab"]}))
         } else {
-            const url = t.startsWith("? ") ? Browser.searchUrl(win.app.setting("general.searchEngine"), t.substring(2)) : Browser.resolveInput(t)
+            const url = t.startsWith("? ") ? Browser.searchUrl(win.app.setting("general.searchEngine"), t.substring(2)) : Browser.addressToLoad(t)
             if (!url) return
             if (Browser.isExternalUrl(url)) win.openExternal(url)
             else if (where === "tab") win.openTab(url, {background: false})

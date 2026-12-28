@@ -8,6 +8,7 @@ import org.kde.kirigami as Kirigami
 import org.kde.kite
 import "extcall.js" as ExtCall
 import "plaintext.js" as PlainText
+import "postscreen.js" as Post
 import "devicesizes.js" as DeviceSizes
 
 // A browser wt (Falkon's WebTab + WebView + WebPage).
@@ -1428,10 +1429,12 @@ Item {
                         wt.navEvent("onErrorOccurred", {url: u, error: info.errorString})
                         wt.sendUpdate({status: "complete"})
                         wt.focusPageAfterLoad()
-                        // HTTPS-only upgraded this page and the secure version
-                        // failed: offer the plain http page instead.
-                        if (info.errorDomain !== WebEngineView.CertificateErrorDomain && Browser.httpsUpgradeFailed(u))
-                            web.url = "kite:https-only?url=" + encodeURIComponent(u.replace(/^https:/, "http:"))
+                        // Kite made https of this address (HTTPS-only, or a name
+                        // typed alone) and there is no secure connection: http
+                        // instead, asked or not.
+                        const instead = info.errorDomain !== WebEngineView.CertificateErrorDomain && Post.httpMayHelp(info.errorString, info.errorCode)
+                                      ? Browser.insteadOfHttps(u) : ""
+                        if (instead) web.url = instead
                         // What the start-up screen says of it (PostScreen.qml). Only of
                         // what the network failed at (Chromium's numbers for those are
                         // below zero): an answer the server did give counts as failed

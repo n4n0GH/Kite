@@ -115,7 +115,7 @@ Rectangle {
             out = [[["There is no page before this one.", ""]]]
             break
         case "go": {
-            const url = Browser.resolveInput(c.arg)
+            const url = Browser.addressToLoad(c.arg)
             if (!url) out = [[["That is no address.", ""]]]
             else if (Browser.isExternalUrl(url)) t.window.openExternal(url)
             else { input.text = ""; t.load(url); return }

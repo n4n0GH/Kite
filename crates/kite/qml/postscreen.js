@@ -55,13 +55,20 @@ function classify(reason, code) {
         return {kind: "port", label: "Port", says: "Not allowed (kept for other services)"}
     if (is(/too many redirects|TOO_MANY_REDIRECTS|redirect/i) || code === -310)
         return {kind: "redirects", label: "Redirects", says: "Too many, or one that leads nowhere"}
-    if (is(/tls|ssl|certificate|handshake|ERR_SSL|ERR_CERT/i) || (code <= -107 && code >= -117))
+    if (is(/tls|ssl|certificate|handshake|ERR_SSL|ERR_CERT|corrupt message|fatal alert|peer is incompatible/i) || (code <= -107 && code >= -117))
         return {kind: "secure", label: "Secure connection", says: "Could not be made"}
     if (is(/unsupported scheme|UNKNOWN_URL_SCHEME/i) || code === -301 || code === -302)
         return {kind: "scheme", label: "Address", says: "Of a kind Kite cannot load"}
     if (is(/decompression|CONTENT_DECODING|content.length|INVALID_RESPONSE|HTTP2_PROTOCOL|parse error|invalid HTTP/i))
         return {kind: "answer", label: "Answer", says: "Not understood (damaged or cut short)"}
     return {kind: "other", label: "Load", says: "Failed"}
+}
+
+// Whether a site that failed so over https may still be there over http: it was found, and no
+// secure connection came of it. (Not: no such name, no network. What the certificate is to blame
+// for doesn't come here.)
+function httpMayHelp(reason, code) {
+    return ["timeout", "refused", "closed", "secure"].indexOf(classify(reason, code).kind) >= 0
 }
 
 // "Label ............ value": the label padded with dots to one width.

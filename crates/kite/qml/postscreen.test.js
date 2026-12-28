@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const src = fs.readFileSync(__dirname + '/postscreen.js', 'utf8').replace('.pragma library', '');
-const P = new Function(src + '\nreturn {stamp, duration, serverOf, classify, row, head, memoryLine, failedLoad, crashedTab, serial, help, command, plain, rich, gameStatus, tail, facts};')();
+const P = new Function(src + '\nreturn {stamp, duration, serverOf, classify, httpMayHelp, row, head, memoryLine, failedLoad, crashedTab, serial, help, command, plain, rich, gameStatus, tail, facts};')();
 
 const text = (lines) => lines.map(P.plain).join('\n');
 
@@ -48,6 +48,19 @@ test('the rows as facts, for the report that copying gives', () => {
   assert.strictEqual(P.command('Copy screen').action, 'copyscreen');
 });
 
+test('when http may help where https failed', () => {
+  // A server without https: nothing listens there, the packets go nowhere, or it is no TLS.
+  assert.ok(P.httpMayHelp('HTTP failure: client error (Connect): tcp connect error to 127.0.0.1:443: Connection refused (os error 111)', 0));
+  assert.ok(P.httpMayHelp('HTTP failure: client error (Connect): tcp connect error to 127.0.0.1:443: deadline has elapsed', 0));
+  assert.ok(P.httpMayHelp('ERR_CONNECTION_REFUSED', -102));
+  assert.ok(P.httpMayHelp('ERR_SSL_PROTOCOL_ERROR', -107));
+  assert.ok(P.httpMayHelp('ERR_CONNECTION_RESET', -101));
+  // No such name, no network, or called off.
+  assert.ok(!P.httpMayHelp('HTTP failure: client error (Connect): dns error: failed to lookup address information: Name or service not known', 0));
+  assert.ok(!P.httpMayHelp('ERR_INTERNET_DISCONNECTED', -106));
+  assert.ok(!P.httpMayHelp('ERR_ABORTED', -3));
+});
+
 test('what kind of failure the engines\' words tell of', () => {
   const kind = (reason, code) => P.classify(reason, code).kind;
   // kweb (the network library's words, as servo-net passes them on).
@@ -56,6 +69,7 @@ test('what kind of failure the engines\' words tell of', () => {
   assert.strictEqual(kind('HTTP failure: client error (Connect): dns error: failed to lookup address information: Name or service not known'), 'dns');
   assert.strictEqual(kind('HTTP failure: client error (Connect): tcp connect error to 10.0.0.1:80: Network is unreachable (os error 101)'), 'unreachable');
   assert.strictEqual(kind('HTTP failure: client error (SendRequest): connection closed before message completed'), 'closed');
+  assert.strictEqual(kind('HTTP failure: client error (Connect): received corrupt message of type InvalidContentType'), 'secure');
   assert.strictEqual(kind('Request attempted on bad port'), 'port');
   assert.strictEqual(kind('Too many redirects'), 'redirects');
   assert.strictEqual(kind('Unsupported scheme'), 'scheme');

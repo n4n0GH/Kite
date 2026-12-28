@@ -540,7 +540,7 @@ pub(crate) fn serve(url: &str, initiator: &str, in_private: bool) -> (i32, Strin
             "search" => {
                 // kite:search?q=... from the start page form
                 let q = url::Url::parse(url).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "q").map(|(_, v)| v.into_owned())).unwrap_or_default();
-                let target = crate::browser::resolve_input(&q);
+                let target = crate::browser::address_to_load(&q);
                 // Another program's address: a link to click (anything can link
                 // to this page, and a click on it still asks before opening).
                 if kite_core::search::is_external_url(&target) {
