@@ -13,6 +13,9 @@ use crate::stream::{vp9_frames, vp9_size};
 /// The most channels a sound may have that is decoded: GStreamer's elements have room for the
 /// places of 64.
 pub const MOST_CHANNELS: u32 = 64;
+/// The most channels of a sound that no decoder has to do with: with these Firefox plays it still,
+/// and the converter's table of channels × channels is a small one.
+const MOST_UNCOMPRESSED: u32 = 256;
 /// The most samples in a second, about what Firefox takes (and what the highest rates of
 /// sound cards are).
 pub const MOST_RATE: u32 = 768_000;
@@ -28,7 +31,8 @@ fn refused(caps: &gst::CapsRef) -> Option<String> {
     if structure.name().starts_with("audio/") {
         // (The rate is not looked at where it is nothing, which some demuxers say of a stream
         // whose own header has it.)
-        if number("channels").is_some_and(|channels| channels < 0 || channels > MOST_CHANNELS as i32) {
+        let most = if structure.name() == "audio/x-raw" { MOST_UNCOMPRESSED } else { MOST_CHANNELS };
+        if number("channels").is_some_and(|channels| channels < 0 || channels > most as i32) {
             return Some(format!("{} channels", number("channels")?));
         }
         return number("rate").filter(|rate| *rate < 0 || *rate > MOST_RATE as i32).map(|rate| format!("A sound of {rate} samples in a second"));
@@ -82,10 +86,14 @@ fn headers_refused(caps: &gst::CapsRef) -> Option<String> {
 
 /// Looks at what a decoder is given, if this element is one. What it must not have does not
 /// reach it: it fails with an error instead, as with any other damaged file.
+///
+/// And at what a converter is given, which is the first to have what a file holds uncompressed:
+/// no decoder comes before it. `audioconvert` makes a table of channels × channels, and a file of
+/// 21 KB that says it has 65535 took 17 GB.
 pub fn watch(element: &gst::Element) {
     // (By their types' names, which are there once there is an element of the kind.)
     let is = |name| gst::glib::Type::from_name(name).is_some_and(|kind| element.type_().is_a(kind));
-    if !is("GstAudioDecoder") && !is("GstVideoDecoder") {
+    if !["GstAudioDecoder", "GstVideoDecoder", "GstAudioConvert", "GstVideoConvertScale"].into_iter().any(is) {
         return;
     }
     let Some(pad) = element.static_pad("sink") else { return };
@@ -196,6 +204,32 @@ mod tests {
         assert!(picture(16_384, 16_384).is_some());
         assert!(picture(65_536, 1).is_some());
         assert_eq!(refused(&gst::Caps::new_empty_simple("video/x-vp9")), None);
+    }
+
+    /// Uncompressed, there is no decoder: the converter is the first to have it.
+    #[test]
+    fn uncompressed_sound_with_too_many_channels() {
+        if gst::init().is_err() || gst::ElementFactory::find("audioconvert").is_none() {
+            return;
+        }
+        for (channels, passes) in [(2, true), (256, true), (257, false), (65_535, false)] {
+            let converter = gst::ElementFactory::make("audioconvert").build().unwrap();
+            watch(&converter);
+            let bus = gst::Bus::new();
+            converter.set_bus(Some(&bus));
+            converter.set_state(gst::State::Playing).unwrap();
+            let pad = gst::Pad::builder(gst::PadDirection::Src).name("in").build();
+            pad.link(&converter.static_pad("sink").unwrap()).unwrap();
+            pad.set_active(true).unwrap();
+            pad.push_event(gst::event::StreamStart::new("test"));
+            let caps = gst::Caps::builder("audio/x-raw").field("format", "S16LE").field("layout", "interleaved").field("rate", 48_000);
+            pad.push_event(gst::event::Caps::new(
+                &caps.field("channels", channels).field("channel-mask", gst::Bitmask::new(if channels == 2 { 3 } else { 0 })).build(),
+            ));
+            let error = bus.pop_filtered(&[gst::MessageType::Error]);
+            assert_eq!(error.is_none(), passes, "{channels} channels");
+            converter.set_state(gst::State::Null).unwrap();
+        }
     }
 
     /// The decoder is not reached, and the pipeline fails as with any other damaged file.
