@@ -129,6 +129,9 @@ Item {
     // the start-up screen that says so (PostScreen.qml, "appearance.retroErrorScreens").
     property var crashInfo: null
     property var loadError: null
+    // There is no https where Kite tried it, and before the user is asked about http it is
+    // looked where that leads (`goInstead`): {asks: the page that asks, shown: the address}.
+    property var askingHttp: null
     // When the page shown, or on its way, began to load (ms).
     property double loadStartedAt: 0
     function copyLoadError() {
@@ -536,6 +539,7 @@ Item {
         heldUrl = ""
         crashed = false
         loadError = null
+        askingHttp = null
         certError = null
         // (Reader view's page too, and Kite's start page and an empty page outside private
         // windows: kweb serves them, kwebview.rs kite_page. A new tab then doesn't start
@@ -547,6 +551,13 @@ Item {
         app.profileFor(window.privateMode, container)
         qtWanted = true
         web.url = u
+    }
+
+    // Where to go as there is no secure connection (Browser.insteadOfHttps).
+    function goInstead(to) {
+        if (Browser.lookWhereHttpLeads(to)) askingHttp = {asks: to, shown: String(url)}
+        // (Not from inside the engine's handler.)
+        else Qt.callLater(() => load(to))
     }
 
     // ---- kweb ----
@@ -576,9 +587,11 @@ Item {
     function leaveKweb(to) {
         const page = kwebLoader.item
         if (!page) return
-        const from = page.url.toString(), instead = /^kite:(?:blocked|dangerous)\?(?:.*&)?url=([^&]*)/.exec(to || "")
-        const never = instead && decodeURIComponent(instead[1].replace(/\+/g, " ")) === from
-        cameFromKweb = wantsKweb && from !== "" && from !== "about:blank" && !never ? from : ""
+        const shown = page.url.toString(), warns = /^kite:(blocked|dangerous|https-only)\?(?:.*&)?url=([^&]*)/.exec(to || "")
+        const ofIt = warns && sameButForHttps(decodeURIComponent(warns[2].replace(/\+/g, " ")), shown)
+        // (For want of https it did go there, and failed: the page before that one.)
+        const from = !ofIt ? shown : warns[1] === "https-only" ? page.pageBefore() : ""
+        cameFromKweb = wantsKweb && from !== "about:blank" ? from : ""
         kwebLoader.setSource("")
         // (What its page had goes with it, unsaid.)
         setWakeLock(false)
@@ -608,10 +621,25 @@ Item {
         if (web.canGoBack) { _goingBack = true; web.goBack() }
         else load(cameFromKweb)
     }
+    function sameButForHttps(a, b) { return a.replace(/^https?:/, "") === b.replace(/^https?:/, "") }
+    // How far back QtWebEngine has a page other than the one that has no https (`http`), 0 for
+    // none. One step back would be that one: it would fail again, and lead here again.
+    function stepsPastFailed(http) {
+        const list = web.history.backItems
+        let steps = 0
+        for (let i = 0; i < list.rowCount(); i++) {
+            const at = list.index(i, 0), u = String(list.data(at, Qt.UserRole)), offset = list.data(at, Qt.UserRole + 2)
+            if (!sameButForHttps(u, http) && !u.startsWith("kite:https-only?") && (steps === 0 || offset > steps)) steps = offset
+        }
+        return steps
+    }
     // "Go back" on a warning page of Kite's. With nothing before it, the tab was opened for
     // the page it warns of.
     function goBackFromWarning() {
-        if (canGoBack) goBack()
+        const failed = /^kite:https-only\?(?:.*&)?url=([^&]*)/.exec(web.url.toString())
+        const steps = failed && cameFromKweb === "" ? stepsPastFailed(decodeURIComponent(failed[1].replace(/\+/g, " "))) : -1
+        if (steps < -1) web.goBackOrForward(steps)
+        else if (canGoBack && steps !== 0) goBack()
         else if (openerTabId >= 0 && window.indexOfTab(openerTabId) >= 0) close()
         else load(app.newTabUrl())
     }
@@ -1118,6 +1146,7 @@ Item {
         // (A page shown that is not the one whose load failed, with no load to say so:
         // a step back to a page the engine had kept. Its start-up screen goes.)
         if (loadError !== null && String(url) !== loadError.shown) loadError = null
+        if (askingHttp !== null && String(url) !== askingHttp.shown) askingHttp = null
         if (widevineFor !== null && Browser.hostOf(url) !== widevineFor.host) widevineFor = null
     }
     onTitleChanged: window.setTabProperty(tabId, "title", title)
@@ -1392,6 +1421,7 @@ Item {
                         wt.loadStartedAt = Date.now()
                         wt.crashed = false
                         wt.loadError = null
+                        wt.askingHttp = null
                         wt.readerAvailable = false
                         // (A link it was asked about comes through here too.)
                         if (!Browser.isExternalUrl(u)) wt.externalPrompt = ""
@@ -1434,7 +1464,7 @@ Item {
                         // instead, asked or not.
                         const instead = info.errorDomain !== WebEngineView.CertificateErrorDomain && Post.httpMayHelp(info.errorString, info.errorCode)
                                       ? Browser.insteadOfHttps(u) : ""
-                        if (instead) web.url = instead
+                        if (instead) wt.goInstead(instead)
                         // What the start-up screen says of it (PostScreen.qml). Only of
                         // what the network failed at (Chromium's numbers for those are
                         // below zero): an answer the server did give counts as failed
@@ -1457,7 +1487,8 @@ Item {
                 // "Continue to the HTTP site" on the HTTPS-only page: allowed
                 // for this session, then loaded (Chromium won't redirect from
                 // a kite: page to plain http).
-                // (Also "Continue anyway" on the dangerous-site warning.)
+                // (Also the link to the other site it leads to, and "Continue anyway" on the
+                // dangerous-site warning.)
                 onNavigationRequested: request => {
                     const u = request.url.toString()
                     wt.app.prepareAdblock(web.profile, u, wt.window.privateMode)
@@ -1494,8 +1525,7 @@ Item {
                         }, () => { if (target !== "") wt.load(target) }))
                         return
                     }
-                    const dangerous = u.startsWith("kite:dangerous-allow?")
-                    if (!u.startsWith("kite:https-allow?") && !dangerous) {
+                    if (!/^kite:(dangerous-allow|https-allow|https-go)\?/.test(u)) {
                         // Where it should go instead: a redirect has to happen here, as
                         // the interceptor's never finishes on a page a service worker
                         // answers for. (Going back to a page, or posting a form, it
@@ -1770,6 +1800,35 @@ Item {
                     // focusPageAfterLoad): not while something is being typed elsewhere.
                     const f = wt.window.activeFocusItem
                     if (wt.window.currentTab === wt && wt.window.active && !(f && (f.cursorPosition !== undefined || f.editable === true))) item.takeFocus()
+                }
+            }
+
+            // While it is looked where an http address leads: a moment, as a rule. Opaque, as
+            // the message below: the engine's own page for the failed load is under it.
+            Loader {
+                anchors.fill: parent
+                active: wt.askingHttp !== null
+                sourceComponent: Rectangle {
+                    Kirigami.Theme.colorSet: Kirigami.Theme.View
+                    Kirigami.Theme.inherit: false
+                    color: Kirigami.Theme.backgroundColor
+                    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; hoverEnabled: true; onWheel: wheel => wheel.accepted = true }
+                    Connections {
+                        target: Browser
+                        function onHttpLeadsTo(asks, to) {
+                            if (wt.askingHttp === null || asks !== wt.askingHttp.asks) return
+                            // (Not from in here: this goes as the load begins.)
+                            Qt.callLater(() => { if (wt.askingHttp !== null && wt.askingHttp.asks === asks) wt.load(to) })
+                        }
+                    }
+                    Timer { id: slow; interval: 600; running: true }
+                    Kirigami.LoadingPlaceholder {
+                        anchors.centerIn: parent
+                        width: parent.width - Kirigami.Units.gridUnit * 4
+                        visible: !slow.running
+                        text: "No secure connection available"
+                        explanation: "Looking where the address leads…"
+                    }
                 }
             }
 

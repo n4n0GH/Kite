@@ -4535,6 +4535,7 @@ dependencies = [
  "log",
  "mime_guess",
  "percent-encoding",
+ "psl",
  "regex",
  "rusqlite",
  "rustls-native-certs",

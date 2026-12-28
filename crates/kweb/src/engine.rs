@@ -1661,7 +1661,8 @@ impl WebViewDelegate for Delegate {
             entries.len(),
             entries.iter().enumerate().map(|(i, url)| format!("\n         {} {}", if i == current { ">" } else { " " }, url.as_str())).collect::<String>()
         ));
-        self.shared.push(Event::History { can_go_back: current > 0, can_go_forward: current + 1 < entries.len() });
+        let before = current.checked_sub(1).and_then(|before| entries.get(before)).map(|url| url.to_string());
+        self.shared.push(Event::History { can_go_back: current > 0, can_go_forward: current + 1 < entries.len(), before });
     }
 
     fn notify_favicon_changed(&self, webview: WebView) {

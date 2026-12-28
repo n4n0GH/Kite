@@ -104,6 +104,8 @@ public:
     int loadProgress() const { return m_navigatingUrl.isEmpty() ? m_progress : 5; }
     QUrl navigatingUrl() const { return m_navigatingUrl; }
     bool canGoBack() const { return m_canGoBack; }
+    // The address Back leads to, "" for none.
+    Q_INVOKABLE QString pageBefore() const { return m_pageBefore; }
     bool locating() const { return m_locating; }
     bool autoplayBlocked() const { return m_autoplayBlocked; }
     QString capturing() const { return m_capturing; }
@@ -460,6 +462,7 @@ private:
     void setNavigating(const QUrl &to);
     int m_progress = 0;
     bool m_canGoBack = false;
+    QString m_pageBefore;
     bool m_locating = false;
     bool m_autoplayBlocked = false;
     QString m_capturing;

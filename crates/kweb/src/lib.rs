@@ -402,6 +402,8 @@ pub enum Event {
     History {
         can_go_back: bool,
         can_go_forward: bool,
+        /// The address Back leads to.
+        before: Option<String>,
     },
     /// The page's icon changed: [`View::take_favicon`].
     Favicon,

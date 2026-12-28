@@ -29,6 +29,7 @@ pub mod filter_syntax;
 pub mod formfill;
 pub mod history;
 pub mod html_filters;
+pub mod httpleads;
 pub mod instance;
 pub mod kwallet;
 pub mod kwin;

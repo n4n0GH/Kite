@@ -672,6 +672,7 @@ void KwebView::letGo()
     // (Its history was the view's.)
     if (m_canGoBack) { m_canGoBack = false; Q_EMIT canGoBackChanged(); }
     if (m_canGoForward) { m_canGoForward = false; Q_EMIT canGoForwardChanged(); }
+    m_pageBefore.clear();
     update();
     // (Asked for while the page crashed: see `afterCrash`.)
     if (!m_wanted.isEmpty()) setUrl(QUrl(m_wanted));
@@ -1266,6 +1267,7 @@ void KwebView::pump()
             const bool forward = e.value(QLatin1String("forward")).toBool();
             if (back != m_canGoBack) { m_canGoBack = back; Q_EMIT canGoBackChanged(); }
             if (forward != m_canGoForward) { m_canGoForward = forward; Q_EMIT canGoForwardChanged(); }
+            m_pageBefore = e.value(QLatin1String("before")).toString();
         } else if (t == QLatin1String("favicon")) {
             quint32 w = 0, h = 0;
             // (In two steps: the call must have filled in the size before it is read.)

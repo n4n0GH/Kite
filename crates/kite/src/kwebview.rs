@@ -1236,7 +1236,7 @@ pub unsafe extern "C" fn kweb_view_events(h: *mut KwebHandle) -> KiteBuf {
                     }
                     kweb::Event::DropOpen(urls) => json!({"t": "dropOpen", "urls": urls}),
                     kweb::Event::Cursor(name) => json!({"t": "cursor", "name": name}),
-                    kweb::Event::History { can_go_back, can_go_forward } => json!({"t": "history", "back": can_go_back, "forward": can_go_forward}),
+                    kweb::Event::History { can_go_back, can_go_forward, before } => json!({"t": "history", "back": can_go_back, "forward": can_go_forward, "before": before.unwrap_or_default()}),
                     kweb::Event::Favicon => json!({"t": "favicon"}),
                     kweb::Event::FullScreen(on) => json!({"t": "fullscreen", "on": on}),
                     kweb::Event::Console { level, message, url, line, column, time } => json!({"t": "console", "level": level, "message": message, "url": url, "line": line, "column": column, "time": time}),

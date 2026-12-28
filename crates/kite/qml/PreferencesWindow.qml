@@ -1891,7 +1891,7 @@ ManagerWindow {
             SectionHeader { text: "Connections" }
             Form {
                 Check { Kirigami.FormData.label: "Encryption:"; text: "HTTPS-only mode"; key: "privacy.httpsOnly" }
-                Hint { text: "Pages load over a secure connection. Sites without one show a warning first. Local addresses are left alone." }
+                Hint { text: "Pages load over a secure connection. Sites without one show a warning first, unless their address only leads on to a secure one of the same site. Local addresses are left alone." }
                 QQC2.ComboBox {
                     id: doh
                     Kirigami.FormData.label: "Secure DNS:"

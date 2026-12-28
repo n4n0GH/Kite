@@ -847,6 +847,7 @@ KwebView {
         wt.loadStartedAt = Date.now()
         wt.crashed = false
         wt.loadError = null
+        wt.askingHttp = null
         if (wt.certError && wt.certError.kweb) wt.certError = null
         wt.certPassedOver = /^https:/i.test(u.toString()) && Browser.kwebCertificatePassedOver(Browser.hostOf(u.toString()))
         wt.readerAvailable = false
@@ -969,7 +970,7 @@ KwebView {
     onLoadFailed: (url, certificate, reason, waitedMs, fingerprint, overridable) => {
         const secure = url.replace(/^http:/, "https:")
         const instead = !certificate && Post.httpMayHelp(reason, 0) ? Browser.insteadOfHttps(secure) : ""
-        if (instead) Qt.callLater(() => wt.load(instead))
+        if (instead) wt.goInstead(instead)
         else if (certificate) wt.kwebCertificateFailed(url, fingerprint, reason, overridable)
         else
             wt.loadError = {kweb: true, url: url, shown: String(wt.url), reason: reason, code: 0, at: Date.now(), waitedMs: waitedMs}

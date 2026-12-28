@@ -318,10 +318,19 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "clearSiteSettings"]
         fn clear_site_settings(self: Pin<&mut Browser>, host: &QString);
-        /// Whether a failed page load of `url` was an HTTPS-only upgrade.
+        /// Where to go as no secure connection came about for a page load of `url`, or "": to
+        /// http, or to the page that asks about it (state.rs, `instead_of_https`).
         #[qinvokable]
         #[cxx_name = "insteadOfHttps"]
         fn instead_of_https(self: &Browser, url: &QString) -> QString;
+        /// Before that page (`asks`, its address) is shown: looks where the http address leads
+        /// (kite_core::httpleads), if it may; `httpLeadsTo` says then where to go instead of it.
+        #[qinvokable]
+        #[cxx_name = "lookWhereHttpLeads"]
+        fn look_where_http_leads(self: &Browser, asks: &QString) -> bool;
+        #[qsignal]
+        #[cxx_name = "httpLeadsTo"]
+        fn http_leads_to(self: Pin<&mut Browser>, asks: QString, to: QString);
         /// Fingerprint protection for a site (js/fingerprint.js), with its
         /// noise seed.
         #[qinvokable]
@@ -2147,6 +2156,44 @@ impl qobject::Browser {
     fn instead_of_https(&self, url: &QString) -> QString {
         q(app().privacy.instead_of_https(&url.to_string()).unwrap_or_default())
     }
+    fn look_where_http_leads(&self, asks: &QString) -> bool {
+        use kite_core::httpleads::{can_be_asked, look, Leads};
+        let asks = asks.to_string();
+        let Some(query) = asks.strip_prefix("kite:https-only?") else { return false };
+        let http = url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "url").and_then(|(_, v)| url::Url::parse(&v).ok());
+        let Some(http) = http.filter(can_be_asked) else { return false };
+        let a = app();
+        let own = a.privacy.qtwebengine_user_agent.read().unwrap_or_else(|e| e.into_inner()).clone();
+        // (As a page's request would say it, but for what is chosen for single sites.)
+        let user_agent = match kite_core::util::resolve_user_agent(&a.shared.settings().get_str("web.userAgent"), &own) {
+            none if none.is_empty() => kite_core::util::firefox_user_agent_now(),
+            chosen => chosen,
+        };
+        let mut headers = vec![("User-Agent", user_agent), ("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8".to_owned())];
+        let languages = self.accept_language().to_string();
+        if !languages.is_empty() {
+            headers.push(("Accept-Language", languages));
+        }
+        let thread = self.qt_thread();
+        std::thread::spawn(move || {
+            // The way the page would take: with "the system's proxy", the one Qt finds, which the
+            // HTTP library knows from the environment alone. One that can't be used: not asked.
+            let config = match kite_core::net::route() {
+                kite_core::net::Route::System => match crate::ffi::system_proxy(http.as_str()) {
+                    none if none.is_empty() => Some(kite_core::net::config().proxy(None)),
+                    address => ureq::Proxy::new(&address).ok().map(|proxy| kite_core::net::config().proxy(Some(proxy))),
+                },
+                _ => Some(kite_core::net::config()),
+            };
+            let to = match config.map(|config| look(&http, config, &headers)) {
+                Some(Leads::Home(to)) => to.into(),
+                Some(Leads::Elsewhere(to)) => crate::state::https_only_question(&http, Some(&to)),
+                Some(Leads::Nowhere) | None => asks.clone(),
+            };
+            let _ = thread.queue(move |o| o.http_leads_to(q(&asks), q(&to)));
+        });
+        true
+    }
     fn fingerprint_script(&self, seed: u32) -> QString {
         q(&include_str!("js/fingerprint.js").replace("__KITE_SEED__", &seed.to_string()))
     }
@@ -2224,6 +2271,8 @@ impl qobject::Browser {
         match (page, u.scheme()) {
             ("dangerous-allow", "http" | "https") => app().safe_browsing.allow(host),
             ("https-allow", "http") => app().privacy.allow_http(host),
+            // (The other site it leads to: nothing to allow, only gone to.)
+            ("https-go", "https") => {}
             _ => return q(""),
         }
         q(&target)

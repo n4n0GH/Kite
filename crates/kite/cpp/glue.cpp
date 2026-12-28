@@ -574,6 +574,27 @@ extern "C" const char *kite_cpp_site_of(const char *host)
     return out.constData();
 }
 
+// The system's proxy for an address, as Qt knows it and QtWebEngine's pages take it:
+// "http://[user:password@]host:port" or "socks5h://…"; "" for none. From any thread (it may
+// take its time over a script the network has for it).
+extern "C" const char *kite_cpp_system_proxy(const char *url)
+{
+    static thread_local QByteArray out;
+    out.clear();
+    const auto proxies = QNetworkProxyFactory::systemProxyForQuery(QNetworkProxyQuery(QUrl(QString::fromUtf8(url))));
+    if (proxies.isEmpty()) return out.constData();
+    const QNetworkProxy &proxy = proxies.first();
+    if (proxy.type() == QNetworkProxy::NoProxy || proxy.type() == QNetworkProxy::DefaultProxy) return out.constData();
+    QUrl address;
+    address.setScheme(proxy.type() == QNetworkProxy::Socks5Proxy ? QStringLiteral("socks5h") : QStringLiteral("http"));
+    address.setHost(proxy.hostName());
+    address.setPort(proxy.port());
+    address.setUserName(proxy.user());
+    address.setPassword(proxy.password());
+    out = address.toEncoded();
+    return out.constData();
+}
+
 // SHA-256 of the certificate a certificate error is about (from QML: Qt gives its
 // chain to C++ only), in hex; "" if it can't tell.
 extern "C" const char *kite_cpp_cert_fingerprint(const QVariant *error)

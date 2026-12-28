@@ -253,6 +253,17 @@ impl App {
     }
 }
 
+/// The page that asks whether `http` will do, as there is no https. `to`: the other site it
+/// leads on to.
+pub fn https_only_question(http: &url::Url, to: Option<&url::Url>) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("url", http.as_str());
+    if let Some(to) = to {
+        query.append_pair("to", to.as_str());
+    }
+    format!("kite:https-only?{}", query.finish())
+}
+
 /// A host whose https address was Kite's idea.
 pub struct Upgraded {
     at: std::time::Instant,
@@ -377,7 +388,7 @@ impl Privacy {
         let typed = known.typed.is_some();
         let https_only = self.https_only.load(Relaxed);
         if https_only && !self.http_allowed.lock().unwrap_or_else(|e| e.into_inner()).contains(&host) {
-            return Some(format!("kite:https-only?url={}", url::form_urlencoded::byte_serialize(http.as_str().as_bytes()).collect::<String>()));
+            return Some(https_only_question(&http, None));
         }
         // (Once: a site whose http address leads back to the https one would go round for ever.)
         (typed && upgraded.remove(&host).is_some()).then(|| http.into())

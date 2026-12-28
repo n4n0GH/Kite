@@ -144,6 +144,7 @@ extern "C" {
     fn kite_cpp_set_color_scheme_for_new_windows(path: *const c_char);
     fn kite_cpp_set_desktop_color_scheme(path: *const c_char);
     fn kite_cpp_site_of(host: *const c_char) -> *const c_char;
+    fn kite_cpp_system_proxy(url: *const c_char) -> *const c_char;
     fn kite_cpp_cert_fingerprint(error: *const std::ffi::c_void) -> *const c_char;
     fn kite_cpp_webengine_version() -> *const c_char;
     fn kite_cpp_chromium_version() -> *const c_char;
@@ -293,6 +294,16 @@ pub fn site_of(host: &str) -> String {
     // is a NUL-terminated CString that lives through the call; the string it gives back is
     // C++'s, kept until its next call, and copied here at once.
     unsafe { s(&kite_cpp_site_of(host.as_ptr())).to_owned() }
+}
+
+/// The system's proxy for `url` ("http://host:port", "socks5h://…"), "" for none. From any
+/// thread but the one that draws: it may take its time.
+pub fn system_proxy(url: &str) -> String {
+    let Ok(url) = CString::new(url) else { return String::new() };
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `url` is
+    // a NUL-terminated CString that lives through the call; the string it gives back is C++'s,
+    // kept for this thread until its next call, and copied here at once.
+    unsafe { s(&kite_cpp_system_proxy(url.as_ptr())).to_owned() }
 }
 
 /// The fingerprint of the certificate of a QWebEngineCertificateError held by a QVariant.
@@ -610,7 +621,9 @@ pub(crate) fn serve(url: &str, initiator: &str, in_private: bool) -> (i32, Strin
                 )
             }
             // HTTPS-only: the site has no working https version.
-            "https-only" => (200, "text/html".into(), https_only_page(&web_address(&query_param(url, "url"))).into_bytes()),
+            "https-only" => {
+                (200, "text/html".into(), https_only_page(&web_address(&query_param(url, "url")), &web_address(&query_param(url, "to"))).into_bytes())
+            }
             _ => (404, "text/html".into(), b"<h1>Not found</h1>".to_vec()),
         };
     }
@@ -1325,13 +1338,38 @@ fn warning_policy(nonce: &str) -> String {
 /// have been shown by the other engine, which this page's own history knows nothing of.
 const GO_BACK: &str = r#"<a class="button primary" id="back" href="kite:back">Go back</a>"#;
 
-/// The page shown when HTTPS-only couldn't load a site over https.
-fn https_only_page(http_url: &str) -> String {
+/// The page shown when HTTPS-only couldn't load a site over https. `to`: the https address of
+/// another site it only leads on to, if that is known ([`kite_core::httpleads`]).
+fn https_only_page(http_url: &str, to: &str) -> String {
     let host = html_escape(&kite_core::util::host_of(http_url));
-    let allow =
-        format!("kite:https-allow?url={}&key={}", url::form_urlencoded::byte_serialize(http_url.as_bytes()).collect::<String>(), crate::state::warning_key());
-    let nonce = kite_core::config::secret();
-    let policy = warning_policy(&nonce);
+    let link = |page: &str, url: &str| {
+        html_escape(&format!(
+            "kite:{page}?url={}&key={}",
+            url::form_urlencoded::byte_serialize(url.as_bytes()).collect::<String>(),
+            crate::state::warning_key()
+        ))
+    };
+    let to = url::Url::parse(to).ok().filter(|to| to.scheme() == "https");
+    let (says, goes_on) = match &to {
+        Some(to) => {
+            // (Whose it is stands out: anything can come before that.)
+            let (before, whose) = kite_core::httpleads::name_in_two(to);
+            let (before, whose) = (html_escape(before), html_escape(whose));
+            (
+                format!(
+                    r#"<p>Its address only leads on to another site, which has one:</p>
+<p class="leads">{before}<span class="host">{whose}</span></p>
+<p>That answer did not come over a secure connection, so somebody on your network could have put another site in its place. Go there only if this is the site you want.</p>"#
+                ),
+                format!(r#"<a class="button" id="on" href="{}">Go to {before}{whose}</a>"#, link("https-go", to.as_str())),
+            )
+        }
+        None => (
+            "<p>The site may not support HTTPS. If you continue, the page is loaded without encryption: others on your network could see or change what you send and receive.</p>".to_owned(),
+            format!(r#"<a class="button" id="on" href="{}">Continue to the HTTP site</a>"#, link("https-allow", http_url)),
+        ),
+    };
+    let policy = warning_policy(&kite_core::config::secret());
     format!(
         r#"<!DOCTYPE html><html><head><meta charset="utf-8">{policy}<title>Secure connection not available</title>
 <meta name="color-scheme" content="light dark">
@@ -1339,16 +1377,16 @@ fn https_only_page(http_url: &str) -> String {
 body {{ font: 15px/1.5 system-ui, sans-serif; max-width: 38em; margin: 12vh auto; padding: 0 1.5em; }}
 h1 {{ font-size: 1.5em; font-weight: 600; }}
 .host {{ font-weight: 600; }}
+.leads {{ font-size: 1.25em; overflow-wrap: anywhere; }}
 .buttons {{ margin-top: 2em; display: flex; gap: .75em; flex-wrap: wrap; }}
-a.button {{ padding: .5em 1.1em; border-radius: 4px; text-decoration: none; border: 1px solid #888; color: inherit; }}
+a.button {{ padding: .5em 1.1em; border-radius: 4px; text-decoration: none; border: 1px solid #888; color: inherit; overflow-wrap: anywhere; }}
 a.primary {{ background: #3daee9; border-color: #3daee9; color: #fff; }}
 </style></head><body>
 <h1>Secure connection not available</h1>
 <p>HTTPS-only mode is on, but <span class="host">{host}</span> could not be loaded over a secure connection.</p>
-<p>The site may not support HTTPS. If you continue, the page is loaded without encryption: others on your network could see or change what you send and receive.</p>
-<div class="buttons">{GO_BACK}<a class="button" href="{allow}">Continue to the HTTP site</a></div>
-</body></html>"#,
-        allow = html_escape(&allow)
+{says}
+<div class="buttons">{GO_BACK}{goes_on}</div>
+</body></html>"#
     )
 }
 
