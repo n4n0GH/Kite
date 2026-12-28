@@ -4705,14 +4705,24 @@ any build of this workspace, also one without kweb.
   change in Kite takes about as long as before.
 - `kite-core` uses rusqlite 0.38 instead of 0.41: Servo's network code uses that one,
   and only one SQLite can be linked into a program.
-- Servo comes with a HarfBuzz and a FreeType of its own, built into the program. The
-  system's libraries in Kite's process (Qt; Pango, with which GStreamer draws the
-  captions that are in a video file) use the system's, and find functions by name,
-  the program's first: `crates/kite/build.rs` has the linker keep the program's
-  `hb_*`, `FT_*` and `TT_*` to itself. Without that, a video with captions took Kite
-  down in the system's HarfBuzz, which had been handed a font made by the other
-  (`captions.html` with `kwebt/captions.py`; `nm -D target/debug/kite | grep ' T hb_'`
-  is to show nothing).
+- Glyphs are drawn with the system's FreeType (and its libpng, for coloured ones; since
+  2026-12-27), as Qt's are, and text is shaped by harfrust, which is Rust. Servo's feature
+  `bundled` would build in the FreeType 2.13.2 and libpng 1.6.44 of the crate
+  `freetype-sys`, whose newest version has them too, without the security fixes since: so
+  kweb asks for Servo's `baked-in-resources` alone. In the Flatpak it is the runtime's, in
+  the AppImage the system's, or its own on a system older than the one it was made on.
+  Beside the built-in one no text measures otherwise, and a glyph takes half the time.
+  Accents stand a little freer of their letters, and where FreeType is built with
+  ClearType's rendering (openSUSE's is) the coloured edges are filtered as QtWebEngine's
+  are; elsewhere, in the Flatpak too, they are as before (`kwebt/ftcmp.py`: two builds side
+  by side).
+- A library built into the program that the system has too is dangerous: the system's
+  libraries in Kite's process (Qt; Pango, with which GStreamer draws the captions that are
+  in a video file) find functions by name, the program's first. While Servo had a HarfBuzz
+  of its own, a video with captions took Kite down in the system's, which had been handed a
+  font made by the other (`captions.html` with `kwebt/captions.py`). `crates/kite/build.rs`
+  has the linker keep such names to itself; `nm -D --defined-only target/debug/kite | grep
+  -E ' T (hb|FT|dav1d)_'` is to show nothing.
 - The Flatpak builds offline: `flatpak/update-cargo-sources.py` writes, besides the
   crates of `Cargo.lock`, `flatpak/kweb-sources.json`: the published Servo crates of
   `crates.txt` (Cargo.lock has them as path crates), the pdf.js release of `pdfjs.txt`,

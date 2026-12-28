@@ -58,9 +58,9 @@ which is Tumbleweed. What Factory's reviews will want, as far as known:
 - **Licenses:** `License:` must name every license of what is linked: the ~980 crates
   (`cargo license` gives the list), pdf.js (Apache-2.0), parakeet.cpp
   and ggml (MIT), with their texts.
-- **Bundled C libraries:** Servo builds its own HarfBuzz, FreeType and others into kweb
-  (kept private by a linker version script that `crates/kite/build.rs` writes);
-  reviewers may ask why the system's are not used. kweb needs Servo's versions.
+- **Bundled C libraries:** kweb draws fonts with the system's FreeType, but builds others in
+  (SpiderMonkey, SQLite, AWS-LC, the font checker OTS, ANGLE's shader translator); reviewers
+  may ask why the system's are not used. kweb needs the versions its crates come with.
 - **rpmlint:** a clean run (`osc build` prints it).
 - **Leap:** Leap 16's Qt is older than what Kite needs; Package Hub can follow once a Leap
   has a new enough Qt.

@@ -137,13 +137,14 @@ fn main() {
     // (cpp/pointerlock.cpp, cpp/activation.cpp).
     println!("cargo::rustc-link-arg=-l:libwayland-client.so.0");
 
-    // kweb comes with a HarfBuzz and a FreeType of its own, built into the program.
-    // The system's libraries that Kite loads (Qt, Pango in GStreamer's subtitle
-    // plugin) use the system's HarfBuzz and FreeType, and look their functions up by
-    // name: a function the program has under the same name is found first. So they
-    // would make a font with the program's library and hand it to the system's, which
-    // is another version and takes it for something else (a video with captions took
-    // Kite down in `hb_ot_color_has_png`). The program's own are kept to itself.
+    // What is built into the program of libraries that the system has too is kept to
+    // itself: rav1d, under dav1d's names. The system's libraries that Kite loads look
+    // their functions up by name, and one the program has under the same name is found
+    // first. So they would make something with the program's library and hand it to the
+    // system's, which is another version and takes it for something else. Servo had a
+    // HarfBuzz and a FreeType of its own once, and a video with captions took Kite down
+    // in `hb_ot_color_has_png` (Pango, in GStreamer's subtitle plugin). Kite uses the
+    // system's now; their names stay here should a Servo bring its own again.
     if kweb {
         let script = std::path::Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("keep-bundled-libraries.ld");
         std::fs::write(&script, "{\n  local:\n    hb_*;\n    FT_*;\n    TT_*;\n    dav1d_*;\n};\n").expect("writing the linker's version script");

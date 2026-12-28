@@ -19,7 +19,9 @@ media = ["servo/media-gstreamer", "dep:servo-media-gstreamer"]
 # (A dropped file's type by its name, as Servo's file manager tells it: the same crate.)
 mime_guess = "2.0.5"
 # Without default features: no developer tools server or clipboard yet.
-# "bundled" carries Servo's resource files inside the binary.
+# "baked-in-resources" carries Servo's resource files inside the binary. (Servo's "bundled" is
+# that and a FreeType with a libpng, from freetype-sys: years old, and nobody mends them there.
+# So fonts are drawn with the system's.)
 # ("subtlecrypto": `crypto.subtle`, hashing, signing and encryption in the page, which
 # sites sign in with and fingerprinting scripts hash what they gather with: CreepJS gave
 # up at once without it.)
@@ -30,7 +32,7 @@ mime_guess = "2.0.5"
 # ("aws-lc-rs": the cryptography for TLS, a switch of its own since 0.9.)
 # ("harfrust": what puts text into glyphs, Servo's default since 0.9; "harfbuzz" is the
 # other one.)
-servo = { version = "0.9.0", default-features = false, features = ["aws-lc-rs", "bundled", "gamepad", "harfrust", "js_jit", "multiprocess", "subtlecrypto", "webgl", "webgpu"] }
+servo = { version = "0.9.0", default-features = false, features = ["aws-lc-rs", "baked-in-resources", "gamepad", "harfrust", "js_jit", "multiprocess", "subtlecrypto", "webgl", "webgpu"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 # (For the record of visited links, which Servo's own interface has no way to yet.)
 servo-script = { version = "0.9.0", default-features = false }
