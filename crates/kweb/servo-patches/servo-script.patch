@@ -26792,7 +26792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 7 Fire an event named visibilitychange at document, with its bubbles attribute initialized to true.
-@@ -5548,9 +6631,13 @@
+@@ -5548,9 +6631,12 @@
          self.has_trustworthy_ancestor_origin.get()
      }
  
@@ -26800,15 +26800,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// http (http://127.0.0.1, localhost) is trustworthy, but does not keep its plain requests
 +    /// elsewhere from loading (fetch/methods.rs, `do_settings_prohibit_mixed_security_contexts`).
      pub(crate) fn has_trustworthy_ancestor_or_current_origin(&self) -> bool {
--        self.has_trustworthy_ancestor_origin.get() ||
+         self.has_trustworthy_ancestor_origin.get() ||
 -            self.origin().immutable().is_potentially_trustworthy()
-+        let origin = self.origin().immutable().clone();
-+        let plain = matches!(&origin, servo_url::ImmutableOrigin::Tuple(scheme, ..) if scheme == "http" || scheme == "ws");
-+        self.has_trustworthy_ancestor_origin.get() || (origin.is_potentially_trustworthy() && !plain)
++            self.origin().immutable().prohibits_mixed_content()
      }
  
      /// <https://html.spec.whatwg.org/multipage/#concept-environment-top-level-origin>
-@@ -5648,6 +6735,149 @@
+@@ -5648,6 +6734,149 @@
              .expect("We should always have a ScrollingBox for the Viewport")
      }
  
@@ -26958,7 +26956,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn notify_embedder_favicon(&self) {
          if !self.window.is_top_level() {
              return;
-@@ -5667,6 +6897,46 @@
+@@ -5667,6 +6896,46 @@
          self.favicon.borrow().clone()
      }
  
@@ -27005,7 +27003,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn ever_had_favicon_link(&self) -> bool {
          self.ever_had_favicon_link.get()
      }
-@@ -5745,6 +7015,14 @@
+@@ -5745,6 +7014,14 @@
          self.theme.get()
      }
  
@@ -27020,7 +27018,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_theme(&self, new_theme: Option<Theme>) {
          self.theme.set(new_theme);
          self.window.refresh_theme();
-@@ -5816,6 +7094,7 @@
+@@ -5816,6 +7093,7 @@
          Ok(Document::new_with_proto(
              cx,
              window,
@@ -27028,7 +27026,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              proto,
              HasBrowsingContext::No,
              None,
-@@ -6069,7 +7348,10 @@
+@@ -6069,7 +7347,10 @@
              };
  
          // Step 6. If the surrounding agent's agent cluster's is origin-keyed is true, then return.
@@ -27040,7 +27038,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 7. Set this's origin's domain to the result of parsing the given value.
          self.origin().set_domain(host);
-@@ -6215,9 +7497,11 @@
+@@ -6215,9 +7496,11 @@
          options: StringOrElementCreationOptions,
      ) -> Fallible<DomRoot<Element>> {
          // Step 1. If localName is not a valid element local name, then throw an "InvalidCharacterError" DOMException.
@@ -27054,7 +27052,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              )));
          }
  
-@@ -6849,6 +8133,12 @@
+@@ -6849,6 +8132,12 @@
          })
      }
  
@@ -27067,7 +27065,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-anchors>
      fn Anchors(&self, cx: &mut JSContext) -> DomRoot<HTMLCollection> {
          self.anchors.or_init(|| {
-@@ -6949,51 +8239,72 @@
+@@ -6949,51 +8238,72 @@
  
      /// <https://html.spec.whatwg.org/multipage/#dom-document-cookie>
      fn GetCookie(&self) -> Fallible<DOMString> {
@@ -27154,7 +27152,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          Ok(())
      }
  
-@@ -7007,6 +8318,33 @@
+@@ -7007,6 +8317,33 @@
          self.set_body_attribute(cx, &local_name!("bgcolor"), value)
      }
  
@@ -27188,7 +27186,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-document-fgcolor>
      fn FgColor(&self) -> DOMString {
          self.get_body_attribute(&local_name!("text"))
-@@ -7192,6 +8530,26 @@
+@@ -7192,6 +8529,26 @@
          )
      }
  
@@ -27215,7 +27213,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#dom-document-elementsfrompoint>
      fn ElementsFromPoint(
          &self,
-@@ -7291,8 +8649,12 @@
+@@ -7291,8 +8648,12 @@
  
          // TODO: prompt to unload.
          // TODO: set unload_event_start and unload_event_end
@@ -27230,7 +27228,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 8. If document's node navigable is non-null and document's node navigable's
          // ongoing navigation is a navigation ID, then stop loading document's node navigable.
-@@ -7301,6 +8663,11 @@
+@@ -7301,6 +8662,11 @@
              // spec says "stop document loading",
              // which is a process that does more than just abort
              self.abort(cx, AbortReason::DocumentOpen);
@@ -27242,7 +27240,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 9. For each shadow-including inclusive descendant node of document,
-@@ -7449,6 +8816,20 @@
+@@ -7449,6 +8815,20 @@
          _show_ui: bool,
          value: TrustedHTMLOrString,
      ) -> Fallible<bool> {
@@ -27263,7 +27261,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let value = if command_id == "insertHTML" {
              TrustedHTML::get_trusted_type_compliant_string(
                  cx,
-@@ -7465,17 +8846,25 @@
+@@ -7465,17 +8845,25 @@
              }
          };
  
@@ -27290,7 +27288,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // > When the queryCommandSupported(command) method on the Document interface is invoked,
          // the user agent must return true if command is supported and available
          // within the current script on the current site, and false otherwise.
-@@ -7507,6 +8896,77 @@
+@@ -7507,6 +8895,77 @@
          SetOnfullscreenchange
      );
  
@@ -27368,7 +27366,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://fullscreen.spec.whatwg.org/#dom-document-fullscreenenabled>
      fn FullscreenEnabled(&self) -> bool {
          // > The fullscreenEnabled getter steps are to return true if this is allowed to use the
-@@ -7658,6 +9118,60 @@
+@@ -7658,6 +9117,60 @@
      fn Timeline(&self) -> DomRoot<DocumentTimeline> {
          self.timeline.as_rooted()
      }
@@ -27429,7 +27427,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  fn update_with_current_instant(marker: &Cell<Option<CrossProcessInstant>>) {
-@@ -7673,8 +9187,13 @@
+@@ -7673,8 +9186,13 @@
      FrameRequestCallback {
          callback: TracedCallback<FrameRequestCallback>,
      },
@@ -27443,7 +27441,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl js::gc::Rootable for AnimationFrameCallback {}
  
  impl AnimationFrameCallback {
-@@ -7691,6 +9210,9 @@
+@@ -7691,6 +9209,9 @@
                  // https://github.com/servo/servo/issues/6928
                  let _ = callback.Call__(cx, Finite::wrap(now), ExceptionHandling::Report);
              },
@@ -27453,7 +27451,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -7868,3 +9390,15 @@
+@@ -7868,3 +9389,15 @@
          None
      }
  }
@@ -53689,20 +53687,23 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              NavigationHistoryBehavior::Replace
          } else {
              NavigationHistoryBehavior::Auto
-@@ -956,10 +1003,8 @@
+@@ -955,11 +1002,10 @@
+                 // https://html.spec.whatwg.org/multipage/#submit-dialog
              },
              // https://html.spec.whatwg.org/multipage/#submit-mutate-action
-             ("http", FormMethod::Get) | ("https", FormMethod::Get) | ("data", FormMethod::Get) => {
+-            ("http", FormMethod::Get) | ("https", FormMethod::Get) | ("data", FormMethod::Get) => {
 -                load_data
 -                    .headers
 -                    .typed_insert(ContentType::from(mime::APPLICATION_WWW_FORM_URLENCODED));
 -                self.mutate_action_url(&mut form_data, load_data, target_window, history_handling);
++            // (`kite:search`, the search box of a start page: the standard leaves such to the browser.)
++            ("http" | "https" | "data" | "kite", FormMethod::Get) => {
 +                // (kweb) No `Content-Type`: there is no body, and no browser says one.
 +                self.mutate_action_url(&mut form_data, load_data, Target::Here(target_window), history_handling);
              },
              // https://html.spec.whatwg.org/multipage/#submit-body
              ("http", FormMethod::Post) | ("https", FormMethod::Post) => {
-@@ -970,7 +1015,7 @@
+@@ -970,7 +1016,7 @@
                      load_data,
                      enctype,
                      encoding,
@@ -53711,7 +53712,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      history_handling,
                  );
              },
-@@ -980,7 +1025,7 @@
+@@ -980,7 +1026,7 @@
              ("data", FormMethod::Post) |
              ("ftp", _) |
              ("javascript", _) => {
@@ -53720,7 +53721,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              ("mailto", FormMethod::Post) => {
                  // TODO: Mail as body
-@@ -999,7 +1044,7 @@
+@@ -999,7 +1045,7 @@
          &self,
          form_data: &mut [FormDatum],
          mut load_data: LoadData,
@@ -53729,7 +53730,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          history_handling: NavigationHistoryBehavior,
      ) {
          self.set_url_query_pairs(
-@@ -1024,7 +1069,7 @@
+@@ -1024,7 +1070,7 @@
          mut load_data: LoadData,
          enctype: FormEncType,
          encoding: &'static Encoding,
@@ -53738,7 +53739,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          history_handling: NavigationHistoryBehavior,
      ) {
          let boundary = generate_boundary();
-@@ -1109,7 +1154,7 @@
+@@ -1109,7 +1155,7 @@
      fn plan_to_navigate(
          &self,
          mut load_data: LoadData,
@@ -53747,7 +53748,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          history_handling: NavigationHistoryBehavior,
      ) {
          // 1. Let referrerPolicy be the empty string.
-@@ -1143,12 +1188,32 @@
+@@ -1143,12 +1189,32 @@
          // seems instead to imply that a `window.stop` should only cancel the navigation
          // that has already started (here the task is queued, but the navigation starts only
          // in the task). See <https://github.com/whatwg/html/issues/11562>.
@@ -53782,7 +53783,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Note the pending form navigation if this is an iframe;
          // necessary for deciding whether to run the iframe load event steps.
          if let Some(window_proxy) = target.undiscarded_window_proxy() &&
-@@ -1310,7 +1375,7 @@
+@@ -1310,7 +1376,7 @@
                      HTMLElementTypeId::HTMLInputElement => {
                          let input = child.downcast::<HTMLInputElement>().unwrap();
                          let (ref mut form_datums, should_continue) =
@@ -53791,7 +53792,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          data_set.append(form_datums);
                          if should_continue {
                              continue;
-@@ -1788,9 +1853,11 @@
+@@ -1788,9 +1854,11 @@
          let node = elem.upcast::<Node>();
          let old_owner = self.form_owner();
          let has_form_id = elem.has_attribute(&local_name!("form"));
@@ -53805,7 +53806,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 1
          if old_owner.is_some() &&
-@@ -1869,6 +1936,10 @@
+@@ -1869,6 +1937,10 @@
      /// <https://html.spec.whatwg.org/multipage/#association-of-controls-and-forms>
      fn register_if_necessary(&self) {
          let elem = self.to_element();
@@ -53816,7 +53817,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let form_id = elem.get_string_attribute(&local_name!("form"));
          let node = elem.upcast::<Node>();
  
-@@ -1880,6 +1951,9 @@
+@@ -1880,6 +1952,9 @@
  
      fn unregister_if_necessary(&self) {
          let elem = self.to_element();

@@ -908,6 +908,19 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   address). A page refused by kweb's handlers (Kite's, an extension's) is a 403 page:
   as a network error Servo's parser panicked. Without kweb, QtWebEngine starts with Kite
   as before. `kwebset/lateqt.py`, `site/startedit1.html`.
+- A start page of the user's own is kweb's too (GitHub issue #13, 2026-12-29), in private
+  windows as well. One used where it is, is a `file:` page: what lies next to it is
+  loaded, but no other file can be read and nothing stored. The copy Kite keeps is
+  `kite:startpage/home/` to Kite and QtWebEngine, but `kite://startpage/home/` in kweb
+  (WebTab.qml `asKiteSays`): with an opaque path nothing next to the page could be
+  named from it. It is the only page of Kite's with an origin (`servo-url`'s origin.rs), so
+  it has storage, modules and its own files as in QtWebEngine; no site shares that origin
+  or a process with it (`theirs::site_of_origin`, `registered_domain_name`), and nobody
+  else is served its files (`kwebview.rs` `start_page_file`). Neither kind is kept from what
+  is on plain http, a router's page say (`prohibits_mixed_content`). Other files stay with
+  QtWebEngine. An address in Settings without a scheme ("kde.org") was handed to
+  QtWebEngine as it was; it is completed as the address bar does it (Main.qml
+  `addressSet`). `kwebt/homekweb.py`, `kwebt/homefiles.py`.
 - An IntersectionObserver in a frame that loses its box (`display: none`, as ad frames
   on mobile.de) no longer takes the page's script down, and a page whose script fails
   no longer takes Kite with it: its layout removed its fonts from WebRender while its

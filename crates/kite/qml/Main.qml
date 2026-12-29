@@ -772,18 +772,25 @@ QtObject {
     function usesFile(target) {
         return liveSettings[target === "home" ? "general.homepageMode" : "general.newTabPageMode"] === "file" && startPageUrl(target) !== ""
     }
-    function homeUrl() {
-        return usesFile("home") ? startPageUrl("home") : setting("general.homepage")
+    // The address in a setting, as the address bar has it: "kde.org" is one as well. (Such a one
+    // went to QtWebEngine as it is, with kweb on too, which opened it or an empty page.)
+    // `going`: it is gone to now, not only compared with.
+    function addressSet(key, going) {
+        const text = String(setting(key) || "").trim()
+        if (/^(https?:\/\/|kite:|about:|file:|moz-extension:)/i.test(text)) return text
+        return going ? Browser.addressToLoad(text) : Browser.resolveInput(text)
     }
-    function newTabUrl() {
-        const o = Extensions.newTabOverride(false)
-        return o !== "" ? o : usesFile("newtab") ? startPageUrl("newtab") : setting("general.newTabPage")
+    function homeUrl() {
+        return usesFile("home") ? startPageUrl("home") : addressSet("general.homepage", true)
+    }
+    function newTabUrl() { return _newTabUrl(false, true) }
+    function isNewTabUrl(url) { return url === _newTabUrl(false, false) }
+    function _newTabUrl(inPrivate, going) {
+        const o = Extensions.newTabOverride(inPrivate)
+        return o !== "" ? o : usesFile("newtab") ? startPageUrl("newtab") : addressSet("general.newTabPage", going)
     }
     // With only an extension allowed in private windows taking it over.
-    function privateNewTabUrl() {
-        const o = Extensions.newTabOverride(true)
-        return o !== "" ? o : usesFile("newtab") ? startPageUrl("newtab") : setting("general.newTabPage")
-    }
+    function privateNewTabUrl() { return _newTabUrl(true, true) }
     // Whether `url` is a custom start page in use (tabs report file: URLs
     // decoded).
     function isStartPage(url) {

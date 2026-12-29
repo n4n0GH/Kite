@@ -32,7 +32,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/cookie_sites.rs b/servo-net-traits/cookie_sites.rs
 --- a/servo-net-traits/cookie_sites.rs
 +++ b/servo-net-traits/cookie_sites.rs
-@@ -0,0 +1,407 @@
+@@ -0,0 +1,411 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -95,9 +95,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +const KNOWN_FOR: Duration = Duration::from_secs(60);
 +
 +pub(crate) fn site_of(origin: &ImmutableOrigin) -> Option<String> {
-+    let ImmutableOrigin::Tuple(_, host, _) = origin else {
++    let ImmutableOrigin::Tuple(scheme, host, _) = origin else {
 +        return None;
 +    };
++    // (A start page of the user's own: `servo_url`'s origin.rs.)
++    if scheme == "kite" {
++        return None;
++    }
 +    Some(match host {
 +        Host::Domain(domain) => site_of_host(domain),
 +        address => address.to_string(),
@@ -952,6 +956,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // To reduce fingerprinting we set only a single language.
      headers.insert(header::ACCEPT_LANGUAGE, get_current_locale().1.clone());
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/pub_domains.rs b/servo-net-traits/pub_domains.rs
+--- a/servo-net-traits/pub_domains.rs
++++ b/servo-net-traits/pub_domains.rs
+@@ -200,6 +200,8 @@
+ /// Leaves the host name alone if it is an IP address.
+ pub fn registered_domain_name(url: &ServoUrl) -> Option<Host> {
+     match url.origin() {
++        // (kweb: a start page's name is none that a machine could have as well.)
++        ImmutableOrigin::Tuple(scheme, ..) if scheme == "kite" => None,
+         ImmutableOrigin::Tuple(_, Host::Domain(domain), _) => {
+             Some(Host::Domain(String::from(reg_suffix(&domain))))
+         },
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/request.rs b/servo-net-traits/request.rs
 --- a/servo-net-traits/request.rs
 +++ b/servo-net-traits/request.rs
@@ -6061,7 +6077,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net-traits/theirs.rs b/servo-net-traits/theirs.rs
 --- a/servo-net-traits/theirs.rs
 +++ b/servo-net-traits/theirs.rs
-@@ -0,0 +1,694 @@
+@@ -0,0 +1,698 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -6106,6 +6122,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +
 +/// The site of an origin; None for an opaque one.
 +pub fn site_of_origin(origin: &ImmutableOrigin) -> Option<String> {
++    // (A start page of the user's own, among Kite's pages.)
++    if origin.scheme() == Some("kite") {
++        return Some("kite:".to_owned());
++    }
 +    let url = ServoUrl::parse(&origin.ascii_serialization()).ok()?;
 +    registered_domain_name(&url).map(|host| host.to_string())
 +}

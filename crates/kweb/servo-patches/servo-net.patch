@@ -2669,16 +2669,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // Step 3. Let upgrade state be the result of executing
      // §4.2 Should insecure requests be upgraded for client? upon request's client.
      // Step 4. If upgrade state is "Do Not Upgrade", return without modifying request.
-@@ -1434,7 +1496,11 @@
+@@ -1434,7 +1496,10 @@
      // Step 1. If settings’ origin is a potentially trustworthy origin,
      // then return "Prohibits Mixed Security Contexts".
      // NOTE: Workers created from a data: url are secure if they were created from secure contexts
 -    if origin.is_potentially_trustworthy() || origin.is_for_data_worker_from_secure_context() {
 +    // (kweb) As Firefox: a page of the computer's own over plain http (http://127.0.0.1,
 +    // localhost) is trustworthy, but its plain requests elsewhere (a router's or a dev server's
-+    // WebSocket by name) are not blocked as mixed content.
-+    let plain = matches!(origin, servo_url::ImmutableOrigin::Tuple(scheme, ..) if scheme == "http" || scheme == "ws");
-+    if (origin.is_potentially_trustworthy() && !plain) || origin.is_for_data_worker_from_secure_context() {
++    // WebSocket by name) are not blocked as mixed content. (Nor those of a file.)
++    if origin.prohibits_mixed_content() || origin.is_for_data_worker_from_secure_context() {
          return MixedSecurityProhibited::Prohibited;
      }
  
@@ -5181,7 +5180,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 3. Append (`Access-Control-Request-Method`, request’s method) to preflight’s header list.
      preflight
-@@ -2919,8 +3598,24 @@
+@@ -2824,6 +3503,8 @@
+ pub fn serialize_origin(origin: &ImmutableOrigin) -> headers::Origin {
+     match origin {
+         ImmutableOrigin::Opaque(_) => headers::Origin::NULL,
++        // (kweb: a start page of the user's own is nobody else's business.)
++        ImmutableOrigin::Tuple(scheme, ..) if scheme == "kite" => headers::Origin::NULL,
+         ImmutableOrigin::Tuple(scheme, host, port) => {
+             // Note: This must be kept in sync with `Origin::ascii_serialization()`, which does not
+             // use the port number when a default port is used.
+@@ -2919,8 +3600,24 @@
      set_the_sec_fetch_user_header(r);
  }
  
@@ -5206,7 +5214,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      match http_request.cache_mode {
          // Step 8.16: If httpRequest’s cache mode is "default" and httpRequest’s header list
          // contains `If-Modified-Since`, `If-None-Match`, `If-Unmodified-Since`, `If-Match`, or
-@@ -2938,7 +3633,12 @@
+@@ -2938,7 +3635,12 @@
          // header list.
          // TODO: Implement request's prevent no-cache cache-control header modification flag
          // https://fetch.spec.whatwg.org/#no-cache-prevent-cache-control
@@ -5220,7 +5228,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              http_request
                  .headers
                  .typed_insert(CacheControl::new().with_max_age(Duration::from_secs(0)));
-@@ -2996,9 +3696,12 @@
+@@ -2996,9 +3698,12 @@
  fn set_the_sec_fetch_site_header(r: &mut Request) {
      // The webappsec spec seems to have a similar issue as
      // https://github.com/whatwg/fetch/issues/1773
@@ -5235,7 +5243,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 1. Assert: r’s current url is a potentially trustworthy URL.
      debug_assert!(r.current_url().is_potentially_trustworthy());
-@@ -3007,8 +3710,19 @@
+@@ -3007,8 +3712,19 @@
      // Step 3. Set header’s value to same-origin.
      let mut header = SecFetchSite::SameOrigin;
  
@@ -5256,7 +5264,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
      // Step 5. If header’s value is not none, then for each url in r’s url list:
      if header != SecFetchSite::None {
-@@ -3041,7 +3755,26 @@
+@@ -3041,7 +3757,26 @@
      debug_assert!(r.current_url().is_potentially_trustworthy());
  
      // Step 2. If r is not a navigation request, or if r’s user-activation is false, return.

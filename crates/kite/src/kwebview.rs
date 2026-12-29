@@ -607,11 +607,16 @@ pub unsafe extern "C" fn kweb_view_take_gpu_frame(h: *mut KwebHandle, frame: *mu
 /// sandboxed frame has), so the start page takes an edit only with the run's secret and
 /// carries the sites' icons itself (`startpage::render_for_kweb`); a search from "null"
 /// goes only to a web address, as one from a web page would (`ffi::serve`).
+///
+/// And the start page that the user wrote and Kite keeps a copy of ([`start_page_file`]).
 fn kite_page(request: &kweb::SchemeRequest) -> Option<kweb::SchemeAnswer> {
-    if request.method != "GET" || request.destination != "document" {
+    if request.method != "GET" {
         return None;
     }
-    if !(request.initiator.is_empty() || request.initiator == "null") {
+    if let Some(file) = request.url.strip_prefix(START_PAGE).and_then(|rest| rest.strip_prefix('/')) {
+        return start_page_file(request, file);
+    }
+    if request.destination != "document" || !(request.initiator.is_empty() || matches!(request.initiator, "null" | START_PAGE)) {
         return None;
     }
     let page = request.url.strip_prefix("kite:")?.split(['?', '#']).next().unwrap_or("");
@@ -631,6 +636,27 @@ fn kite_page(request: &kweb::SchemeRequest) -> Option<kweb::SchemeAnswer> {
         }
         _ => None,
     }
+}
+
+/// Where kweb has the copies of start pages that a profile keeps (`kite:startpage/home/`, as
+/// Kite and QtWebEngine say): with a host, or nothing next to the page could be named from it.
+/// WebTab.qml translates. Pages there have this origin, the only one of Kite's that has one:
+/// they keep what they store, and load their own files (servo-url's origin.rs).
+const START_PAGE: &str = "kite://startpage";
+
+/// A file of such a page: the page a tab goes to, and for the page itself what is next to it.
+fn start_page_file(request: &kweb::SchemeRequest, file: &str) -> Option<kweb::SchemeAnswer> {
+    let its_own = request.initiator == START_PAGE;
+    if !(its_own || request.destination == "document" && matches!(request.initiator, "" | "null")) {
+        return None;
+    }
+    let (status, mime, body) = crate::ffi::serve(&format!("kite:startpage/{file}"), "", false);
+    // (That there is no such file is told as a page.)
+    (status == 200 || request.destination == "document").then(|| kweb::SchemeAnswer {
+        mime,
+        body,
+        headers: vec![("cache-control".to_owned(), "no-store".to_owned())],
+    })
 }
 
 fn extension_file(request: &kweb::SchemeRequest) -> Option<kweb::SchemeAnswer> {
@@ -2505,6 +2531,33 @@ mod tests {
         ] {
             assert!(super::certificate_words(reason).contains(words), "{reason}: {}", super::certificate_words(reason));
         }
+    }
+
+    /// (What is given to those who may have it needs a Kite that runs: kwebt/homefiles.py.)
+    #[test]
+    fn a_start_page_of_ones_own_is_for_itself_only() {
+        let page = "kite://startpage/home/";
+        for (initiator, destination) in [
+            ("https://a.example", "document"),
+            ("https://a.example", "iframe"),
+            ("https://a.example", "script"),
+            ("moz-extension://startpage", "image"),
+            ("kite://startpage.example", "script"),
+            ("null", "iframe"),
+            ("null", "image"),
+            ("null", "script"),
+            ("null", ""),
+            ("", "image"),
+        ] {
+            let request = |url| kweb::SchemeRequest { url, method: "GET", initiator, destination };
+            for url in [page, "kite://startpage/home/data.json"] {
+                assert!(kite_page(&request(url)).is_none(), "{initiator} {destination} {url}");
+            }
+            if destination != "document" || initiator.starts_with("https") {
+                assert!(kite_page(&request("kite:search?q=a.example")).is_none(), "{initiator} {destination}");
+            }
+        }
+        assert!(kite_page(&kweb::SchemeRequest { url: page, method: "POST", initiator: "", destination: "document" }).is_none());
     }
 
     #[test]

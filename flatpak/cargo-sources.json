@@ -9154,19 +9154,6 @@
   {
     "type": "archive",
     "archive-type": "tar-gzip",
-    "url": "https://static.crates.io/crates/servo-url/servo-url-0.9.0.crate",
-    "sha256": "5d995d7513dccbd74b349a53b311f4c69184b0d36140b461d53bc8c5b0473ce7",
-    "dest": "cargo/vendor/servo-url-0.9.0"
-  },
-  {
-    "type": "inline",
-    "contents": "{\"package\": \"5d995d7513dccbd74b349a53b311f4c69184b0d36140b461d53bc8c5b0473ce7\", \"files\": {}}",
-    "dest": "cargo/vendor/servo-url-0.9.0",
-    "dest-filename": ".cargo-checksum.json"
-  },
-  {
-    "type": "archive",
-    "archive-type": "tar-gzip",
     "url": "https://static.crates.io/crates/servo-wakelock/servo-wakelock-0.9.0.crate",
     "sha256": "f1d369925b6e0ca2c5db8bd6658cb5306a6d133078057ddd490d496c8defad1b",
     "dest": "cargo/vendor/servo-wakelock-0.9.0"

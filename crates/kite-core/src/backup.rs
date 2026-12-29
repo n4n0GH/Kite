@@ -4,6 +4,7 @@
 //! API key, as such a file may get passed around. Bookmarks and logins have their own
 //! exports; history and cookies stay where they are.
 
+use crate::search::LoadAction;
 use crate::search::{self, SearchEngine};
 use crate::settings::{defaults, Settings};
 use crate::sitesettings::{self, SiteSettings};
@@ -72,8 +73,13 @@ pub fn parse(text: &str) -> anyhow::Result<Backup> {
     backup.settings.retain(|k, v| !belongs_here(k, v) && !v.is_null() && defs.get(k).is_none_or(|d| std::mem::discriminant(d) == std::mem::discriminant(v)));
     // Addresses Kite goes to by itself are the web's or its own pages: a `javascript:`
     // one would run in whatever page is open when Home is pressed or a search is made.
-    let goes_somewhere = |v: &Value, kite: bool| v.as_str().is_none_or(|u| is_web(u) || (kite && u.starts_with("kite:")));
-    backup.settings.retain(|k, v| !matches!(k.as_str(), "general.homepage" | "general.newTabPage") || goes_somewhere(v, true));
+    // ("kde.org" is one as well, as typed into the address bar.)
+    let completed = |u: &str| match crate::search::load_action(u, &[], "", false, &|_| None) {
+        LoadAction::Url(u) | LoadAction::Name(u) => u,
+        _ => String::new(),
+    };
+    let goes_somewhere = |v: &Value| v.as_str().is_none_or(|u| u.starts_with("kite:") || is_web(&completed(u)));
+    backup.settings.retain(|k, v| !matches!(k.as_str(), "general.homepage" | "general.newTabPage") || goes_somewhere(v));
     backup.search_engines.retain(|e| is_web(&e.url) && (e.suggestions_url.is_empty() || is_web(&e.suggestions_url)));
     Ok(backup)
 }
@@ -281,6 +287,27 @@ mod tests {
         let b =
             parse(r#"{"kiteSettings": 1, "settings": {"browsing.safeBrowsingKey": "THEIRS", "window.width": 1, "downloads.directory": "/tmp/evil"}}"#).unwrap();
         assert!(b.settings.is_empty());
+    }
+
+    #[test]
+    fn a_home_page_may_be_an_address_as_typed() {
+        for (address, stays) in [
+            ("https://kde.org/", true),
+            ("kde.org", true),
+            ("localhost:8080/home.html", true),
+            ("192.168.1.1", true),
+            ("kite:start", true),
+            ("file:///home/me/a.html", false),
+            ("/home/me/a.html", false),
+            ("javascript:alert(1)", false),
+            (" javascript:alert(1)", false),
+            ("JavaScript:alert(1)", false),
+            ("data:text/html,x", false),
+            ("smb://nas/share", false),
+        ] {
+            let b = parse(&json!({"kiteSettings": 1, "settings": {"general.homepage": address}}).to_string()).unwrap();
+            assert_eq!(b.settings.contains_key("general.homepage"), stays, "{address}");
+        }
     }
 
     #[test]

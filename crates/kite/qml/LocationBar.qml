@@ -24,7 +24,7 @@ QQC2.TextField {
     readonly property string extName: tab ? Extensions.extensionNameForUrl(tab.url) : ""
 
     function displayUrl(u) {
-        if (!u || u === "about:blank" || u === win.app.newTabUrl() || u === "kite:start" || win.app.isStartPage(u)) return ""
+        if (!u || u === "about:blank" || win.app.isNewTabUrl(u) || u === "kite:start" || win.app.isStartPage(u)) return ""
         // (Without a name and password before the host: "https://bank.example@evil.example/"
         // reads as the bank's, and is the other's.)
         return String(u).replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\/?#@]*@/i, "$1")

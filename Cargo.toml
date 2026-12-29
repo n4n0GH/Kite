@@ -83,6 +83,7 @@ servo-constellation-traits = { path = "third_party/servo/servo-constellation-tra
 servo-embedder-traits = { path = "third_party/servo/servo-embedder-traits" }
 servo-storage = { path = "third_party/servo/servo-storage" }
 servo-storage-traits = { path = "third_party/servo/servo-storage-traits" }
+servo-url = { path = "third_party/servo/servo-url" }
 sea-query-rusqlite = { path = "third_party/servo/sea-query-rusqlite" }
 stylo = { path = "third_party/servo/stylo" }
 stylo_atoms = { path = "third_party/servo/stylo_atoms" }

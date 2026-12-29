@@ -1,0 +1,128 @@
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-url/origin.rs b/servo-url/origin.rs
+--- a/servo-url/origin.rs
++++ b/servo-url/origin.rs
+@@ -55,11 +55,27 @@
+     }
+ }
+ 
++/// (kweb) Where Kite keeps its copy of a start page of the user's own: `kite://startpage/home/`,
++/// `kite://startpage/newtab/`.
++const START_PAGE: (&str, &str) = ("kite", "startpage");
++
+ impl ImmutableOrigin {
+     pub fn new(url: &Url) -> ImmutableOrigin {
+         if url.scheme() == "file" {
+             return Self::new_opaque_for_file();
+         }
++        // (kweb) Kite's own pages have no origin, a new one each time. But one that the user
++        // wrote and Kite keeps a copy of has: it may store things, and load its own files.
++        if (url.scheme(), url.host_str()) == (START_PAGE.0, Some(START_PAGE.1)) {
++            let host = Host::Domain(START_PAGE.1.to_owned());
++            return ImmutableOrigin::Tuple(START_PAGE.0.to_owned(), host, 0);
++        }
++        if url.scheme() == "blob" &&
++            url.path().starts_with("kite:") &&
++            let Ok(made_by) = Url::parse(url.path())
++        {
++            return Self::new(&made_by);
++        }
+ 
+         match url.origin() {
+             Origin::Opaque(_) => ImmutableOrigin::new_opaque(),
+@@ -176,6 +192,10 @@
+             if scheme == "https" || scheme == "wss" {
+                 return true;
+             }
++            // (kweb) From this computer's disk, as a file is.
++            if scheme == START_PAGE.0 {
++                return true;
++            }
+ 
+             // 6. If origin’s scheme is "file", return "Potentially Trustworthy".
+             // NOTE: The comment at Step 1 explains why this is unreachable here.
+@@ -202,10 +222,23 @@
+         false
+     }
+ 
++    /// (kweb) Whether a page of this origin, as a trustworthy one, may load nothing over plain
++    /// http. As in Firefox not one that itself came over http from this computer
++    /// (`http://127.0.0.1`, localhost), nor a file, nor a start page of the user's own: such
++    /// show what there is in the house, which rarely has a certificate.
++    pub fn prohibits_mixed_content(&self) -> bool {
++        let plain = matches!(self.scheme(), Some("http" | "ws" | "kite")) || self.is_file_origin();
++        self.is_potentially_trustworthy() && !plain
++    }
++
+     /// <https://html.spec.whatwg.org/multipage/#ascii-serialisation-of-an-origin>
+     pub fn ascii_serialization(&self) -> Cow<'_, str> {
+         match self {
+             ImmutableOrigin::Opaque(_) => Cow::Borrowed("null"),
++            // (kweb: with no port to it.)
++            ImmutableOrigin::Tuple(scheme, host, _) if scheme == START_PAGE.0 => {
++                Cow::Owned(format!("{scheme}://{host}"))
++            },
+             ImmutableOrigin::Tuple(..) => {
+                 Cow::Owned(self.clone().into_url_origin().ascii_serialization())
+             },
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-url/tests/start_page.rs b/servo-url/tests/start_page.rs
+--- a/servo-url/tests/start_page.rs
++++ b/servo-url/tests/start_page.rs
+@@ -0,0 +1,58 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The origin of a start page of the user's own that Kite keeps.
++
++use servo_url::ServoUrl;
++
++fn at(url: &str) -> ServoUrl {
++    ServoUrl::parse(url).unwrap()
++}
++
++#[test]
++fn it_has_one_and_the_same() {
++    let home = at("kite://startpage/home/").origin();
++    assert!(home.is_tuple());
++    assert_eq!(home, at("kite://startpage/newtab/a.html?b#c").origin());
++    assert_eq!(home, at("blob:kite://startpage/0a1b").origin());
++    assert_eq!(home.ascii_serialization(), "kite://startpage");
++    assert_eq!(home, at(&home.ascii_serialization()).origin());
++    // What is next to it can be named from it.
++    assert_eq!(at("kite://startpage/home/").join("own.css").unwrap().as_str(), "kite://startpage/home/own.css");
++}
++
++#[test]
++fn nothing_else_has_it() {
++    let home = at("kite://startpage/home/").origin();
++    for other in [
++        "kite:start",
++        "kite:startpage/home/",
++        "kite:config",
++        "kite://config/",
++        "http://startpage/home/",
++        "https://startpage/",
++        "moz-extension://startpage/",
++        "blob:null/kite://startpage/",
++        "blob:https://a.example/kite://startpage/",
++        "file:///startpage/home/",
++        "data:text/html,kite://startpage/",
++    ] {
++        assert_ne!(home, at(other).origin(), "{other}");
++    }
++    // Kite's other pages: a new one each time, that is nobody's.
++    assert!(!at("kite:start").origin().is_tuple());
++    assert_ne!(at("kite:start").origin(), at("kite:start").origin());
++}
++
++#[test]
++fn what_is_from_this_computer_may_show_what_is_in_the_house() {
++    for from_here in ["kite://startpage/home/", "file:///home/me/start.html", "http://127.0.0.1:8000/", "http://localhost/"] {
++        let origin = at(from_here).origin();
++        assert!(origin.is_potentially_trustworthy(), "{from_here}");
++        assert!(!origin.prohibits_mixed_content(), "{from_here}");
++    }
++    assert!(at("https://a.example/").origin().prohibits_mixed_content());
++    let plain = at("http://a.example/").origin();
++    assert!(!plain.is_potentially_trustworthy() && !plain.prohibits_mixed_content());
++}

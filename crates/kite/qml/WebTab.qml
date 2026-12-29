@@ -528,6 +528,7 @@ Item {
     // own view sees to the others.)
     property bool _mayLeave: false
     function load(u) {
+        u = asKiteSays(u)
         const page = kwebLoader.item
         if (page && page.asksToLeave && !_mayLeave && !kwebShows(u)) {
             page.askToLeave(ok => { if (!ok) return; _mayLeave = true; load(u); _mayLeave = false })
@@ -564,7 +565,7 @@ Item {
     // Kite's own web engine (crates/kweb, on Servo), beside QtWebEngine. A tab is shown
     // by one of them at a time: by kweb if the tab is to be ("engine.kweb", or switched
     // by hand) and the address is a web page's. Kite's own pages, extensions' pages and
-    // files stay with QtWebEngine.
+    // other files than a start page of the user's own stay with QtWebEngine.
     // Private windows' and container tabs' pages have their own cookies, storage and
     // cache in kweb too (KwebPage.qml).
     //
@@ -575,6 +576,7 @@ Item {
     readonly property bool shownByKweb: kwebLoader.item !== null
     function showWithKweb(u, adopt) {
         if (web.url.toString() !== "" && web.url.toString() !== "about:blank") web.url = "about:blank"
+        u = u.replace(/^kite:startpage\//, "kite://startpage/")
         // QtWebEngine's view goes, emptied first and once quiet (qtRelease).
         if (qtLoader.item) qtRelease.restart()
         cameFromKweb = ""
@@ -643,7 +645,9 @@ Item {
         else if (openerTabId >= 0 && window.indexOfTab(openerTabId) >= 0) close()
         else load(app.newTabUrl())
     }
-    function kwebShows(u) { return wantsKweb && kwebAllowed && (/^https?:/i.test(u) || u.startsWith("kite:reader?") || kwebShowsOwnPage(u)) }
+    function kwebShows(u) { return wantsKweb && kwebAllowed && (/^https?:/i.test(u) || u.startsWith("kite:reader?") || kwebShowsOwnPage(u) || kwebShowsStartPage(u)) }
+    // A start page of the user's own: a file, or the copy that Kite keeps (kwebview.rs START_PAGE).
+    function kwebShowsStartPage(u) { return /^kite:startpage\//.test(u) || (u.startsWith("file:") && app.isStartPage(u)) }
     function kwebShowsOwnPage(u) {
         return !window.privateMode && (u === "about:blank" || /^kite:(start|newtab|home|speeddial)([?#]|$)/i.test(u))
     }
@@ -673,7 +677,9 @@ Item {
     readonly property alias pageArea: viewHolder
     // Whether the page looks like an article (the plugin tells; the address bar offers it).
     property bool readerAvailable: false
-    function sourceOf(u) { return u.startsWith("kite:reader?") ? (Browser.readerSource(u) || u) : u }
+    function sourceOf(u) { return u.startsWith("kite:reader?") ? (Browser.readerSource(u) || u) : asKiteSays(u) }
+    // (kweb has the copies of start pages under an address with a host: kwebview.rs START_PAGE.)
+    function asKiteSays(u) { return u.replace(/^kite:\/\/startpage\//, "kite:startpage/") }
     function canRead() { return isReader || /^https?:/i.test(url) }
     // Whether its page is another page's source (which has no source of its own to show).
     readonly property bool showsSource: /^view-source:/i.test(String(url))
@@ -826,7 +832,7 @@ Item {
         // (A page's link has no address until its page starts arriving. The
         // bar doesn't show the one asked for before that: the opener can still
         // write into the empty tab, under an address that isn't its own.)
-        if ((url === "" && !openedByPage) || url === app.newTabUrl()) focusLocationBar()
+        if ((url === "" && !openedByPage) || app.isNewTabUrl(url)) focusLocationBar()
         else focusPage()
     }
     property bool openedByPage: false
@@ -852,7 +858,7 @@ Item {
         // (Typing in the console while the page reloads.)
         if (devToolsFocused) return
         if (view.activeFocus) { focusPage(); return }
-        if (url === "" || url === app.newTabUrl() || app.isStartPage(url)) return
+        if (url === "" || app.isNewTabUrl(url) || app.isStartPage(url)) return
         const f = window.activeFocusItem
         if (f && (f.cursorPosition !== undefined || f.editable === true)) return
         focusPage()
@@ -1700,7 +1706,8 @@ Item {
                     if (wt.shownUrl().startsWith("kite:welcome") && message.startsWith("kite-welcome:")) {
                         const answer = Browser.welcomeCommand(message.substring(13))
                         if (answer === "null") return
-                        if (JSON.parse(answer).go) { web.url = wt.app.newTabUrl(); return }
+                        // (By whichever engine shows it, and not from inside this one's handler.)
+                        if (JSON.parse(answer).go) { Qt.callLater(() => wt.load(wt.app.newTabUrl())); return }
                         if (answer.includes('"imported":"') && !answer.includes('"imported":""')) wt.window.toast(JSON.parse(answer).imported, "bookmarks", 8000)
                         web.runJavaScript("__kiteWelcomeDone(" + answer + ")")
                         return
