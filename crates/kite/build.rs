@@ -55,6 +55,7 @@ fn main() {
         "qml/fuzzy.js",
         "qml/palette.js",
         "qml/contextmenu.js",
+        "qml/nodelinks.js",
         "qml/mediafile.js",
         "qml/extcall.js",
         "qml/plaintext.js",

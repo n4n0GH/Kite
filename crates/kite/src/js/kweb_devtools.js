@@ -323,6 +323,20 @@
     for (let i = 0; a && i < a.length; i++) out.push([a[i].name, clip(a[i].value, limit)]);
     return out;
   }
+  // An address as the tree shows it, with what was cut off its end there (`attrsOf`).
+  function whole(n, shown) {
+    if (!n || !n.attributes || !shown.endsWith('…')) return shown;
+    const start = shown.slice(0, -1);
+    for (let k = 0; k < n.attributes.length; k++) {
+      const a = n.attributes[k], i = a.value.indexOf(start);
+      if (i < 0) continue;
+      const rest = a.value.slice(i);
+      // (One among others there ends where they do.)
+      if (/srcset$/i.test(a.name)) return rest.split(/\s/)[0].replace(/,+$/, '');
+      return a.name === 'style' ? rest.split(/["')]/)[0] : rest;
+    }
+    return shown;
+  }
   // A row of the tree: {id, t: the node's type, n: its name, a: attributes, v: text,
   // c: how many rows are under it, inl: its text when that is all it holds}.
   function describe(n) {
@@ -1302,10 +1316,11 @@
   const text = v => v === undefined ? 'null' : JSON.stringify(v);
   const api = {
     hello: () => text({token: token, url: doc.URL}),
-    // An address in a node's attribute, made whole against the node's base (for the
-    // preview of a picture the pointer is on in the tree); null if it is none.
+    // An address in a node's attribute, made whole against the node's base (to open it, and for
+    // the preview of a picture the pointer is on in the tree); null if it is none.
     resolveUrl: (id, value) => {
       const n = nodeOf(id);
+      value = whole(n, String(value));
       return text(attempt(() => new URL(String(value).trim(), (n && n.baseURI) || doc.baseURI).href, null));
     },
     props: id => text(props(id)),

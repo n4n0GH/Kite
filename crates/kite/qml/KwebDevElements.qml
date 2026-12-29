@@ -3,6 +3,8 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 import org.kde.kite
+import "contextmenu.js" as ContextMenu
+import "nodelinks.js" as NodeLinks
 
 // The element tree of kweb's developer tools (KwebDevTools.qml), and beside it what
 // there is to say of the chosen node: the style rules that apply to it, what its
@@ -455,41 +457,30 @@ FocusScope {
         return paint(dim, esc(r.name) + (r.t === 9 && r.text ? " " + esc(r.text) : ""))
     }
 
-    // ---- previews of pictures ----
-    // An attribute's value that is, or may be, the address of a picture is a link on its
-    // row; with the pointer on it a moment, the picture is fetched (Browser.previewImage,
-    // as Copy Image fetches) and shown small beside the pointer, with its size and type.
-    // Nothing is shown when it is no picture.
-    readonly property var pictureAttributes: ["src", "poster", "lowsrc", "background", "data-src", "data-original", "data-lazy-src", "data-bg", "data-background", "xlink:href"]
-    readonly property var pictureSetAttributes: ["srcset", "data-srcset", "imagesrcset"]
-    function pictureLike(v) { return /^data:image\//i.test(v) || /\.(png|jpe?g|gif|webp|avif|svg|ico|bmp|jxl|apng|tiff?)([?#]|$)/i.test(v) }
-    function linkTo(address) { return "<a href=\"kdt:" + encodeURIComponent(address) + "\">" + esc(address) + "</a>" }
-    // The value as the row shows it: escaped, with the addresses of pictures in it linked.
+    // ---- addresses ----
+    // Those in an attribute's value are links on its row (nodelinks.js): opened in a tab with
+    // Ctrl+click or the middle button, or from the right button's menu. "kdt:" for one that may
+    // be a picture, which a preview is shown of; "kdl:" for the rest, which nothing fetches.
     function linkedValue(element, attribute, v, attrs) {
-        const name = attribute.toLowerCase()
-        if (pictureSetAttributes.includes(name) && !/^\s*data:/i.test(v)) {
-            // Each candidate's address, not its width or density.
-            return v.split(",").map(part => {
-                const m = /^(\s*)(\S+)(.*)$/.exec(part)
-                return m ? esc(m[1]) + linkTo(m[2]) + esc(m[3]) : esc(part)
-            }).join(",")
-        }
-        if (name === "style") {
-            let out = "", at = 0
-            const re = /url\(\s*(['"]?)([^'")]+)\1\s*\)/g
-            let m
-            while ((m = re.exec(v)) !== null) {
-                const start = m.index + m[0].indexOf(m[2])
-                out += esc(v.slice(at, start)) + linkTo(m[2])
-                at = start + m[2].length
-            }
-            return out + esc(v.slice(at))
-        }
-        const icon = element === "link" && attrs.some(a => a[0].toLowerCase() === "rel" && /icon|image/i.test(a[1]))
-        if (v.trim() !== "" && (pictureAttributes.includes(name) || (name === "href" && icon) || pictureLike(v.trim())))
-            return linkTo(v)
-        return esc(v)
+        return NodeLinks.parts(element, attribute, v, attrs).map(p =>
+            p.link ? "<a href=\"" + (p.link === "picture" ? "kdt:" : "kdl:") + encodeURIComponent(p.text) + "\">" + esc(p.text) + "</a>" : esc(p.text)).join("")
     }
+    function addressOf(link) { return /^kd[tl]:/.test(link) ? decodeURIComponent(link.slice(4)) : "" }
+    // As the page's own menu opens a link of the page, and no other addresses than that does
+    // (contextmenu.js: a website's may not lead to local files or Kite's pages, say).
+    function openAddress(nid, value, inFront) {
+        dev.call("resolveUrl", [nid, value], url => {
+            const wt = dev.wt, page = wt.url.toString()
+            if (!url || !(ContextMenu.linkOpenable(url, page) || ContextMenu.imageOpenable(url, page))) { problem = "This address can't be opened in a tab."; return }
+            problem = ""
+            wt.window.openTab(url, {background: !inFront && !wt.app.setting("tabs.switchToNewTabFromLink"), index: wt.window.linkTabIndex(wt), openerTabId: wt.tabId, fromLink: true, container: wt.container})
+        })
+    }
+
+    // ---- previews of pictures ----
+    // With the pointer on the address of what may be a picture for a moment, it is fetched
+    // (Browser.previewImage, as Copy Image fetches) and shown small beside the pointer, with its
+    // size and type. Nothing is shown when it is no picture.
     property var previews: ({})        // address → {data, mime, bytes, width, height}, or null: none
     property string previewValue: ""   // the value the pointer is on
     property int previewNode: 0
@@ -499,7 +490,10 @@ FocusScope {
     property point previewAt
     property string previewWanted: "" // its whole address, being fetched or shown
     function hoverLink(nid, link, pointer) {
+        // (From one row's address straight to another's, the row that was left may say so last.)
+        if (link === "" && nid !== previewNode) return
         if (!link.startsWith("kdt:")) {
+            previewNode = nid
             previewTimer.stop()
             previewValue = ""
             previewWanted = ""
@@ -508,7 +502,7 @@ FocusScope {
         }
         previewNode = nid
         previewPointer = pointer
-        const value = decodeURIComponent(link.slice(4))
+        const value = addressOf(link)
         if (value === previewValue && imagePreview.opened) return
         previewValue = value
         imagePreview.close()
@@ -636,7 +630,15 @@ FocusScope {
         property int nid: 0
         property int t: 0
         property bool inl: false
-        function show(r) { nid = r.nid; t = r.t; inl = r.inl; popup() }
+        // The address under the pointer, if there is one.
+        property string address: ""
+        function show(r, link) { nid = r.nid; t = r.t; inl = r.inl; address = el.addressOf(link || ""); popup() }
+        QQC2.MenuItem { text: "Open Link in New Tab"; icon.name: "tab-new"; visible: menu.address !== ""; height: visible ? implicitHeight : 0; onTriggered: el.openAddress(menu.nid, menu.address, false) }
+        QQC2.MenuItem {
+            text: "Copy Link Address"; icon.name: "edit-copy"; visible: menu.address !== ""; height: visible ? implicitHeight : 0
+            onTriggered: el.dev.call("resolveUrl", [menu.nid, menu.address], url => Browser.copyText(url || menu.address))
+        }
+        QQC2.MenuSeparator { visible: menu.address !== ""; height: visible ? implicitHeight : 0 }
         QQC2.MenuItem { text: menu.t === 1 ? "Edit Attributes" : "Edit Text"; icon.name: "document-edit"; enabled: menu.t === 1 || menu.t === 3 || menu.t === 8; onTriggered: el.edit(menu.nid, "tag") }
         QQC2.MenuItem { text: "Edit Text"; icon.name: "edit-rename"; visible: menu.t === 1 && menu.inl; height: visible ? implicitHeight : 0; onTriggered: el.edit(menu.nid, "text") }
         QQC2.MenuItem { text: "Edit as HTML…"; icon.name: "text-html"; enabled: menu.t === 1; onTriggered: htmlEditor.edit(menu.nid) }
@@ -879,6 +881,7 @@ FocusScope {
                         required property bool close
                         readonly property bool chosen: el.selected === nid && !close
                         readonly property bool edited: el.editing === nid && !close
+                        function linkAt(p) { return label.visible ? label.linkAt(p.x - label.x, p.y - label.y) : "" }
                         readonly property real indent: Kirigami.Units.smallSpacing + Math.min(depth, 40) * treeMetrics.averageCharacterWidth * 1.5
                         width: tree.width - (treeBar.visible ? treeBar.width : 0)
                         // A long tag or text wraps (at spaces, else anywhere: a long
@@ -908,7 +911,7 @@ FocusScope {
                             wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                             font.family: el.dev.mono
                             color: node.chosen ? Kirigami.Theme.highlightedTextColor : Kirigami.Theme.textColor
-                            // (The addresses of pictures: links, for a preview.)
+                            // (Addresses are links: see linkedValue.)
                             linkColor: node.chosen ? Kirigami.Theme.highlightedTextColor : el.dev.stringColor
                             text: el.markup(node, node.chosen)
                             onHoveredLinkChanged: el.hoverLink(node.nid, hoveredLink, () => node.mapToItem(el, hover.point.position.x, hover.point.position.y))
@@ -917,21 +920,36 @@ FocusScope {
                         HoverHandler {
                             id: hover
                             onHoveredChanged: hovered ? el.dev.highlight(node.nid) : el.dev.unhighlight(node.nid)
+                            // (A click alone chooses the row, on a link too.)
+                            cursorShape: label.hoveredLink !== "" && (point.modifiers & Qt.ControlModifier) ? Qt.PointingHandCursor : Qt.ArrowCursor
                         }
                         TapHandler {
+                            id: tap
                             acceptedButtons: Qt.LeftButton
+                            // The keys held as the button went down.
+                            property int held: 0
+                            onPressedChanged: if (pressed) held = tap.point.modifiers
                             onTapped: (point, button) => {
+                                const link = held & Qt.ControlModifier ? node.linkAt(point.position) : ""
+                                if (link) {
+                                    if (tapCount === 1) el.openAddress(node.nid, el.addressOf(link), !!(held & Qt.ShiftModifier))
+                                    return
+                                }
                                 // (A click elsewhere leaves a row that is being edited as it was.)
                                 if (el.editing && el.editing !== node.nid) el.editing = 0
                                 tree.forceActiveFocus()
                                 if (node.kids > 0 && !node.close && point.position.x < label.x) el.toggle(node.nid)
                                 else el.select(node.nid)
                             }
-                            onDoubleTapped: (point, button) => { if (!node.close && point.position.x >= label.x) el.editAtPoint(node, label.width, point.position.x - label.x, point.position.y - label.y) }
+                            onDoubleTapped: (point, button) => { if (!node.close && !(held & Qt.ControlModifier) && point.position.x >= label.x) el.editAtPoint(node, label.width, point.position.x - label.x, point.position.y - label.y) }
                         }
                         TapHandler {
                             acceptedButtons: Qt.RightButton
-                            onTapped: { el.select(node.nid); menu.show(node) }
+                            onTapped: point => { el.select(node.nid); menu.show(node, node.linkAt(point.position)) }
+                        }
+                        TapHandler {
+                            acceptedButtons: Qt.MiddleButton
+                            onTapped: point => { const link = node.linkAt(point.position); if (link) el.openAddress(node.nid, el.addressOf(link), false) }
                         }
                         // In the place of the label and wrapped as that is, so that all stays where it was.
                         Loader {
