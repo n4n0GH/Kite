@@ -10,6 +10,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
  features = ["bundled"]
  
  [dependencies.rustc-hash]
+@@ -86,6 +86,9 @@
+ [dependencies.servo-base]
+ version = "=0.9.0"
+ 
++[dependencies.servo-constellation-traits]
++version = "=0.9.0"
++
+ [dependencies.servo-config]
+ version = "=0.9.0"
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/client_storage.rs b/servo-storage/client_storage.rs
 --- a/servo-storage/client_storage.rs
 +++ b/servo-storage/client_storage.rs
@@ -322,10 +332,513 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
 +        assert!(is_empty());
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/indexeddb/engines/sqlite/indexes.rs b/servo-storage/indexeddb/engines/sqlite/indexes.rs
+--- a/servo-storage/indexeddb/engines/sqlite/indexes.rs
++++ b/servo-storage/indexeddb/engines/sqlite/indexes.rs
+@@ -0,0 +1,499 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The indexes of the object stores: `index_data` has a row for each key under which a
++//! record of a store stands in an index of it. Upstream has the table, and nothing that writes
++//! or reads it.
++//!
++//! (`unique_index_data` stays empty: two records can be under one key in an index that is to have
++//! each key once, from when nothing looked at that, and neither is to be lost.)
++
++use std::sync::{Mutex, PoisonError};
++
++use rusqlite::types::Value;
++use rusqlite::{Connection, Error, Transaction, TransactionBehavior, params, params_from_iter};
++use servo_constellation_traits::index_keys;
++use storage_traits::indexeddb::{
++    AsyncReadOnlyOperation, BackendError, BackendResult, CursorStep, IndexedDBKeyRange,
++    IndexedDBKeyType, IndexedDBRecord, KeyPath,
++};
++
++use super::encoding;
++
++/// `PRAGMA user_version` of a database whose `index_data` has all that is in its stores: 0 in
++/// those of Kite 1.1.14 and older.
++const COMPLETE: i64 = 1;
++
++/// Where records are looked for: in a store by their own keys, or in an index of it.
++struct Source {
++    store: i64,
++    index: Option<i64>,
++}
++
++struct Row {
++    /// The key in the source.
++    key: Vec<u8>,
++    primary_key: Vec<u8>,
++    /// Empty if it wasn't asked for.
++    value: Vec<u8>,
++}
++
++struct Index {
++    id: i64,
++    key_path: KeyPath,
++    unique: bool,
++    multi_entry: bool,
++}
++
++/// A key that an index has already, and is to have once only.
++pub(super) struct NotUnique;
++
++fn is_complete(connection: &Connection) -> Result<bool, Error> {
++    let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
++    Ok(version >= COMPLETE)
++}
++
++/// Makes the indexes of a database from before there were any. (Nothing else is changed in it,
++/// and nothing at all if this doesn't come to its end.)
++pub(super) fn complete(connection: &Connection) -> Result<(), Error> {
++    if is_complete(connection)? {
++        return Ok(());
++    }
++    // (One after the other: for what a second one would wait may take longer than SQLite waits.)
++    static MAKING: Mutex<()> = Mutex::new(());
++    let _making = MAKING.lock().unwrap_or_else(PoisonError::into_inner);
++    let transaction = Transaction::new_unchecked(connection, TransactionBehavior::Immediate)?;
++    if is_complete(connection)? {
++        return Ok(());
++    }
++    connection.execute_batch(
++        "CREATE INDEX IF NOT EXISTS index_data_by_record
++            ON index_data (object_store_id, object_data_key);
++        DELETE FROM index_data;",
++    )?;
++    let stores: Vec<i64> = connection
++        .prepare("SELECT DISTINCT object_store_id FROM object_store_index")?
++        .query_map([], |row| row.get(0))?
++        .collect::<Result<_, _>>()?;
++    for store in stores {
++        // (Two records under a key that is to be there once: see above.)
++        let _ = fill(connection, store, &indexes(connection, store)?)?;
++    }
++    connection.pragma_update(None, "user_version", COMPLETE)?;
++    transaction.commit()
++}
++
++fn indexes(connection: &Connection, store: i64) -> Result<Vec<Index>, Error> {
++    connection
++        .prepare_cached(
++            "SELECT id, key_path, unique_index, multi_entry_index FROM object_store_index
++                WHERE object_store_id = ?",
++        )?
++        .query_map([store], |row| {
++            let key_path: Vec<u8> = row.get(1)?;
++            Ok(Index {
++                id: row.get(0)?,
++                key_path: postcard::from_bytes(&key_path)
++                    .map_err(|error| Error::ToSqlConversionFailure(Box::new(error)))?,
++                unique: row.get(2)?,
++                multi_entry: row.get(3)?,
++            })
++        })?
++        .collect()
++}
++
++fn index_by_name(
++    connection: &Connection,
++    store: i64,
++    name: &str,
++) -> Result<i64, Error> {
++    connection.query_row(
++        "SELECT id FROM object_store_index WHERE object_store_id = ? AND name = ?",
++        params![store, name],
++        |row| row.get(0),
++    )
++}
++
++/// Puts all records of a store in these indexes. Of those that are to have each key once, it says
++/// whether they do.
++fn fill(
++    connection: &Connection,
++    store: i64,
++    indexes: &[Index],
++) -> Result<Result<(), NotUnique>, Error> {
++    let mut each_once = Ok(());
++    let mut records =
++        connection.prepare("SELECT key, data FROM object_data WHERE object_store_id = ?")?;
++    let mut records = records.query([store])?;
++    while let Some(record) = records.next()? {
++        let key: Vec<u8> = record.get(0)?;
++        let value = record.get_ref(1)?.as_blob()?;
++        if enter(connection, store, indexes, &key, value, false)?.is_err() {
++            each_once = Err(NotUnique);
++        }
++    }
++    Ok(each_once)
++}
++
++/// Puts a record in these indexes; if `once`, not when one of them has a key of it already that
++/// it is to have once. (What was put in until then stays: it is for the caller to undo.)
++fn enter(
++    connection: &Connection,
++    store: i64,
++    indexes: &[Index],
++    record: &[u8],
++    value: &[u8],
++    once: bool,
++) -> Result<Result<(), NotUnique>, Error> {
++    let paths: Vec<_> = indexes
++        .iter()
++        .map(|index| (&index.key_path, index.multi_entry))
++        .collect();
++    let mut each_once = Ok(());
++    for (index, keys) in indexes.iter().zip(index_keys(value, &paths)) {
++        for key in keys.iter().map(encoding::serialize) {
++            if index.unique && taken(connection, index.id, &key, record)? {
++                each_once = Err(NotUnique);
++                if once {
++                    return Ok(each_once);
++                }
++            }
++            connection
++                .prepare_cached(
++                    "INSERT OR IGNORE INTO index_data
++                        (index_id, value, object_data_key, object_store_id) VALUES (?, ?, ?, ?)",
++                )?
++                .execute(params![index.id, key, record, store])?;
++        }
++    }
++    Ok(each_once)
++}
++
++/// Whether another record is in the index under this key.
++fn taken(connection: &Connection, index: i64, key: &[u8], record: &[u8]) -> Result<bool, Error> {
++    connection
++        .prepare_cached(
++            "SELECT EXISTS(SELECT 1 FROM index_data
++                WHERE index_id = ? AND value = ? AND object_data_key <> ?)",
++        )?
++        .query_row(params![index, key, record], |row| row.get(0))
++}
++
++/// The indexes of a store after a record was put in it, or put anew.
++pub(super) fn update(
++    connection: &Connection,
++    store: i64,
++    record: &[u8],
++    value: &[u8],
++) -> Result<Result<(), NotUnique>, Error> {
++    let indexes = indexes(connection, store)?;
++    if indexes.is_empty() {
++        return Ok(Ok(()));
++    }
++    connection
++        .prepare_cached("DELETE FROM index_data WHERE object_store_id = ? AND object_data_key = ?")?
++        .execute(params![store, record])?;
++    enter(connection, store, &indexes, record, value, true)
++}
++
++/// A new index of a store that may have records.
++pub(super) fn fill_new(
++    connection: &Connection,
++    store: i64,
++    name: &str,
++) -> Result<Result<(), NotUnique>, Error> {
++    let id = index_by_name(connection, store, name)?;
++    let mut indexes = indexes(connection, store)?;
++    indexes.retain(|index| index.id == id);
++    fill(connection, store, &indexes)
++}
++
++/// Takes the records with these keys out of the indexes of their store, before they go.
++pub(super) fn forget(
++    connection: &Connection,
++    store: i64,
++    range: &IndexedDBKeyRange,
++) -> Result<(), Error> {
++    let mut query = Query::new("DELETE FROM index_data WHERE object_store_id = ?", store);
++    query.within("object_data_key", range);
++    connection
++        .prepare_cached(&query.sql)?
++        .execute(params_from_iter(query.values))?;
++    Ok(())
++}
++
++/// An index with all that is in it, before it goes.
++pub(super) fn forget_index(connection: &Connection, store: i64, name: &str) -> Result<(), Error> {
++    connection.execute(
++        "DELETE FROM index_data WHERE index_id IN
++            (SELECT id FROM object_store_index WHERE object_store_id = ? AND name = ?)",
++        params![store, name],
++    )?;
++    Ok(())
++}
++
++/// What a page asks of a store or an index of it. (`complete`: whether the indexes are.)
++pub(super) fn answer(
++    connection: &Connection,
++    store: i64,
++    operation: AsyncReadOnlyOperation,
++    complete: bool,
++) {
++    use AsyncReadOnlyOperation::*;
++    let source = |index: Option<String>| -> BackendResult<Source> {
++        let index = match index {
++            Some(_) if !complete => {
++                return Err(BackendError::DbErr("The indexes are not complete".into()));
++            },
++            Some(name) => Some(index_by_name(connection, store, &name).map_err(failed)?),
++            None => None,
++        };
++        Ok(Source { store, index })
++    };
++    let first = |index, range: &_, with_value| -> BackendResult<Option<Row>> {
++        let found = source(index)?.records(connection, range, Some(1), with_value);
++        Ok(found.map_err(failed)?.pop())
++    };
++    let all = |index, range: &_, count: Option<u32>, with_values| -> BackendResult<Vec<Row>> {
++        // (0 is for all of them.)
++        let count = count.filter(|count| *count > 0);
++        let found = source(index)?.records(connection, range, count, with_values);
++        found.map_err(failed)
++    };
++    // (If the page is no longer there, nobody waits for it.)
++    let _ = match operation {
++        GetKey {
++            callback,
++            key_range,
++            index,
++        } => callback.send(first(index, &key_range, false).and_then(|row| {
++            row.map(|row| decoded(&row.primary_key)).transpose()
++        })),
++        GetItem {
++            callback,
++            key_range,
++            index,
++        } => callback.send(first(index, &key_range, true).map(|row| row.map(|row| row.value))),
++        GetAllKeys {
++            callback,
++            key_range,
++            index,
++            count,
++        } => callback.send(all(index, &key_range, count, false).and_then(|rows| {
++            rows.iter().map(|row| decoded(&row.primary_key)).collect()
++        })),
++        GetAllItems {
++            callback,
++            key_range,
++            index,
++            count,
++        } => callback.send(
++            all(index, &key_range, count, true)
++                .map(|rows| rows.into_iter().map(|row| row.value).collect()),
++        ),
++        Count {
++            callback,
++            key_range,
++            index,
++        } => callback.send(
++            source(index)
++                .and_then(|source| source.count(connection, &key_range).map_err(failed)),
++        ),
++        Iterate {
++            callback,
++            key_range,
++            index,
++            step,
++        } => callback.send(
++            source(index)
++                .and_then(|source| source.next(connection, &key_range, &step).map_err(failed))
++                .and_then(|row| row.map(record).into_iter().collect()),
++        ),
++    };
++}
++
++fn failed(error: Error) -> BackendError {
++    BackendError::DbErr(format!("{error:?}"))
++}
++
++fn decoded(key: &[u8]) -> BackendResult<IndexedDBKeyType> {
++    encoding::deserialize(key).ok_or_else(|| BackendError::DbErr("A key can't be read".into()))
++}
++
++fn record(row: Row) -> BackendResult<IndexedDBRecord> {
++    Ok(IndexedDBRecord {
++        key: decoded(&row.key)?,
++        primary_key: decoded(&row.primary_key)?,
++        value: row.value,
++    })
++}
++
++struct Query {
++    sql: String,
++    values: Vec<Value>,
++}
++
++impl Query {
++    fn new(sql: &str, value: i64) -> Query {
++        Query {
++            sql: sql.into(),
++            values: vec![value.into()],
++        }
++    }
++
++    fn and(&mut self, what: &str, than: &str, key: Vec<u8>) {
++        self.sql.push_str(&format!(" AND {what} {than} ?"));
++        self.values.push(key.into());
++    }
++
++    fn within(&mut self, column: &str, range: &IndexedDBKeyRange) {
++        if let Some(only) = range.as_singleton() {
++            return self.and(column, "=", encoding::serialize(only));
++        }
++        if let Some(lower) = &range.lower {
++            let than = if range.lower_open { ">" } else { ">=" };
++            self.and(column, than, encoding::serialize(lower));
++        }
++        if let Some(upper) = &range.upper {
++            let than = if range.upper_open { "<" } else { "<=" };
++            self.and(column, than, encoding::serialize(upper));
++        }
++    }
++}
++
++impl Source {
++    /// The value of the record whose key in the store has this name in a query.
++    fn value_of(&self, primary_key: &str) -> String {
++        format!(
++            "(SELECT data FROM object_data WHERE object_store_id = {} AND key = {primary_key})",
++            self.store
++        )
++    }
++
++    /// The names of the columns with the key and with the primary key, and those as `k`, `p` and
++    /// `v` of the records in the range, as far as they are asked for.
++    fn query(
++        &self,
++        what: &[(&str, &str)],
++        with_values: bool,
++        range: &IndexedDBKeyRange,
++    ) -> (&'static str, &'static str, Query) {
++        let (key, primary_key, table, whose, of) = match self.index {
++            Some(index) => ("value", "object_data_key", "index_data", "index_id", index),
++            None => ("key", "key", "object_data", "object_store_id", self.store),
++        };
++        let mut columns: Vec<String> = what
++            .iter()
++            .map(|(what, name)| match *name {
++                "k" => format!("{} AS k", what.replace('*', key)),
++                name => format!("{} AS {name}", what.replace('*', primary_key)),
++            })
++            .collect();
++        columns.push(match (with_values, self.index) {
++            (false, _) => "x'' AS v".into(),
++            (true, None) => "data AS v".into(),
++            (true, Some(_)) => format!("{} AS v", self.value_of(primary_key)),
++        });
++        let sql = format!("SELECT {} FROM {table} WHERE {whose} = ?", columns.join(", "));
++        let mut query = Query::new(&sql, of);
++        query.within(key, range);
++        (key, primary_key, query)
++    }
++
++    fn count(
++        &self,
++        connection: &Connection,
++        range: &IndexedDBKeyRange,
++    ) -> Result<u64, Error> {
++        let (.., query) = self.query(&[("count(*)", "n")], false, range);
++        let count: i64 = connection
++            .prepare_cached(&query.sql)?
++            .query_row(params_from_iter(query.values), |row| row.get(0))?;
++        Ok(count as u64)
++    }
++
++    /// The first records in the range, as many as are asked for.
++    fn records(
++        &self,
++        connection: &Connection,
++        range: &IndexedDBKeyRange,
++        count: Option<u32>,
++        with_values: bool,
++    ) -> Result<Vec<Row>, Error> {
++        let (key, primary_key, mut query) =
++            self.query(&[("*", "k"), ("*", "p")], with_values, range);
++        query
++            .sql
++            .push_str(&format!(" ORDER BY {key}, {primary_key}"));
++        if let Some(count) = count {
++            query.sql.push_str(&format!(" LIMIT {count}"));
++        }
++        rows(connection, query)
++    }
++
++    /// The record to which a cursor goes:
++    /// <https://w3c.github.io/IndexedDB/#iterate-a-cursor>, step 9.
++    fn next(
++        &self,
++        connection: &Connection,
++        range: &IndexedDBKeyRange,
++        step: &CursorStep,
++    ) -> Result<Option<Row>, Error> {
++        let (beyond, order) = if step.backwards {
++            ("<", " DESC")
++        } else {
++            (">", "")
++        };
++        // (In a store each key is there once. Of those with the same key in an index it is the
++        // first one, backwards too.)
++        let unique = step.unique && self.index.is_some();
++        let primary = if unique { "min(*)" } else { "*" };
++        let (key, primary_key, mut query) =
++            self.query(&[("*", "k"), (primary, "p")], step.with_value && !unique, range);
++        let mut and = |than: &str, to: &IndexedDBKeyType, primary: Option<&IndexedDBKeyType>| {
++            let to = encoding::serialize(to);
++            match primary {
++                Some(primary) if self.index.is_some() && !unique => {
++                    query
++                        .sql
++                        .push_str(&format!(" AND ({key}, {primary_key}) {than} (?, ?)"));
++                    query.values.push(to.into());
++                    query.values.push(encoding::serialize(primary).into());
++                },
++                _ => query.and(key, than, to),
++            }
++        };
++        if let Some(to) = &step.key {
++            and(&format!("{beyond}="), to, step.primary_key.as_ref());
++        }
++        if let Some(position) = &step.position {
++            and(beyond, position, step.object_store_position.as_ref());
++        }
++        let after = if unique {
++            format!(" GROUP BY {key} ORDER BY {key}{order}")
++        } else {
++            format!(" ORDER BY {key}{order}, {primary_key}{order}")
++        };
++        query.sql.push_str(&after);
++        let skipped = step.count.saturating_sub(1);
++        query.sql.push_str(&format!(" LIMIT 1 OFFSET {skipped}"));
++        if unique && step.with_value {
++            query.sql = format!("SELECT k, p, {} FROM ({})", self.value_of("p"), query.sql);
++        }
++        Ok(rows(connection, query)?.pop())
++    }
++}
++
++fn rows(connection: &Connection, query: Query) -> Result<Vec<Row>, Error> {
++    connection
++        .prepare_cached(&query.sql)?
++        .query_map(params_from_iter(query.values), |row| {
++            Ok(Row {
++                key: row.get(0)?,
++                primary_key: row.get(1)?,
++                value: row.get(2)?,
++            })
++        })?
++        .collect()
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/indexeddb/engines/sqlite.rs b/servo-storage/indexeddb/engines/sqlite.rs
 --- a/servo-storage/indexeddb/engines/sqlite.rs
 +++ b/servo-storage/indexeddb/engines/sqlite.rs
-@@ -6,7 +6,7 @@
+@@ -6,14 +6,15 @@
  
  use log::{info, warn};
  use malloc_size_of::{MallocSizeOf, MallocSizeOfOps};
@@ -334,7 +847,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
  use sea_query::{Condition, Expr, ExprTrait, IntoCondition, SqliteQueryBuilder};
  use sea_query_rusqlite::RusqliteBinder;
  use servo_base::threadpool::ThreadPool;
-@@ -105,6 +105,17 @@
++use servo_constellation_traits::set_number;
+ use storage_traits::indexeddb::{
+-    AsyncOperation, AsyncReadOnlyOperation, AsyncReadWriteOperation, AsyncSchemaOperation,
+-    BackendError, CreateObjectResult, IndexedDBIndex, IndexedDBKeyRange, IndexedDBKeyType,
+-    IndexedDBRecord, IndexedDBTxnMode, KeyPath, PutItemResult,
++    AsyncOperation, AsyncReadWriteOperation, AsyncSchemaOperation, BackendError,
++    CreateObjectResult, IndexedDBIndex, IndexedDBKeyRange, IndexedDBKeyType, IndexedDBTxnMode,
++    KeyPath, PutItemResult,
+ };
+ 
+ use crate::indexeddb::IndexedDBDescription;
+@@ -23,6 +24,7 @@
+ mod create;
+ mod database_model;
+ mod encoding;
++mod indexes;
+ mod object_data_model;
+ mod object_store_index_model;
+ mod object_store_model;
+@@ -105,6 +107,17 @@
          })
      }
  
@@ -352,6 +884,486 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
      /// Returns whether the physical db was created as part of `new`.
      pub(crate) fn created_db_path(&self) -> bool {
          self.created_db_path
+@@ -135,105 +148,6 @@
+         Ok(connection)
+     }
+ 
+-    fn get(
+-        connection: &Connection,
+-        store: object_store_model::Model,
+-        key_range: IndexedDBKeyRange,
+-    ) -> Result<Option<object_data_model::Model>, Error> {
+-        let query = range_to_query(key_range);
+-        let (sql, values) = sea_query::Query::select()
+-            .from(object_data_model::Column::Table)
+-            .columns(vec![
+-                object_data_model::Column::ObjectStoreId,
+-                object_data_model::Column::Key,
+-                object_data_model::Column::Data,
+-            ])
+-            .and_where(query.and(Expr::col(object_data_model::Column::ObjectStoreId).is(store.id)))
+-            .limit(1)
+-            .build_rusqlite(SqliteQueryBuilder);
+-        connection
+-            .prepare(&sql)?
+-            .query_one(&*values.as_params(), |row| {
+-                object_data_model::Model::try_from(row)
+-            })
+-            .optional()
+-    }
+-
+-    fn get_key(
+-        connection: &Connection,
+-        store: object_store_model::Model,
+-        key_range: IndexedDBKeyRange,
+-    ) -> Result<Option<Vec<u8>>, Error> {
+-        Self::get(connection, store, key_range).map(|opt| opt.map(|model| model.key))
+-    }
+-
+-    fn get_item(
+-        connection: &Connection,
+-        store: object_store_model::Model,
+-        key_range: IndexedDBKeyRange,
+-    ) -> Result<Option<Vec<u8>>, Error> {
+-        Self::get(connection, store, key_range).map(|opt| opt.map(|model| model.data))
+-    }
+-
+-    fn get_all(
+-        connection: &Connection,
+-        store: object_store_model::Model,
+-        key_range: IndexedDBKeyRange,
+-        count: Option<u32>,
+-    ) -> Result<Vec<object_data_model::Model>, Error> {
+-        let query = range_to_query(key_range);
+-        let mut sql_query = sea_query::Query::select();
+-        sql_query
+-            .from(object_data_model::Column::Table)
+-            .columns(vec![
+-                object_data_model::Column::ObjectStoreId,
+-                object_data_model::Column::Key,
+-                object_data_model::Column::Data,
+-            ])
+-            .and_where(query.and(Expr::col(object_data_model::Column::ObjectStoreId).is(store.id)));
+-        if let Some(count) = count {
+-            sql_query.limit(count as u64);
+-        }
+-        let (sql, values) = sql_query.build_rusqlite(SqliteQueryBuilder);
+-        let mut stmt = connection.prepare(&sql)?;
+-        let models = stmt
+-            .query_and_then(&*values.as_params(), |row| {
+-                object_data_model::Model::try_from(row)
+-            })?
+-            .collect::<Result<Vec<_>, _>>()?;
+-        Ok(models)
+-    }
+-
+-    fn get_all_keys(
+-        connection: &Connection,
+-        store: object_store_model::Model,
+-        key_range: IndexedDBKeyRange,
+-        count: Option<u32>,
+-    ) -> Result<Vec<Vec<u8>>, Error> {
+-        Self::get_all(connection, store, key_range, count)
+-            .map(|models| models.into_iter().map(|m| m.key).collect())
+-    }
+-
+-    fn get_all_items(
+-        connection: &Connection,
+-        store: object_store_model::Model,
+-        key_range: IndexedDBKeyRange,
+-        count: Option<u32>,
+-    ) -> Result<Vec<Vec<u8>>, Error> {
+-        Self::get_all(connection, store, key_range, count)
+-            .map(|models| models.into_iter().map(|m| m.data).collect())
+-    }
+-
+-    #[expect(clippy::type_complexity)]
+-    fn get_all_records(
+-        connection: &Connection,
+-        store: object_store_model::Model,
+-        key_range: IndexedDBKeyRange,
+-    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Error> {
+-        Self::get_all(connection, store, key_range, None)
+-            .map(|models| models.into_iter().map(|m| (m.key, m.data)).collect())
+-    }
+-
+     fn put_item(
+         connection: &Connection,
+         store: object_store_model::Model,
+@@ -252,10 +166,12 @@
+                 })
+                 .optional()
+             })?;
++        if existing_item.is_some() && no_overwrite {
++            return Ok(PutItemResult::CannotOverwrite);
++        }
++        // (kweb) The record with its place in the indexes, or nothing.
++        let transaction = connection.unchecked_transaction()?;
+         if existing_item.is_some() {
+-            if no_overwrite {
+-                return Ok(PutItemResult::CannotOverwrite);
+-            }
+             // Preserve `put()` semantics by replacing the stored value when the primary
+             // key already exists.
+             connection.execute(
+@@ -268,12 +184,18 @@
+                 params![store.id, serialized_key, value],
+             )?;
+         }
++        if indexes::update(connection, store.id.into(), &serialized_key, &value)?.is_err() {
++            return Ok(PutItemResult::NotUnique);
++        }
+         if let Some(next_key_generator_current_number) = key_generator_current_number {
++            // (kweb) (Never back: the page's number may be from before others were given here, and
++            // the next record then took the place of one of theirs.)
+             connection.execute(
+-                "UPDATE object_store SET auto_increment = ? WHERE id = ?",
++                "UPDATE object_store SET auto_increment = max(auto_increment, ?) WHERE id = ?",
+                 params![next_key_generator_current_number, store.id],
+             )?;
+         }
++        transaction.commit()?;
+         Ok(PutItemResult::Key(key))
+     }
+ 
+@@ -282,38 +204,25 @@
+         store: object_store_model::Model,
+         key_range: IndexedDBKeyRange,
+     ) -> Result<(), Error> {
++        let transaction = connection.unchecked_transaction()?;
++        indexes::forget(connection, store.id.into(), &key_range)?;
+         let query = range_to_query(key_range);
+         let (sql, values) = sea_query::Query::delete()
+             .from_table(object_data_model::Column::Table)
+             .and_where(query.and(Expr::col(object_data_model::Column::ObjectStoreId).is(store.id)))
+             .build_rusqlite(SqliteQueryBuilder);
+         connection.prepare(&sql)?.execute(&*values.as_params())?;
+-        Ok(())
++        transaction.commit()
+     }
+ 
+     fn clear(connection: &Connection, store: object_store_model::Model) -> Result<(), Error> {
++        let transaction = connection.unchecked_transaction()?;
++        indexes::forget(connection, store.id.into(), &IndexedDBKeyRange::default())?;
+         connection.execute(
+             "DELETE FROM object_data WHERE object_store_id = ?",
+             params![store.id],
+         )?;
+-        Ok(())
+-    }
+-
+-    fn count(
+-        connection: &Connection,
+-        store: object_store_model::Model,
+-        key_range: IndexedDBKeyRange,
+-    ) -> Result<usize, Error> {
+-        let query = range_to_query(key_range);
+-        let (sql, values) = sea_query::Query::select()
+-            .expr(Expr::col(object_data_model::Column::Key).count())
+-            .from(object_data_model::Column::Table)
+-            .and_where(query.and(Expr::col(object_data_model::Column::ObjectStoreId).is(store.id)))
+-            .build_rusqlite(SqliteQueryBuilder);
+-        connection
+-            .prepare(&sql)?
+-            .query_row(&*values.as_params(), |row| row.get(0))
+-            .map(|count: i64| count as usize)
++        transaction.commit()
+     }
+ 
+     fn create_store(
+@@ -379,6 +288,9 @@
+         key_path: KeyPath,
+         unique: bool,
+         multi_entry: bool,
++        // (kweb) Whether there is to be no such index if it is to have each key once, and there
++        // are records that have one in common.
++        only_if_unique: bool,
+     ) -> Result<CreateObjectResult, Error> {
+         let object_store = connection.query_row(
+             "SELECT * FROM object_store WHERE name = ?",
+@@ -395,6 +307,7 @@
+             return Ok(CreateObjectResult::AlreadyExists);
+         }
+ 
++        let transaction = connection.unchecked_transaction()?;
+         connection.execute(
+             "INSERT INTO object_store_index (object_store_id, name, key_path, unique_index, multi_entry_index)\
+             VALUES (?, ?, ?, ?, ?)",
+@@ -406,6 +319,11 @@
+                 multi_entry,
+             ],
+         )?;
++        let filled = indexes::fill_new(connection, object_store.id.into(), &index_name)?;
++        if filled.is_err() && only_if_unique {
++            return Ok(CreateObjectResult::NotUnique);
++        }
++        transaction.commit()?;
+         Ok(CreateObjectResult::Created)
+     }
+ 
+@@ -439,14 +357,29 @@
+             params![store_name.to_string()],
+             |row| Ok(object_store_model::Model::try_from(row).unwrap()),
+         )?;
++        let transaction = connection.unchecked_transaction()?;
++        indexes::forget_index(connection, object_store.id.into(), &index_name)?;
+ 
+         // Delete the index if it exists
+         let _ = connection.execute(
+             "DELETE FROM object_store_index WHERE name = ? AND object_store_id = ?",
+             params![index_name, object_store.id],
+         )?;
+-        Ok(())
++        transaction.commit()
++    }
++}
++
++/// (kweb) A value with the number that its store has given it, if that is to be in it.
++fn numbered(
++    store: &object_store_model::Model,
++    mut value: Vec<u8>,
++    number: i64,
++) -> Option<Vec<u8>> {
++    if let Some(key_path) = &store.key_path {
++        let key_path: KeyPath = postcard::from_bytes(key_path).ok()?;
++        set_number(&mut value, &key_path, number as f64)?;
+     }
++    Some(value)
+ }
+ 
+ impl KvsEngine for SqliteEngine {
+@@ -475,6 +408,8 @@
+             key_path,
+             unique,
+             multi_entry,
++            // (It was there before.)
++            false,
+         )
+     }
+ 
+@@ -511,6 +446,10 @@
+                     return;
+                 },
+             };
++            // (kweb) (If that can't be, its stores are as good as before.)
++            let indexed = indexes::complete(&connection)
++                .inspect_err(|error| warn!("The indexes could not be made: {error:?}"))
++                .is_ok();
+             for request in transaction.requests {
+                 if let AsyncOperation::Schema(AsyncSchemaOperation::CreateObjectStore {
+                     callback,
+@@ -548,6 +487,11 @@
+                 };
+ 
+                 match request.operation {
++                    // (kweb) Upstream had a query of its own for each, all of the store's own keys.
++                    AsyncOperation::ReadOnly(operation) => {
++                        let store = object_store.id.into();
++                        indexes::answer(&connection, store, operation, indexed);
++                    },
+                     AsyncOperation::ReadWrite(AsyncReadWriteOperation::PutItem {
+                         callback,
+                         key,
+@@ -555,8 +499,10 @@
+                         should_overwrite,
+                         key_generator_current_number,
+                     }) => {
+-                        let (key, key_generator_current_number) = match key {
+-                            Some(key) => (key, key_generator_current_number),
++                        // (kweb) The number is given here for a key in the value as well: what a page
++                        // knows of it is from before the transactions that are ahead of this one.
++                        let (key, value, key_generator_current_number) = match key {
++                            Some(key) => (key, value, key_generator_current_number),
+                             None => {
+                                 if object_store.auto_increment == 0 {
+                                     if let Err(error) = callback.send(Err(BackendError::DbErr(
+@@ -566,21 +512,22 @@
+                                     }
+                                     continue;
+                                 }
+-                                let Some(next_key_generator_current_number) =
+-                                    object_store.auto_increment.checked_add(1)
+-                                else {
+-                                    if let Err(error) = callback.send(Err(BackendError::DbErr(
+-                                        "Key generator overflow".to_string(),
+-                                    ))) {
+-                                        warn!(
+-                                            "Failed to send PutItem key generator overflow error: {error:?}"
+-                                        );
+-                                    }
++                                // <https://w3c.github.io/IndexedDB/#generate-a-key>
++                                let number = object_store.auto_increment;
++                                if number > 1 << 53 {
++                                    let _ = callback.send(Ok(PutItemResult::NoMoreNumbers));
++                                    continue;
++                                }
++                                let Some(value) = numbered(&object_store, value, number) else {
++                                    let _ = callback.send(Err(BackendError::DbErr(
++                                        "There is no place for the key in the value".to_string(),
++                                    )));
+                                     continue;
+                                 };
+                                 (
+-                                    IndexedDBKeyType::Number(object_store.auto_increment as f64),
+-                                    Some(next_key_generator_current_number),
++                                    IndexedDBKeyType::Number(number as f64),
++                                    value,
++                                    Some(number + 1),
+                                 )
+                             },
+                         };
+@@ -596,40 +543,6 @@
+                             .map_err(|e| BackendError::DbErr(format!("{:?}", e))),
+                         );
+                     },
+-                    AsyncOperation::ReadOnly(AsyncReadOnlyOperation::GetItem {
+-                        callback,
+-                        key_range,
+-                    }) => {
+-                        let _ = callback.send(
+-                            Self::get_item(&connection, object_store, key_range)
+-                                .map_err(|e| BackendError::DbErr(format!("{:?}", e))),
+-                        );
+-                    },
+-                    AsyncOperation::ReadOnly(AsyncReadOnlyOperation::GetAllKeys {
+-                        callback,
+-                        key_range,
+-                        count,
+-                    }) => {
+-                        let _ = callback.send(
+-                            Self::get_all_keys(&connection, object_store, key_range, count)
+-                                .map(|keys| {
+-                                    keys.into_iter()
+-                                        .map(|k| encoding::deserialize(&k).unwrap())
+-                                        .collect()
+-                                })
+-                                .map_err(|e| BackendError::DbErr(format!("{:?}", e))),
+-                        );
+-                    },
+-                    AsyncOperation::ReadOnly(AsyncReadOnlyOperation::GetAllItems {
+-                        callback,
+-                        key_range,
+-                        count,
+-                    }) => {
+-                        let _ = callback.send(
+-                            Self::get_all_items(&connection, object_store, key_range, count)
+-                                .map_err(|e| BackendError::DbErr(format!("{:?}", e))),
+-                        );
+-                    },
+                     AsyncOperation::ReadWrite(AsyncReadWriteOperation::RemoveItem {
+                         callback,
+                         key_range,
+@@ -639,51 +552,12 @@
+                                 .map_err(|e| BackendError::DbErr(format!("{:?}", e))),
+                         );
+                     },
+-                    AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Count {
+-                        callback,
+-                        key_range,
+-                    }) => {
+-                        let _ = callback.send(
+-                            Self::count(&connection, object_store, key_range)
+-                                .map(|r| r as u64)
+-                                .map_err(|e| BackendError::DbErr(format!("{:?}", e))),
+-                        );
+-                    },
+-                    AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Iterate {
+-                        callback,
+-                        key_range,
+-                    }) => {
+-                        let _ = callback.send(
+-                            Self::get_all_records(&connection, object_store, key_range)
+-                                .map(|records| {
+-                                    records
+-                                        .into_iter()
+-                                        .map(|(key, data)| IndexedDBRecord {
+-                                            key: encoding::deserialize(&key).unwrap(),
+-                                            primary_key: encoding::deserialize(&key).unwrap(),
+-                                            value: data,
+-                                        })
+-                                        .collect()
+-                                })
+-                                .map_err(|e| BackendError::DbErr(format!("{:?}", e))),
+-                        );
+-                    },
+                     AsyncOperation::ReadWrite(AsyncReadWriteOperation::Clear(sender)) => {
+                         let _ = sender.send(
+                             Self::clear(&connection, object_store)
+                                 .map_err(|e| BackendError::DbErr(format!("{:?}", e))),
+                         );
+                     },
+-                    AsyncOperation::ReadOnly(AsyncReadOnlyOperation::GetKey {
+-                        callback,
+-                        key_range,
+-                    }) => {
+-                        let _ = callback.send(
+-                            Self::get_key(&connection, object_store, key_range)
+-                                .map(|key| key.map(|k| encoding::deserialize(&k).unwrap()))
+-                                .map_err(|e| BackendError::DbErr(format!("{:?}", e))),
+-                        );
+-                    },
+                     AsyncOperation::Schema(AsyncSchemaOperation::CreateIndex {
+                         callback,
+                         index_name,
+@@ -691,15 +565,23 @@
+                         unique,
+                         multi_entry
+                     }) => {
+-                        if let Err(error) = Self::create_index(
++                        match Self::create_index(
+                             &connection,
+                             &request.store_name,
+                             index_name,
+                             key_path,
+                             unique,
+-                            multi_entry
++                            multi_entry,
++                            true,
+                         ) {
+-                            let _ = callback.send(BackendError::DbErr(format!("{error:?}")));
++                            Err(error) => {
++                                let _ = callback.send(BackendError::DbErr(format!("{error:?}")));
++                            },
++                            Ok(CreateObjectResult::NotUnique) => {
++                                let _ = callback.send(BackendError::NotUnique);
++                            },
++                            Ok(CreateObjectResult::Created | CreateObjectResult::AlreadyExists) => {
++                            },
+                         }
+                     },
+                     AsyncOperation::Schema(AsyncSchemaOperation::CreateObjectStore { .. }) => {
+@@ -1275,6 +1157,7 @@
+                         operation: AsyncOperation::ReadOnly(AsyncReadOnlyOperation::GetItem {
+                             callback: get_callback(get_item_some.0),
+                             key_range: IndexedDBKeyRange::only(IndexedDBKeyType::Number(1.0)),
++                            index: None,
+                         }),
+                     },
+                     KvsOperation {
+@@ -1282,6 +1165,7 @@
+                         operation: AsyncOperation::ReadOnly(AsyncReadOnlyOperation::GetItem {
+                             callback: get_callback(get_item_none.0),
+                             key_range: IndexedDBKeyRange::only(IndexedDBKeyType::Number(5.0)),
++                            index: None,
+                         }),
+                     },
+                     KvsOperation {
+@@ -1293,6 +1177,7 @@
+                                 false,
+                             ),
+                             count: None,
++                            index: None,
+                         }),
+                     },
+                     KvsOperation {
+@@ -1300,6 +1185,7 @@
+                         operation: AsyncOperation::ReadOnly(AsyncReadOnlyOperation::Count {
+                             callback: get_callback(count.0),
+                             key_range: IndexedDBKeyRange::only(IndexedDBKeyType::Number(1.0)),
++                            index: None,
+                         }),
+                     },
+                     KvsOperation {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage/indexeddb/mod.rs b/servo-storage/indexeddb/mod.rs
 --- a/servo-storage/indexeddb/mod.rs
 +++ b/servo-storage/indexeddb/mod.rs

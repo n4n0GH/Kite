@@ -58,7 +58,116 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
  
  // TODO Box<dyn Error> is not serializable, fix needs to be found
  pub type DbError = String;
-@@ -486,6 +486,9 @@
+@@ -34,6 +34,8 @@
+     QuotaExceeded,
+     /// The transaction was aborted
+     Abort,
++    /// (kweb) Two records have a key in an index that is to have each once.
++    NotUnique,
+ 
+     DbErr(DbError),
+ }
+@@ -51,6 +53,7 @@
+             BackendError::StoreNotFound => write!(f, "StoreNotFound"),
+             BackendError::QuotaExceeded => write!(f, "QuotaExceeded"),
+             BackendError::Abort => write!(f, "Abort"),
++            BackendError::NotUnique => write!(f, "NotUnique"),
+             BackendError::DbErr(err) => write!(f, "{err}"),
+         }
+     }
+@@ -139,8 +142,10 @@
+             // Step 11 skipped
+             // TODO: Likely a tiny bit wrong (use js number comparison)
+             (IndexedDBKeyType::Number(a), IndexedDBKeyType::Number(b)) => a.partial_cmp(b),
+-            // TODO: Likely a tiny bit wrong (use js string comparison)
+-            (IndexedDBKeyType::String(a), IndexedDBKeyType::String(b)) => a.partial_cmp(b),
++            // (kweb) By code units, as JavaScript does it, and as they are on disk.
++            (IndexedDBKeyType::String(a), IndexedDBKeyType::String(b)) => {
++                Some(a.encode_utf16().cmp(b.encode_utf16()))
++            },
+             // TODO: Likely a little wrong (use js binary comparison)
+             (IndexedDBKeyType::Binary(a), IndexedDBKeyType::Binary(b)) => a.partial_cmp(b),
+             (IndexedDBKeyType::Date(a), IndexedDBKeyType::Date(b)) => a.partial_cmp(b),
+@@ -280,38 +285,69 @@
+ pub enum PutItemResult {
+     Key(IndexedDBKeyType),
+     CannotOverwrite,
++    /// (kweb) An index has a key of it already, of another record, and is to have each once.
++    NotUnique,
++    /// (kweb) The store has given all the numbers it can.
++    NoMoreNumbers,
++}
++
++/// (kweb) To which record a cursor goes from the one it is at. (Upstream it got all that are in
++/// its range, with their values, at each step.)
++#[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
++pub struct CursorStep {
++    pub backwards: bool,
++    /// Whether it skips records with the same key.
++    pub unique: bool,
++    /// Not to one before these.
++    pub key: Option<IndexedDBKeyType>,
++    pub primary_key: Option<IndexedDBKeyType>,
++    /// Where it is: none at the beginning.
++    pub position: Option<IndexedDBKeyType>,
++    pub object_store_position: Option<IndexedDBKeyType>,
++    /// How many records on.
++    pub count: u32,
++    pub with_value: bool,
+ }
+ 
+ #[derive(Debug, Deserialize, MallocSizeOf, Serialize)]
++/// (kweb) `index`: the name of the one in which the keys are looked for, if not in the store.
+ pub enum AsyncReadOnlyOperation {
+     /// Gets the value associated with the given key in the associated idb data
+     GetKey {
+         callback: GenericCallback<BackendResult<Option<IndexedDBKeyType>>>,
+         key_range: IndexedDBKeyRange,
++        index: Option<String>,
+     },
+     GetItem {
+         callback: GenericCallback<BackendResult<Option<Vec<u8>>>>,
+         key_range: IndexedDBKeyRange,
++        index: Option<String>,
+     },
+ 
+     GetAllKeys {
+         callback: GenericCallback<BackendResult<Vec<IndexedDBKeyType>>>,
+         key_range: IndexedDBKeyRange,
++        index: Option<String>,
+         count: Option<u32>,
+     },
+     GetAllItems {
+         callback: GenericCallback<BackendResult<Vec<Vec<u8>>>>,
+         key_range: IndexedDBKeyRange,
++        index: Option<String>,
+         count: Option<u32>,
+     },
+ 
+     Count {
+         callback: GenericCallback<BackendResult<u64>>,
+         key_range: IndexedDBKeyRange,
++        index: Option<String>,
+     },
+     Iterate {
++        /// (kweb) (One, or none if it is at its end.)
+         callback: GenericCallback<BackendResult<Vec<IndexedDBRecord>>>,
+         key_range: IndexedDBKeyRange,
++        index: Option<String>,
++        step: CursorStep,
+     },
+ }
+ 
+@@ -431,6 +467,8 @@
+ pub enum CreateObjectResult {
+     Created,
+     AlreadyExists,
++    /// (kweb) The records there are have a key in common that the new index is to have once.
++    NotUnique,
+ }
+ 
+ #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
+@@ -486,6 +524,9 @@
      },
      /// Ask script to recheck whether a transaction can commit now.
      TxnMaybeCommit { db_name: String, txn: u64 },
@@ -68,7 +177,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
  }
  
  #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
-@@ -508,6 +511,8 @@
+@@ -508,6 +549,8 @@
      GetDatabases(
          GenericCallback<BackendResult<Vec<DatabaseInfo>>>,
          ImmutableOrigin,
@@ -77,7 +186,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
      ),
      /// Upgrades the version of the database
      UpgradeVersion(
-@@ -660,6 +665,15 @@
+@@ -660,6 +703,15 @@
          txn: u64,
      },
  

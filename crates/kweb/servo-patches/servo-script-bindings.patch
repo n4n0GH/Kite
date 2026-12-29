@@ -468,6 +468,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  },
  
  'IDBCursor': {
+@@ -1102,7 +1295,7 @@
+ },
+ 
+ 'IDBIndex': {
+-    'cx': ['KeyPath', 'OpenCursor', 'OpenKeyCursor'],
++    'cx': ['KeyPath', 'Get', 'GetKey', 'GetAll', 'GetAllKeys', 'Count', 'OpenCursor', 'OpenKeyCursor'],
+ },
+ 
+ 'IDBKeyRange': {
 @@ -1127,7 +1320,29 @@
  },
  
@@ -6911,6 +6920,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  partial interface HTMLVideoElement {
    [Pref="media_testing_enabled"]
    attribute EventHandler onpostershown;
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/IDBIndex.webidl b/servo-script-bindings/webidls/IDBIndex.webidl
+--- a/servo-script-bindings/webidls/IDBIndex.webidl
++++ b/servo-script-bindings/webidls/IDBIndex.webidl
+@@ -15,14 +15,15 @@
+   readonly attribute boolean multiEntry;
+   readonly attribute boolean unique;
+ 
+-  // [NewObject] IDBRequest get(any query);
+-  // [NewObject] IDBRequest getKey(any query);
+-  // [NewObject] IDBRequest getAll(optional any queryOrOptions,
+-  //                               optional [EnforceRange] unsigned long count);
+-  // [NewObject] IDBRequest getAllKeys(optional any queryOrOptions,
+-  //                                   optional [EnforceRange] unsigned long count);
++  [NewObject, Throws] IDBRequest get(any query);
++  [NewObject, Throws] IDBRequest getKey(any query);
++  // (kweb) (The first can't be options yet, here or in an object store.)
++  [NewObject, Throws] IDBRequest getAll(optional any query,
++                                optional [EnforceRange] unsigned long count);
++  [NewObject, Throws] IDBRequest getAllKeys(optional any query,
++                                    optional [EnforceRange] unsigned long count);
+   // [NewObject] IDBRequest getAllRecords(optional IDBGetAllOptions options = {});
+-  // [NewObject] IDBRequest count(optional any query);
++  [NewObject, Throws] IDBRequest count(optional any query);
+ 
+   [NewObject, Throws] IDBRequest openCursor(optional any query,
+                                     optional IDBCursorDirection direction = "next");
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/IDBRequest.webidl b/servo-script-bindings/webidls/IDBRequest.webidl
+--- a/servo-script-bindings/webidls/IDBRequest.webidl
++++ b/servo-script-bindings/webidls/IDBRequest.webidl
+@@ -12,8 +12,7 @@
+ interface IDBRequest : EventTarget {
+   [Throws] readonly attribute any result;
+   [Throws] readonly attribute DOMException? error;
+-  // readonly attribute (IDBObjectStore or IDBIndex or IDBCursor)? source;
+-  readonly attribute IDBObjectStore? source;
++  readonly attribute (IDBObjectStore or IDBIndex or IDBCursor)? source;
+   readonly attribute IDBTransaction? transaction;
+   readonly attribute IDBRequestReadyState readyState;
+ 
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script-bindings/webidls/IdleDeadline.webidl b/servo-script-bindings/webidls/IdleDeadline.webidl
 --- a/servo-script-bindings/webidls/IdleDeadline.webidl
 +++ b/servo-script-bindings/webidls/IdleDeadline.webidl

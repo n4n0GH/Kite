@@ -900,19 +900,548 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +        })
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/index_keys.rs b/servo-constellation-traits/structured_data/index_keys.rs
+--- a/servo-constellation-traits/structured_data/index_keys.rs
++++ b/servo-constellation-traits/structured_data/index_keys.rs
+@@ -0,0 +1,523 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) The keys under which a value stands in an index of its store
++//! (<https://w3c.github.io/IndexedDB/#extract-a-key-from-a-value-using-a-key-path>), taken from
++//! the value as it is on disk.
++//!
++//! The database needs them where no page is: for an index that is made when there are values
++//! already, and for the values of profiles from when Kite kept no indexes. So SpiderMonkey's data
++//! are read here, without SpiderMonkey, and only as far as a key path can lead. (They are 64-bit
++//! words in little endian, a tag in the upper half of most: `js/src/vm/StructuredClone.cpp`.
++//! Firefox has them in its users' profiles as well, so what is written once stays as it is.)
++//!
++//! A page writes these bytes, and they are read in the browser's own process: nothing in them is
++//! taken for granted, no length and no place, and nothing here goes as deep as they say.
++
++use std::cell::Cell;
++
++use servo_base::id::{Index, NamespaceIndex, PipelineNamespaceId};
++use storage_traits::indexeddb::{IndexedDBKeyType, KeyPath};
++
++use super::*;
++
++const HEADER: u32 = 0xFFF1_0000;
++const FLOAT_MAX: u32 = 0xFFF0_0000;
++const NULL: u32 = 0xFFFF_0000;
++const UNDEFINED: u32 = 0xFFFF_0001;
++const BOOLEAN: u32 = 0xFFFF_0002;
++const INT32: u32 = 0xFFFF_0003;
++const STRING: u32 = 0xFFFF_0004;
++const DATE_OBJECT: u32 = 0xFFFF_0005;
++const REGEXP_OBJECT: u32 = 0xFFFF_0006;
++const ARRAY_OBJECT: u32 = 0xFFFF_0007;
++const OBJECT_OBJECT: u32 = 0xFFFF_0008;
++const BOOLEAN_OBJECT: u32 = 0xFFFF_000A;
++const STRING_OBJECT: u32 = 0xFFFF_000B;
++const NUMBER_OBJECT: u32 = 0xFFFF_000C;
++const BACK_REFERENCE_OBJECT: u32 = 0xFFFF_000D;
++const MAP_OBJECT: u32 = 0xFFFF_0011;
++const SET_OBJECT: u32 = 0xFFFF_0012;
++const END_OF_KEYS: u32 = 0xFFFF_0013;
++const SAVED_FRAME_OBJECT: u32 = 0xFFFF_0016;
++const JSPRINCIPALS: u32 = 0xFFFF_0017;
++const BIGINT: u32 = 0xFFFF_001D;
++const BIGINT_OBJECT: u32 = 0xFFFF_001E;
++const ARRAY_BUFFER_OBJECT: u32 = 0xFFFF_001F;
++const TYPED_ARRAY_OBJECT: u32 = 0xFFFF_0020;
++const DATA_VIEW_OBJECT: u32 = 0xFFFF_0021;
++const ERROR_OBJECT: u32 = 0xFFFF_0022;
++const RESIZABLE_ARRAY_BUFFER_OBJECT: u32 = 0xFFFF_0023;
++const IMMUTABLE_ARRAY_BUFFER_OBJECT: u32 = 0xFFFF_0025;
++/// The objects that are ours, `StructuredCloneTags` in `structuredclone.rs`: a word with the
++/// tag, and one that says which of its kind it is.
++const DOM_OBJECTS: std::ops::RangeInclusive<u32> = 0xFFFF_8001..=0xFFFF_80FF;
++const DOM_BLOB: u32 = 0xFFFF_8001;
++const DOM_FILE: u32 = 0xFFFF_8002;
++/// (Of the same range, but in the frame of an error's stack only.)
++const PRINCIPALS: u32 = 0xFFFF_8005;
++
++/// Arrays in arrays that make a key, at most: as in Firefox.
++const DEEPEST_KEY: usize = 64;
++
++/// A value that a key path has led to.
++#[derive(Clone, Copy)]
++enum Found<'a> {
++    /// The one that begins at this word.
++    At(usize),
++    /// A length, a size, a time.
++    Number(f64),
++    /// A blob's type, a file's name.
++    Text(&'a str),
++}
++
++struct Value<'a> {
++    words: &'a [[u8; 8]],
++    /// Where the objects begin, in the order in which they are referred to.
++    objects: Vec<usize>,
++    dom: &'a StructuredSerializedData,
++    /// How many words may still be looked at for one index. (An array can be in another a thousand
++    /// times and take one word each time: `[a, a]`, of which there are two in the next one, would
++    /// take for ever.)
++    left: Cell<usize>,
++}
++
++/// Letters as they are written: one byte each, or two.
++#[derive(Clone, Copy)]
++struct Letters<'a> {
++    bytes: &'a [u8],
++    wide: bool,
++}
++
++impl Letters<'_> {
++    fn units(&self) -> impl Iterator<Item = u16> {
++        let size = if self.wide { 2 } else { 1 };
++        self.bytes.chunks_exact(size).map(|unit| match *unit {
++            [low, high] => u16::from_le_bytes([low, high]),
++            _ => unit[0].into(),
++        })
++    }
++
++    fn len(&self) -> usize {
++        self.bytes.len() / if self.wide { 2 } else { 1 }
++    }
++
++    fn text(&self) -> String {
++        char::decode_utf16(self.units())
++            .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER))
++            .collect()
++    }
++}
++
++impl<'a> Value<'a> {
++    /// None if there is something in it that isn't known here.
++    fn new(dom: &'a StructuredSerializedData) -> Option<Self> {
++        let (words, []) = dom.serialized.as_chunks::<8>() else {
++            return None;
++        };
++        let mut value = Value {
++            words,
++            objects: vec![],
++            dom,
++            left: Cell::new(usize::MAX),
++        };
++        let mut objects = vec![];
++        value.pass(1, |at, tag| {
++            if is_object(tag) {
++                objects.push(at);
++            }
++        })?;
++        value.objects = objects;
++        (value.pair(0)?.0 == HEADER).then_some(value)
++    }
++
++    fn use_up(&self, words: usize) -> Option<()> {
++        self.left.set(self.left.get().checked_sub(words)?);
++        Some(())
++    }
++
++    fn word(&self, at: usize) -> Option<u64> {
++        self.words.get(at).map(|word| u64::from_le_bytes(*word))
++    }
++
++    fn pair(&self, at: usize) -> Option<(u32, u32)> {
++        let word = self.word(at)?;
++        Some(((word >> 32) as u32, word as u32))
++    }
++
++    fn double(&self, at: usize) -> Option<f64> {
++        self.word(at).map(f64::from_bits)
++    }
++
++    /// Bytes from this word on. (There may be fewer than are asked for: then none.)
++    fn bytes(&self, at: usize, length: u64) -> Option<&'a [u8]> {
++        self.words
++            .get(at..)?
++            .as_flattened()
++            .get(..usize::try_from(length).ok()?)
++    }
++
++    fn letters(&self, at: usize) -> Option<Letters<'a>> {
++        let (_, data) = self.pair(at)?;
++        // (Bit 30: they are elsewhere in this process's memory. Not in what is kept.)
++        if data & (1 << 30) != 0 {
++            return None;
++        }
++        let wide = data & (1 << 31) == 0;
++        let length = u64::from(data & 0x3FFF_FFFF) * if wide { 2 } else { 1 };
++        let bytes = self.bytes(at + 1, length)?;
++        Some(Letters { bytes, wide })
++    }
++
++    /// The word after what stands at this one, without what is in it.
++    fn after(&self, at: usize) -> Option<usize> {
++        let (tag, data) = self.pair(at)?;
++        let words = |bytes: u64| usize::try_from(bytes.div_ceil(8)).ok();
++        let after = match tag {
++            0..=FLOAT_MAX |
++            NULL |
++            UNDEFINED |
++            BOOLEAN |
++            INT32 |
++            BOOLEAN_OBJECT |
++            BACK_REFERENCE_OBJECT |
++            ARRAY_OBJECT |
++            OBJECT_OBJECT |
++            MAP_OBJECT |
++            SET_OBJECT |
++            ERROR_OBJECT |
++            END_OF_KEYS => at + 1,
++            STRING | STRING_OBJECT => at + 1 + words(self.letters(at)?.bytes.len() as u64)?,
++            DATE_OBJECT | NUMBER_OBJECT => at + 2,
++            REGEXP_OBJECT => match self.pair(at + 1)? {
++                (STRING, _) => self.after(at + 1)?,
++                _ => return None,
++            },
++            BIGINT | BIGINT_OBJECT => at + 1 + (data & 0x7FFF_FFFF) as usize,
++            ARRAY_BUFFER_OBJECT | IMMUTABLE_ARRAY_BUFFER_OBJECT => {
++                (at + 2).checked_add(words(self.word(at + 1)?)?)?
++            },
++            RESIZABLE_ARRAY_BUFFER_OBJECT => (at + 3).checked_add(words(self.word(at + 1)?)?)?,
++            // A length, the buffer or a reference to it, and where in the buffer it begins:
++            // the buffer counts as an object of its own, so `pass` takes the three apart.
++            TYPED_ARRAY_OBJECT | DATA_VIEW_OBJECT => at + 2,
++            SAVED_FRAME_OBJECT if data == JSPRINCIPALS => match self.pair(at + 1)? {
++                (PRINCIPALS, length) => at + 2 + words(length.into())?,
++                _ => return None,
++            },
++            SAVED_FRAME_OBJECT => at + 1,
++            tag if DOM_OBJECTS.contains(&tag) => at + 2,
++            _ => return None,
++        };
++        (after <= self.words.len()).then_some(after)
++    }
++
++    /// Goes past the value that begins at a word, with all that is in it, and says where each of
++    /// its parts begins.
++    fn pass(&self, mut at: usize, mut each: impl FnMut(usize, u32)) -> Option<usize> {
++        // What is open. (It is not of interest in what: a map's keys and values come before what
++        // is in them, but each ends once.)
++        let mut open = 0_usize;
++        loop {
++            let (tag, _) = self.pair(at)?;
++            self.use_up(1)?;
++            each(at, tag);
++            let after = self.after(at)?;
++            match tag {
++                END_OF_KEYS => open = open.checked_sub(1)?,
++                TYPED_ARRAY_OBJECT | DATA_VIEW_OBJECT => {
++                    let (buffer, _) = self.pair(after)?;
++                    if !is_buffer(buffer) && buffer != BACK_REFERENCE_OBJECT {
++                        return None;
++                    }
++                    each(after, buffer);
++                    at = self.after(after)? + 1;
++                    if at > self.words.len() {
++                        return None;
++                    }
++                    if open == 0 {
++                        return Some(at);
++                    }
++                    continue;
++                },
++                ARRAY_OBJECT | OBJECT_OBJECT | MAP_OBJECT | SET_OBJECT | ERROR_OBJECT |
++                SAVED_FRAME_OBJECT => open += 1,
++                _ => {},
++            }
++            at = after;
++            if open == 0 {
++                return Some(at);
++            }
++        }
++    }
++
++    /// Where the object begins that a reference is to.
++    fn followed(&self, at: usize) -> Option<usize> {
++        match self.pair(at)? {
++            // (A reference stands for an object, never for another reference.)
++            (BACK_REFERENCE_OBJECT, which) => self.objects.get(which as usize).copied(),
++            _ => Some(at),
++        }
++    }
++
++    /// The names and values of an object's or an array's own properties: where each begins.
++    fn properties(&self, object: usize) -> impl Iterator<Item = (usize, usize)> {
++        let mut at = object + 1;
++        std::iter::from_fn(move || {
++            let name = at;
++            if self.pair(name)?.0 == END_OF_KEYS {
++                return None;
++            }
++            let value = self.after(name)?;
++            at = self.pass(value, |_, _| ())?;
++            Some((name, value))
++        })
++    }
++
++    /// The numbers and places of an array's elements.
++    fn elements(&self, array: usize) -> impl Iterator<Item = (u32, usize)> {
++        self.properties(array)
++            .filter_map(|(name, value)| match self.pair(name)? {
++                (INT32, index) => Some((index, value)),
++                _ => None,
++            })
++    }
++
++    fn blob(&self, at: usize) -> Option<(&'a BlobImpl, Option<&'a SerializableFile>)> {
++        let (tag, _) = self.pair(at)?;
++        let (name_space, index) = self.pair(at + 1)?;
++        let namespace_id = PipelineNamespaceId(name_space);
++        match tag {
++            DOM_BLOB => {
++                let index = Index::new(index).ok()?;
++                let id = NamespaceIndex { namespace_id, index };
++                Some((self.dom.blobs.as_ref()?.get(&id)?, None))
++            },
++            DOM_FILE => {
++                let index = Index::new(index).ok()?;
++                let id = NamespaceIndex { namespace_id, index };
++                let file = self.dom.files.as_ref()?.get(&id)?;
++                Some((&file.blob_impl, Some(file)))
++            },
++            _ => None,
++        }
++    }
++
++    /// <https://w3c.github.io/IndexedDB/#evaluate-a-key-path-on-a-value>, one identifier of it.
++    fn step(&self, from: Found<'a>, identifier: &str) -> Option<Found<'a>> {
++        let at = match from {
++            Found::At(at) => self.followed(at)?,
++            Found::Text(text) if identifier == "length" => {
++                return Some(Found::Number(text.encode_utf16().count() as f64));
++            },
++            _ => return None,
++        };
++        let (tag, data) = self.pair(at)?;
++        match (tag, identifier) {
++            (STRING | STRING_OBJECT, "length") => {
++                Some(Found::Number(self.letters(at)?.len() as f64))
++            },
++            (ARRAY_OBJECT, "length") => Some(Found::Number(data.into())),
++            (OBJECT_OBJECT | ARRAY_OBJECT, _) => {
++                let named = |name: usize| {
++                    self.pair(name).is_some_and(|(tag, _)| tag == STRING) &&
++                        self.letters(name)
++                            .is_some_and(|name| name.units().eq(identifier.encode_utf16()))
++                };
++                let (_, value) = self.properties(at).find(|(name, _)| named(*name))?;
++                (self.pair(value)?.0 != UNDEFINED).then_some(Found::At(value))
++            },
++            (ERROR_OBJECT, "message") => {
++                (self.pair(at + 1)?.0 == STRING).then_some(Found::At(at + 1))
++            },
++            (DOM_BLOB | DOM_FILE, _) => {
++                let (blob, file) = self.blob(at)?;
++                match (identifier, file) {
++                    ("size", _) => match blob.blob_data() {
++                        BlobData::Memory(bytes) => Some(Found::Number(bytes.len() as f64)),
++                        BlobData::File(_) | BlobData::Sliced(..) => None,
++                    },
++                    ("type", _) => Some(Found::Text(blob.type_str())),
++                    ("name", Some(file)) => Some(Found::Text(&file.name)),
++                    ("lastModified", Some(file)) => Some(Found::Number(file.modified as f64)),
++                    _ => None,
++                }
++            },
++            _ => None,
++        }
++    }
++
++    fn evaluate(&self, path: &str) -> Option<Found<'a>> {
++        let whole = Found::At(1);
++        if path.is_empty() {
++            return Some(whole);
++        }
++        path.split('.')
++            .try_fold(whole, |from, identifier| self.step(from, identifier))
++    }
++
++    /// <https://w3c.github.io/IndexedDB/#convert-a-value-to-a-key>
++    fn key(&self, found: Found, deep: usize) -> Option<IndexedDBKeyType> {
++        let at = match found {
++            Found::At(at) => self.followed(at)?,
++            Found::Number(number) => return Some(IndexedDBKeyType::Number(number)),
++            Found::Text(text) => return Some(IndexedDBKeyType::String(text.to_owned())),
++        };
++        let (tag, data) = self.pair(at)?;
++        // (What is taken from here is copied.)
++        self.use_up(self.after(at)? - at)?;
++        let number = |number: f64| (!number.is_nan()).then_some(number);
++        Some(match tag {
++            0..=FLOAT_MAX => IndexedDBKeyType::Number(number(self.double(at)?)?),
++            INT32 => IndexedDBKeyType::Number(f64::from(data as i32)),
++            STRING => IndexedDBKeyType::String(self.letters(at)?.text()),
++            DATE_OBJECT => IndexedDBKeyType::Date(number(self.double(at + 1)?)?),
++            TYPED_ARRAY_OBJECT | DATA_VIEW_OBJECT => {
++                IndexedDBKeyType::Binary(self.view(at)?.to_vec())
++            },
++            tag if is_buffer(tag) => IndexedDBKeyType::Binary(self.buffer(at)?.to_vec()),
++            // (An array in itself is no key, and is too deep as well.)
++            ARRAY_OBJECT if deep < DEEPEST_KEY => {
++                let mut keys = vec![];
++                for (index, value) in self.elements(at) {
++                    if index as usize != keys.len() {
++                        return None;
++                    }
++                    keys.push(self.key(Found::At(value), deep + 1)?);
++                }
++                if keys.len() != data as usize {
++                    return None;
++                }
++                IndexedDBKeyType::Array(keys)
++            },
++            _ => return None,
++        })
++    }
++
++    fn buffer(&self, at: usize) -> Option<&'a [u8]> {
++        let (tag, _) = self.pair(at)?;
++        let begin = match tag {
++            RESIZABLE_ARRAY_BUFFER_OBJECT => at + 3,
++            _ if is_buffer(tag) => at + 2,
++            _ => return None,
++        };
++        self.bytes(begin, self.word(at + 1)?)
++    }
++
++    /// The bytes of a buffer that an array or a `DataView` shows.
++    fn view(&self, at: usize) -> Option<&'a [u8]> {
++        let (tag, kind) = self.pair(at)?;
++        let size = match (tag, kind) {
++            (DATA_VIEW_OBJECT, _) | (_, 0 | 1 | 8) => 1,
++            (_, 2 | 3 | 11) => 2,
++            (_, 4..=6) => 4,
++            (_, 7 | 9 | 10) => 8,
++            _ => return None,
++        };
++        let buffer = at + 2;
++        let begin = self.word(self.after(buffer)?)?;
++        let bytes = self
++            .buffer(self.followed(buffer)?)?
++            .get(usize::try_from(begin).ok()?..)?;
++        match self.word(at + 1)? {
++            // As long as its buffer.
++            u64::MAX => Some(&bytes[..bytes.len() - bytes.len() % size]),
++            length => bytes.get(..usize::try_from(length).ok()?.checked_mul(size)?),
++        }
++    }
++}
++
++fn is_buffer(tag: u32) -> bool {
++    matches!(
++        tag,
++        ARRAY_BUFFER_OBJECT | RESIZABLE_ARRAY_BUFFER_OBJECT | IMMUTABLE_ARRAY_BUFFER_OBJECT
++    )
++}
++
++/// Whether what begins with this tag can be referred to.
++fn is_object(tag: u32) -> bool {
++    !matches!(
++        tag,
++        0..=FLOAT_MAX |
++            NULL |
++            UNDEFINED |
++            BOOLEAN |
++            INT32 |
++            STRING |
++            BIGINT |
++            BACK_REFERENCE_OBJECT |
++            END_OF_KEYS
++    )
++}
++
++/// The keys of a value, as it is on disk, in indexes of which each has a key path and takes an
++/// array for many keys (`multiEntry`) or not: none if it has none there. (The same can be twice
++/// among those of an array.)
++pub fn index_keys(stored: &[u8], indexes: &[(&KeyPath, bool)]) -> Vec<Vec<IndexedDBKeyType>> {
++    let Ok(data) = StructuredSerializedData::read_stored(stored) else {
++        return vec![vec![]; indexes.len()];
++    };
++    let Some(value) = Value::new(&data) else {
++        return vec![vec![]; indexes.len()];
++    };
++    let keys = |(path, multi_entry): &(&KeyPath, bool)| {
++        value.left.set(value.words.len() * 16 + 100_000);
++        value.index_keys(path, *multi_entry)
++    };
++    indexes.iter().map(keys).collect()
++}
++
++/// Puts another number in the place of the one to which this path leads in a value, as it is on
++/// disk: the key that a store has given it. (The page has written one there, and can't know which
++/// it will be: other transactions may be before this one.) None if there is no number there.
++pub fn set_number(stored: &mut [u8], path: &KeyPath, number: f64) -> Option<()> {
++    let data = StructuredSerializedData::read_stored(stored).ok()?;
++    let KeyPath::String(path) = path else {
++        return None;
++    };
++    let value = Value::new(&data)?;
++    let Found::At(at) = value.evaluate(path)? else {
++        return None;
++    };
++    if !matches!(value.pair(at)?.0, 0..=FLOAT_MAX | INT32) {
++        return None;
++    }
++    let whole = number as i32;
++    let word = match f64::from(whole) == number {
++        true => u64::from(INT32) << 32 | u64::from(whole as u32),
++        false => number.to_bits(),
++    };
++    let serialized = StructuredSerializedData::serialized_in(stored)?;
++    let words = stored.get_mut(serialized)?.as_chunks_mut::<8>().0;
++    *words.get_mut(at)? = word.to_le_bytes();
++    Some(())
++}
++
++impl Value<'_> {
++    fn index_keys(&self, path: &KeyPath, multi_entry: bool) -> Vec<IndexedDBKeyType> {
++        let path = match path {
++            KeyPath::String(path) => path,
++            KeyPath::Sequence(paths) => {
++                let key = |path: &String| self.key(self.evaluate(path)?, 1);
++                let keys = paths.iter().map(key).collect::<Option<_>>();
++                return keys.map(IndexedDBKeyType::Array).into_iter().collect();
++            },
++        };
++        let Some(found) = self.evaluate(path) else {
++            return vec![];
++        };
++        // <https://w3c.github.io/IndexedDB/#convert-a-value-to-a-multientry-key>
++        if multi_entry &&
++            let Found::At(at) = found &&
++            let Some(at) = self.followed(at) &&
++            self.pair(at).is_some_and(|(tag, _)| tag == ARRAY_OBJECT)
++        {
++            return self
++                .elements(at)
++                .filter_map(|(_, element)| self.key(Found::At(element), 1))
++                .collect();
++        }
++        self.key(found, 0).into_iter().collect()
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/mod.rs b/servo-constellation-traits/structured_data/mod.rs
 --- a/servo-constellation-traits/structured_data/mod.rs
 +++ b/servo-constellation-traits/structured_data/mod.rs
-@@ -5,22 +5,27 @@
+@@ -5,22 +5,29 @@
  //! This module contains implementations of structured data as described in
  //! <https://html.spec.whatwg.org/multipage/#safe-passing-of-structured-data>
  
 +mod for_this_process;
++mod index_keys;
  mod serializable;
 +mod stored;
  mod transferable;
  
 +pub use for_this_process::{FORGET as FORGET_MESSAGE, ForThisProcess};
++pub use index_keys::{index_keys, set_number};
  use log::warn;
  use malloc_size_of_derive::MallocSizeOf;
  use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -932,7 +1461,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  /// <https://html.spec.whatwg.org/multipage/#structuredserializewithtransfer>
  #[derive(Debug, Default, Deserialize, MallocSizeOf, Serialize)]
  pub struct StructuredSerializedData {
-@@ -57,8 +62,24 @@
+@@ -57,8 +64,24 @@
      pub offscreen_canvases: Option<FxHashMap<OffscreenCanvasId, TransferableOffscreenCanvas>>,
      /// Serialized image data objects.
      pub image_data: Option<FxHashMap<ImageDataId, SerializableImageData>>,
@@ -957,7 +1486,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  }
  
  impl StructuredSerializedData {
-@@ -108,6 +129,8 @@
+@@ -108,6 +131,8 @@
  
          let mut cloned = StructuredSerializedData {
              serialized,
@@ -1012,7 +1541,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
      /// Get a clone of the blob-id
      pub fn blob_id(&self) -> BlobId {
          self.blob_id
-@@ -559,6 +572,51 @@
+@@ -348,6 +361,11 @@
+         self.type_string.clone()
+     }
+ 
++    /// (kweb)
++    pub(super) fn type_str(&self) -> &str {
++        &self.type_string
++    }
++
+     /// Get a mutable ref to the data
+     pub fn blob_data(&self) -> &BlobData {
+         &self.blob_data
+@@ -559,6 +577,51 @@
      }
  
      fn clone_for_broadcast(&self) -> Option<Self> {
@@ -1067,7 +1608,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/stored.rs b/servo-constellation-traits/structured_data/stored.rs
 --- a/servo-constellation-traits/structured_data/stored.rs
 +++ b/servo-constellation-traits/structured_data/stored.rs
-@@ -0,0 +1,351 @@
+@@ -0,0 +1,364 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -1387,6 +1928,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +
 +    /// The value that the bytes from a database are, of whatever version.
 +    pub fn from_stored(bytes: &[u8]) -> Result<StructuredSerializedData, StoredValueError> {
++        let mut data = Self::read_stored(bytes)?;
++        // (The place of a blob in the value is its key here; its own number is another matter.)
++        let lists = data.file_lists.iter_mut().flat_map(|lists| lists.values_mut());
++        let files = data.files.iter_mut().flat_map(|files| files.values_mut());
++        let of_files = files
++            .chain(lists.flat_map(|list| &mut list.files))
++            .map(|file| &mut file.blob_impl);
++        let blobs = data.blobs.iter_mut().flat_map(|blobs| blobs.values_mut());
++        blobs.chain(of_files).for_each(BlobImpl::renumber);
++        Ok(data)
++    }
++
++    /// Where SpiderMonkey's data are in the bytes for a database.
++    pub(super) fn serialized_in(stored: &[u8]) -> Option<std::ops::Range<usize>> {
++        let rest = stored.strip_prefix(&MARK)?.strip_prefix(&[VERSION])?;
++        let (serialized, after): (&[u8], _) = take_from_bytes(rest).ok()?;
++        let end = stored.len() - after.len();
++        Some(end - serialized.len()..end)
++    }
++
++    /// The same, with its blobs under the numbers they had: only to look at. (New ones there are
++    /// on a page's thread, but not on the database's.)
++    pub(super) fn read_stored(bytes: &[u8]) -> Result<StructuredSerializedData, StoredValueError> {
 +        let marked = |mut rest: &[u8]| {
 +            let serialized: &[u8];
 +            (serialized, rest) = take_from_bytes(rest).ok()?;
@@ -1401,22 +1965,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +            }
 +            Some(data)
 +        };
-+        let mut data = match bytes.strip_prefix(&MARK) {
++        match bytes.strip_prefix(&MARK) {
 +            Some([VERSION, rest @ ..]) => marked(rest),
 +            Some(_) => None,
 +            None => read_unmarked(bytes),
 +        }
-+        .ok_or(StoredValueError::Unreadable)?;
-+
-+        // (The place of a blob in the value is its key here; its own number is another matter.)
-+        let lists = data.file_lists.iter_mut().flat_map(|lists| lists.values_mut());
-+        let files = data.files.iter_mut().flat_map(|files| files.values_mut());
-+        let of_files = files
-+            .chain(lists.flat_map(|list| &mut list.files))
-+            .map(|file| &mut file.blob_impl);
-+        let blobs = data.blobs.iter_mut().flat_map(|blobs| blobs.values_mut());
-+        blobs.chain(of_files).for_each(BlobImpl::renumber);
-+        Ok(data)
++        .ok_or(StoredValueError::Unreadable)
 +    }
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/transferable.rs b/servo-constellation-traits/structured_data/transferable.rs

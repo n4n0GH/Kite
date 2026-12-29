@@ -1145,9 +1145,21 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   moves to something else or leaves, or for ten seconds (`KwebPage.qml`). Since
   2026-12-23 a shape's own `<title>` in an `<svg>` counts too.
   `kwebt/tooltip.py` (in Kite), the texts in `shot` with `site/tooltip1.html`.
-- (Missing, 2026-12-29: IndexedDB's indexes. `IDBIndex` has no `get`, `getKey`, `getAll`,
-  `getAllKeys` or `count`, and its cursors go through the store by its own keys instead
-  of the index's: a search in an index finds nothing.)
+- IndexedDB's indexes (2026-12-29). Servo had the interface and nothing behind it: no index had
+  anything in it, `IDBIndex` had no `get`, `getKey`, `getAll`, `getAllKeys` or `count`, its
+  cursors went through the store by the store's own keys, and `unique` held nothing back. The
+  database now works out the keys of a value itself, from the value as it is on disk
+  (`structured_data/index_keys.rs` in `servo-constellation-traits`): where the value is put, for
+  an index made when there are values already, and once for the databases of older profiles
+  (`PRAGMA user_version`). What it reads there a page has written, and it reads it in Kite's own
+  process, so it takes no length and no place for granted, has a limit to what it looks at, and
+  goes through nothing by recursion but arrays in arrays, 64 deep. Searches are in
+  `servo-storage`'s `indexeddb/engines/sqlite/indexes.rs`; a cursor gets one record a step (it
+  got all of its range, with their values, at each). `kwebt/idbindex.py` compares 284 answers with
+  Firefox's; where Firefox and the standard differ (`advance()` of a cursor that skips the same
+  key) kweb does as the standard and Chromium. `crates/kweb/tests/index_keys.rs`.
+  Missing: `getAllRecords()`, options for `getAll()` and `getAllKeys()`, and the undoing of
+  what a transaction did that is aborted: its records stay.
 - IndexedDB stores with a list of key paths (`keyPath: ["key", "clientName"]`, as
   YouTube's `ResponseStore`): every `put()` threw `DataError`, as the key was made a
   plain object, not the Array the standard asks for (`dom/indexeddb/key.rs`).
@@ -2673,6 +2685,7 @@ walk through `WebTab.qml`):
 | Downloads were lost now and then | 2026-12-29, from the regression run before 1.1.14 (`kwebt/dlretry.py`), in Kite since 1.1.11. An address that turns out to be a file to save, as the first thing in its tab or on another site than the page before, sometimes came to nothing: no download, no word of it. The page's process tells Kite of the download and then gives its navigation up, and Kite hears the two on different ways. If the second came first, the process had no page in that tab any more, and Kite refused what it said (`caller_has_view_now`). The process now waits until Kite has the download (`START` in servo-script's `downloads.rs`, a `Question` instead of a `Word`); what Kite checks is as strict as before. `kwebt/dlfirst.py` opens 24 at once, each from a site of its own. |
 | Columns came out half as wide | 2026-12-29, the user, on a town's calendar page: twelve checkboxes in two columns were squeezed together, their words broken over three lines and one cut off by the next column. The box floats (`float: left` with `column-count: 2`), so its width goes by its content, and kweb took the content's width as if there were one column. Now it is as in Firefox and Chromium: as many times that width as there are columns, with the gaps between them; a box across all columns counts once. Where the two differ (with a `column-width`), it is as in Chromium: a column is never narrower than its content asks for. Left: `contain: inline-size` on such a box (the browsers count the gaps), and columns in vertical text, which kweb doesn't have. `colwidth.html` in `kwebt/sitepages.py`. (The page's own error in the console, `t.dataAdapter is null`, is the page's: Firefox says the same.) |
 | Sites couldn't read what they had saved before 1.1.11 | 2026-12-29, seen in the log of an error report of the user's ("Error reading structuredclone data"). A value in a site's database (IndexedDB) lay on disk as a message between two pages is written: field after field, with nothing that says which. 1.1.11 has a field more in the middle, and from then on `get()` gave a `DataError` for every value of an earlier Kite. The bytes were still there, so those values are back now, encryption keys too (three kinds of them had changed places in Servo 0.9: an HKDF secret would have come back as an HMAC key). From now on a value says how it is written, and each part of it which it is (`structured_data/stored.rs` in `servo-constellation-traits`): a new part needs only a new number, and a field added to a message doesn't compile until it is said whether it is kept. `crates/kweb/tests/stored_values.rs` reads values that 1.0.6, 1.1.14 and 1.1.15 wrote, at every check; `kwebt/idbold.py` has a profile that four older versions wrote in, and uses all 21 kinds of values in it. Found with it: a picture (`ImageBitmap`) was saved without its pixels and never came back, and with all pages in one process what was saved was an address in memory, which ended Kite when it was read (1.1.9 and 1.1.10 did): pictures are saved with their pixels now, and what older versions saved of one is a `DataError`. And a blob from the database could take the place of a blob that the page had just made, since it brought its number along from an earlier start of Kite: it gets a new one. |
+| A search in a database's index found nothing | 2026-12-29, found with the row above: see "IndexedDB's indexes". Found with it: a store with keys of its own making (`autoIncrement`) that are part of the value (`keyPath`) gave two records the same one when they were added in two transactions right after each other, so the second was refused, or took the first one's place with `put()`. The page gave the number, by what it knew when the transaction began; the database gives it now and writes it into the value (`set_number`). A record put under a small number set the counter back, and the next one took the place of an older one. `site/idbkeygen.html` (`kwebt/idbindex.py idbkeygen`). |
 
 ### A process for each site
 
