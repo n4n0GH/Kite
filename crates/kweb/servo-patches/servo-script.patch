@@ -45519,7 +45519,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2484,7 +2521,20 @@
+@@ -2387,6 +2424,10 @@
+         if let Some(worker) = self.downcast::<WorkerGlobalScope>() {
+             return worker.policy_container().clone();
+         }
++        // (kweb)
++        if let Some(worklet) = self.downcast::<WorkletGlobalScope>() {
++            return worklet.policy_container();
++        }
+         unreachable!();
+     }
+ 
+@@ -2444,6 +2485,10 @@
+         if let Some(worker) = self.downcast::<WorkerGlobalScope>() {
+             return worker.policy_container().get_referrer_policy();
+         }
++        // (kweb)
++        if let Some(worklet) = self.downcast::<WorkletGlobalScope>() {
++            return worklet.policy_container().get_referrer_policy();
++        }
+         unreachable!();
+     }
+ 
+@@ -2484,7 +2529,20 @@
              Referrer::Client(url)
          } else {
              // Substep 3."client".3. Otherwise, let referrerSource be environment’s creation URL.
@@ -45541,7 +45563,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2552,12 +2602,41 @@
+@@ -2552,12 +2610,41 @@
          error_info: ErrorInfo,
          value: HandleValue,
      ) {
@@ -45586,7 +45608,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ),
          ));
  
-@@ -2571,6 +2650,9 @@
+@@ -2571,6 +2658,9 @@
              }
          });
  
@@ -45596,7 +45618,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. Let notHandled be true.
          let mut not_handled = true;
  
-@@ -2893,6 +2975,31 @@
+@@ -2893,6 +2983,31 @@
          }
      }
  
@@ -45628,7 +45650,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Returns the ["current"] global object.
      ///
      /// ["current"]: https://html.spec.whatwg.org/multipage/#current
-@@ -2944,6 +3051,7 @@
+@@ -2944,6 +3059,7 @@
              || {
                  EntryType::VARIANTS
                      .iter()
@@ -45636,7 +45658,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .map(|t| DOMString::from(t.as_str()))
                      .collect()
              },
-@@ -2955,6 +3063,120 @@
+@@ -2955,6 +3071,120 @@
          self.inherited_secure_context
      }
  
@@ -45757,7 +45779,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#secure-context>
      pub(crate) fn is_secure_context(&self) -> bool {
          // This differs from the specification, but it seems that
-@@ -3010,68 +3232,6 @@
+@@ -2989,10 +3219,10 @@
+ 
+     /// <https://www.w3.org/TR/CSP/#get-csp-of-object>
+     pub(crate) fn call_on_csp_list<T, F: FnOnce(&Option<CspList>) -> T>(&self, f: F) -> T {
+-        if self.is::<Window>() || self.is::<WorkerGlobalScope>() {
++        // (kweb) Worklets, too: `eval` worked in an audio worklet whatever the page's policy said.
++        if self.is::<Window>() || self.is::<WorkerGlobalScope>() || self.is::<WorkletGlobalScope>() {
+             return f(&self.policy_container().as_ref().csp_list);
+         }
+-        // TODO: Worklet global scopes.
+         f(&None)
+     }
+ 
+@@ -3010,68 +3240,6 @@
          ScriptThread::online()
      }
  
@@ -45826,7 +45861,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn current_group_label(&self) -> Option<DOMString> {
          self.console_group_stack
              .borrow()
-@@ -3120,7 +3280,7 @@
+@@ -3120,7 +3288,7 @@
                  .map(|js| js.get())
                  .collect::<Vec<_>>());
  
@@ -45835,7 +45870,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          structuredclone::read(cx, self, data, retval)?;
  
-@@ -3324,6 +3484,8 @@
+@@ -3324,6 +3492,8 @@
  ) -> DomRoot<GlobalScope> {
      unsafe {
          assert!(!global.is_null());
@@ -45844,7 +45879,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let clasp = get_object_class(global);
          assert_ne!(
              ((*clasp).flags & (JSCLASS_IS_DOMJSCLASS | JSCLASS_IS_GLOBAL)),
-@@ -3337,6 +3499,8 @@
+@@ -3337,6 +3507,8 @@
  #[expect(unsafe_code)]
  unsafe fn global_scope_from_global_static(global: *mut JSObject) -> DomRoot<GlobalScope> {
      assert!(!global.is_null());
@@ -72706,7 +72741,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/security/csp.rs b/servo-script/dom/security/csp.rs
 --- a/servo-script/dom/security/csp.rs
 +++ b/servo-script/dom/security/csp.rs
-@@ -31,6 +31,7 @@
+@@ -31,11 +31,13 @@
  use crate::dom::bindings::root::DomRoot;
  use crate::dom::element::Element;
  use crate::dom::globalscope::GlobalScope;
@@ -72714,7 +72749,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::node::{Node, NodeTraits};
  use crate::dom::reporting::reportingobserver::ReportingObserver;
  use crate::dom::security::cspviolationreporttask::CSPViolationReportTask;
-@@ -203,14 +204,13 @@
+ use crate::dom::trustedtypes::trustedscript::TrustedScript;
+ use crate::dom::window::Window;
++use crate::dom::workletglobalscope::WorkletGlobalScope;
+ use crate::tasks::task::TaskOnce;
+ 
+ pub(crate) trait CspReporting {
+@@ -203,14 +205,13 @@
              // Same-origin parents can go via their own script-thread (fast-path)
              if let Some(container_element) = window_proxy.frame_element() {
                  let container_document = container_element.owner_document();
@@ -72731,7 +72772,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  parent_navigable_origins.push(parent_origin);
                  window_proxy = container_document.window().window_proxy();
                  continue;
-@@ -223,8 +223,7 @@
+@@ -223,8 +224,7 @@
                      break;
                  };
                  let parent_origin = parent_origin.immutable().ascii_serialization();
@@ -72741,7 +72782,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  parent_navigable_origins.push(parent_origin);
                  window_proxy = DomRoot::from_ref(parent_proxy);
                  continue;
-@@ -263,12 +262,31 @@
+@@ -263,12 +263,31 @@
          let Some(csp_list) = self else {
              return false;
          };
@@ -72773,7 +72814,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
          let (result, violations) =
              csp_list.should_elements_inline_type_behavior_be_blocked(&element, type_, source);
-@@ -309,6 +327,10 @@
+@@ -309,6 +328,10 @@
          let Some(csp_list) = self else {
              return false;
          };
@@ -72784,7 +72825,19 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          csp_list.does_sink_type_require_trusted_types(sink_group, include_report_only_policies)
      }
-@@ -557,3 +579,11 @@
+@@ -513,6 +536,11 @@
+         element: Option<&Element>,
+         source_position: Option<SourcePosition>,
+     ) {
++        // (kweb) A worklet's scope is no event target, and neither Firefox nor Chromium send a
++        // report from one.
++        if self.is::<WorkletGlobalScope>() {
++            return;
++        }
+         // Step 3: Queue a task to run the following steps:
+         for task in csp_violation_report_tasks(cx, self, violations, element, source_position) {
+             self.task_manager()
+@@ -557,3 +585,11 @@
          PolicyDisposition::Report,
      )
  }
@@ -94930,6 +94983,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          );
          reflect_dom_object_with_proto(
              cx,
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/trustedtypes/trustedtypepolicyfactory.rs b/servo-script/dom/trustedtypes/trustedtypepolicyfactory.rs
+--- a/servo-script/dom/trustedtypes/trustedtypepolicyfactory.rs
++++ b/servo-script/dom/trustedtypes/trustedtypepolicyfactory.rs
+@@ -32,6 +32,7 @@
+ use crate::dom::trustedtypes::trustedscripturl::TrustedScriptURL;
+ use crate::dom::trustedtypes::trustedtypepolicy::{TrustedType, TrustedTypePolicy};
+ use crate::dom::types::WorkerGlobalScope;
++use crate::dom::workletglobalscope::WorkletGlobalScope;
+ use crate::dom::window::Window;
+ 
+ #[dom_struct]
+@@ -256,6 +257,10 @@
+         input: DOMString,
+         sink: &str,
+     ) -> Fallible<Option<DOMString>> {
++        // (kweb) A worklet has no such factory, so no default policy.
++        if global.is::<WorkletGlobalScope>() {
++            return Ok(None);
++        }
+         // Step 1: Let defaultPolicy be the value of global’s trusted type policy factory's default policy.
+         let global_policy_factory = global.trusted_types(cx);
+         let default_policy = match global_policy_factory.default_policy.get() {
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/url/url.rs b/servo-script/dom/url/url.rs
 --- a/servo-script/dom/url/url.rs
 +++ b/servo-script/dom/url/url.rs
@@ -126108,7 +126183,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/worklet/workletglobalscope.rs b/servo-script/dom/worklet/workletglobalscope.rs
 --- a/servo-script/dom/worklet/workletglobalscope.rs
 +++ b/servo-script/dom/worklet/workletglobalscope.rs
-@@ -35,18 +35,19 @@
+@@ -17,6 +17,7 @@
+ use js::context::JSContext;
+ use net_traits::ResourceThreads;
+ use net_traits::image_cache::ImageCache;
++use net_traits::policy_container::PolicyContainer;
+ use net_traits::request::UpgradeInsecureNavigations;
+ use profile_traits::{mem, time};
+ use script_bindings::cell::DomRefCell;
+@@ -35,18 +36,19 @@
  use crate::dom::bindings::trace::{CustomTraceable, HashMapTracedValues};
  use crate::dom::bindings::utils::define_all_exposed_interfaces;
  use crate::dom::globalscope::GlobalScope;
@@ -126132,7 +126215,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  #[dom_struct]
  /// <https://drafts.css-houdini.org/worklets/#workletglobalscope>
-@@ -68,6 +69,10 @@
+@@ -68,6 +70,16 @@
      #[no_trace]
      origin: MutableOrigin,
  
@@ -126140,10 +126223,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    #[no_trace]
 +    page_origin: ImmutableOrigin,
 +
++    /// (kweb) The page's as it was when this scope was made.
++    /// <https://html.spec.whatwg.org/multipage/#set-up-a-worklet-environment-settings-object>
++    #[no_trace]
++    #[ignore_malloc_size_of = "The page's"]
++    policy_container: Arc<PolicyContainer>,
++
      /// The [`TaskManager`] for this [`WorkletGlobalScope`].
      #[conditional_malloc_size_of]
      task_manager: Rc<TaskManager>,
-@@ -105,6 +110,15 @@
+@@ -105,6 +117,15 @@
                  cx,
                  closing,
              )),
@@ -126159,7 +126248,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              WorkletGlobalScopeType::Paint => DomRoot::upcast(PaintWorkletGlobalScope::new(
                  cx,
                  pipeline_id,
-@@ -119,6 +133,9 @@
+@@ -119,6 +140,9 @@
          let mut realm = enter_auto_realm(cx, &*scope);
          let mut realm = realm.current_realm();
          define_all_exposed_interfaces(&mut realm, scope.upcast());
@@ -126169,7 +126258,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          scope
      }
-@@ -146,8 +163,6 @@
+@@ -146,8 +170,6 @@
                  init.storage_threads.clone(),
                  base_url.clone(),
                  None,
@@ -126178,15 +126267,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  inherited_secure_context,
                  init.inherited_upgrade_insecure_navigations_set.clone(),
                  false,
-@@ -164,6 +179,7 @@
+@@ -164,6 +186,8 @@
                  }),
              )),
              origin: MutableOrigin::new(ImmutableOrigin::new_opaque()),
 +            page_origin: init.page_origin.clone(),
++            policy_container: init.policy_container.clone(),
              closing,
              module_map: Default::default(),
          }
-@@ -179,6 +195,10 @@
+@@ -179,6 +203,14 @@
          self.origin.clone()
      }
  
@@ -126194,10 +126284,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        &self.page_origin
 +    }
 +
++    pub(crate) fn policy_container(&self) -> Arc<PolicyContainer> {
++        self.policy_container.clone()
++    }
++
      pub(crate) fn pipeline_id(&self) -> PipelineId {
          self.pipeline_id
      }
-@@ -200,6 +220,20 @@
+@@ -200,6 +232,20 @@
              .expect("Worklet thread outlived script thread.");
      }
  
@@ -126218,15 +126312,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The base URL of this global.
      pub(crate) fn base_url(&self) -> ServoUrl {
          self.base_url.clone()
-@@ -226,6 +260,7 @@
+@@ -226,6 +272,8 @@
          let global_scope = window.as_global_scope();
  
          WorkletGlobalScopeInit {
 +            page_origin: global_scope.origin().immutable().clone(),
++            policy_container: global_scope.policy_container(),
              to_script_thread_sender: window.main_thread_script_chan().clone(),
              resource_threads: global_scope.resource_threads().clone(),
              storage_threads: global_scope.storage_threads().clone(),
-@@ -236,8 +271,7 @@
+@@ -236,8 +284,7 @@
              script_to_constellation_sender: global_scope.script_to_constellation_chan().sender,
              to_embedder_sender: global_scope.script_to_embedder_chan().clone(),
              image_cache: global_scope.image_cache(),
@@ -126236,15 +126331,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              inherited_upgrade_insecure_navigations_set: window
                  .as_global_scope()
                  .upgrade_insecure_navigations_set()
-@@ -249,6 +283,7 @@
+@@ -249,6 +296,9 @@
  /// Resources required by workletglobalscopes
  #[derive(Clone)]
  pub(crate) struct WorkletGlobalScopeInit {
 +    pub(crate) page_origin: ImmutableOrigin,
++    /// (kweb) The page's, given to each scope as it is when that is made.
++    pub(crate) policy_container: Arc<PolicyContainer>,
      /// Channel to the main script thread
      pub(crate) to_script_thread_sender: Sender<MainThreadScriptMsg>,
      /// Channel to a resource thread
-@@ -266,10 +301,9 @@
+@@ -266,10 +316,9 @@
      pub(crate) to_embedder_sender: ScriptToEmbedderChan,
      /// The image cache
      pub(crate) image_cache: Arc<dyn ImageCache>,
@@ -126257,7 +126354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/webappsec-upgrade-insecure-requests/#upgrade-insecure-navigations-set>
      pub(crate) inherited_upgrade_insecure_navigations_set: HashSet<UpgradeInsecureNavigations>,
  }
-@@ -282,4 +316,6 @@
+@@ -282,4 +331,6 @@
      Test,
      /// A paint worklet
      Paint,
@@ -126726,7 +126823,24 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  self.gc(cx);
              } else if self.control_buffer.is_none() &&
                  let Ok(control) = self.control_receiver.try_recv()
-@@ -755,14 +993,14 @@
+@@ -714,6 +952,7 @@
+         inherited_secure_context: Option<bool>,
+         global_type: WorkletGlobalScopeType,
+         base_url: ServoUrl,
++        policy_container: &Arc<PolicyContainer>,
+     ) -> DomRoot<WorkletGlobalScope> {
+         match self.global_scopes.entry(worklet_id) {
+             hash_map::Entry::Occupied(entry) => DomRoot::from_ref(entry.get()),
+@@ -731,6 +970,8 @@
+                     control_sender: self.control_sender.clone(),
+                 };
+ 
++                // (kweb) The page may have got a policy since this thread began.
++                self.global_init.policy_container = policy_container.clone();
+                 let result = WorkletGlobalScope::new(
+                     global_type,
+                     pipeline_id,
+@@ -755,14 +996,14 @@
          global_scope: &WorkletGlobalScope,
          pipeline_id: PipelineId,
          origin: ImmutableOrigin,
@@ -126743,7 +126857,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // TODO: Settings object?
  
          // TODO: Fetch the script asynchronously?
-@@ -779,6 +1017,7 @@
+@@ -779,6 +1020,7 @@
              upgrade_insecure_navigations_set: global.upgrade_insecure_navigations_set().clone(),
              has_trustworthy_ancestor_origin: global.has_trustworthy_ancestor_origin(),
              network_partition_key: None,
@@ -126751,7 +126865,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
  
          // Step 2. If moduleResponsesMap[requestURL] is "fetching", wait in parallel until that entry's value changes, then queue a task on the networking task source to proceed with running the following steps.
-@@ -790,7 +1029,6 @@
+@@ -790,7 +1032,6 @@
          let promise_task = Rc::new(DomRefCell::new(Some(promise)));
          let script_thread_sender = self.global_init.to_script_thread_sender.clone();
          let rooted_global = DomRoot::from_ref(global);
@@ -126759,7 +126873,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // NOTE: We implement the rest of the steps in AddModule here
          // <https://html.spec.whatwg.org/multipage/#dom-worklet-addmodule>
-@@ -803,7 +1041,11 @@
+@@ -803,7 +1044,11 @@
              global,
              script_url,
              request_client,
@@ -126772,7 +126886,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              global.get_referrer(),
              credentials.convert(),
              Some(IntroductionType::WORKLET),
-@@ -817,6 +1059,7 @@
+@@ -817,6 +1062,7 @@
                              &pending_tasks_struct,
                              promise_task.safe_borrow_mut(cx.no_gc()),
                              script_thread_sender.clone(),
@@ -126780,7 +126894,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                          );
                      },
                      Some(script) => {
-@@ -826,13 +1069,15 @@
+@@ -826,13 +1072,15 @@
                          // Step 6.4.2. If script's error to rethrow is not null:
                          // NOTE: The `AddModule` specification in the Step 6.4.2.1.1.2. requires the promise to be rejected with the script's "rethrow error".
                          // However, the `JSVal` from `rethrow_error` cannot be used with the `promise_task` here because they are from different runtimes.
@@ -126798,7 +126912,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              );
  
                              // Step 6.4.2.2. Abort these steps.
-@@ -961,6 +1206,7 @@
+@@ -929,6 +1177,7 @@
+                     inherited_secure_context,
+                     global_type,
+                     base_url,
++                    &policy_container,
+                 );
+                 self.fetch_and_invoke_a_worklet_script(
+                     &global,
+@@ -961,6 +1210,7 @@
      pending_tasks_struct: &PendingTasksStruct,
      mut promise_task: RefMut<'_, Option<TrustedPromise>>,
      script_thread_sender: Sender<MainThreadScriptMsg>,
@@ -126806,7 +126928,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  ) {
      // Step 6.4.1.1.1.1. Set pendingTasks to −1
      let old_counter = pending_tasks_struct.set_counter_to(-1);
-@@ -968,10 +1214,25 @@
+@@ -968,10 +1218,25 @@
      // 6.4.1.1.1. If pendingTasks is not −1:
      if old_counter > 0 {
          // 6.4.1.1.1.2. Reject promise with an "AbortError" DOMException
