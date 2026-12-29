@@ -542,9 +542,8 @@ Item {
         loadError = null
         askingHttp = null
         certError = null
-        // (Reader view's page too, and Kite's start page and an empty page outside private
-        // windows: kweb serves them, kwebview.rs kite_page. A new tab then doesn't start
-        // QtWebEngine.)
+        // (Reader view's page too, and Kite's start page and an empty page: kweb serves them,
+        // kwebview.rs kite_page. A new tab or window then doesn't start QtWebEngine.)
         if (kwebShows(u)) { showWithKweb(u); return }
         leaveKweb(u)
         // (Its profile made first, QtWebEngine started with it if it wasn't: made from
@@ -655,7 +654,7 @@ Item {
     // A start page of the user's own: a file, or the copy that Kite keeps (kwebview.rs START_PAGE).
     function kwebShowsStartPage(u) { return /^kite:startpage\//.test(u) || (u.startsWith("file:") && app.isStartPage(u)) }
     function kwebShowsOwnPage(u) {
-        return !window.privateMode && (u === "about:blank" || /^kite:(start|newtab|home|speeddial)([?#]|$)/i.test(u))
+        return u === "about:blank" || /^kite:(start|newtab|home|speeddial)([?#]|$)/i.test(u)
     }
     // The other engine for this tab, from now on, with the page it shows.
     function switchEngine() {

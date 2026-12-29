@@ -290,15 +290,15 @@ pub(crate) fn kweb_secret() -> &'static str {
 /// (kweb) The start page as kweb shows it (`kwebview.rs` `kite_page`): an edit is made only
 /// with the run's secret (`kweb_secret`), which its own edit links and forms carry, and
 /// the sites' icons are in the page (`data:`), as `kite:favicon` can't be given to it
-/// alone. Never for a private window: kweb can't tell which window asks.
-pub(crate) fn render_for_kweb(url: &str) -> String {
+/// alone.
+pub(crate) fn render_for_kweb(url: &str, in_private: bool) -> String {
     let secret = kweb_secret();
     let given = url::Url::parse(url).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "k").map(|(_, v)| v.into_owned()));
     let (message, undo) = if given.as_deref() == Some(secret) { edit(url, "").unwrap_or_default() } else { Default::default() };
     // (Its own address in full: `kite:start` has an opaque path to the URL standard, which
     // kweb follows, so `?add=…` relative to it is no address at all.)
     let own = url.split(['?', '#']).next().unwrap_or("kite:start");
-    let html = render(&message, &undo, false)
+    let html = render(&message, &undo, in_private)
         .replace("href=\"?", &format!("href=\"{own}?k={secret}&amp;"))
         .replace("location.replace('?", &format!("location.replace('{own}?k={secret}&"))
         .replace("a[href^=\"?\"]", &format!("a[href^=\"{own}?\"]"));

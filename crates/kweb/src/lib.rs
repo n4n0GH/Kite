@@ -1287,6 +1287,8 @@ pub struct SchemeRequest<'a> {
     pub initiator: &'a str,
     /// What it is for: "document", "script", "image", …
     pub destination: &'a str,
+    /// Whether it is a private window's page that asks.
+    pub private: bool,
 }
 
 /// The answer to a [`SchemeRequest`].

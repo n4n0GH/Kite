@@ -913,8 +913,10 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   (Main.qml `ensureQt`; their prototypes too: making one started its engine) and hooked
   up (bootstrap.cpp `kite_cpp_hook_main_profiles`). Until then there are none of its
   processes: about 60 MB. Clearing its cookies or cache meanwhile deletes its files. Kite's
-  start page, the new tab page and an empty tab are kweb's there too, outside private
-  windows (`kwebview.rs` `kite_page`); kweb gives Kite's pages no origin of their own, so
+  start page, the new tab page and an empty tab are kweb's there too (`kwebview.rs`
+  `kite_page`; in private windows since 2026-12-29: the handlers are told which kind of window
+  asks, `SchemeRequest::private`, so the private page has no sites of the history on it, and an
+  extension that isn't allowed there serves nothing); kweb gives Kite's pages no origin of their own, so
   the start page takes an edit only with a secret of the run that its own links carry
   (`startpage::render_for_kweb`), shows the sites' icons in the page, and links by its
   full address (`kite:start` has an opaque path, and `?add=` relative to it is no

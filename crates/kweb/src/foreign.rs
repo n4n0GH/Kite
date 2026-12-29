@@ -232,7 +232,7 @@ mod tests {
     use super::*;
 
     fn request<'a>(url: &'a str, destination: &'a str) -> SchemeRequest<'a> {
-        SchemeRequest { url, method: "GET", initiator: "null", destination }
+        SchemeRequest { url, method: "GET", initiator: "null", destination, private: false }
     }
 
     #[test]

@@ -2217,7 +2217,7 @@ impl servo::protocol_handler::ProtocolHandler for OwnScheme {
         &'a self,
         request: &'a mut servo::protocol_handler::Request,
         _: &mut servo::protocol_handler::DoneChannel,
-        _: &servo::protocol_handler::FetchContext,
+        context: &servo::protocol_handler::FetchContext,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = servo::protocol_handler::Response> + Send + 'a>> {
         use servo::protocol_handler::{HttpStatus, NetworkError, ResourceFetchTiming, Response, ResponseBody};
         let url = request.current_url();
@@ -2232,6 +2232,7 @@ impl servo::protocol_handler::ProtocolHandler for OwnScheme {
             method: request.method.as_str(),
             initiator: &initiator,
             destination: request.destination.as_str(),
+            private: context.state.set.private,
         });
         let response = match answer {
             Some(answer) => {
