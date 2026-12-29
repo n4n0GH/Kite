@@ -49,6 +49,30 @@
       api.dispatch(d.payload);
     }
   }
+  // The extension's settings, where they aren't meant for a tab of their own.
+  const isSettingsPage = () => {
+    if (!cfg.optionsPage) return false;
+    const its = new URL('/' + cfg.optionsPage, location.origin);
+    return its.pathname === location.pathname && its.search === location.search;
+  };
+  // Firefox shows such a page within its list of add-ons, as tall as it is, and scrolls around it:
+  // what the page hides because it doesn't fit (`overflow: hidden`) can be reached there. In a
+  // window or a tab the page has to scroll itself. (Looked at when its size changes, which is also
+  // when its styles arrive.)
+  function letItScroll() {
+    if (!document.body) { addEventListener('DOMContentLoaded', letItScroll, { once: true }); return; }
+    const root = document.documentElement, body = document.body;
+    const hides = (v) => v === 'hidden' || v === 'clip';
+    const sizes = new ResizeObserver(() => {
+      const r = getComputedStyle(root), b = getComputedStyle(body);
+      if (!hides(r.overflowY) && !hides(b.overflowY)) return;
+      sizes.disconnect();
+      const across = hides(r.overflowX) || hides(b.overflowX) ? 'hidden' : 'auto';
+      if (hides(b.overflowY)) body.style.setProperty('overflow', 'visible', 'important');
+      root.style.setProperty('overflow', across + ' auto', 'important');
+    });
+    sizes.observe(root); sizes.observe(body);
+  }
   let ready = false, loaded = document.readyState === 'complete';
   const maybeReady = () => { if (ready && loaded && cfg.kind === 'background') transport.call('_.ready', []).catch(() => {}); };
   addEventListener('load', () => { loaded = true; maybeReady(); });
@@ -57,6 +81,7 @@
       kite = ch.objects.kite;
       kite.deliver.connect(onDeliver);
       cfg.kind = kite.viewKind || cfg.kind;
+      if (cfg.kind === 'options' || (cfg.kind === 'tab' && isSettingsPage())) letItScroll();
       const reg = nextId++;
       pending.set(reg, { resolve: () => {}, reject: () => {} });
       kite.call(cfg.token, ctx, '_.register', JSON.stringify([{ kind: cfg.kind, url: location.href, frameId: window === top ? 0 : 1 }]), reg);

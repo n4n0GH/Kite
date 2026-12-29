@@ -67,6 +67,9 @@ fn with_cfg(transport: &str, cfg: &Value) -> String {
 pub fn page_api_js(ext: &Extension, token: &str, qwebchannel_js: &str, blocking_port: u16, firefox_user_agent: Option<&str>) -> String {
     let mut cfg = ext_cfg(ext, token, "page");
     cfg["blockingPort"] = blocking_port.into();
+    if let Some(page) = ext.manifest.options_page.as_ref().filter(|_| !ext.manifest.options_open_in_tab) {
+        cfg["optionsPage"] = page.as_str().into();
+    }
     // First, before anything of the extension's can look.
     let firefox =
         firefox_user_agent.map(|ua| format!("{FIREFOX_NAVIGATOR}\n;__kiteFirefoxNavigator({});\n", serde_json::to_string(ua).unwrap())).unwrap_or_default();
@@ -384,6 +387,16 @@ mod tests {
         assert!(call < api.find("/*qwc*/").unwrap());
         let plain = page_api_js(e, "tok", "/*qwc*/", 0, None);
         assert!(plain.starts_with("/*qwc*/") && !plain.contains("__kiteFirefoxNavigator"));
+        // It knows its settings page, unless that is for a tab.
+        assert!(!plain.contains("\"optionsPage\""));
+        let mut with = |id: &str, ui: &str| {
+            let manifest =
+                format!(r#"{{"manifest_version":2,"name":"O","version":"1","browser_specific_settings":{{"gecko":{{"id":"{id}"}}}},"options_ui":{ui}}}"#);
+            r.install_xpi(&make_xpi(&[("manifest.json", &manifest), ("o.html", "")]), "file", "").unwrap();
+            page_api_js(r.get(id).unwrap(), "tok", "", 0, None)
+        };
+        assert!(with("o@x", r#"{"page":"/o.html"}"#).contains(r#""optionsPage":"o.html""#));
+        assert!(!with("t@x", r#"{"page":"o.html","open_in_tab":true}"#).contains("\"optionsPage\""));
     }
 
     #[test]
