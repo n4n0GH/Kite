@@ -1,7 +1,19 @@
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/Cargo.toml b/servo-constellation-traits/Cargo.toml
 --- a/servo-constellation-traits/Cargo.toml
 +++ b/servo-constellation-traits/Cargo.toml
-@@ -128,6 +128,9 @@
+@@ -102,6 +102,11 @@
+ version = "=0.9.0"
+ package = "servo-pixels"
+ 
++[dependencies.postcard]
++version = "1.1.3"
++features = ["use-std"]
++default-features = false
++
+ [dependencies.profile_traits]
+ version = "=0.9.0"
+ package = "servo-profile-traits"
+@@ -128,6 +133,9 @@
  version = "=0.9.0"
  package = "servo-storage-traits"
  
@@ -726,7 +738,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/for_this_process.rs b/servo-constellation-traits/structured_data/for_this_process.rs
 --- a/servo-constellation-traits/structured_data/for_this_process.rs
 +++ b/servo-constellation-traits/structured_data/for_this_process.rs
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,161 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -819,6 +831,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +        Self(kept.map_or(Held::Nothing, Held::Here))
 +    }
 +
++    pub fn is_some(&self) -> bool {
++        !matches!(self.0, Held::Nothing)
++    }
++
 +    /// What it holds, if this is the process that can read it.
 +    pub fn take(&mut self) -> Option<Kept> {
 +        match std::mem::take(&mut self.0) {
@@ -887,20 +903,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/mod.rs b/servo-constellation-traits/structured_data/mod.rs
 --- a/servo-constellation-traits/structured_data/mod.rs
 +++ b/servo-constellation-traits/structured_data/mod.rs
-@@ -5,9 +5,11 @@
+@@ -5,22 +5,27 @@
  //! This module contains implementations of structured data as described in
  //! <https://html.spec.whatwg.org/multipage/#safe-passing-of-structured-data>
  
 +mod for_this_process;
  mod serializable;
++mod stored;
  mod transferable;
  
 +pub use for_this_process::{FORGET as FORGET_MESSAGE, ForThisProcess};
  use log::warn;
  use malloc_size_of_derive::MallocSizeOf;
  use rustc_hash::{FxBuildHasher, FxHashMap};
-@@ -15,7 +17,7 @@
+ use serde::{Deserialize, Serialize};
  pub use serializable::*;
++pub use stored::StoredValueError;
  use servo_base::id::{
      BlobId, CryptoKeyId, DomExceptionId, DomMatrixId, DomPointId, DomQuadId, DomRectId, FileId,
 -    FileListId, ImageBitmapId, ImageDataId, MessagePortId, OffscreenCanvasId, QuotaExceededErrorId,
@@ -908,7 +926,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  };
  use strum::IntoEnumIterator;
  pub use transferable::*;
-@@ -57,8 +59,24 @@
+ 
+ /// A data-holder for serialized data and transferred objects.
++/// (kweb: this is how a message is written. A database keeps it as `to_stored` writes it.)
+ /// <https://html.spec.whatwg.org/multipage/#structuredserializewithtransfer>
+ #[derive(Debug, Default, Deserialize, MallocSizeOf, Serialize)]
+ pub struct StructuredSerializedData {
+@@ -57,8 +62,24 @@
      pub offscreen_canvases: Option<FxHashMap<OffscreenCanvasId, TransferableOffscreenCanvas>>,
      /// Serialized image data objects.
      pub image_data: Option<FxHashMap<ImageDataId, SerializableImageData>>,
@@ -933,7 +957,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  }
  
  impl StructuredSerializedData {
-@@ -108,6 +126,8 @@
+@@ -108,6 +129,8 @@
  
          let mut cloned = StructuredSerializedData {
              serialized,
@@ -975,7 +999,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
              #[cfg(feature = "subtlecrypto")]
              Serializable::CryptoKey => {
                  StructuredSerializedData::clone_all_of_type::<SerializableCryptoKey>
-@@ -559,6 +566,51 @@
+@@ -338,6 +345,12 @@
+         }
+     }
+ 
++    /// (kweb) Gives it a number of its own: the one it was kept under on disk may be another
++    /// blob's by now, as the numbers begin anew with each start.
++    pub(super) fn renumber(&mut self) {
++        self.blob_id = BlobId::new();
++    }
++
+     /// Get a clone of the blob-id
+     pub fn blob_id(&self) -> BlobId {
+         self.blob_id
+@@ -559,6 +572,51 @@
      }
  
      fn clone_for_broadcast(&self) -> Option<Self> {
@@ -1027,6 +1064,361 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          Some(self.clone())
      }
  }
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/stored.rs b/servo-constellation-traits/structured_data/stored.rs
+--- a/servo-constellation-traits/structured_data/stored.rs
++++ b/servo-constellation-traits/structured_data/stored.rs
+@@ -0,0 +1,351 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) A value as a site's database keeps it on disk
++//! (<https://html.spec.whatwg.org/multipage/#structuredserializeforstorage>), to be read again
++//! by later versions.
++//!
++//! [`StructuredSerializedData`] was put there as postcard writes it: field after field, with
++//! nothing that says which. A message needs no more, but a field added to it (in 1.1.11) made
++//! every value that a site had saved before unreadable: "DataError", for good. Now a value says
++//! in which way it is written, and each part of it which it is:
++//!
++//! ```text
++//! 00 'k' 'w'   the mark
++//! 01           the version
++//! length, SpiderMonkey's data
++//! number, length, postcard's bytes      for each kind of object there is in the value
++//! ```
++//!
++//! A new kind of object gets a new number, and no number is used again. **When a type that is
++//! kept changes how it is written** (a field more, enum variants in another order), what is on
++//! disk doesn't change with it: raise [`VERSION`] and read the older one as [`read_unmarked`]
++//! does. `crates/kweb/tests/stored_values.rs` has values as each version wrote them.
++
++use euclid::default::Size2D;
++use pixels::{SharedSnapshot, Snapshot, SnapshotAlphaMode, SnapshotPixelFormat};
++use postcard::{take_from_bytes, to_stdvec};
++use rustc_hash::FxHashMap;
++use serde::de::DeserializeOwned;
++use serde::{Deserialize, Serialize};
++use servo_base::id::{
++    BlobId, CryptoKeyId, DomExceptionId, DomMatrixId, DomPointId, DomQuadId, DomRectId, FileId,
++    FileListId, ImageBitmapId, ImageDataId, MessagePortId, OffscreenCanvasId, QuotaExceededErrorId,
++};
++
++use super::*;
++
++/// (A value without it begins with the length of its data, which is never 0.)
++const MARK: [u8; 3] = *b"\0kw";
++const VERSION: u8 = 1;
++
++/// Why a value can't be kept, or not be read.
++#[derive(Clone, Copy, Debug, PartialEq)]
++pub enum StoredValueError {
++    /// It holds what only a message can: a port, a call's picture, shared memory.
++    NotForStorage,
++    /// Its bytes are none that a version up to this one wrote.
++    Unreadable,
++}
++
++fn put_length(length: usize, out: &mut Vec<u8>) {
++    out.extend(to_stdvec(&length).expect("a number can always be written"));
++}
++
++fn put_object<T: Serialize>(
++    out: &mut Vec<u8>,
++    number: u8,
++    objects: &T,
++) -> Result<(), StoredValueError> {
++    let bytes = to_stdvec(objects).map_err(|_| StoredValueError::NotForStorage)?;
++    out.push(number);
++    put_length(bytes.len(), out);
++    out.extend(bytes);
++    Ok(())
++}
++
++/// Objects as they are on disk: as in a message, but for pictures.
++trait Kept: Sized {
++    type OnDisk<'a>: Serialize
++    where
++        Self: 'a;
++    type FromDisk: DeserializeOwned;
++    fn to_kept(&self) -> Self::OnDisk<'_>;
++    fn from_kept(kept: Self::FromDisk) -> Option<Self>;
++}
++
++macro_rules! kept_as_in_a_message {
++    ($($id:ty: $object:ty,)*) => {$(
++        impl Kept for FxHashMap<$id, $object> {
++            type OnDisk<'a> = &'a Self;
++            type FromDisk = Self;
++            fn to_kept(&self) -> &Self {
++                self
++            }
++            fn from_kept(kept: Self) -> Option<Self> {
++                Some(kept)
++            }
++        }
++    )*};
++}
++
++kept_as_in_a_message! {
++    BlobId: BlobImpl,
++    FileId: SerializableFile,
++    FileListId: SerializableFileList,
++    DomPointId: DomPoint,
++    DomRectId: DomRect,
++    DomQuadId: DomQuad,
++    DomMatrixId: DomMatrix,
++    DomExceptionId: DomException,
++    QuotaExceededErrorId: SerializableQuotaExceededError,
++    ImageDataId: SerializableImageData,
++    CryptoKeyId: SerializableCryptoKey,
++}
++
++/// A picture with its pixels. A message has it in shared memory, and that is written as a file
++/// descriptor's place or, with all pages in one process, as an address: on disk neither says
++/// anything, and the address, read again by a later Kite, ended it.
++#[derive(Deserialize, Serialize)]
++struct Picture<Pixels> {
++    width: u32,
++    height: u32,
++    format: SnapshotPixelFormat,
++    alpha_mode: SnapshotAlphaMode,
++    pixels: Pixels,
++}
++
++impl Kept for FxHashMap<ImageBitmapId, SerializableImageBitmap> {
++    type OnDisk<'a> = Vec<(ImageBitmapId, Picture<&'a [u8]>)>;
++    type FromDisk = Vec<(ImageBitmapId, Picture<Vec<u8>>)>;
++
++    fn to_kept(&self) -> Self::OnDisk<'_> {
++        fn kept(picture: &SharedSnapshot) -> Picture<&[u8]> {
++            Picture {
++                width: picture.size().width,
++                height: picture.size().height,
++                format: picture.format(),
++                alpha_mode: picture.alpha_mode(),
++                pixels: picture.data(),
++            }
++        }
++        self.iter().map(|(id, bitmap)| (*id, kept(&bitmap.bitmap_data))).collect()
++    }
++
++    fn from_kept(kept: Self::FromDisk) -> Option<Self> {
++        let picture = |(id, kept): (ImageBitmapId, Picture<Vec<u8>>)| {
++            let bytes = (kept.width as usize)
++                .checked_mul(kept.height as usize)?
++                .checked_mul(4)?;
++            if kept.pixels.len() != bytes {
++                return None;
++            }
++            let bitmap_data = Snapshot::from_vec(
++                Size2D::new(kept.width, kept.height),
++                kept.format,
++                kept.alpha_mode,
++                kept.pixels,
++            )
++            .into_shared();
++            Some((id, SerializableImageBitmap { bitmap_data }))
++        };
++        kept.into_iter().map(picture).collect()
++    }
++}
++
++/// The kinds of objects a value on disk can hold, by the numbers they have there.
++macro_rules! kept {
++    ($($number:literal $field:ident,)*) => {
++        fn put_objects(
++            data: &StructuredSerializedData,
++            out: &mut Vec<u8>,
++        ) -> Result<(), StoredValueError> {
++            // (All fields by name: a new one has to be put in one of the two lists.)
++            let StructuredSerializedData {
++                serialized: _,
++                $($field,)*
++                ports,
++                transform_streams,
++                transferred_image_bitmaps,
++                offscreen_canvases,
++                rtc_frames,
++                for_this_process,
++                wasm_modules,
++                codecs,
++            } = data;
++            if ports.is_some() ||
++                transform_streams.is_some() ||
++                transferred_image_bitmaps.is_some() ||
++                offscreen_canvases.is_some() ||
++                rtc_frames.is_some() ||
++                [for_this_process, wasm_modules, codecs].iter().any(|held| held.is_some())
++            {
++                return Err(StoredValueError::NotForStorage);
++            }
++            $(if let Some(objects) = $field {
++                put_object(out, $number, &objects.to_kept())?;
++            })*
++            Ok(())
++        }
++
++        fn take_objects(
++            data: &mut StructuredSerializedData,
++            number: u8,
++            bytes: &[u8],
++        ) -> Option<()> {
++            match number {
++                $($number => data.$field = Some(Kept::from_kept(whole(bytes)?)?),)*
++                _ => return None,
++            }
++            Some(())
++        }
++    };
++}
++
++kept! {
++    1 blobs,
++    2 files,
++    3 file_lists,
++    4 points,
++    5 rects,
++    6 quads,
++    7 matrices,
++    8 exceptions,
++    9 quota_exceeded_errors,
++    10 image_bitmaps,
++    11 image_data,
++    12 crypto_keys,
++}
++
++/// What the bytes say, if they say it to the last one.
++fn whole<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
++    let (value, rest) = take_from_bytes(bytes).ok()?;
++    rest.is_empty().then_some(value)
++}
++
++/// What the fields up to `image_data` were in every version that wrote no mark.
++#[derive(Deserialize)]
++struct Beginning<'a> {
++    serialized: &'a [u8],
++    blobs: Option<FxHashMap<BlobId, BlobImpl>>,
++    files: Option<FxHashMap<FileId, SerializableFile>>,
++    file_lists: Option<FxHashMap<FileListId, SerializableFileList>>,
++    points: Option<FxHashMap<DomPointId, DomPoint>>,
++    rects: Option<FxHashMap<DomRectId, DomRect>>,
++    quads: Option<FxHashMap<DomQuadId, DomQuad>>,
++    matrices: Option<FxHashMap<DomMatrixId, DomMatrix>>,
++    exceptions: Option<FxHashMap<DomExceptionId, DomException>>,
++    quota_exceeded_errors: Option<FxHashMap<QuotaExceededErrorId, SerializableQuotaExceededError>>,
++    /// (Of this and of what else is transferred there was never any.)
++    _ports: Option<FxHashMap<MessagePortId, ()>>,
++    _transform_streams: Option<FxHashMap<MessagePortId, ()>>,
++    /// (Their pixels weren't kept: such a value is lost. What is there may be an address, see
++    /// [`Picture`], and is not to be read as a picture.)
++    image_bitmaps: Option<FxHashMap<ImageBitmapId, ()>>,
++    _transferred_image_bitmaps: Option<FxHashMap<ImageBitmapId, ()>>,
++    _offscreen_canvases: Option<FxHashMap<OffscreenCanvasId, ()>>,
++    image_data: Option<FxHashMap<ImageDataId, SerializableImageData>>,
++}
++
++type Keys = Option<FxHashMap<CryptoKeyId, SerializableCryptoKey>>;
++
++/// Values of the versions that wrote no mark, 1.0.0 to 1.1.14.
++fn read_unmarked(bytes: &[u8]) -> Option<StructuredSerializedData> {
++    let (beginning, rest) = take_from_bytes::<Beginning>(bytes).ok()?;
++    if beginning.image_bitmaps.is_some() {
++        return None;
++    }
++    let crypto_keys = match rest {
++        // Up to 1.1.10 the keys were the last.
++        [0] => None,
++        [1, ..] => {
++            let mut keys: Keys = whole(rest)?;
++            for key in keys.iter_mut().flat_map(|keys| keys.values_mut()) {
++                as_numbered_since(&mut key.handle);
++            }
++            keys
++        },
++        // Then a call's pictures were before them, and three fields that name what only the
++        // process of a message has after them: none of which is in a value for storage.
++        [0, keys @ .., 0, 0, 0] => whole(keys)?,
++        _ => return None,
++    };
++    Some(StructuredSerializedData {
++        serialized: beginning.serialized.to_vec(),
++        blobs: beginning.blobs,
++        files: beginning.files,
++        file_lists: beginning.file_lists,
++        points: beginning.points,
++        rects: beginning.rects,
++        quads: beginning.quads,
++        matrices: beginning.matrices,
++        exceptions: beginning.exceptions,
++        quota_exceeded_errors: beginning.quota_exceeded_errors,
++        image_data: beginning.image_data,
++        crypto_keys,
++        ..Default::default()
++    })
++}
++
++/// Up to 1.1.10 (Servo 0.8) the key for HMAC was numbered after the secrets for HKDF and
++/// PBKDF2, which have its number and the next now: read by today's numbers each was another.
++fn as_numbered_since(handle: &mut SerializableCryptoKeyHandle) {
++    use SerializableCryptoKeyHandle::{HkdfSecret, HmacKey, Pbkdf2Password};
++    let right: fn(Vec<u8>) -> SerializableCryptoKeyHandle = match handle {
++        HmacKey(_) => HkdfSecret,
++        HkdfSecret(_) => Pbkdf2Password,
++        Pbkdf2Password(_) => HmacKey,
++        _ => return,
++    };
++    if let HmacKey(bytes) | HkdfSecret(bytes) | Pbkdf2Password(bytes) = handle {
++        *handle = right(std::mem::take(bytes));
++    }
++}
++
++impl StructuredSerializedData {
++    /// The bytes for a database.
++    pub fn to_stored(&self) -> Result<Vec<u8>, StoredValueError> {
++        let mut out = Vec::with_capacity(self.serialized.len() + 16);
++        out.extend(MARK);
++        out.push(VERSION);
++        put_length(self.serialized.len(), &mut out);
++        out.extend(&self.serialized);
++        put_objects(self, &mut out)?;
++        Ok(out)
++    }
++
++    /// The value that the bytes from a database are, of whatever version.
++    pub fn from_stored(bytes: &[u8]) -> Result<StructuredSerializedData, StoredValueError> {
++        let marked = |mut rest: &[u8]| {
++            let serialized: &[u8];
++            (serialized, rest) = take_from_bytes(rest).ok()?;
++            let mut data = StructuredSerializedData {
++                serialized: serialized.to_vec(),
++                ..Default::default()
++            };
++            while let [number, after @ ..] = rest {
++                let objects: &[u8];
++                (objects, rest) = take_from_bytes(after).ok()?;
++                take_objects(&mut data, *number, objects)?;
++            }
++            Some(data)
++        };
++        let mut data = match bytes.strip_prefix(&MARK) {
++            Some([VERSION, rest @ ..]) => marked(rest),
++            Some(_) => None,
++            None => read_unmarked(bytes),
++        }
++        .ok_or(StoredValueError::Unreadable)?;
++
++        // (The place of a blob in the value is its key here; its own number is another matter.)
++        let lists = data.file_lists.iter_mut().flat_map(|lists| lists.values_mut());
++        let files = data.files.iter_mut().flat_map(|files| files.values_mut());
++        let of_files = files
++            .chain(lists.flat_map(|list| &mut list.files))
++            .map(|file| &mut file.blob_impl);
++        let blobs = data.blobs.iter_mut().flat_map(|blobs| blobs.values_mut());
++        blobs.chain(of_files).for_each(BlobImpl::renumber);
++        Ok(data)
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation-traits/structured_data/transferable.rs b/servo-constellation-traits/structured_data/transferable.rs
 --- a/servo-constellation-traits/structured_data/transferable.rs
 +++ b/servo-constellation-traits/structured_data/transferable.rs

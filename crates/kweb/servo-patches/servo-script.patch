@@ -59523,6 +59523,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    make_getter!(Align, "align");
 +    make_setter!(SetAlign, "align");
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/indexeddb/idbcursor.rs b/servo-script/dom/indexeddb/idbcursor.rs
+--- a/servo-script/dom/indexeddb/idbcursor.rs
++++ b/servo-script/dom/indexeddb/idbcursor.rs
+@@ -13,6 +13,7 @@
+ use js::rust::{HandleValue, MutableHandleValue};
+ use script_bindings::cell::DomRefCell;
+ use script_bindings::reflector::{Reflector, reflect_dom_object};
++use servo_constellation_traits::StructuredSerializedData;
+ use storage_traits::indexeddb::{
+     AsyncOperation, AsyncReadOnlyOperation, AsyncReadWriteOperation, IndexedDBKeyRange,
+     IndexedDBKeyType, IndexedDBRecord,
+@@ -660,11 +661,10 @@
+         }
+ 
+         let cloned_value = structuredclone::write(cx, cloned_js_value.handle(), None)?;
+-        let Ok(serialized_value) = postcard::to_stdvec(&cloned_value) else {
+-            return Err(Error::InvalidState(Some(
+-                "Failed to serialize cloned value".to_owned(),
+-            )));
+-        };
++        // (kweb) So that later versions can read it.
++        let serialized_value = cloned_value
++            .to_stored()
++            .map_err(|_| Error::DataClone(None))?;
+ 
+         // Step 10. Let operation be an algorithm to run store a record into an object store with
+         // this's effective object store, clone, this's effective key, and false.
+@@ -1031,7 +1031,7 @@
+         // Step 13.1. Let serialized be found record’s referenced value.
+         // Step 13.2. Set cursor’s value to ! StructuredDeserialize(serialized, targetRealm)
+         rooted!(&in(cx) let mut new_cursor_value = UndefinedValue());
+-        postcard::from_bytes(&found_record.value)
++        StructuredSerializedData::from_stored(&found_record.value)
+             .map_err(|_| Error::Data(None))
+             .and_then(|data| {
+                 structuredclone::read(cx, global, data, new_cursor_value.handle_mut())
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/indexeddb/idbdatabase.rs b/servo-script/dom/indexeddb/idbdatabase.rs
 --- a/servo-script/dom/indexeddb/idbdatabase.rs
 +++ b/servo-script/dom/indexeddb/idbdatabase.rs
@@ -59735,10 +59771,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if global
              .storage_threads()
              .send(IndexedDBThreadMsg::Sync(get_operation))
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/indexeddb/idbobjectstore.rs b/servo-script/dom/indexeddb/idbobjectstore.rs
+--- a/servo-script/dom/indexeddb/idbobjectstore.rs
++++ b/servo-script/dom/indexeddb/idbobjectstore.rs
+@@ -472,9 +472,10 @@
+             },
+             None => structuredclone::write(cx, cloned_js_value.handle(), None)?,
+         };
+-        let Ok(serialized_value) = postcard::to_stdvec(&cloned_value) else {
+-            return Err(Error::InvalidState(None));
+-        };
++        // (kweb) So that later versions can read it.
++        let serialized_value = cloned_value
++            .to_stored()
++            .map_err(|_| Error::DataClone(None))?;
+         // Step 12. Let operation be an algorithm to run store a record into an object store with
+         // store, clone, key, and no-overwrite flag.
+         let request = IDBRequest::execute_async(
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/indexeddb/idbrequest.rs b/servo-script/dom/indexeddb/idbrequest.rs
 --- a/servo-script/dom/indexeddb/idbrequest.rs
 +++ b/servo-script/dom/indexeddb/idbrequest.rs
-@@ -159,6 +159,10 @@
+@@ -16,6 +16,7 @@
+ use script_bindings::reflector::{DomObject, reflect_dom_object};
+ use serde::{Deserialize, Serialize};
+ use servo_base::generic_channel::{GenericSend, SendError};
++use servo_constellation_traits::StructuredSerializedData;
+ use storage_traits::indexeddb::{
+     AsyncOperation, AsyncReadOnlyOperation, BackendError, BackendResult, IndexedDBKeyType,
+     IndexedDBRecord, IndexedDBThreadMsg, IndexedDBTxnMode, PutItemResult, SyncOperation,
+@@ -159,6 +160,10 @@
              .transaction
              .get()
              .expect("Request unexpectedly has no transaction");
@@ -59749,7 +59810,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Substep 1: Set the result of request to result.
          request.set_ready_state_done();
  
-@@ -306,14 +310,13 @@
+@@ -177,7 +182,7 @@
+                     array.to_jsval(cx, answer.handle_mut());
+                 },
+                 IdbResult::Value(serialized_data) => {
+-                    let result = postcard::from_bytes(&serialized_data)
++                    let result = StructuredSerializedData::from_stored(&serialized_data)
+                         .map_err(|_| Error::Data(None))
+                         .and_then(|data| {
+                             structuredclone::read(cx, &global, data, answer.handle_mut())
+@@ -191,7 +196,7 @@
+                 IdbResult::Values(serialized_values) => {
+                     rooted!(&in(cx) let mut values = vec![JSVal::default(); serialized_values.len()]);
+                     for (i, serialized_data) in serialized_values.into_iter().enumerate() {
+-                        let result = postcard::from_bytes(&serialized_data)
++                        let result = StructuredSerializedData::from_stored(&serialized_data)
+                             .map_err(|_| Error::Data(None))
+                             .and_then(|data| {
+                                 structuredclone::read(cx, &global, data, values.handle_mut_at(i))
+@@ -306,14 +311,13 @@
              Self::send_request_handled(cx, &transaction, self.request_id);
          } else {
              // FIXME:(arihant2math) dispatch correct error
@@ -59770,7 +59849,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -456,6 +459,26 @@
+@@ -456,6 +460,26 @@
          self.ready_state.set(IDBRequestReadyState::Pending);
      }
  
