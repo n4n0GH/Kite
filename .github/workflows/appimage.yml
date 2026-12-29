@@ -140,7 +140,7 @@ jobs:
             usr/translations/qtbase_de.qm \
             'usr/share/icu/*/icudt*.dat' \
             usr/share/kf6/purpose \
-            usr/glibc/libc.so.6 \
+            usr/glibc/libc.so.6 usr/glibc/kite usr/glibc/QtWebEngineProcess \
             'usr/lib/libQt6WebEngineCore.so.*' \
             'usr/lib/libavcodec.so.*' 'usr/lib/libx264.so.*' 'usr/lib/libx265.so.*' \
             usr/lib/libnss3.so usr/lib/libsoftokn3.so \
@@ -177,6 +177,11 @@ jobs:
           said=$(APPIMAGE_EXTRACT_AND_RUN=1 timeout 300 dist/Kite-"$version"-*.AppImage --version)
           echo "$said"
           [[ $said == *"$version"* ]]
+          # The same on the C library it carries, as on an older system.
+          said=$(KITE_OWN_GLIBC=1 APPIMAGE_EXTRACT_AND_RUN=1 timeout 300 dist/Kite-"$version"-*.AppImage --version)
+          [[ $said == *"$version"* ]]
+          # And it says inside which version it is.
+          grep -x "X-AppImage-Version=$version" target/appimage/AppDir/io.github.n4n0gh.kite.desktop
 
       # For comparing one build with another: what the AppImage holds.
       - name: List what the AppImage holds

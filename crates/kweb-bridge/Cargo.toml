@@ -9,6 +9,7 @@ license.workspace = true
 description = "What Kite's process and kweb's page processes tell each other"
 
 [dependencies]
+libc = "0.2"
 log = "0.4"
 postcard = { version = "1", default-features = false, features = ["use-std"] }
 rustix = { version = "1.1", features = ["fs", "mm", "net", "process", "rand"] }

@@ -262,6 +262,15 @@ those on systems with an older glibc. Everywhere else it uses the system's, as i
 can need a newer one. Graphics, X11 and sound libraries always come from the system. `KITE_OWN_GLIBC=1`
 or `0` forces either way, for testing.
 
+An AppImage needs FUSE to open itself. Where there is none (it says "Cannot mount AppImage"), it can
+run unpacked instead:
+
+```sh
+APPIMAGE_EXTRACT_AND_RUN=1 ./Kite-<version>-x86_64.AppImage
+```
+
+The unpacked files, some 900 MB, stay in `/tmp`, or where `TMPDIR` says, for the next start.
+
 ### Flatpak
 
 ```sh

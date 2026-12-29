@@ -174,6 +174,8 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 install -m755 "$BIN" "$APPDIR/usr/bin/kite"
 install -m644 "$ROOT/data/io.github.n4n0gh.kite.desktop" "$APPDIR/usr/share/applications/"
+# (The version, for programs that keep AppImages: they read it here.)
+sed -i "0,/^Type=.*/s//&\nX-AppImage-Version=$VERSION/" "$APPDIR/usr/share/applications/io.github.n4n0gh.kite.desktop"
 install -m644 "$ROOT/data/io.github.n4n0gh.kite.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/"
 # What software centres and AppImage catalogs describe Kite with: its licence, screenshot
 # and releases.
@@ -307,7 +309,7 @@ fi
 if [ "\$own" = 1 ]; then
     # (Read by QtWebEngineProcess's own wrapper.)
     export KITE_OWN_GLIBC=1
-    exec "\$HERE/usr/glibc/$LOADER" --library-path "\$HERE/usr/glibc:\$HERE/usr/lib" --argv0 "\$HERE/usr/bin/kite" "\$HERE/usr/bin/kite" "\$@"
+    exec "\$HERE/usr/glibc/kite" --library-path "\$HERE/usr/glibc:\$HERE/usr/lib" --argv0 "\$HERE/usr/bin/kite" "\$HERE/usr/bin/kite" "\$@"
 fi
 export KITE_OWN_GLIBC=0
 exec "\$HERE/usr/bin/kite" "\$@"
@@ -340,6 +342,12 @@ add_own_glibc() {
     libdir=$(dirname "$(ldd "$BIN" | awk '$1 == "libc.so.6" {print $3}')")
     mkdir -p "$own"
     cp -L "$libdir/$LOADER" "$own/"
+    # The system names a process after the file it runs, which is this loader: Kite was
+    # "ld-linux-x86-64" in system monitors. So it is there under the programs' names too.
+    # (Not as links: QtWebEngine looks up what the file it runs from is really called. The
+    # AppImage holds the same content once.)
+    cp -L "$libdir/$LOADER" "$own/kite"
+    cp -L "$libdir/$LOADER" "$own/QtWebEngineProcess"
     for lib in "${OWN_GLIBC_LIBS[@]}"; do
         [[ -e $libdir/$lib ]] && cp -L "$libdir/$lib" "$own/"
     done
@@ -364,7 +372,7 @@ add_own_glibc() {
 #!/bin/sh
 HERE="\$(dirname "\$(readlink -f "\$0")")"
 if [ "\$KITE_OWN_GLIBC" = 1 ]; then
-    exec "\$HERE/../glibc/$LOADER" --library-path "\$HERE/../glibc:\$HERE/../lib" --argv0 "\$0" "\$HERE/QtWebEngineProcess.bin" "\$@"
+    exec "\$HERE/../glibc/QtWebEngineProcess" --library-path "\$HERE/../glibc:\$HERE/../lib" --argv0 "\$0" "\$HERE/QtWebEngineProcess.bin" "\$@"
 fi
 exec "\$HERE/QtWebEngineProcess.bin" "\$@"
 EOF
