@@ -1006,6 +1006,23 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   those of circles, ellipses, rects and lines, whose box is in their attributes). The
   copy is measured by the SVG renderer once for them. Text is not measured yet.
   `kwebt/svgbox.py`; `kwebt/svgspin.py` turns a `<g>`.
+- Names in an `onclick="…"` attribute (2026-12-29, the user, closing Apple Pay's code): looked
+  up in the element, then its form, then the document. They were looked up the other way round,
+  and as the JavaScript engine keeps one scope for each innermost object, which was the document
+  then, every such handler of a page had the scope of the one that ran first: `onclick="showTab()"`,
+  a method the page gave all elements, was called on another button, and `id`, `closest(…)` and
+  `value` were another element's. `kwebt/onscope.py`, 59 answers as Firefox gives them.
+- What a shape in an `<svg>` is turned about (2026-12-29, the user: Apple Pay's code for a
+  phone was garbled). `transform-origin` is an attribute too, and the drawing library reads it:
+  where the style had an origin as well, which framer-motion writes beside it, the shape was
+  moved by it twice, and the code's rings lay beside their place. The attribute now stands for
+  the property as others do, the copy an `<svg>` is drawn from carries the finished transform
+  and no origin, and the origin counts for the attribute `transform` as well, for what is drawn
+  and for `getBoundingClientRect()`, `getCTM()` and the pointer. `kwebt/svgorigin.py`, 24
+  drawings compared with Firefox's. For every element, `getComputedStyle` gives
+  `transform-origin` and `perspective-origin` in pixels, as Firefox and Chromium do (it said
+  `50% 50% 0px`): `kwebt/originvalue.py`. Not as there: the attribute `transform` of a shape
+  isn't in its computed `transform`, and a `<use>` has no box for scripts.
 - Icons drawn from a sprite, `<svg class="icon"><use href="#icon-heart-24"></svg>` sized
   by CSS and without a `viewBox` (2026-12-06, eBay: a corner of each icon showed, in a box
   of the right size, and its checkboxes were quarter circles). Such an `<svg>` is not

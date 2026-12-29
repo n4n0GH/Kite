@@ -78079,7 +78079,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  use std::ops::Deref;
  use std::rc::Rc;
  use std::sync::Arc;
-@@ -16,32 +16,39 @@
+@@ -16,34 +16,41 @@
  use layout_api::{
      AxesOverflow, BoxAreaType, CSSPixelRectVec, DangerousStyleElementOf, LayoutElement,
      LayoutElementType, LayoutNode, LayoutNodeType, OffsetParentResponse, ScrollContainerQueryFlags,
@@ -78125,8 +78125,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 -use style::traversal::resolve_style;
 +use style::traversal::{UndisplayedStyleCache, resolve_style};
  use style::values::computed::transform::Matrix3D;
- use style::values::computed::{Float, Size};
+-use style::values::computed::{Float, Size};
++use style::values::computed::{Float, Length, Size};
  use style::values::generics::font::LineHeight;
+ use style::values::generics::position::AspectRatio;
+ use style::values::specified::GenericGridTemplateComponent;
 @@ -56,20 +63,57 @@
  use crate::dom::NodeExt;
  use crate::flow::inline::text_transform::TextTransformationIterator;
@@ -78579,10 +78582,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      }
  
      // We call process_resolved_style_request after performing a whole-document
-@@ -368,9 +701,13 @@
+@@ -302,6 +635,9 @@
+         {
+             String::from("0px")
+         },
++        LonghandId::TransformOrigin | LonghandId::PerspectiveOrigin => {
++            origin_value(longhand_id, style, None)
++        },
+         LonghandId::Transform => match serialize_transform_value(None) {
+             Ok(value) => value,
+             Err(..) => style.computed_value_to_string(PropertyDeclarationId::Longhand(longhand_id)),
+@@ -368,9 +704,21 @@
              return string;
          }
  
++        // (kweb) In pixels, as Firefox and Chromium have it: of "50% 50% 0px" scripts read 50 pixels.
++        if matches!(longhand_id, LonghandId::TransformOrigin | LonghandId::PerspectiveOrigin) {
++            let size = fragment
++                .retrieve_box_fragment()
++                .map(|box_fragment| au_rect_to_length_rect(&box_fragment.border_rect()).size);
++            return origin_value(longhand_id, style, size.map(|size| (size.width, size.height)));
++        }
++
 +        // (kweb: a float too, whose `width` was "auto" and its margins percentages.)
          if !matches!(
              fragment,
@@ -78594,7 +78615,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          ) {
              return computed_style(Some(fragment));
          }
-@@ -382,7 +719,11 @@
+@@ -382,7 +730,11 @@
          // > When an element generates a grid container box...
          let specific_layout_info = fragment
              .retrieve_box_fragment()
@@ -78607,7 +78628,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if display.inside() == DisplayInside::Grid &&
              let Some(SpecificLayoutInfo::Grid(info)) = specific_layout_info &&
              let Some(value) = resolve_grid_template(&info, style, longhand_id)
-@@ -411,12 +752,34 @@
+@@ -411,12 +763,34 @@
                  .map(|fragment| fragment.padding())
                  .unwrap_or_default()
          });
@@ -78644,7 +78665,45 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
              LonghandId::MarginBottom => margins.bottom,
              LonghandId::MarginTop => margins.top,
-@@ -502,38 +865,290 @@
+@@ -437,6 +811,37 @@
+         .unwrap_or_else(|| computed_style(None))
+ }
+ 
++/// (kweb) What `getComputedStyle` says of `transform-origin` and `perspective-origin`: in pixels
++/// for a box of this size, and the first without a depth of zero.
++/// <https://drafts.csswg.org/css-transforms-1/#transform-origin-property>
++fn origin_value(
++    longhand_id: LonghandId,
++    style: &ComputedValues,
++    size: Option<(Length, Length)>,
++) -> String {
++    let box_style = style.get_box();
++    let (horizontal, vertical, depth) = if longhand_id == LonghandId::TransformOrigin {
++        let origin = &box_style.transform_origin;
++        (&origin.horizontal, &origin.vertical, origin.depth)
++    } else {
++        let origin = &box_style.perspective_origin;
++        (&origin.horizontal, &origin.vertical, Length::new(0.))
++    };
++    let mut value = match size {
++        Some((width, height)) => format!(
++            "{} {}",
++            horizontal.resolve(width).to_css_string(),
++            vertical.resolve(height).to_css_string()
++        ),
++        None => format!("{} {}", horizontal.to_css_string(), vertical.to_css_string()),
++    };
++    if depth.px() != 0. {
++        value.push(' ');
++        value.push_str(&depth.to_css_string());
++    }
++    value
++}
++
+ fn resolved_size_should_be_used_value(fragment: &Fragment) -> bool {
+     // https://drafts.csswg.org/css-sizing-3/#preferred-size-properties
+     // > Applies to: all elements except non-replaced inlines
+@@ -502,38 +907,290 @@
          // > serialized as the subgrid keyword followed by a list representing each of its lines as a
          // > line name set of all the line’s names explicitly defined on the subgrid (not including those
          // > adopted from the parent grid), without using the repeat() notation.
@@ -78720,7 +78779,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            styles: None,
 +            declared: self.declared.clone(),
 +        })
-+    }
+     }
 +}
 +
 +/// (kweb) What [`process_styles_under_use_query`] says for this many elements from `top` on, if
@@ -78806,7 +78865,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        declared: in_use.declared.clone(),
 +    }
 +}
-+
+ 
 +fn rules_in_a_use<'dom>(
 +    context: &SharedStyleContext,
 +    top: OpaqueNode,
@@ -78891,9 +78950,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        differ,
 +        have_variables,
 +        declared,
-     }
++    }
 +}
- 
++
 +/// (kweb) The style of an element that is not displayed (it is inside something with
 +/// `display: none`, where nothing is styled until it is asked for): worked out now,
 +/// with the styles of what is above it up to the first element that has one, and kept
@@ -78950,7 +79009,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      let longhand_id = match *property {
          PropertyId::NonCustom(id) => match id.longhand_or_shorthand() {
              Ok(longhand_id) => longhand_id,
-@@ -564,10 +1179,15 @@
+@@ -564,10 +1221,15 @@
      let mut block = PropertyDeclarationBlock::new();
      let mut dest = String::new();
      for longhand in id.longhands() {
@@ -78967,7 +79026,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      style,
                      for_property: PropertyId::NonCustom(longhand.into()),
                      current_longhand: None,
-@@ -610,10 +1230,11 @@
+@@ -610,10 +1272,11 @@
          return None;
      }
  
@@ -78983,7 +79042,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          return None;
      }
  
-@@ -635,7 +1256,13 @@
+@@ -635,7 +1298,13 @@
              let grandparent_fragment =
                  maybe_parent_node.and_then(|node| node.fragments_for_pseudo(None).first().cloned());
  
@@ -78998,7 +79057,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  return Some(OffsetParentFragments {
                      parent: parent_fragment.clone(),
                      grandparent: grandparent_fragment,
-@@ -661,7 +1288,7 @@
+@@ -661,7 +1330,7 @@
  #[inline]
  pub fn process_offset_parent_query(
      layout_thread: &LayoutThread,
@@ -79007,7 +79066,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      node: ServoLayoutNode<'_>,
  ) -> Option<OffsetParentResponse> {
      // Only consider the first fragment of the node found as per a
-@@ -680,15 +1307,37 @@
+@@ -680,15 +1349,37 @@
      // [1]: https://github.com/w3c/csswg-drafts/issues/4541
      // > 1. If the element is the HTML body element or does not have any associated CSS
      //      layout box return zero and terminate this algorithm.
@@ -79052,7 +79111,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      border_box = border_box.translate(cumulative_sticky_offsets.unwrap_or_default());
  
      // 2.  If the offsetParent of the element is null return the x-coordinate of the left
-@@ -744,14 +1393,12 @@
+@@ -744,14 +1435,12 @@
          )
      }
      .translate(
@@ -79072,7 +79131,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              .unwrap_or_default(),
      );
  
-@@ -1040,6 +1687,19 @@
+@@ -1040,6 +1729,19 @@
      if !node.is_connected() || !(node.is_element() || node.is_text_node()) {
          return items;
      }
@@ -79092,7 +79151,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
      match node.type_id() {
          Some(LayoutNodeType::Text) => {
-@@ -1433,40 +2093,11 @@
+@@ -1433,40 +2135,11 @@
      context: &SharedStyleContext,
      node: E,
      value: &str,
@@ -79133,7 +79192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      fn resolve_for_declarations<'dom, E>(
          context: &SharedStyleContext,
          parent_style: Option<&ComputedValues>,
-@@ -1492,9 +2123,9 @@
+@@ -1492,9 +2165,9 @@
      // https://html.spec.whatwg.org/multipage/#dom-context-2d-font
      // 1. Parse the given font property value
      let quirks_mode = context.quirks_mode();
@@ -79145,7 +79204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
      // 2. Get resolved styles for the parent element
      let element = node.as_element().unwrap();
-@@ -1519,7 +2150,7 @@
+@@ -1519,7 +2192,7 @@
          }
      } else {
          let default_declarations =
@@ -79154,7 +79213,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          resolve_for_declarations::<E>(context, None, default_declarations, shared_lock)
      };
  
-@@ -1547,10 +2178,69 @@
+@@ -1547,12 +2220,71 @@
  ) -> Option<Rect<f32, LayoutPixel>> {
      match transform {
          FastLayoutTransform::Offset(offset) => Some(rect_to_transform.translate(offset)),
@@ -79164,9 +79223,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        FastLayoutTransform::Transform { transform, .. } => transform
 +            .outer_transformed_rect(&rect_to_transform)
 +            .or_else(|| outer_rect_in_front_of_the_viewer(&transform, &rect_to_transform)),
-+    }
-+}
-+
+     }
+ }
+ 
 +/// (kweb) Where a rectangle goes under a 3D transform that puts part of it behind the
 +/// viewer (a `translateZ()` beyond the `perspective()`, a turn about an axis that brings a
 +/// corner round): what is in front is drawn and measured, clipped where it meets the
@@ -79203,7 +79262,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +            let t = (NEAR - a[2]) / (b[2] - a[2]);
 +            kept.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, NEAR]);
 +        }
-     }
++    }
 +    if kept.is_empty() {
 +        // Wholly behind the viewer: nothing of it is seen.
 +        return Some(Rect::new(rect.origin, euclid::Size2D::zero()));
@@ -79224,10 +79283,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +    let limit = 1.0e7;
 +    let clamp = |p: Point2D<f32, LayoutPixel>| Point2D::new(p.x.clamp(-limit, limit), p.y.clamp(-limit, limit));
 +    Some(Rect::from_points([clamp(min), clamp(max)]))
- }
- 
++}
++
  pub(crate) fn process_effective_overflow_query(node: ServoLayoutNode<'_>) -> Option<AxesOverflow> {
-@@ -1682,3 +2372,324 @@
+     let fragments = node.fragments_for_pseudo(None);
+     let box_fragment = fragments.first()?.retrieve_box_fragment()?;
+@@ -1682,3 +2414,324 @@
          AuOrAuto::LengthPercentage(sides.left),
      )
  }

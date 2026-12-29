@@ -38592,7 +38592,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
              },
          }
-@@ -953,6 +995,8 @@
+@@ -742,12 +784,16 @@
+         // Step 3.9, subsection Scope steps 1-6
+         let scopechain = js::rust::EnvironmentChain::new(cx, SupportUnscopables::Yes);
+ 
++        // (kweb) From the inside out, as the engine wants it: the element, its form, the document.
++        // The other way round a name was looked up in the document first. And the engine keeps a
++        // scope for each innermost object: with the document as that, every handler of a page had
++        // the scope of the first one, so `onclick="showTab()"` was called on another element.
+         if let Some(element) = element {
+-            scopechain.append(document.reflector().get_jsobject().get());
++            scopechain.append(element.reflector().get_jsobject().get());
+             if let Some(form_owner) = form_owner {
+                 scopechain.append(form_owner.reflector().get_jsobject().get());
+             }
+-            scopechain.append(element.reflector().get_jsobject().get());
++            scopechain.append(document.reflector().get_jsobject().get());
+         }
+ 
+         rooted!(&in(cx) let mut handler = unsafe {
+@@ -953,6 +999,8 @@
              None => return,
          };
          let ty = Atom::from(ty);
@@ -38601,7 +38620,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut handlers = self.ensure_handlers();
          let entries = match handlers.entry(ty.clone()) {
              Occupied(entry) => entry.into_mut(),
-@@ -983,7 +1027,7 @@
+@@ -983,7 +1031,7 @@
                  passive,
                  removed: false,
              })));
@@ -89996,7 +90015,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let element = self.as_element();
          if let (&local_name!("nonce"), mutation) = (attr.local_name(), mutation) {
              match mutation {
-@@ -147,6 +177,31 @@
+@@ -147,6 +177,32 @@
                  &local_name!("width") |
                  &local_name!("height") |
                  &local_name!("d")
@@ -90024,11 +90043,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                "vector-effect" |
 +                "pointer-events" |
 +                "cursor" |
-+                "overflow"
++                "overflow" |
++                "transform-origin"
          ) || self
              .super_type()
              .unwrap()
-@@ -155,6 +210,41 @@
+@@ -155,6 +211,41 @@
  }
  
  impl SVGElementMethods<crate::DomTypeHolder> for SVGElement {
@@ -90070,7 +90090,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#the-style-attribute>
      fn Style(&self, cx: &mut JSContext) -> DomRoot<CSSStyleDeclaration> {
          self.style_decl.or_init(|| {
-@@ -169,15 +259,21 @@
+@@ -169,15 +260,21 @@
          })
      }
  
@@ -90098,7 +90118,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-noncedelement-nonce>
      fn Nonce(&self) -> DOMString {
          self.as_element().nonce_value().into()
-@@ -230,7 +326,7 @@
+@@ -230,7 +327,7 @@
              };
              self.upcast::<Element>().scroll_into_view_with_options(
                  cx,
@@ -90107,7 +90127,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  scroll_axis,
                  scroll_axis,
                  None,
-@@ -291,6 +387,30 @@
+@@ -291,6 +388,30 @@
                      specified::Size::LengthPercentage(NonNegative(height.clone())),
                  ));
              }
@@ -90138,7 +90158,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
          let url_data = UrlExtraData(document.url_for_layout().get_arc());
          let parsing_mode =
-@@ -307,6 +427,31 @@
+@@ -307,6 +428,38 @@
              Default::default(),
          );
  
@@ -90167,10 +90187,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            longhands::overflow_y::parse_declared,
 +            push,
 +        );
++        // (kweb) What an element is turned about: Apple Pay's code for a phone has it so.
++        self.parse_svg_attribute(
++            &parser_context,
++            "transform-origin",
++            longhands::transform_origin::parse_declared,
++            push,
++        );
          self.parse_svg_attribute(
              &parser_context,
              "fill",
-@@ -393,6 +538,131 @@
+@@ -393,6 +546,131 @@
              push,
          );
  
@@ -90302,7 +90329,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Parse geometry attributes based on element type
          // <circle>: https://svgwg.org/svg2-draft/shapes.html#CircleElement
          if element.downcast::<SVGCircleElement>().is_some() {
-@@ -488,6 +758,30 @@
+@@ -488,6 +766,30 @@
                  parser.parse_entirely(|parse_input| parse(parser_context, parse_input))
              {
                  push(property);
@@ -91709,7 +91736,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document_fragment = self.owner_document().CreateDocumentFragment(cx);
          let cloned_node = Node::clone(
              cx,
-@@ -99,50 +223,1622 @@
+@@ -99,49 +223,1631 @@
          {
              error!("Unable to clone SVG tree");
              *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -92227,7 +92254,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                }
 +            }
 +            text
-         }
++        }
 +
 +        // Whether a `style` attribute has a declaration of this name (`fill`, not `fill-rule`).
 +        let says = |style: &str, name: &str| {
@@ -92276,6 +92303,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                continue;
 +            }
 +            let own = style.get_svg();
++            // What it is turned about is in the transform written below. (The renderer, which
++            // reads this attribute too, moved a shape by it once more: Apple Pay's code for a
++            // phone, whose rings lay beside their place.)
++            let origin_attribute = LocalName::from("transform-origin");
++            if copy.has_attribute(&origin_attribute) {
++                copy.remove_attribute(cx, &ns!(), &origin_attribute);
++            }
 +            // `overflow: visible` on the `<svg>` itself: what reaches beyond its box
 +            // is drawn too. The picture is made as large as what is drawn by the one
 +            // who makes it (`rasterize_vector_image` of the image cache), who is told
@@ -92503,7 +92537,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            let before = if is_root && !std::ptr::eq(&*original, &*copy) {
 +                String::new()
 +            } else {
-+                declarations_the_renderer_reads(&markup_style, !is_root && is_transformed(style))
++                declarations_the_renderer_reads(&markup_style, !is_root)
 +            };
 +            let whole = if before.is_empty() { text } else { format!("{before};{text}") };
 +            // (kweb) Under another name, which the serialization turns back into
@@ -92520,20 +92554,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // (Not in a part: only a whole drawing can be measured.)
 +        if !to_measure.is_empty() && is_drawing {
 +            Self::write_measured_transforms(cx, drawing, originals, copies, styles, &to_measure);
-+        }
-+    }
-+
+         }
+     }
+ 
+-    fn process_single_use_element(
 +    /// (kweb) Whether an element's CSS transform is about its own box (`transform-box:
 +    /// fill-box`, `content-box`) and that box cannot be read off its attributes: a
 +    /// `<g>`, a `<path>`, a `<polygon>`, a `<use>` (`transform_for_the_renderer`).
 +    fn wants_a_measured_box(element: &Element, style: &style::properties::ComputedValues) -> bool {
 +        use style::values::computed::TransformBox;
-+        is_transformed(style) &&
-+            matches!(style.get_box().transform_box, TransformBox::FillBox | TransformBox::ContentBox) &&
++        matches!(style.get_box().transform_box, TransformBox::FillBox | TransformBox::ContentBox) &&
++            (is_transformed(style) || element.has_attribute(&local_name!("transform"))) &&
 +            !matches!(&**element.local_name(), "circle" | "ellipse" | "rect" | "line" | "text" | "tspan")
-     }
- 
--    fn process_single_use_element(
++    }
++
 +    /// (kweb) The transforms of the elements at `indices` whose box is to be measured
 +    /// (`wants_a_measured_box`), written into the copy: the copy as it is is read by
 +    /// the SVG renderer once, which gives each element's box in its own coordinates.
@@ -92886,8 +92920,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +    /// (kweb) What `transform`, `translate`, `rotate` and `scale` of CSS do to an
 +    /// element in this `<svg>`, as the value of a `transform` attribute; `None` where
-+    /// CSS sets none of them (what the markup has then stands), and for a transform in
-+    /// three dimensions.
++    /// CSS sets none of them and what the markup has is about the corner of the drawing (it
++    /// then stands as it is), and for a transform in three dimensions.
 +    ///
 +    /// The origin and percentages are of the box `transform-box` names: the view box
 +    /// of this `<svg>` (`view-box`, the initial value, and `border-box`, `stroke-box`),
@@ -92903,21 +92937,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        use app_units::Au;
 +        use euclid::default::{Point2D, Rect, Size2D};
 +        use style::values::computed::{Length, TransformBox};
++        use style::Zero;
 +        use style::values::generics::transform::{
 +            GenericRotate, GenericScale, GenericTranslate,
 +        };
 +
 +        let box_style = style.get_box();
 +        let list = &box_style.transform;
++        let origin = &box_style.transform_origin;
 +        let rotate = style.get_rotate();
 +        let scale = style.get_scale();
 +        let translate = style.get_translate();
-+        if list.0.is_empty() &&
-+            matches!(rotate, GenericRotate::None) &&
-+            matches!(scale, GenericScale::None) &&
-+            matches!(translate, GenericTranslate::None)
-+        {
-+            return None;
++        if !is_transformed(style) {
++            // (The attribute alone, about a point that the style or an attribute names.)
++            let about_the_corner = origin.horizontal.is_zero() &&
++                origin.vertical.is_zero() &&
++                !matches!(box_style.transform_box, TransformBox::FillBox | TransformBox::ContentBox);
++            if about_the_corner || !element.has_attribute(&local_name!("transform")) {
++                return None;
++            }
 +        }
 +
 +        let number = |of: &Element, name: LocalName| -> f32 {
@@ -92988,7 +93026,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if !matrix.is_2d() {
 +            return None;
 +        }
-+        let origin = &box_style.transform_origin;
 +        let origin_x = x + origin.horizontal.to_used_value(Au::from_f32_px(width)).to_f32_px();
 +        let origin_y = y + origin.vertical.to_used_value(Au::from_f32_px(height)).to_f32_px();
 +
@@ -93246,8 +93283,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        let window = self.owner_window();
 +        let parsed = parse_svg_document(cx, &window, DOMString::from(&*text), file);
 +        let Some(found) = parsed.GetElementById(cx, DOMString::from(fragment.as_str())) else {
-             return;
-         };
++            return;
++        };
 +        let copy = Node::clone(
 +            cx,
 +            found.upcast(),
@@ -93297,7 +93334,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        if defs.upcast::<Node>().AppendChild(cx, &copy).is_err() ||
 +            root_node.AppendChild(cx, defs.upcast()).is_err()
 +        {
-+            return;
+             return;
 +        }
 +        use_element.remove_attribute(cx, &ns!(xlink), &local_name!("href"));
 +        use_element.set_string_attribute(cx, &local_name!("href"), DOMString::from(format!("#{id}")));
@@ -93346,11 +93383,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                self.missing_references.borrow_mut().push(id.to_owned());
 +            }
 +            return None;
-+        };
+         };
          let referenced_node = referenced_element.upcast::<Node>();
  
-         // Don't use this node if it doesn't have an `<svg>` ancestor.
-@@ -150,33 +1846,180 @@
+@@ -150,33 +1856,180 @@
              .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
              .any(|ancestor| ancestor.is::<SVGSVGElement>())
          {
@@ -93540,7 +93576,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              owner_window.layout_mut().remove_cached_image(url);
              owner_window.image_cache().evict_completed_image(
                  url,
-@@ -224,6 +2067,385 @@
+@@ -224,6 +2077,385 @@
      }
  }
  
@@ -93926,7 +93962,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl<'dom> LayoutDom<'dom, SVGSVGElement> {
      pub(crate) fn data(self) -> SVGElementData<'dom> {
          let svg_id = self.unsafe_get().uuid;
-@@ -245,6 +2467,161 @@
+@@ -245,6 +2477,161 @@
      }
  }
  
@@ -94088,7 +94124,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl VirtualMethods for SVGSVGElement {
      fn super_type(&self) -> Option<&dyn VirtualMethods> {
          Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
-@@ -260,12 +2637,24 @@
+@@ -260,12 +2647,24 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
  
@@ -94114,7 +94150,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => self
                  .super_type()
                  .unwrap()
-@@ -299,13 +2688,6 @@
+@@ -299,13 +2698,6 @@
                  AttrValue::LengthPercentage(value.to_string(), val.ok())
              },
  
@@ -94128,7 +94164,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => self
                  .super_type()
                  .unwrap()
-@@ -329,3 +2711,149 @@
+@@ -329,3 +2721,149 @@
          self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
      }
  }
