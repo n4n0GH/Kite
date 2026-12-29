@@ -35,6 +35,14 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.14" date="2026-12-29">
+      <description>
+        <p>In kweb, pages you had left stayed in memory: about 80 MB more with each load on GitHub. They are gone after a few seconds now.</p>
+        <p>Extensions such as Firefox Multi-Account Containers can use Kite's container tabs, and their settings can be scrolled to the end.</p>
+        <p>Addresses that only look like another site's are shown for what they are. kweb refuses certificates that were withdrawn, by a list kept on your computer.</p>
+        <p>Also in kweb: links straight to a file no longer do nothing now and then, your own home page is shown by it too, a page can no longer stop Kite's Reload, and closing one tab of a site no longer cuts the others off from live updates.</p>
+      </description>
+    </release>
     <release version="1.1.13" date="2026-12-28">
       <description>
         <p>In kweb, pages that draw text in a web font on a canvas no longer crash their tab. That could happen since 1.1.11.</p>
