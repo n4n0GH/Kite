@@ -40,7 +40,8 @@ Window {
             id: bar
             Layout.fillWidth: true
             readOnly: true
-            text: view.url
+            text: Browser.shownUrl(view.url.toString())
+            SiteInView { field: bar }
             leftPadding: Kirigami.Units.gridUnit * 1.5
             Kirigami.Icon { source: view.url.toString().startsWith("https") ? "security-high" : "security-low"; width: Kirigami.Units.iconSizes.small; height: width; anchors { left: parent.left; leftMargin: 4; verticalCenter: parent.verticalCenter } }
         }
@@ -49,7 +50,7 @@ Window {
             visible: w.externalPrompt !== ""
             type: Kirigami.MessageType.Warning
             icon.name: "document-open-remote"
-            text: "This page wants to open <b>" + w.externalPrompt.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</b> in another app."
+            text: "This page wants to open <b>" + Browser.shownUrl(w.externalPrompt).replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</b> in another app."
             actions: [
                 Kirigami.Action { text: "Open"; icon.name: "document-open"; onTriggered: { const u = w.externalPrompt; w.externalPrompt = ""; if (w.opener && w.opener.window) w.opener.window.openExternal(u); else Qt.openUrlExternally(u) } },
                 Kirigami.Action { text: "Cancel"; icon.name: "dialog-cancel"; onTriggered: w.externalPrompt = "" }

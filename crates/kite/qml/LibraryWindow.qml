@@ -296,7 +296,7 @@ ManagerWindow {
                             spacing: 0
                             Layout.fillWidth: true
                             QQC2.Label { textFormat: Text.PlainText; text: row.modelData.title + (row.modelData.type === "folder" ? "  (" + row.modelData.children + ")" : ""); color: row.ink; elide: Text.ElideRight; Layout.fillWidth: true }
-                            QQC2.Label { textFormat: Text.PlainText; visible: !!row.modelData.url; text: row.modelData.url + (row.modelData.keyword ? "   ⌨ " + row.modelData.keyword : ""); color: row.linkInk; elide: Text.ElideMiddle; font: Kirigami.Theme.smallFont; Layout.fillWidth: true }
+                            QQC2.Label { textFormat: Text.PlainText; visible: !!row.modelData.url; text: Browser.shownUrl(row.modelData.url || "") + (row.modelData.keyword ? "   ⌨ " + row.modelData.keyword : ""); color: row.linkInk; elide: Text.ElideMiddle; font: Kirigami.Theme.smallFont; Layout.fillWidth: true }
                         }
                         KiteToolButton { icon.name: "go-up"; visible: row.index > 0 && search.text === ""; onClicked: Browser.moveBookmark(row.modelData.id, bp.folder, row.index - 1) }
                         KiteToolButton { icon.name: "go-down"; visible: row.index < bp.rows.length - 1 && search.text === ""; onClicked: Browser.moveBookmark(row.modelData.id, bp.folder, row.index + 2) }

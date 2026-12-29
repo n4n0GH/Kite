@@ -1587,7 +1587,9 @@ QQC2.ApplicationWindow {
                 id: statusBubble
                 parent: bw.paneArea(bw.activePane)
                 z: 1
-                property string text: bw.currentTab ? bw.currentTab.hoveredLink : ""
+                property string text: bw.currentTab ? Browser.shownUrl(bw.currentTab.hoveredLink) : ""
+                // The site's name whole or, too long, its end: what it ends in says whose it is.
+                readonly property string site: { const m = /^[a-z][a-z0-9+.-]*:\/\/[^\/?#]*/i.exec(text); return m ? m[0] : "" }
                 visible: text !== "" && app.liveSettings["appearance.showStatusBar"]
                 readonly property real margin: Kirigami.Units.gridUnit
                 // The pointer over the page (WebTab.pointer), in this area.
@@ -1602,18 +1604,30 @@ QQC2.ApplicationWindow {
                 }
                 x: onRight ? parent.width - width : 0
                 anchors.bottom: findBar.visible ? findBar.top : parent.bottom
-                width: Math.min(statusText.implicitWidth + Kirigami.Units.largeSpacing, parent.width * 0.6)
+                width: Math.min(statusSite.implicitWidth + statusText.implicitWidth + Kirigami.Units.largeSpacing, parent.width * 0.6)
                 height: statusText.implicitHeight + Kirigami.Units.smallSpacing * 2
                 color: Kirigami.Theme.backgroundColor
                 border.color: Kirigami.ColorUtils.linearInterpolation(Kirigami.Theme.backgroundColor, Kirigami.Theme.textColor, 0.2)
-                QQC2.Label {
-                    id: statusText
+                Row {
+                    id: statusRow
                     anchors.centerIn: parent
                     width: parent.width - Kirigami.Units.largeSpacing
-                    textFormat: Text.PlainText
-                    text: statusBubble.text
-                    elide: Text.ElideMiddle
-                    font: Kirigami.Theme.smallFont
+                    QQC2.Label {
+                        id: statusSite
+                        width: Math.min(implicitWidth, statusRow.width)
+                        textFormat: Text.PlainText
+                        text: statusBubble.site
+                        elide: Text.ElideLeft
+                        font: Kirigami.Theme.smallFont
+                    }
+                    QQC2.Label {
+                        id: statusText
+                        width: Math.max(0, statusRow.width - statusSite.width)
+                        textFormat: Text.PlainText
+                        text: statusBubble.text.substring(statusBubble.site.length)
+                        elide: Text.ElideMiddle
+                        font: Kirigami.Theme.smallFont
+                    }
                 }
             }
 

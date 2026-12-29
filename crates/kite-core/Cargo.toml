@@ -26,6 +26,11 @@ adblock = { version = "0.13", default-features = false, features = ["embedded-do
 percent-encoding = "2"
 # Which part of a name somebody registered (httpleads.rs). The blocker has it already.
 psl = "2"
+# Names in other scripts than Latin, and which of them read as others (shown.rs).
+idna = "1"
+unicode-normalization = "0.1"
+unicode-script = "0.5"
+unicode-security = "0.1"
 base64 = "0.22"
 mime_guess = "2"
 log = "0.4"

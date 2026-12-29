@@ -217,7 +217,7 @@ ManagerWindow {
                 anchors.fill: parent
                 spacing: 0
                 FactLine { label: "Title:"; value: w.info.title || "" }
-                FactLine { label: "Address:"; value: w.url; copyable: true }
+                FactLine { label: "Address:"; value: Browser.shownUrl(w.url); copyable: true }
                 FactLine { label: "Type:"; value: w.info.type || "" }
                 FactLine { label: "Text encoding:"; value: w.info.encoding || "" }
                 FactLine { label: "Render mode:"; value: w.info.mode === "standards" ? "Standards compliance mode" : w.info.mode === "quirks" ? "Quirks mode" : "" }

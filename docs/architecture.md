@@ -134,6 +134,7 @@ instead (`qml/ExtBridge.qml`).
 | `history`, `bookmarks`, `favicons`, `downloads` | What their names say. Bookmarks use Falkon's format |
 | `session` | The last session, closed tabs and windows, named sessions |
 | `search` | Search engines and address bar input (address or search?) |
+| `shown` | How addresses are shown where the user decides by them (address bar, link under the pointer, a site's questions, popup windows, history): a site's name that reads as another's ("аррӏе.com" in Cyrillic) as `xn--…`, by Unicode's security report (UTS 39) and much like Chromium; nothing invisible, no name and password before the host. `SiteInView.qml` keeps the end of a name longer than the field in view |
 | `sitesettings`, `privacy` | Per-site settings, with what a site was told when it asked to open links of a kind (mailto:, magnet:) and where such links then go, as QtWebEngine keeps neither past the session; tracking parameters and HTTPS upgrades |
 | `adblock`, `html_filters`, `filter_syntax`, `safebrowsing` | The built-in content blocker: filter lists, uBO's scriptlets (`resources/`), the rules Brave's engine drops (HTML filters; others put its way), and what each page gets (`page_plan`), which `WebTab.prepareAdblock` puts in the view's scripts before the page exists; dangerous-site protection |
 | `parental` | Parental controls: the parent password, child profiles and what each is held to, the site filter and its lists, safe search ([parental-controls.md](parental-controls.md)) |

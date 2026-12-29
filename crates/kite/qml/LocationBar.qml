@@ -25,13 +25,11 @@ QQC2.TextField {
 
     function displayUrl(u) {
         if (!u || u === "about:blank" || win.app.isNewTabUrl(u) || u === "kite:start" || win.app.isStartPage(u)) return ""
-        // (Without a name and password before the host: "https://bank.example@evil.example/"
-        // reads as the bank's, and is the other's.)
-        return String(u).replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\/?#@]*@/i, "$1")
+        return Browser.shownUrl(String(u))
     }
-    // An address longer than the field shows its beginning, where the site's name is: a
-    // field set from code scrolls to its end, where a page can write anything.
-    onTextChanged: if (!activeFocus) cursorPosition = 0
+    // An address longer than the field shows the site's name: a field set from code scrolls to
+    // its end, where a page can write anything.
+    SiteInView { id: siteInView; field: field }
 
     text: editing ? text : (tab ? displayUrl(tab.url) : "")
     placeholderText: "Search with " + win.app.setting("general.searchEngine") + " or enter address"
@@ -68,7 +66,7 @@ QQC2.TextField {
     // would drop the selection it is about to copy, and what was typed. The menu gives
     // the focus back when it closes.)
     onActiveFocusChanged: {
-        if (!activeFocus && focusReason !== Qt.PopupFocusReason) { editing = false; popup.close(); cursorPosition = 0 }
+        if (!activeFocus && focusReason !== Qt.PopupFocusReason) { editing = false; popup.close(); siteInView.show() }
     }
     // Qt shows the caret for an input method's event (a preedit) as well as for
     // the focus, but hides it only for the focus; it blinks only with the focus.

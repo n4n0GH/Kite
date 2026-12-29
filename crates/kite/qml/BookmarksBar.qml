@@ -61,7 +61,7 @@ QQC2.ToolBar {
             width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 10)
             onClicked: bar.open(parent.node.url, 0)
             TapHandler { acceptedButtons: Qt.MiddleButton; onTapped: bar.win.openTab(parent.parent.node.url, {background: true}) }
-            QQC2.ToolTip.text: parent.node.title + "\n" + parent.node.url
+            QQC2.ToolTip.text: parent.node.title + "\n" + Browser.shownUrl(parent.node.url || "")
             QQC2.ToolTip.visible: hovered
             QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
         }

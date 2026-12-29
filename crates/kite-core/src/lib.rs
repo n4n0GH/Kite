@@ -54,6 +54,7 @@ pub mod session;
 pub mod settings;
 pub mod settings_index;
 pub mod shared;
+pub mod shown;
 pub mod sitesettings;
 pub mod speech_models;
 pub mod standin;

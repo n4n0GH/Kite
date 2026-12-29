@@ -143,6 +143,9 @@ in December 2026 it goes up to 6.10.
   pictures and media with a preview, to save one by one or all at once, every permission its site
   can be given, and its connection,
   history and cookies. The address bar's site popup lists only what the site is allowed or is using.
+* **Honest addresses:** a site whose name only looks like another's, in letters of another script, is
+  shown by its true name (`xn--…`), and of a name too long for the address bar its end is shown, which
+  says whose site it is.
 * **Cookies and certificates:** stored cookies to look through and remove, by site; certificate
   exceptions to accept one certificate for good, and to take that back (Settings → Privacy).
 * **Privacy:** third-party cookies blocked by default (a site whose sign-in window you used

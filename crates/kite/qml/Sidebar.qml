@@ -91,7 +91,7 @@ QQC2.Pane {
                 height: separator ? 0 : implicitHeight
                 icon.name: modelData.type === "folder" ? "folder-bookmark" : modelData.type === "up" ? "go-up" : root.mode === "history" ? "document-open-recent" : "text-html"
                 text: modelData.title || modelData.url || ""
-                QQC2.ToolTip.text: PlainText.plain(modelData.url || "")
+                QQC2.ToolTip.text: PlainText.plain(Browser.shownUrl(modelData.url || ""))
                 QQC2.ToolTip.visible: hovered && !!modelData.url
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                 onClicked: {

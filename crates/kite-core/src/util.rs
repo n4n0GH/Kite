@@ -142,8 +142,10 @@ pub fn origin_of(url: &str) -> String {
 }
 
 /// An address as lists show it: without https:// (http:// stays, it's worth knowing)
-/// and without the slash of a main page.
+/// and without the slash of a main page; its site's name as [`crate::shown`] has it.
 pub fn display_url(url: &str) -> String {
+    let url = crate::shown::shown_url(url);
+    let url = url.as_str();
     let shown = url.strip_prefix("https://").unwrap_or(url);
     let scheme = shown.find("://").map_or(0, |i| i + 3);
     match shown.strip_suffix('/') {

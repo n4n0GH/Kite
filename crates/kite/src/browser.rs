@@ -1161,6 +1161,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "displayUrl"]
         fn display_url(self: &Browser, url: &QString) -> QString;
+        /// An address whole, as it is to be shown: a site's name that reads as another's in its
+        /// true form ("xn--…"), nothing invisible, no name and password (kite_core::shown).
+        #[qinvokable]
+        #[cxx_name = "shownUrl"]
+        fn shown_url(self: &Browser, url: &QString) -> QString;
 
         // privacy
         #[qinvokable]
@@ -3732,6 +3737,9 @@ impl qobject::Browser {
     }
     fn display_url(&self, url: &QString) -> QString {
         q(kite_core::util::display_url(&url.to_string()))
+    }
+    fn shown_url(&self, url: &QString) -> QString {
+        q(kite_core::shown::shown_url(&url.to_string()))
     }
     fn host_of(&self, url: &QString) -> QString {
         q(kite_core::util::host_of(&url.to_string()))

@@ -1199,7 +1199,7 @@ Item {
                 visible: true
                 type: Kirigami.MessageType.Warning
                 icon.name: "document-open-remote"
-                text: "This page wants to open <b>" + wt.externalPrompt.replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</b> in another app."
+                text: "This page wants to open <b>" + Browser.shownUrl(wt.externalPrompt).replace(/&/g, "&amp;").replace(/</g, "&lt;") + "</b> in another app."
                 actions: [
                     Kirigami.Action { text: "Open"; icon.name: "document-open"; onTriggered: { const u = wt.externalPrompt; wt.externalPrompt = ""; wt.window.openExternal(u) } },
                     Kirigami.Action { text: "Cancel"; icon.name: "dialog-cancel"; onTriggered: wt.externalPrompt = "" }
@@ -1930,8 +1930,8 @@ Item {
     // usual port, otherwise its scheme and port too (http://example.com is not
     // the https site, and its answer shouldn't look like it was).
     function promptOrigin(u) {
-        const m = String(u).match(/^([a-z][a-z0-9+.-]*):\/\/([^\/?#]*)/i)
-        if (!m) return String(u)
+        const shown = Browser.shownUrl(String(u)), m = shown.match(/^([a-z][a-z0-9+.-]*):\/\/([^\/?#]*)/i)
+        if (!m) return shown
         return m[1].toLowerCase() === "https" && !/:\d+$/.test(m[2]) ? m[2] : m[1].toLowerCase() + "://" + m[2]
     }
 
