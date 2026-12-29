@@ -30,6 +30,8 @@ pub struct Page {
 struct Known {
     pages: HashMap<u64, Page>,
     gone: Vec<(Instant, u64, Page)>,
+    /// The process of each page that has ended. No number is given twice.
+    ended: HashMap<u64, u64>,
     spaces: HashMap<u32, u64>,
 }
 
@@ -86,6 +88,12 @@ pub fn page_gone(id: u64) {
     let mut known = write();
     if let Some(page) = known.pages.remove(&id) {
         known.went(id, page);
+        // (Those of processes that have ended: as in `space_is`.)
+        if known.ended.len() % 1024 == 1023 {
+            let there: Vec<u64> = crate::pages().iter().map(|(number, _)| *number).collect();
+            known.ended.retain(|_, of| there.contains(of));
+        }
+        known.ended.insert(id, page.process);
     }
 }
 
@@ -148,8 +156,11 @@ pub fn made(process: u64, space: u32) -> bool {
 pub fn has_page(process: u64, id: u64) -> bool {
     let known = read();
     known.pages.get(&id).is_some_and(|page| page.process == process)
-        // (One it has made, and Kite has not heard of yet; or no more.)
-        || !known.pages.contains_key(&id) && known.spaces.get(&((id >> 32) as u32)) == Some(&process)
+        // (One it has made, and Kite has not heard of yet; or no more. And one that ended: a
+        // shared worker speaks in the name of the page that began it, and may outlive that. It
+        // answered no other page any more once the first one's tab was closed.)
+        || !known.pages.contains_key(&id)
+            && (known.spaces.get(&((id >> 32) as u32)) == Some(&process) || known.ended.get(&id) == Some(&process))
         || known.with_those_gone().any(|(of, page)| of == id && page.process == process)
 }
 
@@ -475,6 +486,11 @@ mod tests {
         assert!(has_view(41, tab) && has_page(41, moved));
         std::thread::sleep(LAST_WORDS);
         assert!(!has_view(41, tab) && !has_page(41, moved) && !is_top_of(41, tab));
+        // One that ended is still its process's, and nobody else's.
+        assert!(has_page(42, moved));
+        page_gone(moved);
+        std::thread::sleep(LAST_WORDS);
+        assert!(has_page(42, moved) && !has_page(41, moved) && !has_page(43, moved) && page_of(42, moved).is_none());
         // Nobody asks here.
         assert!(caller_has_view(1) && caller_may(true, "x"));
     }

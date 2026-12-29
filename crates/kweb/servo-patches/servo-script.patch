@@ -5069,7 +5069,26 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::bindings::codegen::Bindings::AudioScheduledSourceNodeBinding::AudioScheduledSourceNodeMethods;
  use crate::dom::bindings::error::{Error, Fallible};
  use crate::dom::bindings::inheritance::Castable;
-@@ -98,6 +99,7 @@
+@@ -72,13 +73,17 @@
+             )));
+         }
+ 
+-        let this = Trusted::new(self);
++        // (kweb) Lent: a sound without an end kept its page in memory for good.
++        let this = self.global().lend(Trusted::new(self));
+         let task_source = self
+             .global()
+             .task_manager()
+             .dom_manipulation_task_source()
+             .to_sendable();
+         let callback = OnEndedCallback::new(move || {
++            let Some(this) = this.take() else {
++                return;
++            };
+             task_source.queue(task!(ended: move || {
+                 let this = this.root();
+                 this.global().task_manager().dom_manipulation_task_source().queue_simple_event(
+@@ -98,6 +103,7 @@
              .message(AudioNodeMessage::AudioScheduledSourceNode(
                  AudioScheduledSourceNodeMessage::Start(*when),
              ));
@@ -34199,6 +34218,50 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        }
 +    }
 +}
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/document/websocket.rs b/servo-script/dom/document/websocket.rs
+--- a/servo-script/dom/document/websocket.rs
++++ b/servo-script/dom/document/websocket.rs
+@@ -317,7 +317,12 @@
+ 
+         // Step 12. Establish a WebSocket connection given urlRecord, protocols, and client.
+         let ws = WebSocket::new(cx, global, proto, url_record.clone(), dom_action_sender);
+-        let address = Trusted::new(&*ws);
++        // (kweb) Lent: the connection of a page that was left stays for as long as the server likes,
++        // and a worker's task source keeps the page that made the worker.
++        let lent = global.lend((
++            Trusted::new(&*ws),
++            global.task_manager().websocket_task_source().to_sendable(),
++        ));
+ 
+         // https://websockets.spec.whatwg.org/#concept-websocket-establish
+         //
+@@ -339,9 +344,11 @@
+         .cache_mode(CacheMode::NoCache)
+         .redirect_mode(RedirectMode::Error);
+ 
+-        let task_source = global.task_manager().websocket_task_source().to_sendable();
+-        let resource_event_sender =
+-            ProfileGenericCallback::new(move |message| match message.unwrap() {
++        let resource_event_sender = ProfileGenericCallback::new(move |message| {
++            let Some((address, task_source)) = lent.get() else {
++                return;
++            };
++            match message.unwrap() {
+                 WebSocketNetworkEvent::ReportCSPViolations(violations) => {
+                     let task = ReportCSPViolationTask {
+                         websocket: address.clone(),
+@@ -369,8 +376,9 @@
+                 WebSocketNetworkEvent::Close(code, reason) => {
+                     close_the_websocket_connection(address.clone(), &task_source, code, reason);
+                 },
+-            })
+-            .expect("Couldn't create web socket callback.");
++            }
++        })
++        .expect("Couldn't create web socket callback.");
+ 
+         let channels = FetchChannels::WebSocket {
+             event_sender: resource_event_sender,
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/domexception.rs b/servo-script/dom/domexception.rs
 --- a/servo-script/dom/domexception.rs
 +++ b/servo-script/dom/domexception.rs
@@ -44708,7 +44771,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::runtime::job_queue::MicrotaskRunnable;
  use crate::runtime::script_runtime::ThreadSafeJSContext;
  use crate::scripting::fetching_options::ScriptFetchOptions;
-@@ -184,22 +182,16 @@
+@@ -184,21 +182,20 @@
  
      /// The blobs managed by this global, if any.
      blob_state: DomRefCell<HashMapTracedValues<BlobId, BlobInfo, FxBuildHasher>>,
@@ -44732,11 +44795,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
 -    /// <https://w3c.github.io/ServiceWorker/#environment-settings-object-service-worker-object-map>
 -    worker_map: DomRefCell<HashMapTracedValues<ServiceWorkerId, Dom<ServiceWorker>, FxBuildHasher>>,
--
++    /// (kweb) What callbacks elsewhere have of this page or worker.
++    #[no_trace]
++    #[ignore_malloc_size_of = "Weak references"]
++    page_holds: crate::dom::globalscope::pagehold::PageHolds,
+ 
      /// Timers (milliseconds) used by the Console API.
      console_timers: DomRefCell<HashMap<TracedDOMString, Instant>>,
- 
-@@ -283,15 +275,10 @@
+@@ -283,15 +280,10 @@
      #[allow(clippy::vec_box)]
      consumed_rejections: DomRefCell<Vec<Box<Heap<*mut JSObject>>>>,
  
@@ -44756,7 +44822,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      // https://w3c.github.io/performance-timeline/#supportedentrytypes-attribute
      frozen_supported_performance_entry_types: CachedFrozenArray,
-@@ -307,6 +294,11 @@
+@@ -307,6 +299,11 @@
      /// Is considered in a secure context
      inherited_secure_context: Option<bool>,
  
@@ -44768,7 +44834,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified scripts for this window if unminify-js
      /// opt is enabled.
      unminified_js_dir: Option<String>,
-@@ -338,6 +330,9 @@
+@@ -338,6 +335,9 @@
      /// <https://fetch.spec.whatwg.org/#environment-settings-object-fetch-group>
      fetch_group: DomRefCell<FetchGroup>,
  
@@ -44778,7 +44844,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/webappsec-upgrade-insecure-requests/#upgrade-insecure-navigations-set>
      #[no_trace]
      inherited_upgrade_insecure_navigations_set: DomRefCell<HashSet<UpgradeInsecureNavigations>>,
-@@ -348,6 +343,7 @@
+@@ -348,6 +348,7 @@
      pub(crate) fn tear_down(&self) {
          self.fetch_group_mut().terminate(self);
          self.close_event_sources();
@@ -44786,7 +44852,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          if let Some(window) = self.downcast::<Window>() &&
              let Some(cookie_store) = window.cookie_store()
          {
-@@ -355,9 +351,8 @@
+@@ -355,9 +356,8 @@
          }
          self.with_module_map(|module_map| std::mem::take(&mut *module_map.borrow_mut()));
  
@@ -44798,7 +44864,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              let Some(webview_id) = self.webview_id()
          {
              self.font_context()
-@@ -402,8 +397,61 @@
+@@ -402,8 +402,61 @@
          if let Some(worker) = self.downcast::<SharedWorkerGlobalScope>() {
              return Some(worker.webview_id());
          }
@@ -44862,7 +44928,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[allow(clippy::too_many_arguments)]
-@@ -419,7 +467,6 @@
+@@ -419,7 +472,6 @@
          storage_threads: StorageThreads,
          creation_url: ServoUrl,
          top_level_creation_url: Option<ServoUrl>,
@@ -44870,7 +44936,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          inherited_secure_context: Option<bool>,
          inherited_upgrade_insecure_navigations_set: HashSet<UpgradeInsecureNavigations>,
          unminify_js: bool,
-@@ -430,10 +477,10 @@
+@@ -430,10 +482,11 @@
              broadcast_channel_state: DomRefCell::new(BroadcastChannelState::UnManaged),
              constellation_interest_counts: Default::default(),
              blob_state: Default::default(),
@@ -44880,10 +44946,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            service_workers: Default::default(),
              indexeddb: Default::default(),
 -            worker_map: DomRefCell::new(HashMapTracedValues::new_fx()),
++            page_holds: Default::default(),
              console_timers: DomRefCell::new(Default::default()),
              #[cfg(feature = "devtools")]
              devtools_chan,
-@@ -452,14 +499,13 @@
+@@ -452,14 +505,13 @@
              abort_signal_dependents: Default::default(),
              uncaught_rejections: Default::default(),
              consumed_rejections: Default::default(),
@@ -44901,7 +44968,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_js_dir: unminify_js.then(|| unminified_path("unminified-js")),
              byte_length_queuing_strategy_size_function: OnceCell::new(),
              count_queuing_strategy_size_function: OnceCell::new(),
-@@ -467,6 +513,7 @@
+@@ -467,6 +519,7 @@
              import_map: Default::default(),
              resolved_module_set: Default::default(),
              fetch_group: DomRefCell::new(FetchGroup::new(resource_threads_sender)),
@@ -44909,7 +44976,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              inherited_upgrade_insecure_navigations_set: DomRefCell::new(
                  inherited_upgrade_insecure_navigations_set,
              ),
-@@ -502,23 +549,6 @@
+@@ -502,23 +555,6 @@
          }
      }
  
@@ -44933,7 +45000,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn font_context(&self) -> Arc<FontContext> {
          if let Some(worker) = self.downcast::<WorkerGlobalScope>() {
              worker.font_context()
-@@ -529,118 +559,56 @@
+@@ -529,118 +565,56 @@
          }
      }
  
@@ -45093,7 +45160,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Complete the transfer of a message-port.
-@@ -1198,7 +1166,16 @@
+@@ -727,6 +701,20 @@
+         self.perform_an_abort_signal_garbage_collection_checkpoint();
+     }
+ 
++    /// (kweb) For a callback that is kept elsewhere: what it needs of this page or worker, for as
++    /// long as that is there.
++    pub(crate) fn lend<T: Send + 'static>(
++        &self,
++        what: T,
++    ) -> crate::dom::globalscope::pagehold::PageHold<T> {
++        self.page_holds.lend(what)
++    }
++
++    /// (kweb) This page or worker has ended.
++    pub(crate) fn end_page_holds(&self) {
++        self.page_holds.end();
++    }
++
+     /// Remove the routers for ports and broadcast-channels.
+     /// Drain the list of workers.
+     pub(crate) fn remove_web_messaging_and_dedicated_workers_infra(&self) {
+@@ -1198,7 +1186,16 @@
          // Note: we are in the task, and running the relevant steps.
  
          // Let finalTargetPort be the MessagePort in whose port message queue the task now finds itself.
@@ -45111,7 +45199,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Let messageEventTarget be finalTargetPort's message event target.
              let message_event_target = dom_port.upcast();
  
-@@ -1252,7 +1229,8 @@
+@@ -1252,7 +1249,8 @@
                              message_event_target,
                              self,
                              message_clone.handle(),
@@ -45121,7 +45209,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                              None,
                              ports,
                          );
-@@ -1542,7 +1520,6 @@
+@@ -1542,7 +1540,6 @@
          let blob_info = BlobInfo {
              blob_impl,
              tracker: BlobTracker::Blob(WeakRef::new(dom_blob)),
@@ -45129,7 +45217,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
  
          self.track_blob_info(blob_info, blob_id);
-@@ -1555,44 +1532,74 @@
+@@ -1555,44 +1552,74 @@
          let blob_info = BlobInfo {
              blob_impl,
              tracker: BlobTracker::File(WeakRef::new(file)),
@@ -45181,10 +45269,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        blob_state.0.retain(|id, blob_info| {
 +            if kept.contains(id) {
 +                return true;
-+            }
+             }
 +            if let BlobData::File(f) = blob_info.blob_impl.blob_data() {
 +                self.decrement_file_ref(f.get_id());
-             }
++            }
 +            false
          });
      }
@@ -45228,7 +45316,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn decrement_file_ref(&self, id: Uuid) {
-@@ -1668,7 +1675,8 @@
+@@ -1668,7 +1695,8 @@
      /// Note: this is almost a duplicate of `get_blob_bytes`,
      /// tweaked for integration with streams.
      /// TODO: merge with `get_blob_bytes` by way of broader integration with blob streams.
@@ -45238,7 +45326,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let parent = {
              match *self.get_blob_data(blob_id) {
                  BlobData::Sliced(parent, rel_pos) => Some((parent, rel_pos)),
-@@ -1742,77 +1750,76 @@
+@@ -1742,77 +1770,76 @@
          }
      }
  
@@ -45374,7 +45462,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Send a PromoteMemory message to register a new blob URL entry
-@@ -1837,57 +1844,44 @@
+@@ -1837,57 +1864,44 @@
          id
      }
  
@@ -45467,7 +45555,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn send_to_file_manager(&self, msg: FileManagerThreadMsg) {
-@@ -1906,6 +1900,27 @@
+@@ -1906,6 +1920,27 @@
          GlobalScope::read_msg(recv)
      }
  
@@ -45495,7 +45583,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/FileAPI/#blob-get-stream>
      pub(crate) fn get_blob_stream(
          &self,
-@@ -2103,6 +2118,22 @@
+@@ -2103,6 +2138,22 @@
          &self.uncaught_rejections
      }
  
@@ -45518,7 +45606,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn add_consumed_rejection(&self, rejection: HandleObject) {
          self.consumed_rejections
              .borrow_mut()
-@@ -2323,6 +2354,9 @@
+@@ -2323,6 +2374,9 @@
          if let Some(worker) = self.downcast::<PaintWorkletGlobalScope>() {
              return worker.image_cache();
          }
@@ -45528,7 +45616,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          unreachable!();
      }
  
-@@ -2376,6 +2410,9 @@
+@@ -2376,6 +2430,9 @@
              upgrade_insecure_navigations_set: self.upgrade_insecure_navigations_set().clone(),
              has_trustworthy_ancestor_origin: false,
              network_partition_key: None,
@@ -45538,7 +45626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2387,6 +2424,10 @@
+@@ -2387,6 +2444,10 @@
          if let Some(worker) = self.downcast::<WorkerGlobalScope>() {
              return worker.policy_container().clone();
          }
@@ -45549,7 +45637,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          unreachable!();
      }
  
-@@ -2444,6 +2485,10 @@
+@@ -2444,6 +2505,10 @@
          if let Some(worker) = self.downcast::<WorkerGlobalScope>() {
              return worker.policy_container().get_referrer_policy();
          }
@@ -45560,7 +45648,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          unreachable!();
      }
  
-@@ -2484,7 +2529,20 @@
+@@ -2484,7 +2549,20 @@
              Referrer::Client(url)
          } else {
              // Substep 3."client".3. Otherwise, let referrerSource be environment’s creation URL.
@@ -45582,7 +45670,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2552,12 +2610,41 @@
+@@ -2552,12 +2630,41 @@
          error_info: ErrorInfo,
          value: HandleValue,
      ) {
@@ -45627,7 +45715,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ),
          ));
  
-@@ -2571,6 +2658,9 @@
+@@ -2571,6 +2678,9 @@
              }
          });
  
@@ -45637,7 +45725,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 1. Let notHandled be true.
          let mut not_handled = true;
  
-@@ -2893,6 +2983,31 @@
+@@ -2893,6 +3003,31 @@
          }
      }
  
@@ -45669,7 +45757,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Returns the ["current"] global object.
      ///
      /// ["current"]: https://html.spec.whatwg.org/multipage/#current
-@@ -2944,6 +3059,7 @@
+@@ -2944,6 +3079,7 @@
              || {
                  EntryType::VARIANTS
                      .iter()
@@ -45677,7 +45765,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      .map(|t| DOMString::from(t.as_str()))
                      .collect()
              },
-@@ -2955,6 +3071,120 @@
+@@ -2955,6 +3091,120 @@
          self.inherited_secure_context
      }
  
@@ -45798,7 +45886,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#secure-context>
      pub(crate) fn is_secure_context(&self) -> bool {
          // This differs from the specification, but it seems that
-@@ -2989,10 +3219,10 @@
+@@ -2989,10 +3239,10 @@
  
      /// <https://www.w3.org/TR/CSP/#get-csp-of-object>
      pub(crate) fn call_on_csp_list<T, F: FnOnce(&Option<CspList>) -> T>(&self, f: F) -> T {
@@ -45811,7 +45899,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          f(&None)
      }
  
-@@ -3010,68 +3240,6 @@
+@@ -3010,68 +3260,6 @@
          ScriptThread::online()
      }
  
@@ -45880,7 +45968,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn current_group_label(&self) -> Option<DOMString> {
          self.console_group_stack
              .borrow()
-@@ -3120,7 +3288,7 @@
+@@ -3120,7 +3308,7 @@
                  .map(|js| js.get())
                  .collect::<Vec<_>>());
  
@@ -45889,7 +45977,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          structuredclone::read(cx, self, data, retval)?;
  
-@@ -3324,6 +3492,8 @@
+@@ -3324,6 +3512,8 @@
  ) -> DomRoot<GlobalScope> {
      unsafe {
          assert!(!global.is_null());
@@ -45898,7 +45986,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let clasp = get_object_class(global);
          assert_ne!(
              ((*clasp).flags & (JSCLASS_IS_DOMJSCLASS | JSCLASS_IS_GLOBAL)),
-@@ -3337,6 +3507,8 @@
+@@ -3337,6 +3527,8 @@
  #[expect(unsafe_code)]
  unsafe fn global_scope_from_global_static(global: *mut JSObject) -> DomRoot<GlobalScope> {
      assert!(!global.is_null());
@@ -45944,7 +46032,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/globalscope/mod.rs b/servo-script/dom/globalscope/mod.rs
 --- a/servo-script/dom/globalscope/mod.rs
 +++ b/servo-script/dom/globalscope/mod.rs
-@@ -8,6 +8,7 @@
+@@ -8,6 +8,8 @@
  #[expect(clippy::module_inception, reason = "The interface name is GlobalScope")]
  pub(crate) mod globalscope;
  mod listeners;
@@ -45952,6 +46040,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) mod messagechannel;
  pub(crate) mod messageport;
  pub(crate) mod origin;
++pub(crate) mod pagehold;
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/globalscope/origin.rs b/servo-script/dom/globalscope/origin.rs
 --- a/servo-script/dom/globalscope/origin.rs
 +++ b/servo-script/dom/globalscope/origin.rs
@@ -45967,6 +46056,100 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // <https://html.spec.whatwg.org/multipage/#api-for-a-and-area-elements:extract-an-origin>
          if let Ok(area_obj) = root_from_handlevalue::<HTMLAreaElement>(cx, value) {
              area_obj.reinitialize_url(cx.no_gc());
+diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/globalscope/pagehold.rs b/servo-script/dom/globalscope/pagehold.rs
+--- a/servo-script/dom/globalscope/pagehold.rs
++++ b/servo-script/dom/globalscope/pagehold.rs
+@@ -0,0 +1,90 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! (kweb) What a page or worker lends to callbacks that are kept elsewhere.
++//!
++//! A `Trusted` keeps its object from being collected, and with it the whole page it is of. One in
++//! a callback that another thread or process has (a database, a connection, a sound that plays)
++//! did so for as long as the callback was there, often for good: every page that had opened a
++//! database stayed in memory after it was left (GitHub: 80 MB a reload, 2026-12-29). A callback
++//! holds a [`PageHold`] instead, which is empty once the page or worker has ended.
++
++use std::cell::{Cell, RefCell};
++use std::sync::{Arc, Mutex, PoisonError, Weak};
++
++pub(crate) struct PageHold<T>(Arc<Mutex<Option<T>>>);
++
++impl<T> Clone for PageHold<T> {
++    fn clone(&self) -> Self {
++        Self(self.0.clone())
++    }
++}
++
++impl<T> PageHold<T> {
++    /// What was lent, if the page is still there; it is no longer lent then.
++    pub(crate) fn take(&self) -> Option<T> {
++        self.0
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .take()
++    }
++}
++
++impl<T: Clone> PageHold<T> {
++    /// What is lent, if the page is still there.
++    pub(crate) fn get(&self) -> Option<T> {
++        self.0
++            .lock()
++            .unwrap_or_else(PoisonError::into_inner)
++            .clone()
++    }
++}
++
++trait LetGo {
++    fn let_go(&self);
++}
++
++impl<T: Send> LetGo for Mutex<Option<T>> {
++    fn let_go(&self) {
++        let lent = self.lock().unwrap_or_else(PoisonError::into_inner).take();
++        // (Not under the lock: what goes may have something to say itself.)
++        drop(lent);
++    }
++}
++
++/// All that a page or worker has lent.
++#[derive(Default)]
++pub(crate) struct PageHolds {
++    lent: RefCell<Vec<Weak<dyn LetGo>>>,
++    /// At how many to look for those whose callbacks are gone.
++    look_at: Cell<usize>,
++    ended: Cell<bool>,
++}
++
++impl PageHolds {
++    pub(crate) fn lend<T: Send + 'static>(&self, what: T) -> PageHold<T> {
++        // (A script of another page may still have an object of this one.)
++        if self.ended.get() {
++            return PageHold(Arc::new(Mutex::new(None)));
++        }
++        let hold = Arc::new(Mutex::new(Some(what)));
++        let mut lent = self.lent.borrow_mut();
++        if lent.len() >= self.look_at.get().max(32) {
++            lent.retain(|one| one.strong_count() > 0);
++            self.look_at.set(lent.len() * 2);
++        }
++        let weak: Weak<dyn LetGo> = Arc::downgrade(&hold) as Weak<Mutex<Option<T>>>;
++        lent.push(weak);
++        PageHold(hold)
++    }
++
++    /// The page or worker has ended: whoever has a callback of its reaches nothing more.
++    pub(crate) fn end(&self) {
++        self.ended.set(true);
++        let lent = self.lent.take();
++        for one in lent.iter().filter_map(Weak::upgrade) {
++            one.let_go();
++        }
++    }
++}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/highlightregistry.rs b/servo-script/dom/highlightregistry.rs
 --- a/servo-script/dom/highlightregistry.rs
 +++ b/servo-script/dom/highlightregistry.rs
@@ -45982,7 +46165,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/highlight.rs b/servo-script/dom/highlight.rs
 --- a/servo-script/dom/highlight.rs
 +++ b/servo-script/dom/highlight.rs
-@@ -0,0 +1,472 @@
+@@ -0,0 +1,481 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -46029,7 +46212,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +};
 +use crate::dom::bindings::error::{Error, Fallible};
 +use crate::dom::bindings::reflector::DomGlobal;
-+use crate::dom::bindings::root::DomRoot;
++use crate::dom::bindings::root::{Dom, DomRoot};
 +use crate::dom::bindings::str::DOMString;
 +use crate::dom::characterdata::CharacterData;
 +use crate::dom::iterators::ShadowIncluding;
@@ -46041,7 +46224,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub(crate) struct Highlight {
 +    reflector_: Reflector,
 +    #[custom_trace]
-+    ranges: DomRefCell<IndexSet<DomRoot<AbstractRange>>>,
++    ranges: DomRefCell<IndexSet<Dom<AbstractRange>>>,
 +    priority: Cell<i32>,
 +    type_: Cell<HighlightType>,
 +}
@@ -46066,7 +46249,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                cx, value,
 +            )
 +            .map_err(|_| Error::Type(cformat!("A highlight is made of ranges")))?;
-+            ranges.insert(range);
++            ranges.insert(range.as_traced());
 +        }
 +        Ok(reflect_dom_object_with_proto(
 +            cx,
@@ -46108,30 +46291,33 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +impl Setlike for Highlight {
 +    type Key = DomRoot<AbstractRange>;
 +
-+    fn get_index(&self, cx: &mut JSContext, index: u32) -> Option<Self::Key> {
-+        Setlike::get_index(&self.ranges, cx, index)
++    fn get_index(&self, _cx: &mut JSContext, index: u32) -> Option<Self::Key> {
++        self.ranges
++            .borrow()
++            .get_index(index as usize)
++            .map(|range| range.as_rooted())
 +    }
 +
-+    fn size(&self, cx: &mut JSContext) -> u32 {
-+        Setlike::size(&self.ranges, cx)
++    fn size(&self, _cx: &mut JSContext) -> u32 {
++        self.ranges.borrow().len() as u32
 +    }
 +
-+    fn add(&self, cx: &mut JSContext, key: Self::Key) {
-+        Setlike::add(&self.ranges, cx, key);
++    fn add(&self, _cx: &mut JSContext, key: Self::Key) {
++        self.ranges.borrow_mut().insert(key.as_traced());
 +        self.changed();
 +    }
 +
-+    fn has(&self, cx: &mut JSContext, key: Self::Key) -> bool {
-+        Setlike::has(&self.ranges, cx, key)
++    fn has(&self, _cx: &mut JSContext, key: Self::Key) -> bool {
++        self.ranges.borrow().contains(&key.as_traced())
 +    }
 +
-+    fn clear(&self, cx: &mut JSContext) {
-+        Setlike::clear(&self.ranges, cx);
++    fn clear(&self, _cx: &mut JSContext) {
++        self.ranges.borrow_mut().clear();
 +        self.changed();
 +    }
 +
-+    fn delete(&self, cx: &mut JSContext, key: Self::Key) -> bool {
-+        let deleted = Setlike::delete(&self.ranges, cx, key);
++    fn delete(&self, _cx: &mut JSContext, key: Self::Key) -> bool {
++        let deleted = self.ranges.borrow_mut().shift_remove(&key.as_traced());
 +        self.changed();
 +        deleted
 +    }
@@ -46142,7 +46328,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +pub(crate) struct HighlightRegistry {
 +    reflector_: Reflector,
 +    #[custom_trace]
-+    highlights: DomRefCell<IndexMap<DOMString, DomRoot<Highlight>>>,
++    highlights: DomRefCell<IndexMap<DOMString, Dom<Highlight>>>,
 +}
 +
 +impl HighlightRegistry {
@@ -46175,7 +46361,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                    highlight.priority.get(),
 +                    index,
 +                    Atom::from(&*name.str()),
-+                    highlight.clone(),
++                    highlight.as_rooted(),
 +                )
 +            })
 +            .collect();
@@ -46297,34 +46483,40 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    type Key = DOMString;
 +    type Value = DomRoot<Highlight>;
 +
-+    fn get_index(&self, cx: &mut JSContext, index: u32) -> Option<(Self::Key, Self::Value)> {
-+        self.highlights.get_index(cx, index)
++    fn get_index(&self, _cx: &mut JSContext, index: u32) -> Option<(Self::Key, Self::Value)> {
++        self.highlights
++            .borrow()
++            .get_index(index as usize)
++            .map(|(name, highlight)| (name.clone(), highlight.as_rooted()))
 +    }
 +
-+    fn get(&self, cx: &mut JSContext, key: Self::Key) -> Option<Self::Value> {
-+        self.highlights.get(cx, key)
++    fn get(&self, _cx: &mut JSContext, key: Self::Key) -> Option<Self::Value> {
++        self.highlights
++            .borrow()
++            .get(&key)
++            .map(|highlight| highlight.as_rooted())
 +    }
 +
-+    fn size(&self, cx: &mut JSContext) -> u32 {
-+        self.highlights.size(cx)
++    fn size(&self, _cx: &mut JSContext) -> u32 {
++        self.highlights.borrow().len() as u32
 +    }
 +
-+    fn set(&self, cx: &mut JSContext, key: Self::Key, value: Self::Value) {
-+        self.highlights.set(cx, key, value);
++    fn set(&self, _cx: &mut JSContext, key: Self::Key, value: Self::Value) {
++        self.highlights.borrow_mut().insert(key, value.as_traced());
 +        self.changed();
 +    }
 +
-+    fn has(&self, cx: &mut JSContext, key: Self::Key) -> bool {
-+        self.highlights.has(cx, key)
++    fn has(&self, _cx: &mut JSContext, key: Self::Key) -> bool {
++        self.highlights.borrow().contains_key(&key)
 +    }
 +
-+    fn clear(&self, cx: &mut JSContext) {
-+        self.highlights.clear(cx);
++    fn clear(&self, _cx: &mut JSContext) {
++        self.highlights.borrow_mut().clear();
 +        self.changed();
 +    }
 +
-+    fn delete(&self, cx: &mut JSContext, key: Self::Key) -> bool {
-+        let deleted = self.highlights.delete(cx, key);
++    fn delete(&self, _cx: &mut JSContext, key: Self::Key) -> bool {
++        let deleted = self.highlights.borrow_mut().shift_remove(&key).is_some();
 +        self.changed();
 +        deleted
 +    }
@@ -59442,7 +59634,34 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unregister_indexeddb_transaction(&self, txn: &IDBTransaction) {
          let db_name = DBName(String::from(txn.get_db_name()));
          let mut map = self.indexeddb_transactions.borrow_mut();
-@@ -337,16 +349,17 @@
+@@ -208,14 +220,19 @@
+         }
+ 
+         let global = self.global();
+-        let response_listener = Trusted::new(self);
+-
+-        let task_source = global
+-            .task_manager()
+-            .database_access_task_source()
+-            .to_sendable();
++        // (kweb) Lent: the factory keeps the callback, and the callback kept the factory, for good.
++        // And a worker's task source keeps the page that made the worker.
++        let listener = global.lend((
++            Trusted::new(self),
++            global
++                .task_manager()
++                .database_access_task_source()
++                .to_sendable(),
++        ));
+         let callback = GenericCallback::new(move |message| {
+-            let response_listener = response_listener.clone();
++            let Some((response_listener, task_source)) = listener.get() else {
++                return;
++            };
+             let response = match message {
+                 Ok(inner) => inner,
+                 Err(err) => return error!("Error in IndexedDB factory callback {:?}.", err),
+@@ -337,16 +354,17 @@
                  old_version,
              } => {
                  let global = self.global();
@@ -59465,7 +59684,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
                  // Step 10.3: Wait for all of the events to be fired.
                  // Note: backend is at this step; sending a message to continue algo there.
-@@ -380,6 +393,15 @@
+@@ -380,6 +398,15 @@
                  // Step 10.4: fire a version change event named blocked at request with db’s version and version.
                  request.dispatch_blocked(cx, old_version, Some(version));
              },
@@ -59481,7 +59700,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ConnectionMsg::TxnMaybeCommit { db_name, txn } => {
                  let factory = Trusted::new(self);
                  self.global()
-@@ -654,6 +676,16 @@
+@@ -504,7 +531,7 @@
+             .collect();
+         let origin = global.origin().immutable().clone();
+         let Ok(proxy_map) = self.obtain_a_local_storage_bottle_map(&global, origin.clone()) else {
+-            debug_assert!(false, "Failed to obtain a proxy map.");
++            // (kweb) Workers come here too, also when all ends and the storage has gone first.
+             return;
+         };
+         if global
+@@ -654,6 +681,16 @@
          // Step 3: Let p be a new promise.
          let p = Promise::new(cx, &global);
  
@@ -59498,7 +59726,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Note: the option is required to pass the promise to a task from within the generic callback,
          // see #41356
          let mut trusted_promise: Option<TrustedPromise> = Some(TrustedPromise::from(&p));
-@@ -696,7 +728,7 @@
+@@ -696,7 +733,7 @@
          })
          .expect("Could not create databases callback");
  
@@ -65545,7 +65773,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/navigationapi/navigation.rs b/servo-script/dom/navigationapi/navigation.rs
 --- a/servo-script/dom/navigationapi/navigation.rs
 +++ b/servo-script/dom/navigationapi/navigation.rs
-@@ -0,0 +1,1042 @@
+@@ -0,0 +1,1046 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -65587,6 +65815,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use crate::dom::bindings::inheritance::Castable;
 +use crate::dom::bindings::reflector::DomGlobal;
 +use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::globalscope::pagehold::PageHold;
 +use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
 +use crate::dom::bindings::str::{DOMString, USVString};
 +use crate::dom::bindings::structuredclone;
@@ -65655,17 +65884,21 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +/// What follows when a promise that an intercept handler returned settles.
 +#[derive(JSTraceable, MallocSizeOf)]
 +struct HandlerSettled {
-+    navigation: Trusted<Navigation>,
-+    event: Trusted<NavigateEvent>,
++    /// (Lent: a promise that never settles would keep itself, by this, and the page.)
++    #[no_trace]
++    #[ignore_malloc_size_of = "Arc"]
++    of: PageHold<(Trusted<Navigation>, Trusted<NavigateEvent>)>,
 +    fulfilled: bool,
 +}
 +
 +impl Callback for HandlerSettled {
 +    fn callback(&self, cx: &mut CurrentRealm, value: HandleValue) {
-+        let event = self.event.root();
-+        self.navigation
++        let Some((navigation, event)) = self.of.get() else {
++            return;
++        };
++        navigation
 +            .root()
-+            .handler_settled(cx, &event, self.fulfilled, value);
++            .handler_settled(cx, &event.root(), self.fulfilled, value);
 +    }
 +}
 +
@@ -66193,17 +66426,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        };
 +        event.set_pending_handlers(promises.len());
 +        for promise in promises {
++            let of = global.lend((Trusted::new(self), Trusted::new(event)));
 +            let handler = PromiseNativeHandler::new(
 +                cx,
 +                global,
 +                Some(Box::new(HandlerSettled {
-+                    navigation: Trusted::new(self),
-+                    event: Trusted::new(event),
++                    of: of.clone(),
 +                    fulfilled: true,
 +                })),
 +                Some(Box::new(HandlerSettled {
-+                    navigation: Trusted::new(self),
-+                    event: Trusted::new(event),
++                    of,
 +                    fulfilled: false,
 +                })),
 +            );
@@ -71927,13 +72159,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 +
-+use std::sync::Arc;
 +
 +use dom_struct::dom_struct;
 +use embedder_traits::AllowOrDeny;
 +use js::context::JSContext;
 +use js::rust::MutableHandleValue;
-+use parking_lot::Mutex;
 +use script_bindings::reflector::{Reflector, reflect_dom_object};
 +use servo_base::generic_channel::GenericCallback;
 +
@@ -71994,8 +72224,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +
 +/// Settles the promise with what the embedder answers.
 +pub(super) fn ask(global: &GlobalScope, registration: u64, wish: Wish, promise: TrustedPromise) {
-+    let task_source = global.task_manager().dom_manipulation_task_source().to_sendable();
++    // (Lent: an answer that never comes does not keep the page.)
++    let lent = global.lend((promise, global.task_manager().dom_manipulation_task_source().to_sendable()));
 +    let answered = Box::new(move |answer: Answer| {
++        let Some((promise, task_source)) = lent.take() else { return };
 +        task_source.queue(task!(push_answered: move |cx| {
 +            let promise = promise.root(cx);
 +            let global = promise.global();
@@ -72056,10 +72288,10 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // The user is asked for notifications, which is what push messages are for.
 +        let task_source = global.task_manager().dom_manipulation_task_source().to_sendable();
 +        // (The answer comes once, to a function that may be called more often.)
-+        let waiting = Arc::new(Mutex::new(Some((trusted, go_on))));
++        let waiting = global.lend((trusted, go_on));
 +        let answered = waiting.clone();
 +        let asked = GenericCallback::new(move |response: Result<AllowOrDeny, _>| {
-+            let Some((trusted, go_on)) = answered.lock().take() else { return };
++            let Some((trusted, go_on)) = answered.take() else { return };
 +            let response = response.unwrap_or(AllowOrDeny::Deny);
 +            task_source.queue(task!(push_permission: move |cx| {
 +                let promise = trusted.root(cx);
@@ -72073,7 +72305,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            Ok(AsyncPermissionRequest::Settled(state)) => state,
 +            Err(_) => PermissionState::Denied,
 +        };
-+        if let Some((trusted, go_on)) = waiting.lock().take() {
++        if let Some((trusted, go_on)) = waiting.take() {
 +            go_on(cx, &global, trusted, state);
 +        }
 +        promise
@@ -95171,7 +95403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/viewtransition.rs b/servo-script/dom/viewtransition.rs
 --- a/servo-script/dom/viewtransition.rs
 +++ b/servo-script/dom/viewtransition.rs
-@@ -0,0 +1,1124 @@
+@@ -0,0 +1,1131 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -95251,6 +95483,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +use crate::dom::bindings::error::Error;
 +use crate::dom::bindings::inheritance::Castable;
 +use crate::dom::bindings::refcounted::Trusted;
++use crate::dom::globalscope::pagehold::PageHold;
 +use crate::dom::bindings::reflector::DomGlobal;
 +use crate::dom::bindings::root::{Dom, DomRoot};
 +use crate::dom::bindings::str::DOMString;
@@ -95368,15 +95601,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +/// What follows when the promise that a page's callback returned settles.
 +#[derive(JSTraceable, MallocSizeOf)]
 +struct CallbackSettled {
-+    transition: Trusted<ViewTransition>,
++    /// (Lent: a promise that never settles would keep itself, by this, and the page.)
++    #[no_trace]
++    #[ignore_malloc_size_of = "Arc"]
++    transition: PageHold<Trusted<ViewTransition>>,
 +    fulfilled: bool,
 +}
 +
 +impl Callback for CallbackSettled {
 +    fn callback(&self, cx: &mut CurrentRealm, value: HandleValue) {
-+        self.transition
-+            .root()
-+            .callback_settled(cx, self.fulfilled, value);
++        if let Some(transition) = self.transition.get() {
++            transition
++                .root()
++                .callback_settled(cx, self.fulfilled, value);
++        }
 +    }
 +}
 +
@@ -95689,15 +95927,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                }),
 +            None => Promise::new_resolved(cx, &global, ()),
 +        };
++        let lent = global.lend(Trusted::new(self));
 +        let handler = PromiseNativeHandler::new(
 +            cx,
 +            &global,
 +            Some(Box::new(CallbackSettled {
-+                transition: Trusted::new(self),
++                transition: lent.clone(),
 +                fulfilled: true,
 +            })),
 +            Some(Box::new(CallbackSettled {
-+                transition: Trusted::new(self),
++                transition: lent,
 +                fulfilled: false,
 +            })),
 +        );
@@ -120819,7 +121058,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
  /// During loading and parsing, layouts are suppressed to avoid flashing incomplete page
  /// contents.
-@@ -296,6 +307,66 @@
+@@ -296,6 +307,98 @@
      destination: LayoutImageDestination,
  }
  
@@ -120883,10 +121122,42 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    }
 +}
 +
++static WINDOWS_IN_MEMORY: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
++thread_local!(static WINDOWS_OF_THREAD: Cell<usize> = const { Cell::new(0) });
++
++/// (kweb) The windows of this process that are in memory, those of pages that were left too: a
++/// page that something holds on to is found by this (`KWEB_COUNT_WINDOWS`, `script_thread.rs`).
++pub(crate) fn windows_in_memory() -> usize {
++    WINDOWS_IN_MEMORY.load(std::sync::atomic::Ordering::Relaxed)
++}
++
++/// (kweb) Those of this script thread.
++pub(crate) fn windows_of_thread() -> usize {
++    WINDOWS_OF_THREAD.get()
++}
++
++#[derive(MallocSizeOf)]
++struct CountedWindow;
++
++impl CountedWindow {
++    fn new() -> Self {
++        WINDOWS_IN_MEMORY.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++        WINDOWS_OF_THREAD.set(WINDOWS_OF_THREAD.get() + 1);
++        Self
++    }
++}
++
++impl Drop for CountedWindow {
++    fn drop(&mut self) {
++        WINDOWS_IN_MEMORY.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
++        let _ = WINDOWS_OF_THREAD.try_with(|count| count.set(count.get().saturating_sub(1)));
++    }
++}
++
  #[dom_struct]
  pub(crate) struct Window {
      globalscope: GlobalScope,
-@@ -310,6 +381,10 @@
+@@ -310,6 +413,10 @@
      #[no_trace]
      #[conditional_malloc_size_of]
      webview_state: Rc<WebViewState>,
@@ -120897,7 +121168,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      script_chan: Sender<MainThreadScriptMsg>,
      #[no_trace]
      #[ignore_malloc_size_of = "TODO: Add MallocSizeOf support to layout"]
-@@ -363,6 +438,16 @@
+@@ -363,6 +470,16 @@
      #[no_trace]
      parent_info: Option<PipelineId>,
  
@@ -120914,7 +121185,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Global static data related to the DOM.
      dom_static: GlobalStaticData,
  
-@@ -374,6 +459,10 @@
+@@ -374,6 +491,10 @@
      #[no_trace]
      viewport_details: Cell<ViewportDetails>,
  
@@ -120925,7 +121196,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A handle for communicating messages to the bluetooth thread.
      #[no_trace]
      #[cfg(feature = "bluetooth")]
-@@ -388,6 +477,37 @@
+@@ -388,6 +509,37 @@
      #[no_trace]
      layout_blocker: Cell<LayoutBlocker>,
  
@@ -120963,7 +121234,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The current state of the window object
      current_state: Cell<WindowState>,
  
-@@ -413,6 +533,93 @@
+@@ -413,6 +565,93 @@
      /// layout, they also add an etry to [`Self::pending_layout_images`].
      #[no_trace]
      pending_image_callbacks: DomRefCell<FxHashMap<PendingImageId, Vec<PendingImageCallback>>>,
@@ -121057,7 +121328,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
      /// All of the elements that have an outstanding image request that was
      /// initiated by layout during a reflow. They are stored in the [`ScriptThread`]
-@@ -429,6 +636,19 @@
+@@ -429,6 +668,19 @@
          HashMapTracedValues<PendingImageRasterizationKey, Vec<Dom<Node>>, FxBuildHasher>,
      >,
  
@@ -121077,7 +121348,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Directory to store unminified css for this window if unminify-css
      /// opt is enabled.
      unminified_css_dir: DomRefCell<Option<String>>,
-@@ -441,6 +661,24 @@
+@@ -441,6 +693,28 @@
      /// <https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet>
      paint_worklet: MutNullableDom<Worklet>,
  
@@ -121099,10 +121370,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (kweb) Edits in its editable content, to undo (`dom/document/undo.rs`).
 +    undo_history: crate::dom::document::undo::UndoHistory,
 +
++    /// (kweb) Counted while it is in memory (`windows_in_memory`).
++    #[no_trace]
++    counted: CountedWindow,
++
      /// Flag to identify whether mutation observers are present(true)/absent(false)
      exists_mut_observer: Cell<bool>,
  
-@@ -454,6 +692,16 @@
+@@ -454,6 +728,16 @@
      #[conditional_malloc_size_of]
      user_scripts: Rc<Vec<UserScript>>,
  
@@ -121119,7 +121394,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Window's GL context from application
      #[no_trace]
      player_context: WindowGLContext,
-@@ -463,6 +711,11 @@
+@@ -463,6 +747,11 @@
      /// no longer active or when the `WebView` that contains them is hidden.
      throttled: Cell<bool>,
  
@@ -121131,7 +121406,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// A shared marker for the validity of any cached layout values. A value of true
      /// indicates that any such values remain valid; any new layout that invalidates
      /// those values will cause the marker to be set to false.
-@@ -493,6 +746,34 @@
+@@ -493,6 +782,34 @@
      /// <https://drafts.csswg.org/cssom-view/#dom-window-visualviewport>
      visual_viewport: MutNullableDom<VisualViewport>,
  
@@ -121166,7 +121441,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// [`VisualViewport`] dimension changed and we need to process it on the next tick.
      has_changed_visual_viewport_dimension: Cell<bool>,
  
-@@ -525,6 +806,11 @@
+@@ -525,6 +842,11 @@
  }
  
  impl Window {
@@ -121178,7 +121453,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn script_thread(&self) -> Rc<ScriptThread> {
          Weak::upgrade(&self.weak_script_thread)
              .expect("Weak reference should always be upgradable when a ScriptThread is running")
-@@ -534,6 +820,11 @@
+@@ -534,6 +856,11 @@
          self.webview_state.id
      }
  
@@ -121190,8 +121465,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn webview_state(&self) -> Rc<WebViewState> {
          self.webview_state.clone()
      }
-@@ -576,6 +867,12 @@
+@@ -574,8 +901,16 @@
+ 
+     fn clear_js_runtime_common(&self) {
          self.stop_geolocation_watches();
++        // (kweb) What callbacks elsewhere have of this page would keep it in memory.
++        self.as_global_scope().end_page_holds();
          self.as_global_scope()
              .remove_web_messaging_and_dedicated_workers_infra();
 +        // (kweb) And the shared workers this window owns are no longer its.
@@ -121203,7 +121482,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.current_state.set(WindowState::Zombie);
          self.as_global_scope()
              .task_manager()
-@@ -599,6 +896,34 @@
+@@ -599,6 +934,34 @@
          }
      }
  
@@ -121238,7 +121517,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The `Geolocation` object of this `Window`'s `Navigator`.
      pub(crate) fn maybe_geolocation(&self) -> Option<DomRoot<Geolocation>> {
          self.navigator.get()?.maybe_geolocation()
-@@ -647,6 +972,13 @@
+@@ -647,6 +1010,13 @@
          self.parent_info
      }
  
@@ -121252,7 +121531,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn new_script_pair(&self) -> (ScriptEventLoopSender, ScriptEventLoopReceiver) {
          let (sender, receiver) = unbounded();
          (
-@@ -773,7 +1105,7 @@
+@@ -773,7 +1143,7 @@
              cx,
              self,
              WorkletGlobalScopeType::Paint,
@@ -121261,7 +121540,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          )
      }
  
-@@ -789,13 +1121,53 @@
+@@ -789,13 +1159,53 @@
          id: PendingImageId,
          callback: impl Fn(PendingImageResponse, &mut JSContext) + 'static,
      ) {
@@ -121316,7 +121595,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              is_new
          };
  
-@@ -844,6 +1216,14 @@
+@@ -844,6 +1254,14 @@
          no_gc: &NoGC,
          response: RasterizationCompleteResponse,
      ) {
@@ -121331,7 +121610,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut images = self.pending_images_for_rasterization.borrow_mut();
          let nodes = images.entry((response.image_id, response.requested_size));
          let nodes = match nodes {
-@@ -856,6 +1236,30 @@
+@@ -856,6 +1274,30 @@
          nodes.remove();
      }
  
@@ -121362,7 +121641,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn pending_image_notification(
          &self,
          response: PendingImageResponse,
-@@ -879,16 +1283,39 @@
+@@ -879,16 +1321,39 @@
              ImageResponse::MetadataLoaded(_) => {},
              ImageResponse::Loaded(_, _) | ImageResponse::FailedToLoadOrDecode => {
                  callbacks.remove();
@@ -121403,7 +121682,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn userscripts(&self) -> &[UserScript] {
          &self.user_scripts
      }
-@@ -930,6 +1357,11 @@
+@@ -930,6 +1395,11 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#nav-stop>
@@ -121415,7 +121694,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn stop_loading(&self, cx: &mut JSContext) {
          // 1. Let document be navigable's active document.
          let document = self.Document();
-@@ -1007,19 +1439,34 @@
+@@ -1007,19 +1477,34 @@
          // Step 2: If window's relevant settings object's origin and window's relevant settings
          // object's top-level origin are not same origin-domain, then return true.
          //
@@ -121456,7 +121735,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 5: Return false.
          false
-@@ -1048,7 +1495,39 @@
+@@ -1048,7 +1533,39 @@
          self.script_thread().perform_a_microtask_checkpoint(cx);
      }
  
@@ -121496,7 +121775,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn request_client(&self, no_gc: Option<&NoGC>) -> RequestClient {
          // Step 1.2.2. If global is a Window object and global’s navigable is not null,
          // then set request’s traversable for user prompts to global’s navigable’s traversable navigable.
-@@ -1092,6 +1571,7 @@
+@@ -1092,6 +1609,7 @@
                  .clone(),
              has_trustworthy_ancestor_origin,
              network_partition_key,
@@ -121504,7 +121783,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -1149,6 +1629,29 @@
+@@ -1149,6 +1667,29 @@
      }
  }
  
@@ -121534,7 +121813,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  #[derive(Debug, MallocSizeOf)]
  pub(crate) struct FontCspHandler {
      pub(crate) task_source: SendableTaskSource,
-@@ -1324,28 +1827,21 @@
+@@ -1324,28 +1865,21 @@
          // Step 6: If userPromptHandler is "none", then:
          //  1. Show message to the user, treating U+000A LF as a line break.
          //  2. Optionally, pause while waiting for the user to acknowledge the message.
@@ -121569,7 +121848,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // If the receiver is closed, we assume the dialog was cancelled.
              debug!("Alert dialog was cancelled or failed to show.");
              AlertResponse::Ok
-@@ -1380,6 +1876,7 @@
+@@ -1380,6 +1914,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Confirm {
              id: self.Document().embedder_controls().next_control_id(),
@@ -121577,7 +121856,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              response_sender: sender,
          };
-@@ -1400,7 +1897,11 @@
+@@ -1400,7 +1935,11 @@
          // TODO: Implement WebDriver BiDi and handle these steps.
          //
          // Step 10: Return accepted.
@@ -121590,7 +121869,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Ok(ConfirmResponse::Ok) => true,
              Ok(ConfirmResponse::Cancel) => false,
              Err(_) => {
-@@ -1431,6 +1932,7 @@
+@@ -1431,6 +1970,7 @@
              ProfiledGenericChannel::channel(self.global().time_profiler_chan().clone()).unwrap();
          let dialog = SimpleDialogRequest::Prompt {
              id: self.Document().embedder_controls().next_control_id(),
@@ -121598,7 +121877,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              message: String::from(message),
              default: String::from(default),
              response_sender: sender,
-@@ -1455,7 +1957,11 @@
+@@ -1455,7 +1995,11 @@
          // TODO: Add support for WebDriver BiDi.
          //
          // Step 11: Return result.
@@ -121611,7 +121890,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              Ok(PromptResponse::Ok(input)) => Some(input.into()),
              Ok(PromptResponse::Cancel) => None,
              Err(_) => {
-@@ -1549,6 +2055,7 @@
+@@ -1549,6 +2093,7 @@
          if value.is_null() {
              if let Some(proxy) = self.window_proxy.get() {
                  proxy.disown();
@@ -121619,7 +121898,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
              return Ok(());
          }
-@@ -1586,6 +2093,10 @@
+@@ -1586,6 +2131,10 @@
          if window_proxy.is_closing() {
              return;
          }
@@ -121630,7 +121909,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Note: check the length of the "session history", as opposed to the joint session history?
          // see https://github.com/whatwg/html/issues/3734
          if let Ok(history_length) = self.History(cx).GetLength() {
-@@ -1629,6 +2140,16 @@
+@@ -1629,6 +2178,16 @@
          self.Document().history(cx)
      }
  
@@ -121647,7 +121926,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://w3c.github.io/IndexedDB/#factory-interface>
      fn IndexedDB(&self, cx: &mut JSContext) -> DomRoot<IDBFactory> {
          self.upcast::<GlobalScope>().ensure_indexeddb_factory(cx)
-@@ -1667,9 +2188,7 @@
+@@ -1667,9 +2226,7 @@
          // with this's relevant settings object and "sessionStorage".
          // Step 3. If map is failure, then throw a "SecurityError" DOMException.
          if !self.origin().is_tuple() {
@@ -121658,7 +121937,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 4. Let storage be a new Storage object whose map is map.
-@@ -1683,20 +2202,22 @@
+@@ -1683,20 +2240,22 @@
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-localstorage>
@@ -121686,7 +121965,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          // Step 4. Let storage be a new Storage object whose map is map.
-@@ -1706,7 +2227,7 @@
+@@ -1706,7 +2265,7 @@
          self.local_storage.set(Some(&storage));
  
          // Step 6. Return storage.
@@ -121695,7 +121974,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://cookiestore.spec.whatwg.org/#Window>
-@@ -1742,7 +2263,9 @@
+@@ -1742,7 +2301,9 @@
              return None;
          }
          // Step 7.
@@ -121706,7 +121985,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#dom-reporterror>
-@@ -1930,6 +2453,11 @@
+@@ -1930,6 +2491,11 @@
      // https://html.spec.whatwg.org/multipage/#windoweventhandlers
      window_event_handlers!();
  
@@ -121718,7 +121997,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://developer.mozilla.org/en-US/docs/Web/API/Window/screen>
      fn Screen(&self, cx: &mut JSContext) -> DomRoot<Screen> {
          self.screen.or_init(|| Screen::new(cx, self))
-@@ -1947,6 +2475,199 @@
+@@ -1947,6 +2513,199 @@
          Some(self.get_or_init_visual_viewport(cx))
      }
  
@@ -121918,7 +122197,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-windowbase64-btoa>
      fn Btoa(&self, btoa: DOMString) -> Fallible<DOMString> {
          base64_btoa(btoa)
-@@ -2079,6 +2800,57 @@
+@@ -2079,6 +2838,57 @@
          let mut is_null = false;
  
          // Step 3: If pseudoElt is provided, is not the empty string, and starts with a colon, then:
@@ -121976,7 +122255,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let pseudo = pseudo
              .filter(|pseudo| pseudo.starts_with(':'))
              .and_then(|pseudo| {
-@@ -2232,7 +3004,10 @@
+@@ -2232,7 +3042,10 @@
          options.top.replace(y + self.ScrollY(cx) as f64);
  
          // Step 5: Act as if the scroll() method was invoked with options as the only argument.
@@ -121988,7 +122267,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scrollby>
-@@ -2301,6 +3076,15 @@
+@@ -2301,6 +3114,15 @@
          self.client_window().min.x
      }
  
@@ -122004,7 +122283,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://drafts.csswg.org/cssom-view/#ref-for-dom-window-screenleft>
      fn ScreenLeft(&self) -> i32 {
          self.client_window().min.x
-@@ -2386,6 +3170,8 @@
+@@ -2386,6 +3208,8 @@
      fn SetName(&self, name: DOMString) {
          if let Some(proxy) = self.undiscarded_window_proxy() {
              proxy.set_name(&name);
@@ -122013,7 +122292,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -2418,6 +3204,20 @@
+@@ -2418,6 +3242,20 @@
          self.as_global_scope().is_secure_context()
      }
  
@@ -122034,7 +122313,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-window-nameditem>
      fn NamedGetter(&self, cx: &mut JSContext, name: DOMString) -> Option<NamedPropertyValue> {
          if name.is_empty() {
-@@ -2567,7 +3367,7 @@
+@@ -2567,7 +3405,7 @@
          transfer: CustomAutoRooterGuard<Vec<*mut JSObject>>,
      ) -> ErrorResult {
          // Step 1-2, 6-8.
@@ -122043,7 +122322,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 3-5.
          let target_origin = match target_origin.0[..].as_ref() {
-@@ -2585,6 +3385,41 @@
+@@ -2585,6 +3423,41 @@
      }
  
      // https://drafts.css-houdini.org/css-paint-api-1/#paint-worklet
@@ -122085,7 +122364,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn paint_worklet(&self, cx: &mut JSContext) -> DomRoot<Worklet> {
          self.paint_worklet.or_init(|| self.new_paint_worklet(cx))
      }
-@@ -2592,6 +3427,11 @@
+@@ -2592,6 +3465,14 @@
      pub(crate) fn clear_js_runtime(&self) {
          self.clear_js_runtime_common();
  
@@ -122094,10 +122373,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        // when it was back, using a blob it had ended the tab.
 +        self.as_global_scope().clean_up_all_file_resources();
 +
++        // (kweb) And its timers: `AbortSignal.timeout()` kept it until its time was up.
++        self.with_timers(|timers| timers.clear());
++
          // Clean up any active promises
          // https://github.com/servo/servo/issues/15318
          self.Document().teardown_custom_element_registry();
-@@ -2613,6 +3453,7 @@
+@@ -2613,6 +3494,7 @@
          // Callbacks may contain `Trusted` references, which are rooted and would
          // prevent the window from being GCed.
          self.pending_image_callbacks.borrow_mut().clear();
@@ -122105,7 +122387,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://drafts.csswg.org/cssom-view/#dom-window-scroll>
-@@ -2688,11 +3529,499 @@
+@@ -2688,11 +3570,499 @@
          x: f32,
          y: f32,
          scroll_id: ExternalScrollId,
@@ -122607,7 +122889,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 2. Resolve all pending scroll Promises whose scroll container is box with
          // an interrupted scroll result.
-@@ -2718,10 +4047,10 @@
+@@ -2718,10 +4088,10 @@
              cx,
              ReflowGoal::UpdateScrollNode(scroll_id, Vector2D::new(x, y)),
          );
@@ -122622,7 +122904,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Step 6. Wait until either the position has finished updating, or scrollPromise
          // has been resolved.
-@@ -2797,9 +4126,7 @@
+@@ -2797,9 +4167,7 @@
          // layouts (for queries and scrolling) are not blocked, as they do not display
          // anything and script expects the layout to be up-to-date after they run.
          let pipeline_id = self.pipeline_id();
@@ -122633,7 +122915,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              debug!("Suppressing pre-load-event reflow pipeline {pipeline_id}");
              return Default::default();
          }
-@@ -2835,11 +4162,13 @@
+@@ -2835,11 +4203,13 @@
                  document.dirty_all_nodes(cx.no_gc());
              }
  
@@ -122649,7 +122931,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  .or_else(|| document.GetDocumentElement())
                  .map(|root| root.upcast::<Node>().to_trusted_node_address());
  
-@@ -2847,6 +4176,7 @@
+@@ -2847,6 +4217,7 @@
                  reason: restyle_reason,
                  dirty_root,
                  stylesheets_changed,
@@ -122657,7 +122939,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  pending_restyles,
              })
          } else {
-@@ -2857,7 +4187,7 @@
+@@ -2857,7 +4228,7 @@
          // layout runs, so that the map can gather their elements in DOM order.
          document.id_map().resolve_all(cx.no_gc(), document.upcast());
  
@@ -122666,7 +122948,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let should_update_accessibility_tree = matches!(
              reflow_goal,
              ReflowGoal::UpdateTheRendering | ReflowGoal::LayoutQuery(QueryMsg::AccessKitNodeQuery)
-@@ -2883,7 +4213,24 @@
+@@ -2883,7 +4254,24 @@
                  None
              };
  
@@ -122691,7 +122973,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let reflow = ReflowRequest {
              document: document.upcast::<Node>().to_trusted_node_address(),
              epoch: document.current_rendering_epoch(),
-@@ -2892,11 +4239,21 @@
+@@ -2892,11 +4280,21 @@
              origin: self.origin().immutable().clone(),
              reflow_goal,
              animation_timeline_value: document.current_animation_timeline_value(),
@@ -122714,7 +122996,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              halt_lcp: self.has_dispatched_scroll_event.get() ||
                  self.has_dispatched_input_event.get(),
              paint_timing_eligible: document.paint_timing_eligible(),
-@@ -2904,9 +4261,35 @@
+@@ -2904,9 +4302,35 @@
              document_context,
              accessibility,
              new_top_layer: document.overlay_handler().top_layer_opaque_nodes(),
@@ -122751,7 +123033,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return Default::default();
          };
  
-@@ -2921,11 +4304,36 @@
+@@ -2921,11 +4345,36 @@
          self.handle_new_or_removed_web_fonts_post_reflow(cx, reflow_result.changed_web_fonts);
  
          self.handle_pending_images_post_reflow(
@@ -122790,7 +123072,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          if let Some(candidate) = reflow_result.lcp_candidate {
              self.process_lcp_candidate_post_reflow(candidate, &document);
-@@ -2938,7 +4346,17 @@
+@@ -2938,7 +4387,17 @@
              );
          }
  
@@ -122809,7 +123091,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              document
                  .iframes()
                  .handle_new_iframe_sizes_after_layout(cx, self, iframe_sizes);
-@@ -2946,6 +4364,61 @@
+@@ -2946,6 +4405,61 @@
  
          document.update_animations_post_reflow();
  
@@ -122871,7 +123153,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          (
              reflow_result.reflow_phases_run,
              reflow_result.reflow_statistics,
-@@ -3022,7 +4495,7 @@
+@@ -3022,7 +4536,7 @@
          // and it started more than `INITIAL_REFLOW_DELAY` ago.
          if !matches!(
              self.layout_blocker.get(),
@@ -122880,7 +123162,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ) {
              return;
          }
-@@ -3041,6 +4514,19 @@
+@@ -3041,6 +4555,19 @@
  
          self.layout_blocker
              .set(LayoutBlocker::Parsing(Instant::now()));
@@ -122900,7 +123182,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Inform the [`Window`] that layout is allowed either because `load` has happened
-@@ -3078,7 +4564,8 @@
+@@ -3078,7 +4605,8 @@
      }
  
      pub(crate) fn layout_blocked(&self) -> bool {
@@ -122910,7 +123192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn flush_ancestor_layouts_if_necessary(&self, cx: &mut JSContext) {
-@@ -3132,6 +4619,55 @@
+@@ -3132,6 +4660,55 @@
          );
      }
  
@@ -122966,7 +123248,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_font_style_query(
          &self,
          cx: &mut JSContext,
-@@ -3189,14 +4725,26 @@
+@@ -3189,14 +4766,26 @@
      /// This is used for things like `IntersectionObserver` which should observe the value
      /// from the most recent reflow, but do not need it to reflect the current state of
      /// the DOM / style.
@@ -122994,7 +123276,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          layout.query_box_area(
              node.to_trusted_node_address(),
              area,
-@@ -3212,6 +4760,9 @@
+@@ -3212,6 +4801,9 @@
          exclude_transform_and_inline: bool,
      ) -> Option<Rect<Au, CSSPixel>> {
          self.layout_reflow(cx, QueryMsg::BoxArea);
@@ -123004,7 +123286,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.box_area_query_without_reflow(node, area, exclude_transform_and_inline)
      }
  
-@@ -3222,13 +4773,57 @@
+@@ -3222,13 +4814,57 @@
          area: BoxAreaType,
      ) -> CSSPixelRectVec {
          self.layout_reflow(cx, QueryMsg::BoxAreas);
@@ -123062,7 +123344,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.layout
              .borrow()
              .query_client_rect(node.to_trusted_node_address())
-@@ -3256,6 +4851,9 @@
+@@ -3256,6 +4892,9 @@
          node: Option<&Node>,
      ) -> Rect<i32, CSSPixel> {
          self.layout_reflow(cx, QueryMsg::ScrollingAreaOrOffsetQuery);
@@ -123072,7 +123354,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.layout
              .borrow()
              .query_scrolling_area(node.map(Node::to_trusted_node_address))
-@@ -3316,6 +4914,30 @@
+@@ -3316,6 +4955,30 @@
          self.perform_a_scroll(cx, x, y, scroll_id, behavior, Some(element));
      }
  
@@ -123103,7 +123385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn resolved_style_query(
          &self,
          element: TrustedNodeAddress,
-@@ -3326,6 +4948,9 @@
+@@ -3326,6 +4989,9 @@
  
          let document = self.Document();
          let animations = document.animation_manager().sets();
@@ -123113,7 +123395,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          DOMString::from(self.layout.borrow().query_resolved_style(
              element,
              pseudo,
-@@ -3366,6 +4991,9 @@
+@@ -3366,6 +5032,9 @@
          node: &Node,
      ) -> (Option<DomRoot<Element>>, Rect<Au, CSSPixel>) {
          self.layout_reflow(cx, QueryMsg::OffsetParentQuery);
@@ -123123,7 +123405,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let response = self
              .layout
              .borrow()
-@@ -3476,6 +5104,41 @@
+@@ -3476,6 +5145,41 @@
          self.layout().hit_test(flags, point)
      }
  
@@ -123165,7 +123447,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn query_effective_overflow(
          &self,
          cx: &mut JSContext,
-@@ -3515,7 +5178,10 @@
+@@ -3515,7 +5219,10 @@
          point_in_frame: Point2D<f32, CSSPixel>,
      ) -> Option<HitTestResult> {
          let result = self.elements_from_point_query(cx, flags, point_in_frame.cast_unit());
@@ -123177,7 +123459,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          let point_relative_to_initial_containing_block =
              point_in_frame + self.scroll_offset(cx).cast_unit();
-@@ -3526,18 +5192,86 @@
+@@ -3526,18 +5233,86 @@
              let address = UntrustedNodeAddress(node.0 as *const c_void);
              unsafe { from_untrusted_node_address(address) }
          };
@@ -123269,7 +123551,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn init_window_proxy(&self, window_proxy: &WindowProxy) {
          assert!(
              self.window_proxy
-@@ -3572,6 +5306,17 @@
+@@ -3572,6 +5347,17 @@
          unsafe { SetRealmPrincipals(realm, new_principals.as_raw()) };
      }
  
@@ -123287,7 +123569,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn load_data_for_document(
          &self,
          url: ServoUrl,
-@@ -3594,7 +5339,8 @@
+@@ -3594,7 +5380,8 @@
              url,
              source_document.about_base_url(),
              Some(pipeline_id),
@@ -123297,7 +123579,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              source_document.get_referrer_policy(),
              secure_context,
              Some(source_document.insecure_requests_policy()),
-@@ -3607,6 +5353,13 @@
+@@ -3607,6 +5394,13 @@
      /// Handle a potential change to the [`ViewportDetails`] of this [`Window`],
      /// triggering a reflow if any change occurred.
      pub(crate) fn set_viewport_details(&self, viewport_details: ViewportDetails) {
@@ -123311,7 +123593,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          self.viewport_details.set(viewport_details);
          if !self.layout_mut().set_viewport_details(viewport_details) {
              return;
-@@ -3619,6 +5372,66 @@
+@@ -3619,6 +5413,66 @@
          self.viewport_details.get()
      }
  
@@ -123378,7 +123660,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn get_or_init_visual_viewport(
          &self,
          cx: &mut JSContext,
-@@ -3753,6 +5566,143 @@
+@@ -3753,6 +5607,143 @@
          self.parent_info.is_none()
      }
  
@@ -123522,7 +123804,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Layout viewport part of:
      /// <https://drafts.csswg.org/cssom-view/#document-run-the-resize-steps>
      ///
-@@ -3868,6 +5818,28 @@
+@@ -3868,6 +5859,28 @@
          self.throttled.get()
      }
  
@@ -123551,7 +123833,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unminified_css_dir(&self) -> Option<String> {
          self.unminified_css_dir.borrow().clone()
      }
-@@ -3876,14 +5848,15 @@
+@@ -3876,14 +5889,15 @@
          &self.local_script_source
      }
  
@@ -123571,7 +123853,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn set_last_activation_timestamp(&self, time: UserActivationTimestamp) {
          self.last_activation_timestamp.set(time);
      }
-@@ -3929,34 +5902,75 @@
+@@ -3929,34 +5943,75 @@
          cx: &mut JSContext,
          changed_web_fonts: WebFontSetDifference,
      ) {
@@ -123657,7 +123939,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Resolve the LCP candidate OpaqueNode to a DOM Element and store it on the document.
-@@ -4014,10 +6028,8 @@
+@@ -4014,10 +6069,8 @@
      #[expect(unsafe_code)]
      fn handle_pending_images_post_reflow(
          &self,
@@ -123668,7 +123950,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      ) {
          let pipeline_id = self.pipeline_id();
          let image_cache = self.image_cache();
-@@ -4077,12 +6089,142 @@
+@@ -4077,12 +6130,142 @@
              }
          }
  
@@ -123816,7 +124098,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      #[expect(unsafe_code)]
-@@ -4229,7 +6371,6 @@
+@@ -4229,7 +6412,6 @@
          local_script_source: Option<String>,
          user_scripts: Rc<Vec<UserScript>>,
          player_context: WindowGLContext,
@@ -123824,7 +124106,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          inherited_secure_context: Option<bool>,
          inherited_upgrade_insecure_navigations_set: HashSet<UpgradeInsecureNavigations>,
          weak_script_thread: Weak<ScriptThread>,
-@@ -4239,8 +6380,14 @@
+@@ -4239,8 +6421,14 @@
              script_chan: control_chan,
          };
  
@@ -123839,7 +124121,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              globalscope: GlobalScope::new_inherited(
                  #[cfg(feature = "devtools")]
                  devtools_chan,
-@@ -4252,8 +6399,6 @@
+@@ -4252,8 +6440,6 @@
                  storage_threads,
                  creation_url,
                  Some(top_level_creation_url),
@@ -123848,7 +124130,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  inherited_secure_context,
                  inherited_upgrade_insecure_navigations_set,
                  unminify_js,
-@@ -4276,6 +6421,7 @@
+@@ -4276,6 +6462,7 @@
              cookie_store: Default::default(),
              status: DomRefCell::new(DOMString::new().traced()),
              parent_info,
@@ -123856,7 +124138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              dom_static: GlobalStaticData::new(),
              js_runtime: DomRefCell::new(Some(runtime)),
              #[cfg(feature = "bluetooth")]
-@@ -4285,7 +6431,17 @@
+@@ -4285,7 +6472,17 @@
              unhandled_resize_event: Default::default(),
              viewport_details_at_last_resize_steps: Cell::new(viewport_details),
              viewport_details: Cell::new(viewport_details),
@@ -123874,7 +124156,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              current_state: Cell::new(WindowState::Alive),
              #[cfg(feature = "devtools")]
              devtools_marker_sender: Default::default(),
-@@ -4300,8 +6456,35 @@
+@@ -4300,8 +6497,35 @@
              #[cfg(feature = "webxr")]
              webxr_registry,
              pending_image_callbacks: Default::default(),
@@ -123910,7 +124192,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              unminified_css_dir: DomRefCell::new(if unminify_css {
                  Some(unminified_path("unminified-css"))
              } else {
-@@ -4310,11 +6493,23 @@
+@@ -4310,11 +6534,24 @@
              local_script_source,
              test_worklet: Default::default(),
              paint_worklet: Default::default(),
@@ -123922,6 +124204,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            spelling: Default::default(),
 +            reader: Default::default(),
 +            undo_history: Default::default(),
++            counted: CountedWindow::new(),
              exists_mut_observer: Cell::new(false),
              paint_api,
              user_scripts,
@@ -123934,7 +124217,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              layout_marker: DomRefCell::new(Rc::new(Cell::new(true))),
              current_event: MutNullableDom::new(None),
              trusted_types: Default::default(),
-@@ -4324,6 +6519,14 @@
+@@ -4324,6 +6561,14 @@
              script_window_proxies: ScriptThread::window_proxies(),
              has_pending_screenshot_readiness_request: Default::default(),
              visual_viewport: Default::default(),
@@ -123949,7 +124232,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              weak_script_thread,
              has_changed_visual_viewport_dimension: Default::default(),
              pending_media_query_evaluation: Default::default(),
-@@ -4598,6 +6801,68 @@
+@@ -4598,6 +6843,68 @@
      ) {
          Self::create_named_properties_object(cx, proto, object)
      }
@@ -124018,7 +124301,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  impl HasOrigin for Window {
-@@ -4605,3 +6870,88 @@
+@@ -4605,3 +6912,88 @@
          Window::origin(self)
      }
  }
@@ -124525,8 +124808,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/workers/sharedworkerglobalscope.rs b/servo-script/dom/workers/sharedworkerglobalscope.rs
 --- a/servo-script/dom/workers/sharedworkerglobalscope.rs
 +++ b/servo-script/dom/workers/sharedworkerglobalscope.rs
-@@ -58,8 +58,6 @@
- use crate::dom::sharedworker::{SharedWorker, SharedWorkerStorageKey, TrustedSharedWorkerAddress};
+@@ -55,11 +55,9 @@
+ use crate::dom::globalscope::GlobalScope;
+ use crate::dom::html::htmlscriptelement::Script;
+ use crate::dom::messageport::MessagePort;
+-use crate::dom::sharedworker::{SharedWorker, SharedWorkerStorageKey, TrustedSharedWorkerAddress};
++use crate::dom::sharedworker::{SharedWorker, SharedWorkerStorageKey, LentSharedWorkerAddress};
  #[cfg(feature = "devtools")]
  use crate::dom::types::DebuggerGlobalScope;
 -#[cfg(feature = "webgpu")]
@@ -124534,7 +124821,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  use crate::dom::workerglobalscope::{
      WorkerDebuggerGlobalScope, WorkerDevtoolsControlMsg, WorkerGlobalScope,
  };
-@@ -246,7 +244,6 @@
+@@ -160,7 +158,9 @@
+     webview_id: WebViewId,
+     task_queue: TaskQueue<SharedWorkerScriptMsg>,
+     own_sender: Sender<SharedWorkerScriptMsg>,
+-    worker: DomRefCell<Option<TrustedSharedWorkerAddress>>,
++    #[no_trace]
++    #[ignore_malloc_size_of = "Arc"]
++    worker: LentSharedWorkerAddress,
+     parent_event_loop_sender: ScriptEventLoopSender,
+     #[ignore_malloc_size_of = "ImageCache"]
+     #[no_trace]
+@@ -237,7 +237,7 @@
+         worker_name: DOMString,
+         worker_type: WorkerType,
+         worker_url: ServoUrl,
+-        worker: TrustedSharedWorkerAddress,
++        worker: LentSharedWorkerAddress,
+         parent_event_loop_sender: ScriptEventLoopSender,
+         from_devtools_receiver: Option<RoutedReceiver<WorkerDevtoolsControlMsg>>,
+         runtime: Runtime,
+@@ -246,7 +246,6 @@
          closing: Arc<AtomicBool>,
          image_cache: Arc<dyn ImageCache>,
          browsing_context: Option<BrowsingContextId>,
@@ -124542,7 +124849,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          control_receiver: Receiver<SharedWorkerControlMsg>,
          insecure_requests_policy: InsecureRequestsPolicy,
          font_context: Arc<FontContext>,
-@@ -267,8 +264,6 @@
+@@ -267,8 +266,6 @@
                  runtime,
                  from_devtools_receiver,
                  closing,
@@ -124551,7 +124858,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  insecure_requests_policy,
                  font_context,
                  Some(ScriptEventLoopSender::SharedWorker(own_sender.clone())),
-@@ -311,7 +306,6 @@
+@@ -276,7 +273,7 @@
+             webview_id,
+             task_queue: TaskQueue::new(receiver),
+             own_sender,
+-            worker: DomRefCell::new(Some(worker)),
++            worker,
+             parent_event_loop_sender,
+             image_cache,
+             browsing_context,
+@@ -302,7 +299,7 @@
+         worker_name: DOMString,
+         worker_type: WorkerType,
+         worker_url: ServoUrl,
+-        worker: TrustedSharedWorkerAddress,
++        worker: LentSharedWorkerAddress,
+         parent_event_loop_sender: ScriptEventLoopSender,
+         from_devtools_receiver: Option<RoutedReceiver<WorkerDevtoolsControlMsg>>,
+         runtime: Runtime,
+@@ -311,7 +308,6 @@
          closing: Arc<AtomicBool>,
          image_cache: Arc<dyn ImageCache>,
          browsing_context: Option<BrowsingContextId>,
@@ -124559,7 +124884,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          control_receiver: Receiver<SharedWorkerControlMsg>,
          insecure_requests_policy: InsecureRequestsPolicy,
          font_context: Arc<FontContext>,
-@@ -339,8 +333,6 @@
+@@ -339,8 +335,6 @@
              closing,
              image_cache,
              browsing_context,
@@ -124568,7 +124893,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              control_receiver,
              insecure_requests_policy,
              font_context,
-@@ -375,7 +367,6 @@
+@@ -365,7 +359,7 @@
+         worker_name: DOMString,
+         worker_type: WorkerType,
+         worker_url: UrlWithBlobClaim,
+-        worker: TrustedSharedWorkerAddress,
++        worker: LentSharedWorkerAddress,
+         parent_event_loop_sender: ScriptEventLoopSender,
+         #[cfg(feature = "devtools")] from_devtools_receiver: GenericReceiver<
+             DevtoolScriptControlMsg,
+@@ -375,7 +369,6 @@
          worker_load_origin: WorkerScriptLoadOrigin,
          closing: Arc<AtomicBool>,
          image_cache: Arc<dyn ImageCache>,
@@ -124576,7 +124910,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          control_receiver: Receiver<SharedWorkerControlMsg>,
          setup_sender: Sender<bool>,
          registration_receiver: Receiver<()>,
-@@ -400,6 +391,10 @@
+@@ -400,6 +393,10 @@
          let current_global_ancestor_trustworthy = current_global.has_trustworthy_ancestor_origin();
          let is_nested_browsing_context = current_global.is_nested_browsing_context();
          let worker_name = worker_name.to_string();
@@ -124587,7 +124921,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          thread::Builder::new()
              .name(format!("SWW:{}", worker_url.debug_compact()))
-@@ -427,6 +422,7 @@
+@@ -427,6 +424,7 @@
                      upgrade_insecure_navigations_set,
                      has_trustworthy_ancestor_origin: current_global_ancestor_trustworthy,
                      network_partition_key: None,
@@ -124595,7 +124929,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  };
  
                  let event_loop_sender = ScriptEventLoopSender::SharedWorker(own_sender.clone());
-@@ -453,8 +449,6 @@
+@@ -453,8 +451,6 @@
                      &init.script_to_embedder_chan,
                      &init.resource_threads,
                      &init.storage_threads,
@@ -124604,7 +124938,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  );
  
                  #[cfg(feature = "devtools")]
-@@ -476,6 +470,14 @@
+@@ -476,6 +472,14 @@
                          init.origin = ImmutableOrigin::new_opaque();
                      }
                  }
@@ -124619,7 +124953,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  // Step 8. Set worker global scope's name to options["name"].
                  // Step 10.3. Set worker global scope's type to options["type"].
                  let global = SharedWorkerGlobalScope::new(
-@@ -493,8 +495,6 @@
+@@ -493,8 +497,6 @@
                      closing,
                      image_cache,
                      browsing_context,
@@ -124628,7 +124962,31 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      control_receiver,
                      insecure_requests_policy,
                      font_context,
-@@ -773,6 +773,8 @@
+@@ -625,7 +627,10 @@
+     pub(crate) fn forward_simple_error_at_worker(&self) {
+         SharedWorker::unregister_shared_worker(self.registration_id);
+         let pipeline_id = self.upcast::<GlobalScope>().pipeline_id();
+-        let worker = self.worker.borrow().clone().expect("worker must be set");
++        // (kweb) Its page may be gone, and others have the worker still.
++        let Some(worker) = self.worker.get() else {
++            return;
++        };
+         // Step 1.1. Queue a global task on the DOM manipulation task source given
+         // worker's relevant global object to fire an event named error at worker.
+         if let Err(error) = self.parent_event_loop_sender.send(CommonScriptMsg::Task(
+@@ -655,7 +660,10 @@
+     /// Step 11 of onComplete of <https://html.spec.whatwg.org/multipage/#run-a-worker>
+     pub(crate) fn enable_outside_port_message_queue(&self) {
+         let pipeline_id = self.upcast::<GlobalScope>().pipeline_id();
+-        let worker = self.worker.borrow().clone().expect("worker must be set");
++        // (kweb) Its page may be gone, and others have the worker still.
++        let Some(worker) = self.worker.get() else {
++            return;
++        };
+ 
+         if let Err(error) = self.parent_event_loop_sender.send(CommonScriptMsg::Task(
+             WorkerEvent,
+@@ -773,6 +781,8 @@
                      "SharedWorkerGlobalScope does not support direct DOMMessage dispatch"
                  );
              },
@@ -124640,7 +124998,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/dom/workers/sharedworker.rs b/servo-script/dom/workers/sharedworker.rs
 --- a/servo-script/dom/workers/sharedworker.rs
 +++ b/servo-script/dom/workers/sharedworker.rs
-@@ -143,6 +143,70 @@
+@@ -42,6 +42,7 @@
+ use crate::dom::bindings::transferable::Transferable;
+ use crate::dom::eventtarget::EventTarget;
+ use crate::dom::globalscope::GlobalScope;
++use crate::dom::globalscope::pagehold::PageHold;
+ use crate::dom::messageport::MessagePort;
+ use crate::dom::sharedworkerglobalscope::{
+     SharedWorkerControlMsg, SharedWorkerGlobalScope, SharedWorkerScriptMsg,
+@@ -61,6 +62,9 @@
+ }
+ 
+ pub(crate) type TrustedSharedWorkerAddress = Trusted<SharedWorker>;
++/// (kweb) What the worker has of the object that began it. It may outlive that one's page, which
++/// it kept in memory.
++pub(crate) type LentSharedWorkerAddress = PageHold<TrustedSharedWorkerAddress>;
+ 
+ /// Key used by the script-side SharedWorker registry.
+ #[derive(Clone)]
+@@ -143,6 +147,70 @@
  struct SharedWorkerRegistryEntry {
      key: SharedWorkerKey,
      state: SharedWorkerRegistryState,
@@ -124711,7 +125087,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  // A `SharedWorkerGlobalScope` object has associated constructor origin (an origin), constructor URL (a URL record), and credentials (a credentials mode), and extended lifetime (a boolean).
-@@ -199,7 +263,11 @@
+@@ -199,7 +267,11 @@
  
  /// <https://html.spec.whatwg.org/multipage/#dom-sharedworker>
  /// <https://html.spec.whatwg.org/multipage/#shared-worker-manager>
@@ -124724,7 +125100,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      let (workers, ready) = &*SHARED_WORKERS;
      let mut workers = workers.lock().expect("SharedWorker registry poisoned");
  
-@@ -209,6 +277,8 @@
+@@ -209,6 +281,8 @@
          workers.push(SharedWorkerRegistryEntry {
              key,
              state: SharedWorkerRegistryState::Creating { waiters: 0 },
@@ -124733,7 +125109,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          });
          return SharedWorkerClaimResult::Claimed;
      };
-@@ -216,7 +286,9 @@
+@@ -216,7 +290,9 @@
      match &mut workers[index].state {
          SharedWorkerRegistryState::Creating { waiters } => *waiters += 1,
          SharedWorkerRegistryState::Created(registration) => {
@@ -124744,7 +125120,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          },
          SharedWorkerRegistryState::Failed { waiters } => *waiters += 1,
      };
-@@ -231,7 +303,9 @@
+@@ -231,7 +307,9 @@
          match &mut workers[index].state {
              SharedWorkerRegistryState::Creating { .. } => {},
              SharedWorkerRegistryState::Created(registration) => {
@@ -124755,7 +125131,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              },
              SharedWorkerRegistryState::Failed { waiters } => {
                  debug_assert!(*waiters > 0);
-@@ -318,7 +392,81 @@
+@@ -318,7 +396,81 @@
          .is_err()
  }
  
@@ -124837,7 +125213,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn unregister_shared_worker(id: Uuid) {
          let (workers, ready) = &*SHARED_WORKERS;
          let mut workers = workers.lock().expect("SharedWorker registry poisoned");
-@@ -504,7 +652,10 @@
+@@ -504,7 +656,10 @@
          // Servo also atomically records a Creating entry here when no matching
          // scope exists, so another same-key constructor cannot race into the
          // Step 11.6 fresh-worker path.
@@ -124849,7 +125225,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          match shared_worker {
              SharedWorkerClaimResult::Created(registration) => {
-@@ -519,6 +670,7 @@
+@@ -519,6 +674,7 @@
                      registration.credentials != credentials ||
                      registration.extended_lifetime != extended_lifetime
                  {
@@ -124857,7 +125233,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      // Step 11.4.1. Queue a global task on the DOM manipulation task source given worker's relevant global object to fire an event named error at worker.
                      SharedWorker::queue_simple_error(global, worker_addr);
                      // Step 11.4.2. Abort these steps.
-@@ -530,6 +682,7 @@
+@@ -530,6 +686,7 @@
                  // Step 11.5.2. Let workerIsSecureContext be true if insideSettings is a secure context; otherwise, false.
                  // Step 11.5.3. If workerIsSecureContext is not callerIsSecureContext:
                  if registration.worker_is_secure_context != caller_is_secure_context {
@@ -124865,7 +125241,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      // Step 11.5.3.1. Queue a global task on the DOM manipulation task source given worker's relevant global object to fire an event named error at worker.
                      SharedWorker::queue_simple_error(global, worker_addr);
                      // Step 11.5.3.2. Abort these steps.
-@@ -540,12 +693,20 @@
+@@ -540,12 +697,20 @@
                  // Step 11.5.5. Let insidePort be a new MessagePort in insideSettings's realm.
                  // Step 11.5.6. Entangle outsidePort and insidePort.
                  let inside_port_impl =
@@ -124888,7 +125264,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  return Ok(worker);
              },
              SharedWorkerClaimResult::Failed => {
-@@ -643,8 +804,6 @@
+@@ -634,7 +799,7 @@
+             worker_name,
+             worker_type,
+             worker_url,
+-            worker_addr.clone(),
++            global.lend(worker_addr.clone()),
+             parent_event_loop_sender,
+             #[cfg(feature = "devtools")]
+             devtools_receiver,
+@@ -643,8 +808,6 @@
              worker_load_origin,
              closing.clone(),
              global.image_cache(),
@@ -124897,7 +125282,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              control_receiver,
              setup_sender,
              registered_receiver,
-@@ -656,6 +815,7 @@
+@@ -656,6 +819,7 @@
              outside_storage_key,
              global.insecure_requests_policy(),
              global.policy_container(),
@@ -125072,7 +125457,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      pub(crate) fn timers(&self) -> &OneshotTimers {
          self.timers
              .get_or_init(|| OneshotTimers::new(self.upcast()))
-@@ -531,6 +559,18 @@
+@@ -528,9 +556,28 @@
+ 
+     /// Clear various items when the worker event-loop shuts-down.
+     pub(crate) fn clear_js_runtime(&self) {
++        // (kweb) `close` does this for a worker that ends itself. One that its page had ended kept
++        // its databases open for as long as the process was there: nobody could open a newer
++        // version of them.
++        if let Some(factory) = self.upcast::<GlobalScope>().indexeddb_factory() {
++            factory.abort_pending_upgrades_and_close_databases();
++        }
++        self.upcast::<GlobalScope>().end_page_holds();
          self.upcast::<GlobalScope>()
              .remove_web_messaging_and_dedicated_workers_infra();
  
@@ -125091,7 +125486,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Drop the runtime.
          let runtime = self.runtime.borrow_mut().take();
          drop(runtime);
-@@ -573,6 +613,17 @@
+@@ -573,6 +620,17 @@
          self.worker_id
      }
  
@@ -125109,7 +125504,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// The debugger global for this worker, if devtools created one.
      #[cfg(feature = "devtools")]
      pub(crate) fn debugger_global(
-@@ -697,6 +748,7 @@
+@@ -697,6 +755,7 @@
      #[expect(unsafe_code)]
      pub(crate) fn on_complete(&self, cx: &mut JSContext, script: Option<Script>) {
          // Step 1. If script is null or if script's error to rethrow is non-null, then:
@@ -125117,7 +125512,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let script = match script {
              Some(Script::Classic(script)) if !script.has_rethrow_error() => Script::Classic(script),
              Some(Script::Module(module)) if !module.has_rethrow_error() => Script::Module(module),
-@@ -707,6 +759,13 @@
+@@ -707,6 +766,13 @@
                      dedicated.forward_simple_error_at_worker();
                  } else if let Some(shared) = self.downcast::<SharedWorkerGlobalScope>() {
                      shared.forward_simple_error_at_worker();
@@ -125131,7 +125526,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                  }
  
                  // TODO Step 1.2. Run the environment discarding steps for inside settings.
-@@ -730,20 +789,40 @@
+@@ -730,20 +796,40 @@
              define_all_exposed_interfaces(cx, self.upcast());
              // Step 9. Set inside settings's execution ready flag.
              self.execution_ready.store(true, Ordering::Relaxed);
@@ -125179,7 +125574,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              if let Some(dedicated) = self.downcast::<DedicatedWorkerGlobalScope>() {
                  dedicated.fire_queued_messages(cx);
              } else if let Some(shared) = self.downcast::<SharedWorkerGlobalScope>() {
-@@ -752,6 +831,8 @@
+@@ -752,6 +838,8 @@
                  // Step 13. If the initial Connect arrived before execution-ready,
                  // queue the global task to fire its connect event now.
                  shared.fire_pending_connect(cx);
@@ -125188,7 +125583,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              }
          }
      }
-@@ -800,6 +881,12 @@
+@@ -800,6 +888,12 @@
  }
  
  impl WorkerGlobalScopeMethods<crate::DomTypeHolder> for WorkerGlobalScope {
@@ -125201,7 +125596,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-workerglobalscope-self>
      fn Self_(&self) -> DomRoot<WorkerGlobalScope> {
          DomRoot::from_ref(self)
-@@ -826,7 +913,7 @@
+@@ -826,7 +920,7 @@
          // Step 1: If worker global scope's type is "module", throw a TypeError exception.
          if self.worker_type == WorkerType::Module {
              return Err(Error::Type(
@@ -125210,7 +125605,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              ));
          }
  
-@@ -844,10 +931,16 @@
+@@ -844,10 +938,16 @@
                  url,
                  "WorkerGlobalScope importScripts",
              )?;
@@ -125230,7 +125625,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              };
              urls.push(url);
          }
-@@ -967,16 +1060,6 @@
+@@ -967,16 +1067,6 @@
          self.navigator.or_init(|| WorkerNavigator::new(cx, self))
      }
  
@@ -125247,7 +125642,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dfn-Crypto>
      fn Crypto(&self, cx: &mut JSContext) -> DomRoot<Crypto> {
          self.crypto
-@@ -1145,6 +1228,11 @@
+@@ -1145,6 +1235,11 @@
          self.upcast::<GlobalScope>().is_secure_context()
      }
  
@@ -125259,7 +125654,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// <https://html.spec.whatwg.org/multipage/#dom-structuredclone>
      fn StructuredClone(
          &self,
-@@ -1173,8 +1261,10 @@
+@@ -1173,8 +1268,10 @@
              dedicated.new_script_pair()
          } else if let Some(shared) = self.downcast::<SharedWorkerGlobalScope>() {
              shared.new_script_pair()
@@ -132584,7 +132979,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              // Clear any active animations and unroot all of the associated DOM objects.
              debug!("{pipeline_id}: Clearing animations");
              document.animation_manager().clear();
-@@ -3346,9 +3929,285 @@
+@@ -3346,9 +3929,295 @@
          // or that have been dropped on other threads.
          LivePromiseReferences::expensive_prune_dropped_promises();
  
@@ -132670,6 +133065,16 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    fn collect_exited_pages(&self, cx: &mut JSContext) {
 +        self.scheduled_collect_after_exit.set(None);
 +        unsafe { JS_GC(cx, GCReason::API) };
++        // What the first collection freed may have held something of its page firmly (`Trusted`):
++        // after `fetch()` a page's window went at the next collection only, when the next page
++        // had been left. Asked for again only where a page that is gone is still there.
++        if crate::dom::window::windows_of_thread() > self.documents.borrow().iter().count() {
++            unsafe { JS_GC(cx, GCReason::API) };
++        }
++        // (KWEB_COUNT_WINDOWS=1, for tests: how many windows are left.)
++        if std::env::var_os("KWEB_COUNT_WINDOWS").is_some() {
++            eprintln!("kweb: windows in memory: {}", crate::dom::window::windows_in_memory());
++        }
 +        release_freed_memory();
 +    }
 +
@@ -132870,7 +133275,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Handles a request to exit the script thread and shut down layout.
      fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
          debug!("Exiting script thread.");
-@@ -3375,12 +4234,8 @@
+@@ -3375,12 +4244,8 @@
  
          self.background_hang_monitor.unregister();
  
@@ -132885,7 +133290,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          debug!("Exited script thread.");
      }
-@@ -3405,6 +4260,7 @@
+@@ -3405,6 +4270,7 @@
  
          // TODO: This should only dirty nodes that are waiting for a web font to finish loading!
          document.dirty_all_nodes(no_gc);
@@ -132893,7 +133298,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          document
              .window()
-@@ -3427,6 +4283,7 @@
+@@ -3427,6 +4293,7 @@
          cx: &mut JSContext,
          pipeline_id: PipelineId,
          storage_type: WebStorageType,
@@ -132901,7 +133306,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          url: ServoUrl,
          key: Option<String>,
          old_value: Option<String>,
-@@ -3435,12 +4292,17 @@
+@@ -3435,12 +4302,17 @@
          let Some(window) = self.documents.borrow().find_window(pipeline_id) else {
              return warn!("Storage event sent to closed pipeline {pipeline_id}.");
          };
@@ -132922,7 +133327,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              return;
          };
  
-@@ -3456,13 +4318,14 @@
+@@ -3456,13 +4328,14 @@
          child_id: PipelineId,
          aborted: bool,
          initial_about_blank: bool,
@@ -132938,7 +133343,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              None => warn!("Message sent to closed pipeline {}.", parent_id),
          }
      }
-@@ -3506,6 +4369,11 @@
+@@ -3506,6 +4379,11 @@
          let final_url = metadata.final_url.clone();
          let _ = script_to_constellation_chan
              .send(ScriptToConstellationMessage::SetFinalUrl(final_url.clone()));
@@ -132950,7 +133355,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          debug!(
              "ScriptThread: loading {} on pipeline {:?}",
-@@ -3629,8 +4497,6 @@
+@@ -3629,8 +4507,6 @@
                      self.local_script_source.clone(),
                      user_contents,
                      self.player_context.clone(),
@@ -132959,7 +133364,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
                      incomplete.load_data.inherited_secure_context,
                      incomplete
                          .load_data
-@@ -3639,6 +4505,18 @@
+@@ -3639,6 +4515,18 @@
                  )
              },
          };
@@ -132978,7 +133383,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          #[cfg(feature = "devtools")]
          if self.senders.devtools_server_sender.is_some() &&
              let Some(debugger_global) = &self.debugger_global
-@@ -3646,6 +4524,19 @@
+@@ -3646,6 +4534,19 @@
              debugger_global.fire_add_debuggee(cx, window.upcast(), incomplete.pipeline_id, None);
          }
  
@@ -132998,7 +133403,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let mut realm = enter_auto_realm(cx, &*window);
          let cx = &mut realm;
  
-@@ -3670,6 +4561,14 @@
+@@ -3670,6 +4571,14 @@
              Some(final_url.clone()),
          );
  
@@ -133013,7 +133418,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let content_type: Option<Mime> = metadata
              .content_type
              .clone()
-@@ -3688,6 +4587,12 @@
+@@ -3688,6 +4597,12 @@
              Some(ref mime) if mime.matches(TEXT, XML) || mime.matches(APPLICATION, XML) => {
                  IsHTMLDocument::NonHTMLDocument
              },
@@ -133026,7 +133431,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => IsHTMLDocument::HTMLDocument,
          };
  
-@@ -3734,6 +4639,20 @@
+@@ -3734,6 +4649,20 @@
              image_cache,
          );
  
@@ -133047,7 +133452,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // Step 8. Let loadTimingInfo be a new document load timing info with its
          //   navigation start time set to navigationParams's response's timing
          //   info's start time.
-@@ -3908,6 +4827,9 @@
+@@ -3908,6 +4837,9 @@
  
          if incomplete.throttled {
              window.set_throttled(true);
@@ -133057,7 +133462,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
  
          document
-@@ -4022,6 +4944,8 @@
+@@ -4022,6 +4954,8 @@
          history_handling: NavigationHistoryBehavior,
          target_snapshot_params: TargetSnapshotParams,
      ) {
@@ -133066,7 +133471,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let iframe = self
              .documents
              .borrow()
-@@ -4150,7 +5074,12 @@
+@@ -4150,7 +5084,12 @@
      /// Instructs the constellation to fetch the document that will be loaded. Stores the InProgressLoad
      /// argument until a notification is received that the fetch is complete.
      #[servo_tracing::instrument(skip_all)]
@@ -133080,7 +133485,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let origin_from_snapshot = || -> Option<MutableOrigin> {
              match incomplete.load_data.load_origin {
                  LoadOrigin::Script(ref snapshot) => {
-@@ -4184,14 +5113,19 @@
+@@ -4184,14 +5123,19 @@
              self.start_synchronous_page_load(cx, incomplete, source_origin);
              return;
          }
@@ -133102,7 +133507,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              incomplete.webview_id(),
              incomplete.pipeline_id,
              incomplete.load_data.url.clone(),
-@@ -4200,11 +5134,22 @@
+@@ -4200,11 +5144,22 @@
              incomplete.target_snapshot_params,
              source_origin,
          );
@@ -133125,7 +133530,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let request_builder = incomplete.request_builder();
          incomplete.controller = FetchController::new(
              request_builder.id,
-@@ -4227,6 +5172,18 @@
+@@ -4227,6 +5182,18 @@
              return;
          };
  
@@ -133144,7 +133549,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          match message {
              FetchResponseMsg::ProcessResponse(_request_id, metadata) => {
                  self.handle_fetch_metadata(cx, pipeline_id, metadata)
-@@ -4245,6 +5202,37 @@
+@@ -4245,6 +5212,37 @@
          }
      }
  
@@ -133182,7 +133587,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      fn handle_fetch_metadata(
          &self,
          cx: &mut JSContext,
-@@ -4266,6 +5254,10 @@
+@@ -4266,6 +5264,10 @@
          if let Some(&mut (_, ref mut ctxt)) = parser {
              ctxt.process_response(self, cx, fetch_metadata);
          }
@@ -133193,7 +133598,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      fn handle_fetch_chunk(&self, cx: &mut JSContext, pipeline_id: PipelineId, chunk: Bytes) {
-@@ -4352,12 +5344,13 @@
+@@ -4352,12 +5354,13 @@
          assert!(metadata.location_url.is_some());
  
          let mut incomplete_loads = self.incomplete_loads.borrow_mut();
@@ -133210,7 +133615,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  
          // Update the `url_list` of the incomplete load to track all redirects. This will be reflected
          // in the new `RequestBuilder` as well.
-@@ -4367,13 +5360,63 @@
+@@ -4367,13 +5370,63 @@
                  metadata.final_url.clone(),
              ));
  
@@ -133276,7 +133681,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          request_builder.origin = request_builder
              .client
              .as_ref()
-@@ -4381,31 +5424,13 @@
+@@ -4381,31 +5434,13 @@
              .origin
              .clone();
  
@@ -133309,7 +133714,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// Synchronously fetch a page with fixed content. Stores the `InProgressLoad`
-@@ -4464,10 +5489,10 @@
+@@ -4464,10 +5499,10 @@
          meta.set_content_type(Some(&mime::TEXT_HTML));
          meta.set_referrer_policy(incomplete.load_data.referrer_policy);
  
@@ -133324,7 +133729,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let creation_sandboxing_flag_set = incomplete.load_data.creation_sandboxing_flag_set;
  
          let webview_id = incomplete.webview_id();
-@@ -4487,9 +5512,9 @@
+@@ -4487,9 +5522,9 @@
              source_origin,
          );
          context.process_response(self, cx, Ok(FetchMetadata::Unfiltered(meta)));
@@ -133336,7 +133741,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          context.process_response_eof(
              cx,
              Ok(()),
-@@ -4567,10 +5592,12 @@
+@@ -4567,10 +5602,12 @@
          }
      }
  
@@ -133351,7 +133756,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  
-@@ -4653,18 +5680,123 @@
+@@ -4653,18 +5690,123 @@
              return;
          };
  
@@ -133482,7 +133887,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ = self.senders.pipeline_to_constellation_sender.send((
                  webview_id,
                  pipeline_id,
-@@ -4842,3 +5974,161 @@
+@@ -4842,3 +5984,161 @@
      // TODO
      Some(browsing_context)
  }
@@ -133995,7 +134400,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      pub(crate) fn suspend(&self) {
-@@ -710,10 +813,14 @@
+@@ -695,7 +798,9 @@
+     }
+ 
+     pub(crate) fn clear(&self) {
++        self.invalidate_expected_event_id();
+         self.timers.borrow_mut().clear();
++        self.runsteps_queues.borrow_mut().clear();
+         self.js_timers.clear();
+     }
+ }
+@@ -710,10 +815,14 @@
      active_timers: DomRefCell<FxHashMap<JsTimerHandle, JsTimerEntry>>,
      /// The nesting level of the currently executing timer task or 0.
      nesting_level: Cell<u32>,
@@ -134012,7 +134427,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl JsTimers {
      fn clear(&self) {
          self.active_timers.borrow_mut().clear();
-@@ -734,6 +841,9 @@
+@@ -734,6 +843,9 @@
      nesting_level: u32,
      duration: Duration,
      is_user_interacting: bool,
@@ -134022,7 +134437,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  }
  
  // Holder for the various JS values associated with setTimeout
-@@ -795,7 +905,7 @@
+@@ -795,7 +907,7 @@
              next_timer_handle: Cell::new(JsTimerHandle(1)),
              active_timers: DomRefCell::new(FxHashMap::default()),
              nesting_level: Cell::new(0),
@@ -134031,7 +134446,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          }
      }
  }
-@@ -890,6 +1000,7 @@
+@@ -890,6 +1002,7 @@
              is_user_interacting: ScriptThread::is_user_interacting(),
              nesting_level: 0,
              duration: Duration::ZERO,
@@ -134039,7 +134454,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
  
          // Step 4. If timeout is less than 0, then set timeout to 0.
-@@ -909,20 +1020,40 @@
+@@ -909,20 +1022,40 @@
          }
      }
  
@@ -134091,7 +134506,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      }
  
      /// <https://html.spec.whatwg.org/multipage/#timer-initialisation-steps>
-@@ -940,10 +1071,17 @@
+@@ -940,10 +1073,17 @@
          // the task's timer nesting level. Otherwise, let nesting level be 0.
          let nesting_level = self.nesting_level.get();
  
@@ -137026,10 +137441,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          // > url equals navigable's active session history entry's URL with exclude fragments set to true; and
          && load_data.url.as_url()[..Position::AfterQuery] ==
              document.url().as_url()[..Position::AfterQuery]
-@@ -460,6 +553,40 @@
+@@ -460,6 +553,49 @@
          return;
      }
  
++    // <https://html.spec.whatwg.org/multipage/#reload> Step 1: "If userInvolvement is not "browser
++    // UI"". The browser's own Reload does not ask the page, which could refuse it.
++    let reload_by_user = force_reload &&
++        load_data
++            .headers
++            .get(net_traits::request::USER_NAVIGATION_HEADER)
++            .is_some_and(|by| by == "browser" || by == net_traits::request::LOADED_ANEW);
++
 +    // (kweb) Step 21. A navigation that a document of the same origin starts, to a
 +    // fetch scheme, fires `navigate` at the navigable's Navigation API, whose listeners
 +    // may cancel it or intercept it (carry it out within the document).
@@ -137039,6 +137462,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            "http" | "https" | "file" | "data" | "blob" | "about"
 +        ) &&
 +        !document.is_initial_about_blank() &&
++        !reload_by_user &&
 +        let LoadOrigin::Script(initiator_origin) = &load_data.load_origin &&
 +        initiator_origin.same_origin(&*document.origin())
 +    {
@@ -137067,7 +137491,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      // Step 15. If navigable's parent is non-null, then set navigable's is delaying load events to true.
      let window_proxy = window.window_proxy();
      if window_proxy.parent().is_some() {
-@@ -566,6 +693,7 @@
+@@ -566,6 +702,7 @@
      // given navigable, "navigate", sourceSnapshotParams, targetSnapshotParams,
      // userInvolvement, navigationId, navigationParams, cspNavigationType,
      // with allowPOST set to true and completionSteps set to the following step:
@@ -137075,7 +137499,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      window.send_to_constellation(ScriptToConstellationMessage::LoadUrl(
          load_data,
          history_handling,
-@@ -573,6 +701,52 @@
+@@ -573,6 +710,52 @@
      ));
  }
  
