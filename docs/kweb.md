@@ -350,7 +350,9 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   (`column-fill`), with rules between them (`column-rule`), headings across all
   columns (`column-span: all`), and breaks where a page asks for them or forbids
   them (`break-before: column`, `break-inside: avoid`, `orphans`, `widows`).
-  Wikipedia's reference lists are in columns.
+  Wikipedia's reference lists are in columns. A box with columns that goes by its
+  content (a float, a flex item, `max-content`) has room for all of them (`colwidth.html`
+  in `kwebt/sitepages.py`).
 - Text (`text1.html`, `text2.html`): emphasis marks over or under each character
   (`text-emphasis`: dots, circles, triangles, sesames or a letter, not over spaces
   and punctuation); headings whose lines come out alike (`text-wrap: balance`) and
@@ -2666,6 +2668,7 @@ walk through `WebTab.qml`):
 | A shared worker fell silent when the first page's tab was closed | 2026-12-29, seen in `kwebt/sharedlife.py`. A shared worker speaks in the name of the page that began it. Three seconds after that page had ended, Kite no longer knew it for its process's (`kweb_bridge::theirs`, since 1.1.11's process a site) and refused all the worker said: of two tabs of a site with one worker, the second was cut off once the first was closed, if its address had been typed or opened by Kite. A page that ended stays its process's now, as those did whose number the process had made itself; numbers are never given twice. One that went on to another process is still that one's alone after three seconds. |
 | A page could refuse the user's Reload | 2026-12-29, found by that test. A page whose `navigate` listener cancels every navigation (or intercepts it) was not loaded again by Kite's Reload button or F5: kweb asked the page first. A reload by the browser is not announced to the page now, as the standard says and Firefox does (tried in both); `location.reload()` still is. `kwebt/navapi.py`. |
 | Downloads were lost now and then | 2026-12-29, from the regression run before 1.1.14 (`kwebt/dlretry.py`), in Kite since 1.1.11. An address that turns out to be a file to save, as the first thing in its tab or on another site than the page before, sometimes came to nothing: no download, no word of it. The page's process tells Kite of the download and then gives its navigation up, and Kite hears the two on different ways. If the second came first, the process had no page in that tab any more, and Kite refused what it said (`caller_has_view_now`). The process now waits until Kite has the download (`START` in servo-script's `downloads.rs`, a `Question` instead of a `Word`); what Kite checks is as strict as before. `kwebt/dlfirst.py` opens 24 at once, each from a site of its own. |
+| Columns came out half as wide | 2026-12-29, the user, on a town's calendar page: twelve checkboxes in two columns were squeezed together, their words broken over three lines and one cut off by the next column. The box floats (`float: left` with `column-count: 2`), so its width goes by its content, and kweb took the content's width as if there were one column. Now it is as in Firefox and Chromium: as many times that width as there are columns, with the gaps between them; a box across all columns counts once. Where the two differ (with a `column-width`), it is as in Chromium: a column is never narrower than its content asks for. Left: `contain: inline-size` on such a box (the browsers count the gaps), and columns in vertical text, which kweb doesn't have. `colwidth.html` in `kwebt/sitepages.py`. (The page's own error in the console, `t.dataAdapter is null`, is the page's: Firefox says the same.) |
 
 ### A process for each site
 

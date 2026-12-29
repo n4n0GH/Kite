@@ -64465,7 +64465,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  BaselineShift::Keyword(BaselineShiftKeyword::Top) => ContentAlignment::Start,
                  BaselineShift::Keyword(BaselineShiftKeyword::Bottom) => ContentAlignment::SafeEnd,
                  _ => match base.style.get_alignment_baseline() {
-@@ -736,6 +870,23 @@
+@@ -731,11 +865,33 @@
+                 depends_on_block_constraints: false,
+             };
+         }
++        // (kweb) A box with columns (`multicol.rs`).
++        if let Some(result) = self.inline_content_sizes_in_columns(layout_context, constraint_space)
++        {
++            return result;
++        }
+         self.contents
+             .compute_inline_content_sizes(layout_context, constraint_space)
      }
  }
  
@@ -64489,7 +64499,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  /// Finds the min/max-content inline size of the block-level children of a block container.
  /// The in-flow boxes will stack vertically, so we only need to consider the maximum size.
  /// But floats can flow horizontally depending on 'clear', so we may need to sum their sizes.
-@@ -784,7 +935,13 @@
+@@ -784,7 +940,13 @@
                      false,               /* is_replaced */
                      !is_anonymous_block, /* establishes_containing_block */
                      skippable_for_block_percentage_quirk(layout_context, base, None),
@@ -64504,7 +64514,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      |constraint_space| {
                          base.inline_content_sizes(layout_context, constraint_space, contents)
                      },
-@@ -1012,8 +1169,14 @@
+@@ -1012,8 +1174,14 @@
  ) -> IndependentFormattingContextLayoutResult {
      let mut placement_state =
          PlacementState::new(collapsible_with_parent_start_margin, containing_block);
@@ -64520,7 +64530,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          Some(ref mut sequential_layout_state) => layout_block_level_children_sequentially(
              layout_context,
              positioning_context,
-@@ -1039,6 +1202,34 @@
+@@ -1039,6 +1207,34 @@
          })
      });
  
@@ -64555,7 +64565,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      let (content_block_size, collapsible_margins_in_children, baselines) = placement_state.finish();
      IndependentFormattingContextLayoutResult {
          fragments,
-@@ -1116,9 +1307,13 @@
+@@ -1116,9 +1312,13 @@
      // Because floats are involved, we do layout for this block formatting context in tree
      // order without parallelism. This enables mutable access to a `SequentialLayoutState` that
      // tracks every float encountered so far (again in tree order).
@@ -64572,7 +64582,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              layout_block_level_child(
                  layout_context,
                  positioning_context,
-@@ -1127,9 +1322,9 @@
+@@ -1127,9 +1327,9 @@
                  placement_state,
                  ignore_block_margins_for_stretch,
                  false, /* has_inline_parent */
@@ -64585,7 +64595,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      FragmentChildren::Logical(fragments)
  }
  
-@@ -1143,6 +1338,9 @@
+@@ -1143,6 +1343,9 @@
      has_inline_parent: bool,
  ) -> FragmentAndLogicalRect {
      let positioning_context_length_before_layout = positioning_context.len();
@@ -64595,7 +64605,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      let mut fragment = child_box.layout(
          layout_context,
          positioning_context,
-@@ -1155,7 +1353,14 @@
+@@ -1155,7 +1358,14 @@
          has_inline_parent,
      );
  
@@ -64611,7 +64621,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
      positioning_context.adjust_static_position_of_hoisted_fragments(
          &fragment.logical_rect,
          placement_state.containing_block.style.writing_mode,
-@@ -1236,11 +1441,28 @@
+@@ -1236,11 +1446,28 @@
                      logical_rect,
                  )
              },
@@ -64644,7 +64654,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              },
          };
  
-@@ -1297,11 +1519,29 @@
+@@ -1297,11 +1524,29 @@
              );
          }
  
@@ -64677,7 +64687,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          let ContainingBlockPaddingAndBorder {
              containing_block: containing_block_for_children,
              pbm,
-@@ -1336,13 +1576,14 @@
+@@ -1336,13 +1581,14 @@
              ),
          );
  
@@ -64693,7 +64703,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          );
  
          let inline_size = layout
-@@ -1453,6 +1694,37 @@
+@@ -1453,6 +1699,37 @@
          let skippable_for_block_percentage_quirk =
              skippable_for_block_percentage_quirk(layout_context, &context.base, Some(context));
  
@@ -64731,7 +64741,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          #[derive(Default)]
          struct Cache {
              min_block_size: Au,
-@@ -1513,39 +1785,37 @@
+@@ -1513,39 +1790,37 @@
              } else {
                  ConstraintSpace::new(cache.tentative_block_size, style, preferred_aspect_ratio)
              };
@@ -64792,7 +64802,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          // The final inline size can depend on the available space, which depends on where
          // we are placing the box, since floats reduce the available space.
-@@ -1562,24 +1832,37 @@
+@@ -1562,24 +1837,37 @@
              // compute it with an available inline space of zero. Then, after layout we can
              // compute the block size, and finally place among floats.
              let inline_size = inline_size_with_no_available_space;
@@ -64834,7 +64844,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              );
  
              content_size = LogicalVec2 {
-@@ -1643,12 +1926,21 @@
+@@ -1643,12 +1931,21 @@
                  // Later we'll check to see if the resulting block size is compatible with the
                  // placement.
                  let positioning_context_length = positioning_context.len();
@@ -64859,7 +64869,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              ContainingBlockSize::new_quirky(
                                  proposed_inline_size,
                                  cache.tentative_block_size,
-@@ -1656,7 +1948,7 @@
+@@ -1656,7 +1953,7 @@
                          } else {
                              ContainingBlockSize::new(
                                  proposed_inline_size,
@@ -64868,7 +64878,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                              )
                          },
                          style,
-@@ -1664,6 +1956,7 @@
+@@ -1664,6 +1961,7 @@
                      containing_block,
                      preferred_aspect_ratio,
                      &lazy_block_size,
@@ -64876,7 +64886,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  );
  
                  let inline_size = if let Some(inline_size) = layout.content_inline_size_for_table {
-@@ -1752,6 +2045,11 @@
+@@ -1752,6 +2050,11 @@
          };
  
          let mut base_fragment_info = self.base.base_fragment_info;
@@ -64888,7 +64898,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if depends_on_block_constraints {
              base_fragment_info.flags.insert(
                  FragmentFlags::SIZE_DEPENDS_ON_BLOCK_CONSTRAINTS_AND_CAN_BE_CHILD_OF_FLEX_ITEM,
-@@ -1860,6 +2158,19 @@
+@@ -1860,6 +2163,19 @@
          None => style.preferred_aspect_ratio_for_non_replaced(&pbm.padding_border_sums),
      };
      let is_table = layout_style.is_table();
@@ -64908,7 +64918,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
      // https://drafts.csswg.org/css2/#the-height-property
      // https://drafts.csswg.org/css2/visudet.html#min-max-heights
-@@ -1901,15 +2212,35 @@
+@@ -1901,15 +2217,35 @@
          })
      };
      let justify_self = resolve_justify_self(style, containing_block.style, has_inline_parent);
@@ -64953,7 +64963,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
      // If there is a preferred aspect ratio, adjust `tentative_block_size` for margin collapse
      // purposes, and `block_size_for_children` so that children can resolve block percentages.
-@@ -1941,7 +2272,7 @@
+@@ -1941,7 +2277,7 @@
      ContainingBlockPaddingAndBorder {
          containing_block: containing_block_for_children,
          pbm,
@@ -64962,7 +64972,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          depends_on_block_constraints,
          tentative_block_size,
          block_stretch_size,
-@@ -2008,6 +2339,8 @@
+@@ -2008,6 +2344,8 @@
      };
      let is_ltr = |style: &ComputedValues| style.writing_mode.line_left_is_inline_start();
      let alignment_value = match alignment.value() {
@@ -64971,7 +64981,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          AlignFlags::LEFT if is_ltr(containing_block_style) => AlignFlags::START,
          AlignFlags::LEFT => AlignFlags::END,
          AlignFlags::RIGHT if is_ltr(containing_block_style) => AlignFlags::END,
-@@ -2029,14 +2362,21 @@
+@@ -2029,14 +2367,21 @@
  fn automatic_inline_size<T>(
      justify_self: AlignFlags,
      context: Option<&IndependentFormattingContext>,
@@ -64994,7 +65004,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                  context.is_table()
          })
      };
-@@ -2206,15 +2546,34 @@
+@@ -2206,15 +2551,34 @@
      inflow_baselines: Baselines,
      is_inline_block_context: bool,
  
@@ -65034,7 +65044,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  }
  
  impl<'container> PlacementState<'container> {
-@@ -2233,8 +2592,47 @@
+@@ -2233,8 +2597,47 @@
              current_block_direction_position: Au::zero(),
              inflow_baselines: Baselines::default(),
              is_inline_block_context,
@@ -65083,7 +65093,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          }
      }
  
-@@ -2261,9 +2659,29 @@
+@@ -2261,9 +2664,29 @@
              return;
          }
  
@@ -65114,7 +65124,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
          if let (None, Some(first)) = (self.inflow_baselines.first, box_fragment_baselines.first) {
              self.inflow_baselines.first = Some(first + box_block_offset);
          }
-@@ -2299,8 +2717,9 @@
+@@ -2299,8 +2722,9 @@
                      .flags
                      .contains(FragmentFlags::IS_OUTSIDE_LIST_ITEM_MARKER);
                  if is_outside_marker {
@@ -65126,7 +65136,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
                      return;
                  }
  
-@@ -2404,23 +2823,42 @@
+@@ -2404,23 +2828,42 @@
          }
      }
  
@@ -65181,7 +65191,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          (
              total_block_size,
-@@ -2496,19 +2934,57 @@
+@@ -2496,19 +2939,57 @@
              } else {
                  ConstraintSpace::new(tentative_block_size, style, preferred_aspect_ratio)
              };
@@ -65250,7 +65260,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
  
          let containing_block_for_children = ContainingBlock {
              size: if has_quirky_block_size {
-@@ -2522,7 +2998,9 @@
+@@ -2522,7 +3003,9 @@
          // TODO: https://drafts.csswg.org/css-writing-modes/#orthogonal-flows
  
          let lazy_block_size = LazySize::new(
@@ -65261,7 +65271,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
              LogicalAxis::Block,
              automatic_block_size,
              Au::zero,
-@@ -2531,21 +3009,23 @@
+@@ -2531,21 +3014,23 @@
              compute_ratio_dependent_block_size(preferred_aspect_ratio, inline_size),
          );
  
@@ -65296,7 +65306,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-layout/flow/multicol.rs b/servo-layout/flow/multicol.rs
 --- a/servo-layout/flow/multicol.rs
 +++ b/servo-layout/flow/multicol.rs
-@@ -0,0 +1,925 @@
+@@ -0,0 +1,1008 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -65347,11 +65357,11 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +
 +use super::float::{Clear, SequentialLayoutState};
 +use super::{
-+    BlockContainer, BlockFormattingContext, CollapsibleWithParentStartMargin,
-+    layout_block_level_children,
++    BlockContainer, BlockFormattingContext, BlockLevelBox, CollapsibleWithParentStartMargin,
++    compute_inline_content_sizes_for_block_level_boxes, layout_block_level_children,
 +};
 +use crate::cell::ArcRefCell;
-+use crate::containing_block::{ContainingBlock, ContainingBlockSize};
++use crate::containing_block::{ConstraintSpace, ContainingBlock, ContainingBlockSize};
 +use crate::context::LayoutContext;
 +use crate::formatting_contexts::Baselines;
 +use crate::fragment_tree::{
@@ -65364,17 +65374,22 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +};
 +use crate::layout_box_base::IndependentFormattingContextLayoutResult;
 +use crate::positioned::PositioningContext;
-+use crate::sizing::SizeConstraint;
++use crate::sizing::{
++    ComputeInlineContentSizes, ContentSizes, InlineContentSizesResult, SizeConstraint,
++};
 +use crate::style_ext::ComputedValuesExt;
 +
-+/// <https://drafts.csswg.org/css-multicol-1/#pseudo-algorithm>: how many columns there
-+/// are, how wide each is, and how far they are apart.
-+fn used_columns(style: &ComputedValues, available: Au) -> (usize, Au, Au) {
-+    let gap = match style.slow_clone_column_gap() {
++/// How far the columns are apart.
++fn used_gap(style: &ComputedValues, available: Au) -> Au {
++    match style.slow_clone_column_gap() {
 +        // `normal` is 1em in a multi-column container.
 +        LengthPercentageOrNormal::Normal => style.get_font().font_size.computed_size().into(),
 +        LengthPercentageOrNormal::LengthPercentage(gap) => gap.0.to_used_value(available),
-+    };
++    }
++}
++
++/// `column-count` and `column-width`, where they are not `auto`.
++fn asked_columns(style: &ComputedValues) -> (Option<usize>, Option<Au>) {
 +    let column = style.get_column();
 +    let count = match column.column_count {
 +        ColumnCount::Integer(count) => Some((count.0 as usize).max(1)),
@@ -65384,6 +65399,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        .column_width
 +        .non_auto()
 +        .map(|width| Au::from(width).max(Au::new(1)));
++    (count, width)
++}
++
++/// <https://drafts.csswg.org/css-multicol-1/#pseudo-algorithm>: how many columns there
++/// are, how wide each is, and how far they are apart.
++fn used_columns(style: &ComputedValues, available: Au) -> (usize, Au, Au) {
++    let gap = used_gap(style, available);
++    let (count, width) = asked_columns(style);
 +    let fitting = |width: Au| (((available + gap).0 / (width + gap).0.max(1)) as usize).max(1);
 +    let count = match (count, width) {
 +        (Some(count), None) => count,
@@ -65454,6 +65477,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +        // (A box with nothing of the flow in it has a height of its own, and no place
 +        // in it that is better to cut at than another: it is not cut.)
 +        fragment.children.iter().any(in_flow)
++}
++
++/// Whether a child of a multi-column container lies across all its columns.
++fn spans_all_columns(child: &ArcRefCell<BlockLevelBox>) -> bool {
++    child
++        .borrow()
++        .with_base(|base| base.style.slow_clone_column_span() == ColumnSpan::All)
 +}
 +
 +fn forces_a_break(value: BreakBetween) -> bool {
@@ -65901,6 +65931,73 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +}
 +
 +impl BlockFormattingContext {
++    /// How wide a multi-column container is that goes by its content (a float, a flex
++    /// item, `max-content`); none where [`Self::layout_in_columns`] makes no columns.
++    /// No specification says it. Browsers take as many columns as `column-count` asks
++    /// for, each as wide as the content would be alone, with the gaps between them, and
++    /// a box across all columns counts once. With a `column-width` the box may shrink to
++    /// one column, and a column is at least that wide (Firefox: just that wide, even
++    /// where the content is wider; here it is as in Chromium).
++    pub(super) fn inline_content_sizes_in_columns(
++        &self,
++        layout_context: &LayoutContext,
++        constraint_space: &ConstraintSpace,
++    ) -> Option<InlineContentSizesResult> {
++        let style = constraint_space.style;
++        if !style.get_column().is_multicol() || !style.writing_mode.is_horizontal() {
++            return None;
++        }
++
++        let mut in_a_column = ContentSizes::zero();
++        let mut across_all = ContentSizes::zero();
++        let mut depends_on_block_constraints = false;
++        match &self.contents {
++            BlockContainer::BlockLevelBoxes(boxes) => {
++                // (Rows of columns, and what is between them.)
++                for part in boxes.chunk_by(|a, b| !spans_all_columns(a) && !spans_all_columns(b)) {
++                    let of_part = compute_inline_content_sizes_for_block_level_boxes(
++                        part,
++                        layout_context,
++                        &constraint_space.into(),
++                    );
++                    depends_on_block_constraints |= of_part.depends_on_block_constraints;
++                    if spans_all_columns(&part[0]) {
++                        across_all.max_assign(of_part.sizes);
++                    } else {
++                        in_a_column.max_assign(of_part.sizes);
++                    }
++                }
++            },
++            BlockContainer::InlineFormattingContext(_) => {
++                let of_content = self
++                    .contents
++                    .compute_inline_content_sizes(layout_context, constraint_space);
++                depends_on_block_constraints = of_content.depends_on_block_constraints;
++                in_a_column = of_content.sizes;
++            },
++        }
++
++        let (count, width) = asked_columns(style);
++        let count = count.unwrap_or(1) as i64;
++        // (A gap in per cent goes by the width that is asked for here: it is none.)
++        let gap = used_gap(style, Au::zero());
++        let all_columns = |column: Au| {
++            let sum = column.0 as i64 * count + gap.0 as i64 * (count - 1);
++            Au(sum.clamp(0, MAX_AU.0 as i64) as i32)
++        };
++        let of_columns = match width {
++            Some(width) => ContentSizes {
++                min_content: in_a_column.min_content.min(width),
++                max_content: all_columns(in_a_column.max_content.max(width)),
++            },
++            None => in_a_column.map(all_columns),
++        };
++        Some(InlineContentSizesResult {
++            sizes: of_columns.max(across_all),
++            depends_on_block_constraints,
++        })
++    }
++
 +    /// The layout of the content of a multi-column container; none where this does
 +    /// not do it (a vertical writing mode).
 +    pub(super) fn layout_in_columns(
@@ -66089,11 +66186,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-lay
 +
 +        match &self.contents {
 +            BlockContainer::BlockLevelBoxes(boxes) => {
-+                let spans = |index: usize| {
-+                    boxes[index]
-+                        .borrow()
-+                        .with_base(|base| base.style.slow_clone_column_span() == ColumnSpan::All)
-+                };
++                let spans = |index: usize| spans_all_columns(&boxes[index]);
 +                let has_a_span = (0..boxes.len()).any(spans);
 +                let mut index = 0;
 +                while index < boxes.len() {
