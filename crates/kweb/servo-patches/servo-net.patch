@@ -8504,7 +8504,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/service_workers.rs b/servo-net/service_workers.rs
 --- a/servo-net/service_workers.rs
 +++ b/servo-net/service_workers.rs
-@@ -0,0 +1,498 @@
+@@ -0,0 +1,506 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -8958,7 +8958,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    fn process_request_body(&mut self, _: &Request) {}
 +
 +    fn process_response(&mut self, _: &Request, response: &Response) {
-+        keeper::preloaded(self.0, head_of(response));
++        let mut head = head_of(response);
++        // (Where the user was led here from isn't the worker's to know, nor a redirect of this
++        // response's: with it the page was refused when it was the worker's answer, as every
++        // page of YouTube's by a link of youtu.be.)
++        if let Some(head) = &mut head {
++            let before = head.url_list.len().saturating_sub(1);
++            head.url_list.drain(..before);
++        }
++        keeper::preloaded(self.0, head);
 +    }
 +
 +    fn process_response_chunk(&mut self, _: &Request, chunk: Bytes) {
