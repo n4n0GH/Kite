@@ -1482,6 +1482,10 @@ QtObject {
                 reply(true, ok)
             })
             return undefined
+        // One that Kite does nothing with: said, so that nobody counts on it.
+        case "permissions.refused":
+            dialog(_permissionComp).ask(a, () => reply(true, false))
+            return undefined
         case "management.uninstallSelf":
             Extensions.uninstall(ext)
             return null

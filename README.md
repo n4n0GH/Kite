@@ -478,6 +478,9 @@ against.
   shows, in containers too, but not those of private windows. `browsingData` keeps to one container
   or certain sites (`cookieStoreId`, `hostnames`) for cookies, and to one container for site
   storage; asked to do that with anything else, it refuses.
+* Extensions can't set a proxy (`proxy`), for a container or at all. Kite refuses an extension that
+  asks for that permission and says why; one that requires it can be installed, with a note that its
+  proxy does nothing. A proxy for all of Kite is in Settings → Privacy.
 * Native messaging (`runtime.connectNative`, `runtime.sendNativeMessage`) works as in Firefox, for
   extensions with the `nativeMessaging` permission, from their pages rather than content scripts.
   It uses Firefox's host manifests, so a password manager set up for Firefox also works in Kite.

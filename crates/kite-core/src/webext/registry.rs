@@ -154,7 +154,9 @@ impl Registry {
     pub fn open(dir: PathBuf) -> Self {
         let infos: Vec<InstallInfo> = std::fs::read_to_string(dir.join("registry.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let mut r = Registry { dir, extensions: vec![], broken: vec![] };
-        for info in infos {
+        for mut info in infos {
+            // (Granted by a Kite that didn't refuse it yet.)
+            info.granted_optional.retain(|g| !super::manifest::REFUSED.contains(&g.as_str()));
             // Temporary add-ons only live for one session, as in Firefox.
             if info.source == "temporary" {
                 continue;
@@ -331,7 +333,7 @@ impl Registry {
         let e = self.get_mut(id).ok_or_else(|| anyhow::anyhow!("extension {id} is not installed"))?;
         for p in perms {
             e.info.granted_optional.retain(|g| g != p);
-            if grant {
+            if grant && !super::manifest::REFUSED.contains(&p.as_str()) {
                 e.info.granted_optional.push(p.clone());
             }
         }

@@ -183,7 +183,7 @@ ManagerWindow {
                                     visible: !card.modelData.broken
                                     Repeater {
                                         model: (card.modelData.warnings || []).length ? card.modelData.warnings : ["No special permissions"]
-                                        delegate: QQC2.Label { textFormat: Text.PlainText; required property string modelData; text: "• " + modelData }
+                                        delegate: QQC2.Label { textFormat: Text.PlainText; required property string modelData; text: "• " + modelData; wrapMode: Text.Wrap; Layout.maximumWidth: Kirigami.Units.gridUnit * 24 }
                                     }
                                 }
                                 QQC2.Label {

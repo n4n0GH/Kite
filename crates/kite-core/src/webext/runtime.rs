@@ -2842,6 +2842,10 @@ impl Runtime {
                 if missing.is_empty() {
                     return now!(Ok(json!(true)));
                 }
+                // (All or nothing, as ever: with others, those aren't asked for either.)
+                if let Some(refused) = missing.iter().find(|m| super::manifest::REFUSED.contains(&m.as_str())) {
+                    return self.ui(origin, ctx, call_id, ext_id, "permissions.refused", json!({"name": e.manifest.name, "refused": refused}));
+                }
                 let warnings = super::manifest::permission_warnings(
                     &missing.iter().filter(|m| !super::matchpattern::is_host_pattern(m)).cloned().collect::<Vec<_>>(),
                     &missing.iter().filter(|m| super::matchpattern::is_host_pattern(m)).cloned().collect::<Vec<_>>(),
@@ -3803,6 +3807,35 @@ mod tests {
         rt.on_installed("one@x", false, "", false);
         let tok = rt.token_of("one@x").unwrap().to_owned();
         (dir, rt, tok)
+    }
+
+    #[test]
+    fn a_proxy_is_refused_with_a_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut rt = Runtime::new(Shared::temporary(dir.path()).unwrap()).unwrap();
+        let manifest = r#"{"manifest_version":2,"name":"One","version":"1","browser_specific_settings":{"gecko":{"id":"one@x"}},
+            "optional_permissions":["proxy","nativeMessaging","bookmarks"],"background":{"scripts":["bg.js"]}}"#;
+        rt.registry.install_xpi(&make_xpi(&[("manifest.json", manifest)]), "file", "").unwrap();
+        rt.on_installed("one@x", false, "", false);
+        let tok = rt.token_of("one@x").unwrap().to_owned();
+        let bg = page(&rt, "one@x", "bg:one@x", -1);
+        let mut asked = |what: Value| match &rt.call(&bg, &tok, "bg", "permissions.request", json!([{"permissions": what}]), 1)[..] {
+            [Effect::Ui { method, args, .. }] => (method.clone(), args["refused"].clone()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(asked(json!(["bookmarks"])), ("permissions.request".into(), Value::Null));
+        assert_eq!(asked(json!(["proxy"])), ("permissions.refused".into(), json!("proxy")));
+        assert_eq!(asked(json!(["nativeMessaging", "proxy"])), ("permissions.refused".into(), json!("proxy")));
+        // Nor is it there from a Kite that still granted it, whichever way it is looked at.
+        rt.registry.grant_optional("one@x", &["proxy".into(), "bookmarks".into()], true).unwrap();
+        assert_eq!(rt.registry.get("one@x").unwrap().info.granted_optional, ["bookmarks"]);
+        rt.registry.get_mut("one@x").unwrap().info.granted_optional.push("proxy".into());
+        rt.registry.save().unwrap();
+        let again = crate::webext::registry::Registry::open(rt.registry.dir().into());
+        assert_eq!(again.get("one@x").unwrap().info.granted_optional, ["bookmarks"]);
+        // One that requires it is installed, and says so.
+        let (_d, rt, _) = with_permissions(r#"["proxy"]"#);
+        assert!(rt.registry.get("one@x").unwrap().manifest.permission_warnings()[0].contains("does nothing in Kite"));
     }
 
     /// An extension that is allowed on one site, and may register scripts and watch requests.

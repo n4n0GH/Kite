@@ -327,6 +327,11 @@ impl Manifest {
     }
 }
 
+/// Optional permissions no extension gets, as Kite does nothing with what it would do: it would tell
+/// people they are behind its proxy, and they aren't. One that requires it is installed with a word
+/// about it (`permission_warnings`), as the rest of it may well work.
+pub const REFUSED: &[&str] = &["proxy"];
+
 pub fn permission_warnings(perms: &[String], hosts: &[String]) -> Vec<String> {
     let mut out = vec![];
     let all_hosts = hosts.iter().any(|h| h == "<all_urls>" || h.starts_with("*://*/") || h == "http://*/*" || h == "https://*/*");
@@ -358,7 +363,7 @@ pub fn permission_warnings(perms: &[String], hosts: &[String]) -> Vec<String> {
         ("nativeMessaging", "Exchange messages with programs other than Kite"),
         ("notifications", "Display notifications to you"),
         ("privacy", "Read and modify privacy settings"),
-        ("proxy", "Control browser proxy settings"),
+        ("proxy", "Control browser proxy settings (this does nothing in Kite: pages load without its proxy)"),
         ("sessions", "Access recently closed tabs"),
         ("tabs", "Access browser tabs"),
         ("topSites", "Access browsing history"),
