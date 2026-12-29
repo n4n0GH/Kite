@@ -130137,7 +130137,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/drag/dnd.rs b/servo-script/drag/dnd.rs
 --- a/servo-script/drag/dnd.rs
 +++ b/servo-script/drag/dnd.rs
-@@ -0,0 +1,945 @@
+@@ -0,0 +1,944 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -130803,10 +130803,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        proposed: &str,
 +        hit_test_result: &HitTestResult,
 +    ) {
-+        // (A drop with no move before it in this document: its enter and over come first.)
-+        if self.over.get() != Some(over.generation) {
-+            self.dragged_over(cx, window, over, proposed, hit_test_result.element().as_deref());
-+        }
++        // (What is under the pointer now takes it or doesn't. The last move may have been
++        // elsewhere: text flicked over a text field and let go behind it went into the field.)
++        self.dragged_over(cx, window, over, proposed, hit_test_result.element().as_deref());
 +        // (Only now is it known where the files are.)
 +        if let Some(store) = self.target_store.borrow_mut().as_mut() {
 +            store.files_are_at(over.items.iter().filter_map(DragItem::path));
