@@ -91968,7 +91968,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          let document_fragment = self.owner_document().CreateDocumentFragment(cx);
          let cloned_node = Node::clone(
              cx,
-@@ -99,49 +223,1631 @@
+@@ -99,49 +223,1639 @@
          {
              error!("Unable to clone SVG tree");
              *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -92339,10 +92339,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            }
 +            if let SVGLength::LengthPercentage(width) = &svg.stroke_width &&
 +                differs!("stroke-width", stroke_width)
-             {
--                self.process_single_use_element(cx, element, root_node)
++            {
 +                let _ = write!(text, "stroke-width:{};", width.to_css_string());
-             }
++            }
 +            if let SVGStrokeDashArray::Values(values) = &svg.stroke_dasharray &&
 +                differs!("stroke-dasharray", stroke_dasharray)
 +            {
@@ -92369,7 +92368,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            let parent_font = parent.map(|parent| parent.get_font());
 +            if parent_font.is_none_or(|parent| parent.font_family != font.font_family) ||
 +                named("font-family")
-+            {
+             {
+-                self.process_single_use_element(cx, element, root_node)
 +                let _ = write!(text, "font-family:{};", font.font_family.to_css_string());
 +            }
 +            if parent_font.is_none_or(|parent| {
@@ -92780,13 +92780,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            }
 +            if !whole.is_empty() {
 +                copy.set_string_attribute(cx, &style_attribute, DOMString::from(whole));
-+            }
-+        }
+             }
+         }
 +
 +        // (Not in a part: only a whole drawing can be measured.)
 +        if !to_measure.is_empty() && is_drawing {
 +            Self::write_measured_transforms(cx, drawing, originals, copies, styles, &to_measure);
-         }
++        }
      }
  
 -    fn process_single_use_element(
@@ -93185,7 +93185,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +            let about_the_corner = origin.horizontal.is_zero() &&
 +                origin.vertical.is_zero() &&
 +                !matches!(box_style.transform_box, TransformBox::FillBox | TransformBox::ContentBox);
-+            if about_the_corner || !element.has_attribute(&local_name!("transform")) {
++            if !element.has_attribute(&local_name!("transform")) {
++                return None;
++            }
++            // (`transform: none` in the page's CSS puts the attribute out of force.)
++            if has_css_transform_declared(element, style) {
++                return Some("translate(0 0)".to_owned());
++            }
++            if about_the_corner {
 +                return None;
 +            }
 +        }
@@ -93290,8 +93297,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                " matrix({} {} {} {} {} {})",
 +                matrix.m11, matrix.m12, matrix.m21, matrix.m22, matrix.m41, matrix.m42
 +            ));
-+        } else if let Some(attribute) =
-+            element.get_attribute_string_value_with_namespace(&ns!(), &local_name!("transform"))
++        } else if let Some(attribute) = element
++            .get_attribute_string_value_with_namespace(&ns!(), &local_name!("transform"))
++            .filter(|_| !has_css_transform_declared(element, style))
 +        {
 +            // (`translate`, `rotate` and `scale` leave the attribute as it is.)
 +            text.push(' ');
@@ -93618,7 +93626,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          };
          let referenced_node = referenced_element.upcast::<Node>();
  
-@@ -150,33 +1856,180 @@
+@@ -150,33 +1864,180 @@
              .inclusive_ancestors_unrooted(cx.no_gc(), ShadowIncluding::No)
              .any(|ancestor| ancestor.is::<SVGSVGElement>())
          {
@@ -93808,7 +93816,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              owner_window.layout_mut().remove_cached_image(url);
              owner_window.image_cache().evict_completed_image(
                  url,
-@@ -224,6 +2077,385 @@
+@@ -224,6 +2085,406 @@
      }
  }
  
@@ -94135,6 +94143,27 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        !matches!(style.get_translate(), GenericTranslate::None)
 +}
 +
++/// (kweb) Whether the page's CSS says anything of an element's `transform`, `none` too: the
++/// attribute, which is a presentation attribute and gives way to any rule, does nothing then.
++fn has_css_transform_declared(element: &Element, style: &style::properties::ComputedValues) -> bool {
++    use style::properties::{LonghandId, PropertyDeclarationId};
++    use style::rule_tree::CascadeOrigin;
++    let Some(rules) = style.rules.as_ref() else {
++        return false;
++    };
++    let document = element.owner_document();
++    let guard = document.style_shared_author_lock().read();
++    rules
++        .self_and_ancestors()
++        .take_while(|node| node.cascade_level().origin() >= CascadeOrigin::Author)
++        .filter_map(|node| node.style_source())
++        .any(|source| {
++            source
++                .read(&guard)
++                .contains(PropertyDeclarationId::Longhand(LonghandId::Transform))
++        })
++}
++
 +/// (kweb) The declarations of a `style` attribute without those that have a function
 +/// of CSS that the SVG renderer does not know (`var()`, `calc()` and the like): what
 +/// those say is in the computed values that are written after them anyway.
@@ -94194,7 +94223,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl<'dom> LayoutDom<'dom, SVGSVGElement> {
      pub(crate) fn data(self) -> SVGElementData<'dom> {
          let svg_id = self.unsafe_get().uuid;
-@@ -245,6 +2477,161 @@
+@@ -245,6 +2506,161 @@
      }
  }
  
@@ -94356,7 +94385,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  impl VirtualMethods for SVGSVGElement {
      fn super_type(&self) -> Option<&dyn VirtualMethods> {
          Some(self.upcast::<SVGGraphicsElement>() as &dyn VirtualMethods)
-@@ -260,12 +2647,24 @@
+@@ -260,12 +2676,24 @@
              .unwrap()
              .attribute_mutated(cx, attr, mutation);
  
@@ -94382,7 +94411,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => self
                  .super_type()
                  .unwrap()
-@@ -299,13 +2698,6 @@
+@@ -299,13 +2727,6 @@
                  AttrValue::LengthPercentage(value.to_string(), val.ok())
              },
  
@@ -94396,7 +94425,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
              _ => self
                  .super_type()
                  .unwrap()
-@@ -329,3 +2721,149 @@
+@@ -329,3 +2750,149 @@
          self.invalidate_cached_serialized_subtree_and_rasterization_result(cx.no_gc());
      }
  }
@@ -128819,7 +128848,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-script/downloads.rs b/servo-script/downloads.rs
 --- a/servo-script/downloads.rs
 +++ b/servo-script/downloads.rs
-@@ -0,0 +1,453 @@
+@@ -0,0 +1,460 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -128877,26 +128906,35 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +/// The embedder's sink, in its process.
 +static SINK: Mutex<Option<Arc<DownloadSink>>> = Mutex::new(None);
 +
-+/// What a page process tells of one, but for its bytes.
++/// One begins in a page process.
++#[derive(Deserialize, Serialize)]
++pub(crate) struct Start {
++    id: u64,
++    webview_id: WebViewId,
++    url: String,
++    file_name: String,
++    mime: String,
++    total: Option<u64>,
++}
++
++/// What a page process tells of one later, but for its bytes.
 +#[derive(Deserialize, Serialize)]
 +enum Told {
-+    Start {
-+        id: u64,
-+        webview_id: WebViewId,
-+        url: String,
-+        file_name: String,
-+        mime: String,
-+        total: Option<u64>,
-+    },
 +    End { id: u64, ok: bool },
 +    Restart { id: u64, total: Option<u64> },
 +}
 +
 +static TOLD: Word<Told> = Word::new("download")
 +        .only(|told| match told {
-+            Told::Start { id, webview_id, .. } => caller_has_view_now(*webview_id) && kweb_bridge::is_callers(*id),
 +            Told::End { id, .. } | Told::Restart { id, .. } => kweb_bridge::is_callers(*id),
 +        });
++/// (A question, for the page to wait: it gives up its navigation next, which Kite hears of on
++/// another way. Heard first, the process had no page in the tab any more, and was refused.)
++pub(crate) static START: Question<Start, ()> =
++    Question::with("a download begins", |Start { id, webview_id, url, file_name, mime, total }: Start| {
++        tell(DownloadEvent::Start { id, webview_id, url, file_name, mime, total })
++    })
++        .only(|start| caller_has_view_now(start.webview_id) && kweb_bridge::is_callers(start.id));
 +/// (A question, for the page to wait until they are written: they may come faster.)
 +pub(crate) static DATA: Question<(u64, Bytes), ()> =
 +    Question::with("download's data", |(id, bytes): (u64, Bytes)| tell(DownloadEvent::Data { id, bytes: &bytes.0 }))
@@ -128908,9 +128946,6 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    *SINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(sink));
 +    TOLD.hear(|told| {
 +        tell(match told {
-+            Told::Start { id, webview_id, url, file_name, mime, total } => {
-+                DownloadEvent::Start { id, webview_id, url, file_name, mime, total }
-+            },
 +            Told::End { id, ok } => DownloadEvent::End { id, ok },
 +            Told::Restart { id, total } => DownloadEvent::Restart { id, total },
 +        })
@@ -128925,7 +128960,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +                return;
 +            },
 +            DownloadEvent::Start { id, webview_id, url, file_name, mime, total } => {
-+                Told::Start { id, webview_id, url, file_name, mime, total }
++                START.ask(Start { id, webview_id, url, file_name, mime, total });
++                return;
 +            },
 +            DownloadEvent::End { id, ok } => Told::End { id, ok },
 +            DownloadEvent::Restart { id, total } => Told::Restart { id, total },
@@ -136903,7 +136939,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
  pub(crate) use script_bindings::DomTypes;
  pub(crate) use script_bindings::reflector::{DomObject, MutDomObject, Reflector};
  
-@@ -60,6 +114,81 @@
+@@ -60,6 +114,82 @@
  pub(crate) use crate::dom::bindings::inheritance::HasParent;
  pub(crate) use crate::dom::bindings::trace::{CustomTraceable, JSTraceable};
  pub use crate::dom::html::form_controls::input_type::submit_input_type::DEFAULT_SUBMIT_VALUE as HTML_INPUT_TYPE_SUBMIT_DEFAULT_VALUE;
@@ -136952,7 +136988,8 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +        &dom::document::reader::DONE,
 +    ]);
 +    known.heard.extend([
-+        &downloads::DATA as &dyn kweb_bridge::AnyHeard,
++        &downloads::START as &dyn kweb_bridge::AnyHeard,
++        &downloads::DATA,
 +        &downloads::REMEMBER,
 +        &kept_notices::SHOW,
 +        &kept_notices::LIST,
