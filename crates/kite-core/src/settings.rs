@@ -150,6 +150,7 @@ pub fn defaults() -> Map<String, Value> {
         "privacy.stripTrackingParams": true,   // fbclid, gclid, utm_* … removed from page URLs
         "privacy.blockPings": true,            // <a ping> click beacons
         "privacy.httpsOnly": true,             // upgrade page loads to https
+        "privacy.revokedCertificates": true,   // refuse those withdrawn by who issued them (revocation.rs; kweb only)
         "privacy.webrtc": true,                // calls and data between browsers (kweb only)
         "privacy.webrtcPublicOnly": true,      // WebRTC doesn't reveal local network addresses
         "privacy.speechRecognition": true,     // speech to text, on this computer (kweb only)

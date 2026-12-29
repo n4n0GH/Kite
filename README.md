@@ -147,7 +147,9 @@ in December 2026 it goes up to 6.10.
   shown by its true name (`xn--…`), and of a name too long for the address bar its end is shown, which
   says whose site it is.
 * **Cookies and certificates:** stored cookies to look through and remove, by site; certificate
-  exceptions to accept one certificate for good, and to take that back (Settings → Privacy).
+  exceptions to accept one certificate for good, and to take that back (Settings → Privacy). In
+  kweb, certificates that were withdrawn (after their key was stolen, say) are refused, by the list
+  Firefox uses, looked up on your computer.
 * **Privacy:** third-party cookies blocked by default (a site whose sign-in window you used
   excepted), Global Privacy Control, tracking parameters removed from addresses, link pings dropped,
   a common user agent (or another browser's, for all sites or one, with matching page properties and

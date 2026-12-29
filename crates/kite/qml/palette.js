@@ -87,6 +87,7 @@ const TOGGLES = [
     {page: "privacy", text: "Let sites send push messages", key: "privacy.push"},
     {page: "privacy", text: "Allow fingerprint protection", key: "privacy.antiFingerprinting"},
     {page: "privacy", text: "HTTPS-only mode", key: "privacy.httpsOnly"},
+    {page: "privacy", text: "Refuse certificates that were withdrawn", key: "privacy.revokedCertificates"},
     {page: "privacy", text: "Look up the addresses of links in advance (DNS prefetching)", key: "web.dnsPrefetch"},
     {page: "privacy", text: "Use container tabs", key: "privacy.containers"},
     {page: "passwords", text: "Offer to save passwords", key: "passwords.save"},

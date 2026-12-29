@@ -28,6 +28,9 @@ pub struct App {
     pub safe_browsing: Arc<kite_core::safebrowsing::SafeBrowsing>,
     /// Wakes the safe browsing updater (a setting changed).
     pub safe_browsing_wake: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    /// Certificates that were withdrawn ("privacy.revokedCertificates"); None without a folder
+    /// to keep the lists in.
+    pub revocations: Option<Arc<kite_core::revocation::Revocations>>,
     /// Parental controls, as this profile is held to them.
     pub parental: ParentalSession,
     pub qwebchannel_js: OnceLock<String>,
@@ -163,6 +166,11 @@ fn init_app(profile: &str, initial_urls: Vec<String>, private: bool) -> anyhow::
     safe_browsing.load_cached();
     let safe_browsing_wake = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
     spawn_safe_browsing_updater(safe_browsing.clone(), safe_browsing_wake.clone());
+    // (Downloads nothing before kweb runs, which is who asks: `kwebview.rs`.)
+    let revocations = kite_core::revocation::Revocations::of_kite().ok().map(Arc::new);
+    if let Some(revocations) = &revocations {
+        revocations.set_on(shared.settings().get_bool("privacy.revokedCertificates"));
+    }
     let parental = ParentalSession::start(&profile.name);
     parental.keep_search_engine_usable(&shared);
     if parental.is_child() {
@@ -181,6 +189,7 @@ fn init_app(profile: &str, initial_urls: Vec<String>, private: bool) -> anyhow::
         privacy,
         safe_browsing,
         safe_browsing_wake,
+        revocations,
         parental,
         qwebchannel_js: OnceLock::new(),
         initial_urls,

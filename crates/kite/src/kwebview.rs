@@ -512,6 +512,15 @@ fn engine() -> &'static kweb::Engine {
             kite_core::certs::accepted(&db, host, fingerprint, now)
                 || (host.contains(':') && kite_core::certs::accepted(&db, &format!("[{host}]"), fingerprint, now))
         }));
+        // (Settings → Privacy → Certificates: those withdrawn by who issued them.)
+        if let Some(revocations) = &a.revocations {
+            revocations.start();
+            kweb::set_revoked_certificates(Box::new(|issued| {
+                app().revocations.as_ref().is_some_and(|revocations| {
+                    revocations.is_revoked(&kite_core::revocation::Asked { issuers: issued.issuers, serial: issued.serial, logged: issued.logged })
+                })
+            }));
+        }
         kweb::set_send_referer(a.send_referer.load(std::sync::atomic::Ordering::Relaxed));
         kweb::set_window_cookies(a.shared.settings().get_bool("privacy.windowCookies"));
         safe_search_changed();

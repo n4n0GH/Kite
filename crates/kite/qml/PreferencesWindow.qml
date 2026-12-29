@@ -1911,7 +1911,22 @@ ManagerWindow {
                     onActivated: i => w.set("privacy.dnsServer", model[i])
                 }
                 Check { text: "Look up the addresses of links in advance (DNS prefetching)"; key: "web.dnsPrefetch" }
-                QQC2.Button { Kirigami.FormData.label: "Certificates:"; text: "Manage Certificate Exceptions…"; icon.name: "security-medium"; onClicked: w.pageStack.push(certificatesPage) }
+                Check { id: revoked; visible: Browser.kwebAvailable(); Kirigami.FormData.label: "Certificates:"; text: "Refuse certificates that were withdrawn"; key: "privacy.revokedCertificates" }
+                Hint {
+                    visible: revoked.visible
+                    text: "A site's certificate is withdrawn when its key was stolen, for example. It still looks in order, so Kite looks each one up in Mozilla's list of them, the one Firefox uses. That happens on your computer: nothing about the sites you visit is sent.\n\nTraffic: up to 20 MB at first, then about 20 MB a month in small pieces, from a mirror on GitHub run by the rustls project. Holds for pages shown by kweb."
+                }
+                QQC2.Label {
+                    id: revokedList
+                    visible: revoked.visible && revoked.checked && text !== ""
+                    Kirigami.FormData.label: "List:"
+                    opacity: 0.8
+                    wrapMode: Text.Wrap
+                    Layout.maximumWidth: Kirigami.Units.gridUnit * 26
+                    // (It is brought up to date in the background.)
+                    Timer { interval: 2000; repeat: true; triggeredOnStart: true; running: revoked.visible && w.visible; onTriggered: revokedList.text = Browser.revocationsStatus() }
+                }
+                QQC2.Button { Kirigami.FormData.label: revoked.visible ? "" : "Certificates:"; text: "Manage Certificate Exceptions…"; icon.name: "security-medium"; onClicked: w.pageStack.push(certificatesPage) }
             }
             SectionHeader { text: "Proxy" }
             Form {

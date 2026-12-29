@@ -62,6 +62,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  features = ["bundled"]
  
  [dependencies.rustc-hash]
+@@ -257,6 +287,13 @@
+ [dependencies.rustls-platform-verifier]
+ version = "0.7.0"
+ 
++# (kweb) What a certificate says of itself, for the lists of withdrawn ones (certificates.rs).
++[dependencies.webpki]
++version = "0.103.17"
++features = ["alloc"]
++default-features = false
++package = "rustls-webpki"
++
+ [dependencies.sea-query]
+ version = "1.0.1"
+ features = [
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/cbc.rs b/servo-net/cbc.rs
 --- a/servo-net/cbc.rs
 +++ b/servo-net/cbc.rs
@@ -369,7 +383,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/certificates.rs b/servo-net/certificates.rs
 --- a/servo-net/certificates.rs
 +++ b/servo-net/certificates.rs
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,158 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -382,11 +396,15 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +//! What is asked is only whether an error may be passed over: a certificate that is in
 +//! order is never asked about, and the server must prove in any case that it holds the
 +//! certificate's key.
++//!
++//! And certificates that are in order but were withdrawn by who issued them: which those are
++//! is the embedder's to know too (`set_revoked_certificates`).
 +
 +use std::collections::HashSet;
 +use std::sync::{Mutex, OnceLock};
 +
 +use aws_lc_rs::digest;
++use rustls_pki_types::CertificateDer;
 +
 +/// Whether the user has accepted the certificate with this fingerprint (`fingerprint`) for
 +/// this host, as it is in an address.
@@ -462,6 +480,67 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        .unwrap_or_else(|e| e.into_inner())
 +        .as_ref()
 +        .is_some_and(|hosts| hosts.contains(host))
++}
++
++/// What lists of withdrawn certificates go by.
++pub struct Issued<'a> {
++    /// The SHA-256 of the public key (SubjectPublicKeyInfo) of who issued it; of each
++    /// certificate of that name, where the server sent several.
++    pub issuers: &'a [[u8; 32]],
++    /// The bytes of its serial number, as they are in it.
++    pub serial: &'a [u8],
++    /// The Certificate Transparency logs it says it is in: their ids, and since when (in
++    /// milliseconds since 1970).
++    pub logged: &'a [([u8; 32], u64)],
++}
++
++/// Whether a certificate was withdrawn by who issued it.
++pub type Revoked = Box<dyn Fn(&Issued) -> bool + Send + Sync>;
++
++static REVOKED: OnceLock<Revoked> = OnceLock::new();
++
++/// Who knows (once). Asked on the network's threads, about each certificate that is in order
++/// otherwise, as a connection is made. Without it, none is taken to be withdrawn.
++pub fn set_revoked_certificates(revoked: Revoked) {
++    let _ = REVOKED.set(revoked);
++}
++
++/// Whether `certificate`, which is in order otherwise, was withdrawn. `sent` is what the server
++/// sent with it.
++pub(crate) fn is_revoked(certificate: &CertificateDer, sent: &[CertificateDer]) -> bool {
++    let Some(revoked) = REVOKED.get() else {
++        return false;
++    };
++    let Ok(certificate) = webpki::EndEntityCert::try_from(certificate) else {
++        return false;
++    };
++    // (Not the first of the issuer's name alone: a server that hides something would send one
++    // that it made up before the one that counts.)
++    let mut issuers = Vec::new();
++    for issuer in sent {
++        let Ok(issuer) = webpki::EndEntityCert::try_from(issuer) else {
++            continue;
++        };
++        if issuer.subject() == certificate.issuer() {
++            let key = digest::digest(&digest::SHA256, &issuer.subject_public_key_info());
++            let key = key.as_ref().try_into().expect("a SHA-256 has 32 bytes");
++            if !issuers.contains(&key) {
++                issuers.push(key);
++            }
++        }
++    }
++    let logged: Vec<_> = certificate
++        .sct_log_timestamps()
++        .into_iter()
++        .flatten()
++        .flatten()
++        .map(|sct| (sct.log_id, sct.timestamp_ms))
++        .collect();
++    revoked(&Issued {
++        issuers: &issuers,
++        serial: certificate.serial(),
++        logged: &logged,
++    })
 +}
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/clear_site_data.rs b/servo-net/clear_site_data.rs
 --- a/servo-net/clear_site_data.rs
@@ -1136,11 +1215,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          self.main_verifier.supported_verify_schemes()
      }
  
-@@ -558,7 +848,10 @@
+@@ -558,7 +848,16 @@
              ocsp_response,
              now,
          ) {
 -            Ok(result) => return Ok(result),
++            // (kweb) In order, but for one thing the verifier can't know: its issuer has taken
++            // it back.
++            Ok(_) if crate::certificates::is_revoked(end_entity, intermediates) => {
++                log::info!("The certificate of {server_name:?} was withdrawn by its issuer.");
++                rustls::Error::InvalidCertificate(rustls::CertificateError::Revoked)
++            },
 +            Ok(result) => {
 +                crate::certificates::in_order(&server_name.to_str());
 +                return Ok(result);
@@ -1148,7 +1233,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Err(error) => error,
          };
  
-@@ -567,6 +860,16 @@
+@@ -567,6 +866,16 @@
              return Ok(rustls::client::danger::ServerCertVerified::assertion());
          }
  
@@ -1165,7 +1250,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          // If there's an override for this certificate, just accept it.
          for cert_with_exception in &*self.override_manager.0.lock().overrides {
              if *end_entity == *cert_with_exception {
-@@ -594,7 +897,22 @@
+@@ -594,7 +903,22 @@
  
  impl std::fmt::Display for ConnectionError {
      fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1189,7 +1274,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      }
  }
  
-@@ -645,6 +963,20 @@
+@@ -645,6 +969,20 @@
  
      fn call(&mut self, req: Destination) -> Self::Future {
          match self.matcher.intercept(&req) {
@@ -1210,7 +1295,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              Some(intercept) => {
                  let mut tunnel = Tunnel::new(intercept.uri().clone(), self.client.clone());
                  let final_tunnel = if let Some(auth) = intercept.basic_auth() {
-@@ -665,17 +997,62 @@
+@@ -665,17 +1003,62 @@
      }
  }
  
@@ -1282,7 +1367,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          .http1_title_case_headers(true)
          // The default 16 KiB size is insufficient for certain sites like YouTube
          .http2_max_header_list_size(HTTP2_MAX_HEADER_LIST_SIZE)
-@@ -683,10 +1060,13 @@
+@@ -683,10 +1066,13 @@
          .timer(TokioTimer::new())
          // This is necessary for hyper to reap unused idle keep-alive connections.
          .pool_timer(TokioTimer::new())

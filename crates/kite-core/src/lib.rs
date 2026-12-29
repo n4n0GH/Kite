@@ -46,6 +46,7 @@ pub mod privacy;
 pub mod privatecolors;
 pub mod profiles;
 pub mod reader;
+pub mod revocation;
 pub mod safebrowsing;
 pub mod screensaver;
 pub mod sealed;

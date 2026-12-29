@@ -141,6 +141,7 @@ instead (`qml/ExtBridge.qml`).
 | `passwords`, `kwallet`, `formfill` | Saved logins and their backends; saved addresses |
 | `sealed` | Cookies sealed on disk, with a key kept in KDE Wallet ([below](#cookies-sealed-on-disk)) |
 | `certs`, `certview` | Accepted certificate exceptions; the `kite:certificate` page |
+| `revocation` | Certificates that were withdrawn by who issued them, for kweb's pages: Mozilla's list (CRLite) as the `upki` project's mirror has it, in `revoked-certificates/` beside the profiles, one for all of them. Asked for every four hours once kweb runs, on a thread of its own; a set of files is put in use when all of them are there, have the right hash and can be read. A look-up reads some words from the files, so that they needn't be in memory. A Kite under test downloads none (`KITE_TEST_REVOCATIONS`) |
 | `reader`, `startpage`, `standin` | Reader view pages (the reader-view plugin extracts the articles); custom start pages; generated stand-in files |
 | `backup`, `browser_import` | The settings file; importing bookmarks from other browsers |
 | `plugins` | Parses and checks plugin manifests; installs, lists and removes plugin files |

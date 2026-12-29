@@ -735,6 +735,16 @@ pub fn set_certificate_exceptions(exceptions: CertificateExceptions) {
     }));
 }
 
+/// What a certificate's issuer, serial number and logs are: what lists of withdrawn ones go by.
+pub use net::certificates::Issued;
+
+/// Who knows which certificates were withdrawn by who issued them. To be called once; asked on
+/// the network's threads about each that is in order otherwise, as a connection is made. The
+/// page is not loaded then ([`Event::LoadFailed`]), and the user can't go on all the same.
+pub fn set_revoked_certificates(revoked: net::certificates::Revoked) {
+    net::certificates::set_revoked_certificates(revoked);
+}
+
 /// The user goes on to `host` with the certificate with this fingerprint, whatever is wrong
 /// with it, until the engine ends.
 pub fn accept_certificate(host: &str, fingerprint: &str) {

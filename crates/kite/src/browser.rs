@@ -405,6 +405,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "safeBrowsingStatus"]
         fn safe_browsing_status(self: &Browser) -> QString;
+        /// How up to date the lists of withdrawn certificates are, for Settings.
+        #[qinvokable]
+        #[cxx_name = "revocationsStatus"]
+        fn revocations_status(self: &Browser) -> QString;
         /// Started with --debug (state.rs).
         #[qinvokable]
         #[cxx_name = "debugMode"]
@@ -1374,6 +1378,11 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
         "privacy.cookies" => a.cookie_policy.store(crate::state::cookie_policy(v.as_str().unwrap_or("all")), std::sync::atomic::Ordering::Relaxed),
         "privacy.dnsOverHttps" | "privacy.dnsServer" => crate::ffi::apply_dns(),
         "browsing.safeBrowsing" | "browsing.safeBrowsingKey" => crate::state::safe_browsing_changed(),
+        "privacy.revokedCertificates" => {
+            if let Some(revocations) = &a.revocations {
+                revocations.set_on(v.as_bool().unwrap_or(true));
+            }
+        }
         "web.wheelScrollPixels" => crate::ffi::set_wheel_pixels(v.as_i64().unwrap_or(0)),
         "web.touchpadSpeed" => crate::ffi::set_touchpad_speed(v.as_i64().unwrap_or(100)),
         #[cfg(feature = "kweb")]
@@ -2311,6 +2320,9 @@ impl qobject::Browser {
     }
     fn safe_browsing_status(&self) -> QString {
         q(&app().safe_browsing.status())
+    }
+    fn revocations_status(&self) -> QString {
+        q(&app().revocations.as_ref().map(|revocations| revocations.status()).unwrap_or_default())
     }
     fn debug_mode(&self) -> bool {
         crate::state::DEBUG.load(std::sync::atomic::Ordering::Relaxed)
