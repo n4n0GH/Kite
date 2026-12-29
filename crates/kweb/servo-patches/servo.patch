@@ -574,7 +574,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
  pub struct SiteDataManager {
      public_resource_threads: ResourceThreads,
      private_resource_threads: ResourceThreads,
-@@ -228,6 +233,77 @@
+@@ -228,6 +233,98 @@
          }
      }
  
@@ -597,15 +597,17 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
 +        }
 +    }
 +
-+    /// (kweb) Forgets the cookies and web storage (`cookies_and_storage`) and/or the cache
-+    /// of a container's set (made this session; `false` if it wasn't, its files then not
++    /// (kweb) Forgets the cookies, the web storage and databases, and/or the cache of a
++    /// container's set (made this session; `false` if it wasn't, its files then not
 +    /// in use: the embedder deletes them).
-+    pub fn clear_container(&self, name: &str, cookies_and_storage: bool, cache: bool) -> bool {
++    pub fn clear_container(&self, name: &str, cookies: bool, storage: bool, cache: bool) -> bool {
 +        let Some((resource_threads, storage_threads)) = CONTAINER_SETS.lock().unwrap().get(name).cloned() else {
 +            return false;
 +        };
-+        if cookies_and_storage {
++        if cookies {
 +            resource_threads.clear_cookies();
++        }
++        if storage {
 +            storage_threads.forget_databases(None);
 +            for kind in [WebStorageType::Local, WebStorageType::Session] {
 +                let sites: Vec<String> = storage_threads
@@ -623,6 +625,25 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
 +        }
 +        if cache {
 +            resource_threads.clear_cache();
++        }
++        true
++    }
++
++    /// (kweb) Forgets the cookies whose domain is `wanted` (without a leading dot), and nothing
++    /// else, of a container's set, or of the public jar (`None`). `false` if that container's
++    /// set wasn't made this session (as `clear_container`).
++    pub fn forget_cookies_of(&self, container: Option<&str>, wanted: &dyn Fn(&str) -> bool) -> bool {
++        let threads = match container {
++            None => self.public_resource_threads.clone(),
++            Some(name) => match CONTAINER_SETS.lock().unwrap().get(name) {
++                Some((resource_threads, _)) => resource_threads.clone(),
++                None => return false,
++            },
++        };
++        for cookie in threads.all_cookies() {
++            if wanted(cookie.domain.trim_start_matches('.')) {
++                threads.forget_cookie(&cookie.domain, &cookie.path, &cookie.name);
++            }
 +        }
 +        true
 +    }
@@ -652,7 +673,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo/sit
      /// Clears all cookies from both the public and private cookie jars.
      ///
      /// An optional callback is provided for async operation.
-@@ -278,6 +354,17 @@
+@@ -278,6 +375,17 @@
          }
      }
  

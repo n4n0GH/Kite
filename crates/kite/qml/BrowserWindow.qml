@@ -790,7 +790,7 @@ QQC2.ApplicationWindow {
         if (popupType && tabModel.count > 0) return app.browserWindowFor(bw).openTab(url, Object.assign({}, opts, {index: undefined, openerTabId: undefined, pane: undefined}))
         // (An extension's new tab page, say, if it isn't allowed here.)
         if (privateMode && url && url.startsWith("moz-extension:") && !Extensions.urlRunsInPrivate(url)) url = app.privateNewTabUrl()
-        const id = app.nextTabId++
+        const id = opts.tabId || app.nextTabId++
         let idx = opts.index !== undefined && opts.index >= 0 ? Math.min(opts.index, tabModel.count) : tabModel.count
         if (opts.index === undefined && opts.afterCurrent && app.setting("tabs.newTabAfterActive")) idx = currentIndex + 1
         if (!opts.pinned) { let firstUnpinned = 0; while (firstUnpinned < tabModel.count && tabModel.get(firstUnpinned).pinned) ++firstUnpinned; idx = Math.max(idx, firstUnpinned) }
@@ -833,13 +833,14 @@ QQC2.ApplicationWindow {
         if (paneTab[pane] < 0 || opts.showInPane) setPaneTab(pane, id)
         const t = tabById(id)
         t.openerTabId = opts.openerTabId !== undefined ? opts.openerTabId : -1
+        // (Before extensions hear of the tab: with the address and title it will have.)
+        if (opts.lazy) { t.pendingUrl = url; t.restoreLook(opts.title || "", url) }
         Extensions.browserEvent("tabCreated", JSON.stringify({tab: t.extInfo()}))
         // (adoptedView: or it crashes at the pointer's next move once its opener is closed.)
         if (opts.request) { t.openedByPage = true; opts.request.openIn(t.view); Browser.adoptedView(t.view.objectName) }
         // (A page kweb shows opened it: the tab takes the view kweb made for it.)
         else if (opts.kwebAdopt) { t.openedByPage = true; t.wantsKweb = true; t.showWithKweb("", opts.kwebAdopt) }
-        else if (opts.lazy) t.pendingUrl = url
-        else if (url) t.load(url)
+        else if (url && !opts.lazy) t.load(url)
         if (!opts.background || tabModel.count === 1 || (paneTab[pane] === id && pane === activePane)) setCurrentIndex(idx)
         else if (idx <= currentIndex && tabModel.count > 1) currentIndex++
         reindex()
@@ -851,8 +852,7 @@ QQC2.ApplicationWindow {
     function restoreTab(saved, inWindow) {
         const parent = inWindow && saved.treeParent >= 0 && saved.treeParent < tabModel.count ? tabModel.get(saved.treeParent).tabId : -1
         const t = openTab(saved.url, {background: true, lazy: true, pinned: saved.pinned, title: saved.title, container: saved.container, pane: saved.pane === 1 ? 1 : 0, group: saved.group || "",
-                                      treeParent: parent, treeCollapsed: inWindow && !!saved.treeCollapsed})
-        t.restoreLook(saved.title, saved.url)
+                                      treeParent: parent, treeCollapsed: inWindow && !!saved.treeCollapsed, tabId: saved.tabId})
         if (saved.zoom > 0) t.view.zoomFactor = saved.zoom
         return t
     }
@@ -1257,12 +1257,15 @@ QQC2.ApplicationWindow {
     // Extension keyboard commands: the keys the extension's manifest gives
     // (extensions handle their own shortcut configuration).
     property var extCommands: JSON.parse(Extensions.commands(privateMode))
+    // (Keys that have other names in a manifest than in Qt.)
+    readonly property var _keysInQt: ({MacCtrl: "Ctrl", Command: "Ctrl", Period: ".", Comma: ",", PageUp: "PgUp", PageDown: "PgDown",
+                                       MediaNextTrack: "Media Next", MediaPrevTrack: "Media Previous", MediaPlayPause: "Toggle Media Play/Pause", MediaStop: "Media Stop"})
     Connections { target: Extensions; function onRevisionChanged() { bw.extCommands = JSON.parse(Extensions.commands(bw.privateMode)) } }
     Instantiator {
         model: bw.extCommands
         delegate: Shortcut {
             required property var modelData
-            sequence: modelData.shortcut.replace("MacCtrl", "Ctrl").replace("Command", "Ctrl")
+            sequence: modelData.shortcut.split("+").map(k => bw._keysInQt[k.trim()] || k.trim()).join("+")
             onActivated: {
                 const tabId = bw.currentTab ? bw.currentTab.tabId : -1
                 if (modelData.name === "_execute_browser_action" || modelData.name === "_execute_action") bw.openExtensionPopup(modelData.ext)
@@ -1835,6 +1838,17 @@ QQC2.ApplicationWindow {
         const w = app.newWindow({privateMode: privateMode, tabs: tabs, geometry: geometry, saved: {current: current, paneCurrent: [current, -1], groups: groups}})
         for (const r of rows.slice().reverse()) closeTab(indexOfTab(r.id), true)
         return w
+    }
+
+    // One tab to another open window, to this place in it (-1: the end); not into its groups.
+    // (Opened again there as well, with the id it has: an extension that moved it goes on
+    // using that, as in Firefox.)
+    function moveTabToWindow(id, win, index) {
+        const saved = Object.assign(tabById(id).saveState(), {pane: 0, group: "", treeParent: -1, treeCollapsed: false, tabId: id})
+        closeTab(indexOfTab(id), true)
+        const t = win.restoreTab(saved, false)
+        if (index >= 0 && index < t.index) win.moveTab(t.index, index)
+        return t
     }
 
     // ---- dragging a tab away from the tab bar (TabButton's drag) ---------------

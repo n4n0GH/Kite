@@ -18,7 +18,8 @@ function __kiteMakeAPI(cfg, transport) {
     catch (e) { return Promise.reject(new Error('Argument is not serializable: ' + e.message)); }
     return transport.call(method, payload).then((v) => {
       if (v && typeof v === 'object' && '__kiteError' in v) throw new Error(v.__kiteError);
-      return v === null ? undefined : v;
+      // (Nothing to say; but that there is no such cookie is said with null.)
+      return v === null && method !== 'cookies.get' ? undefined : v;
     });
   };
 
@@ -156,11 +157,21 @@ function __kiteMakeAPI(cfg, transport) {
     return true;
   };
   let blockingSocket = null, blockingListeners = 0;
+  // Questions being answered. While there is one, the page's own calls go over the same
+  // connection: Kite's UI thread, which takes them otherwise, may be the one that waits for
+  // the answer (blocking.rs). True if `m` ([method, arguments' JSON, id]) went that way.
+  let questions = 0;
+  function callWhileAsked(ctx, m) {
+    if (!questions || !blockingSocket || blockingSocket.readyState !== 1) return false;
+    blockingSocket.send('{"call":{"ctx":' + JSON.stringify(ctx) + ',"method":' + JSON.stringify(m[0]) + ',"args":' + m[1] + ',"callId":' + m[2] + '}}');
+    return true;
+  }
   function answerBlocking(q) {
     const e = registry.get('webRequest.' + q.event);
     const results = [];
     const asked = (e ? e._l.slice() : []).filter(({ extra }) => isBlocking(extra) && webRequestMatches(extra[0], q.details));
     if (asked.length === 0 && holdProbe(q)) return;
+    questions++;
     for (const { cb } of asked) {
       try { results.push(cb(clone(q.details))); } catch (err) { console.error('Error in webRequest.' + q.event + ' listener:', err); }
     }
@@ -175,7 +186,7 @@ function __kiteMakeAPI(cfg, transport) {
       }
       return Object.keys(out).length ? out : null;
     };
-    const reply = (rs) => { try { blockingSocket && blockingSocket.send(JSON.stringify({ id: q.id, result: merge(rs) })); } catch (err) {} };
+    const reply = (rs) => { questions--; try { blockingSocket && blockingSocket.send(JSON.stringify({ id: q.id, result: merge(rs) })); } catch (err) {} };
     if (results.some((r) => r && typeof r.then === 'function')) {
       Promise.allSettled(results).then((s) => reply(s.map((x) => x.value)));
     } else reply(results);
@@ -203,7 +214,7 @@ function __kiteMakeAPI(cfg, transport) {
     const ws = new WebSocket('ws://127.0.0.1:' + cfg.blockingPort + '/');
     blockingSocket = ws;
     ws.onopen = () => ws.send(JSON.stringify({ token: cfg.token }));
-    ws.onmessage = (m) => { let q; try { q = JSON.parse(m.data); } catch (err) { return; } answerBlocking(q); };
+    ws.onmessage = (m) => { let q; try { q = JSON.parse(m.data); } catch (err) { return; } if (q.event) answerBlocking(q); else transport.answered(q); };
     ws.onclose = () => { if (blockingSocket === ws) blockingSocket = null; if (blockingListeners) setTimeout(connectBlocking, 1000); };
   }
   const webRequestHooks = (name) => ({
@@ -386,6 +397,11 @@ function __kiteMakeAPI(cfg, transport) {
       omnibox: { ...stub('omnibox', ['setDefaultSuggestion']), ...events('omnibox', ['onInputStarted', 'onInputChanged', 'onInputEntered', 'onInputCancelled', 'onDeleteSuggestion']) },
       browsingData: stub('browsingData', ['remove', 'removeCache', 'removeCookies', 'removeDownloads', 'removeFormData', 'removeHistory', 'removeLocalStorage', 'removePasswords', 'removePluginData', 'settings']),
       clipboard: stub('clipboard', ['setImageData']),
+      // (There only with its permission: add-ons for several browsers look whether it is.)
+      ...((cfg.manifest.permissions || []).includes('contextualIdentities') ? { contextualIdentities: {
+        ...stub('contextualIdentities', ['get', 'query', 'create', 'update', 'move', 'remove', 'getSupportedColors', 'getSupportedIcons']),
+        ...events('contextualIdentities', ['onCreated', 'onUpdated', 'onRemoved']),
+      } } : {}),
       identity: { getRedirectURL: (p) => 'https://' + cfg.id.replace(/[^a-z0-9]/gi, '').toLowerCase().slice(0, 32) + '.extensions.allizom.org/' + (p || ''), launchWebAuthFlow: (d) => call('identity.launchWebAuthFlow', d) },
       privacy: { network: {}, services: {}, websites: {} },
       proxy: { settings: {}, onRequest: ev('proxy.onRequest'), onError: ev('proxy.onError') },
@@ -462,5 +478,5 @@ function __kiteMakeAPI(cfg, transport) {
   }
   // (Two objects, as in Firefox; the events in them are the same ones.)
   // In Chrome, the MV2 `browserAction` and MV3 `action` are separate names.
-  return { browser: wrapChrome(all), chrome: wrapChrome(all), dispatch };
+  return { browser: wrapChrome(all), chrome: wrapChrome(all), dispatch, callWhileAsked };
 }

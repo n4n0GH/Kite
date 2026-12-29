@@ -65,6 +65,22 @@ QtObject {
         installUserScripts()
         return p
     }
+    // The same for an extension that sets or deletes cookies in a container that has shown no
+    // page yet (glue.cpp): a profile does nothing about cookies before its first one.
+    property var _waking: ({})
+    function wakeContainer(id) {
+        const p = containerProfile(id)
+        if (_waking[id]) return
+        _waking[id] = _wakingPage.createObject(backgroundHost.contentItem, {profile: p, container: id, url: "about:blank"})
+    }
+    property Component _wakingPage: Component {
+        WebEngineView {
+            id: waking
+            property string container
+            onLoadingChanged: info => { if (info.status !== WebEngineView.LoadStartedStatus) waking.destroy(3000) }
+            Component.onDestruction: delete app._waking[container]
+        }
+    }
     // The profile for a tab of a window (private, a container, or the main
     // one). Only looks it up: openTab() creates a container's profile first.
     function profileFor(privateMode, container) {
@@ -596,9 +612,9 @@ QtObject {
             // (Split view: each pane's current tab too.)
             w.restorePanes(opts.saved || {current: opts.current})
         } else if (urls.length === 0 && !opts.empty) {
-            w.openTab(newTabUrl(), {background: false})
+            w.openTab(newTabUrl(), {background: false, container: opts.container})
         }
-        for (const u of urls) w.openTab(u, {background: false})
+        for (const u of urls) w.openTab(u, {background: false, container: opts.container})
         activeWindow = w
         return w
     }
@@ -1187,6 +1203,8 @@ QtObject {
         function onChanged(what) {
             if (what === "scripts") app.installUserScripts()
             if (what === "background") backgroundHost.reload()
+            // (A setting an extension changed: the containers, or that they are on.)
+            if (what.startsWith("privacy.")) Browser.settingWasChanged(what)
         }
         function onUiRequest(view, ctx, callId, ext, method, args) {
             let result
@@ -1278,7 +1296,8 @@ QtObject {
         switch (method) {
         case "tabs.create": {
             const w = currentWindowFor(a.windowId)
-            const t = w.openTab(a.url || newTabUrl(), {background: a.active === false, index: a.index, pinned: a.pinned, openerTabId: a.openerTabId})
+            const t = w.openTab(a.url || newTabUrl(), {background: a.active === false, index: a.index, pinned: a.pinned, openerTabId: a.openerTabId, container: a.container,
+                                                       lazy: a.discarded === true, title: a.discarded === true ? a.title : undefined})
             return t.extInfo()
         }
         case "tabs.update": {
@@ -1296,13 +1315,21 @@ QtObject {
         case "tabs.discard": { for (const id of [].concat(a.tabId)) { const t = tabOrThrow(id); if (!t.visible) t.unload() } return null }
         case "tabs.goBack": tabOrThrow(a.tabId).goBack(); return null
         case "tabs.goForward": tabOrThrow(a.tabId).view.goForward(); return null
-        case "tabs.duplicate": { const t = tabOrThrow(a.tabId); return t.window.openTab(t.url, {background: false, index: t.index + 1}).extInfo() }
+        case "tabs.duplicate": { const t = tabOrThrow(a.tabId); return t.window.openTab(t.url, {background: false, index: t.index + 1, container: t.container}).extInfo() }
         case "tabs.getZoom": return tabOrThrow(a.tabId).view.zoomFactor
         case "tabs.setZoom": { const t = tabOrThrow(a.tabId); if (a.zoom > 0) t.setZoom(a.zoom); else t.resetZoom(); return null }
         case "tabs.move": {
             const out = []
+            const to = a.props.windowId !== undefined ? findWindow(a.props.windowId) : null
+            if (a.props.windowId !== undefined && !to) throw new Error("Invalid window ID: " + a.props.windowId)
+            let at = a.props.index
             for (const id of a.tabIds) {
                 const t = tabOrThrow(id)
+                // (Not between private windows and others, as in Firefox.)
+                if (to && to !== t.window) {
+                    if (to.privateMode === t.window.privateMode) out.push(t.window.moveTabToWindow(id, to, at < 0 ? -1 : at++).extInfo())
+                    continue
+                }
                 t.window.moveTab(t.index, a.props.index < 0 ? t.window.count - 1 : a.props.index)
                 out.push(t.extInfo())
             }
@@ -1395,8 +1422,8 @@ QtObject {
             // A window of the extension's own (a popup, or what was once a panel): bare, for one
             // page (BrowserWindow.popupType).
             const popup = ["popup", "panel", "detached_panel"].includes(d.type) && urls.length === 1
-            const w = newWindow({urls: urls, privateMode: d.incognito, empty: urls.length === 0 && d.tabId !== undefined, popup: popup, size: [d.width || 0, d.height || 0]})
-            if (d.tabId !== undefined) { const t = findTab(d.tabId); if (t) w.openTab(t.url, {}) ; if (t) t.close() }
+            const w = newWindow({urls: urls, container: d.container, privateMode: d.incognito, empty: urls.length === 0 && d.tabId !== undefined, popup: popup, size: [d.width || 0, d.height || 0]})
+            if (d.tabId !== undefined) { const t = findTab(d.tabId); if (t) w.openTab(t.url, {container: t.container}) ; if (t) t.close() }
             if (d.left !== undefined) w.x = d.left
             if (d.top !== undefined) w.y = d.top
             if (d.state === "maximized") w.showMaximized()

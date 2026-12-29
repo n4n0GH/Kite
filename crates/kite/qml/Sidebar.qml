@@ -172,7 +172,7 @@ QQC2.Pane {
                     }
                 }
                 ExtBridge {
-                    id: sbBridge; viewKey: "sidebar:" + (panel.info ? panel.info.ext : ""); viewKind: "sidebar"; windowId: root.win.windowId; tabId: root.win.currentTab ? root.win.currentTab.tabId : -1
+                    id: sbBridge; viewKey: "sidebar:" + root.win.windowId + ":" + (panel.info ? panel.info.ext : ""); viewKind: "sidebar"; windowId: root.win.windowId; tabId: root.win.currentTab ? root.win.currentTab.tabId : -1
                     onCalled: (token, ctx, method, args, callId) => Extensions.call(viewKey, tabId, windowId, ExtCall.documentOf(panel), token, ctx, method, args, callId)
                 }
             }

@@ -119,6 +119,7 @@ fn init_app(profile: &str, initial_urls: Vec<String>, private: bool) -> anyhow::
         }
     }
     let runtime = Runtime::new(shared.clone())?;
+    runtime.blocking.take_calls(Box::new(crate::extensions::call_while_asked));
     if let Err(e) = runtime.blocking.start() {
         log::warn!("blocking webRequest unavailable: {e}");
     }

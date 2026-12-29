@@ -176,6 +176,37 @@ pub fn remove_hosts(store: &str, hosts: &[String]) {
     save_all(false);
 }
 
+/// The same for these very domains, not what is under them.
+pub fn remove_domains(store: &str, domains: &[String]) {
+    if let Some(c) = state().as_mut().and_then(|s| s.stores.get_mut(store)) {
+        c.remove_domains(domains);
+    }
+    save_all(false);
+}
+
+/// The lasting cookies a profile that isn't in use has, sealed or in QtWebEngine's own
+/// database (which can't be read once QtWebEngine has it open), each as glue.cpp's
+/// `cookieJson` has it.
+pub fn cookies(store: &str) -> Vec<serde_json::Value> {
+    let guard = state();
+    let Some(st) = guard.as_ref().filter(|_| valid_store(store)) else { return vec![] };
+    let dir = store_dir(&st.profile_root, store);
+    kite_core::sealed::known(st.stores.get(store), (!st.seal).then_some(dir.as_path())).unwrap_or_else(|e| {
+        log::warn!("cookies: those in {dir:?} couldn't be read: {e}");
+        vec![]
+    })
+}
+
+/// The same for glue.cpp, which asks as it is given a new profile (a JSON array).
+#[no_mangle]
+pub unsafe extern "C" fn kite_known_cookies(store: *const c_char) -> KiteBuf {
+    crate::ffi::guard("kite_known_cookies", || {
+        // SAFETY: `store` is null or a NUL-terminated string C++ keeps for the call.
+        let store = unsafe { crate::ffi::owned_text(store) };
+        KiteBuf::from_vec(serde_json::Value::Array(cookies(&store)).to_string().into_bytes())
+    })
+}
+
 /// The cookies to give a QtWebEngine profile as it is made (a JSON array).
 #[no_mangle]
 pub unsafe extern "C" fn kite_sealed_cookies(store: *const c_char) -> KiteBuf {

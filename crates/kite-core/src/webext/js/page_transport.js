@@ -14,14 +14,23 @@
   const queue = [];
   const rpc = (method, argsJson, id) => rawFetch('/__kite__/rpc', { method: 'POST', cache: 'no-store', body: JSON.stringify({ token: cfg.token, ctx, method, args: JSON.parse(argsJson), callId: id }) })
     .catch((e) => { const p = pending.get(id); if (p) { pending.delete(id); p.reject(new Error('Extension API unavailable: ' + e.message)); } });
-  const send = (m) => (inFrame ? rpc(m[0], m[1], m[2]) : kite ? kite.call(cfg.token, ctx, m[0], m[1], m[2]) : queue.push(m));
+  // (Calls made while Kite waits for an answer of this page's: api_core.js, callWhileAsked.)
+  const usually = (m) => (inFrame ? rpc(m[0], m[1], m[2]) : kite ? kite.call(cfg.token, ctx, m[0], m[1], m[2]) : queue.push(m));
+  const send = (m) => { if (!api || !api.callWhileAsked(ctx, m)) usually(m); };
   const transport = {
     call(method, args) {
       return new Promise((resolve, reject) => {
         const id = nextId++;
-        pending.set(id, { resolve, reject });
-        send([method, JSON.stringify(args), id]);
+        const m = [method, JSON.stringify(args), id];
+        pending.set(id, { resolve, reject, m });
+        send(m);
       });
+    },
+    // What came back over that connection: a reply, or a call that has to go the usual way.
+    answered(d) {
+      if (d.again === undefined) return onDeliver(JSON.stringify(d));
+      const p = pending.get(d.again);
+      if (p && p.m) usually(p.m);
     },
   };
   api = __kiteMakeAPI(cfg, transport);

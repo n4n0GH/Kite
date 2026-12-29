@@ -20,6 +20,7 @@
 
 use super::blocking::BlockingHub;
 use super::dnr::{self, RuleSet};
+use super::identities;
 use super::matchpattern::{MatchPattern, MatchSet};
 use super::native::NativeOp;
 use super::registry::{Extension, Registry};
@@ -33,7 +34,7 @@ use std::sync::Arc;
 /// Where a call came from (filled in by the GUI layer, not by page JS).
 #[derive(Debug, Clone, Default)]
 pub struct Origin {
-    /// Identifies the WebEngineView ("tab:12", "bg:<ext>", "popup:<ext>", ...).
+    /// Identifies the WebEngineView ("tab:12", "bg:<ext>", "popup:<window>:<ext>", ...).
     pub view: String,
     /// Tab id if the view is a browser tab, else -1.
     pub tab_id: i64,
@@ -238,6 +239,8 @@ pub struct Runtime {
     active_grants: HashMap<(String, i64), String>,
     pending_startup: HashMap<String, Value>,
     uninstall_urls: HashMap<String, String>,
+    /// The containers as extensions last heard of them (`containers_changed`).
+    containers_told: Vec<Value>,
     notifications: HashMap<String, Vec<String>>,
     /// Background contexts that called `_ready`.
     ready: HashMap<String, String>,
@@ -365,6 +368,7 @@ impl Runtime {
             active_grants: HashMap::new(),
             pending_startup: HashMap::new(),
             uninstall_urls: HashMap::new(),
+            containers_told: vec![],
             notifications: HashMap::new(),
             ready: HashMap::new(),
             waiting_for_background: HashMap::new(),
@@ -374,6 +378,8 @@ impl Runtime {
             rt.prepare_extension(&id);
             rt.pending_startup.insert(id, json!({"event": "runtime.onStartup", "args": []}));
         }
+        rt.turn_containers_on();
+        rt.containers_told = rt.containers();
         Ok(rt)
     }
 
@@ -450,7 +456,14 @@ impl Runtime {
         }
         self.pending_startup.insert(id.to_owned(), json!({"event": "runtime.onInstalled", "args": [details]}));
         self.drop_ext_state(id);
-        vec![Effect::Changed("extensions".into()), Effect::Changed("scripts".into()), Effect::Changed("background".into()), Effect::Changed("actions".into())]
+        let mut fx = vec![
+            Effect::Changed("extensions".into()),
+            Effect::Changed("scripts".into()),
+            Effect::Changed("background".into()),
+            Effect::Changed("actions".into()),
+        ];
+        fx.extend(self.turn_containers_on());
+        fx
     }
 
     pub fn on_enabled_changed(&mut self, id: &str, enabled: bool) -> Vec<Effect> {
@@ -460,13 +473,166 @@ impl Runtime {
         } else {
             self.drop_ext_state(id);
         }
-        vec![
+        let mut fx = vec![
             Effect::Changed("extensions".into()),
             Effect::Changed("scripts".into()),
             Effect::Changed("background".into()),
             Effect::Changed("actions".into()),
             Effect::Changed("menus".into()),
-        ]
+        ];
+        fx.extend(self.turn_containers_on());
+        fx
+    }
+
+    // ------------------------------------------------------------------
+    // Containers (`identities`)
+    // ------------------------------------------------------------------
+
+    /// The name of an extension that works with containers, if there is one: container
+    /// tabs are on as long as it is.
+    pub fn needs_containers(&self) -> Option<&str> {
+        self.registry.enabled().find(|e| e.has_permission(identities::PERMISSION)).map(|e| e.manifest.name.as_str())
+    }
+
+    /// Turns container tabs on for an extension that works with them, as Firefox does. (They
+    /// stay on without it: there may be tabs in containers by then.)
+    fn turn_containers_on(&mut self) -> Vec<Effect> {
+        if self.needs_containers().is_none() || self.containers_on() {
+            return vec![];
+        }
+        if let Err(e) = self.shared.settings().set(identities::ENABLED, true.into()) {
+            log::warn!("container tabs couldn't be turned on for an extension: {e}");
+            return vec![];
+        }
+        vec![Effect::Changed(identities::ENABLED.into())]
+    }
+
+    fn containers_on(&self) -> bool {
+        self.shared.settings().get_bool(identities::ENABLED)
+    }
+
+    fn containers(&self) -> Vec<Value> {
+        self.shared.settings().get(identities::LIST).as_array().cloned().unwrap_or_default()
+    }
+
+    /// Containers may have been made, changed or removed (in Settings, or by an extension):
+    /// the extensions that work with them hear of it.
+    pub fn containers_changed(&mut self) -> Vec<Effect> {
+        let after = self.containers();
+        let before = std::mem::replace(&mut self.containers_told, after.clone());
+        identities::changes(&before, &after)
+            .into_iter()
+            .flat_map(|(event, identity)| {
+                self.fire_all(&format!("contextualIdentities.{event}"), |e| {
+                    e.has_permission(identities::PERMISSION).then(|| json!([{"contextualIdentity": identity}]))
+                })
+            })
+            .collect()
+    }
+
+    fn identities_call(&mut self, name: &str, args: &[Value]) -> Handled {
+        match name {
+            "getSupportedColors" => return Handled::Now(Ok(identities::supported_colors())),
+            "getSupportedIcons" => return Handled::Now(Ok(identities::supported_icons())),
+            "get" | "query" | "create" | "update" | "move" | "remove" => {}
+            _ => return Handled::Now(Err(format!("contextualIdentities.{name} is not supported"))),
+        }
+        if !self.containers_on() {
+            return Handled::Now(Err("Contextual identities are currently disabled".into()));
+        }
+        let mut list = self.containers();
+        let store = arg_str(args, 0);
+        let mut fx = vec![];
+        let result = match name {
+            "get" => return Handled::Now(identities::get(&list, &store)),
+            "query" => {
+                let wanted = arg(args, 0)["name"].as_str().map(str::to_owned);
+                return Handled::Now(Ok(list
+                    .iter()
+                    .filter(|c| wanted.is_none() || c["name"].as_str() == wanted.as_deref())
+                    .map(identities::identity)
+                    .collect()));
+            }
+            "create" => identities::create(&mut list, &arg(args, 0), (0..20).map(|_| format!("c{}", &token()[..12]))),
+            "update" => identities::update(&mut list, &store, &arg(args, 1)),
+            "move" => {
+                let stores: Vec<String> = match arg(args, 0) {
+                    Value::Array(a) => a.iter().map(|s| s.as_str().unwrap_or_default().to_owned()).collect(),
+                    _ => vec![store],
+                };
+                identities::reorder(&mut list, &stores, arg_i64(args, 1).unwrap_or(-1)).map(|()| Value::Null)
+            }
+            _ => identities::remove(&mut list, &store).map(|(identity, id)| {
+                // (What it kept goes, as when it is removed in Settings.)
+                fx.push(Effect::Ui {
+                    view: String::new(),
+                    ctx: String::new(),
+                    call_id: 0,
+                    ext: String::new(),
+                    method: "containers.removed".into(),
+                    args: id.into(),
+                });
+                identity
+            }),
+        };
+        if result.is_ok() {
+            if let Err(e) = self.shared.settings().set(identities::LIST, Value::Array(list)) {
+                return Handled::Now(Err(format!("The containers couldn't be saved: {e}")));
+            }
+            fx.push(Effect::Changed(identities::LIST.into()));
+            fx.extend(self.containers_changed());
+        }
+        Handled::With(result, fx)
+    }
+
+    /// `browsingData`: the container to clear (null: not one), or why this can't be cleared
+    /// within the limits asked for (`cookieStoreId`, `hostnames`). What can't be kept to them
+    /// is refused: "this container's" or "this site's" must never become everyone's.
+    fn limits_of_clearing(&self, name: &str, options: &Value, types: &Value) -> Result<Value, String> {
+        let store = options["cookieStoreId"].as_str();
+        let by_host = !options["hostnames"].is_null();
+        if store.is_none() && !by_host {
+            return Ok(Value::Null);
+        }
+        let asked: Vec<String> = match name {
+            "remove" => types.as_object().map(|t| t.iter().filter(|(_, on)| **on == true).map(|(k, _)| k.clone()).collect()).unwrap_or_default(),
+            _ => vec![name.trim_start_matches("remove").to_owned()],
+        };
+        let container = match store {
+            None | Some(identities::DEFAULT_STORE) => Value::Null,
+            Some(store) => identities::container_of(&self.containers(), store).ok_or_else(|| format!("No cookie store exists with ID {store}"))?.into(),
+        };
+        for what in asked {
+            let kept_to = match what.to_ascii_lowercase().as_str() {
+                "cookies" => true,
+                "localstorage" | "indexeddb" => !container.is_null() && !by_host,
+                _ => false,
+            };
+            if !kept_to {
+                return Err(format!("Kite does not support clearing {what} with {}.", if by_host { "hostnames" } else { "cookieStoreId" }));
+            }
+        }
+        Ok(container)
+    }
+
+    /// The container (its id, or "" for none) of a `cookieStoreId` an extension opens a tab
+    /// or window with, or why it can't. `in_private`: in a private window.
+    fn container_to_open(&self, e: &Extension, store: &str, in_private: bool) -> Result<String, String> {
+        if !e.has_permission("cookies") {
+            return Err(format!("No permission for cookieStoreId: {store}"));
+        }
+        match store {
+            identities::PRIVATE_STORE if in_private => return Ok(String::new()),
+            identities::PRIVATE_STORE => return Err("Illegal to set private cookieStoreId in a non-private window".into()),
+            _ if store != identities::DEFAULT_STORE && !identities::is_container_store(store) => return Err(format!("Illegal cookieStoreId: {store}")),
+            _ if in_private => return Err("Illegal to set non-private cookieStoreId in a private window".into()),
+            identities::DEFAULT_STORE => return Ok(String::new()),
+            _ => {}
+        }
+        if !self.containers_on() {
+            return Err("Contextual identities are currently disabled".into());
+        }
+        identities::container_of(&self.containers(), store).ok_or_else(|| format!("No cookie store exists with ID {store}"))
     }
 
     /// Call before removing from the registry; returns the uninstall URL to open, if any.
@@ -501,6 +667,16 @@ impl Runtime {
     pub fn call(&mut self, origin: &Origin, token: &str, ctx: &str, method: &str, args: Value, call_id: i64) -> Vec<Effect> {
         let ext = self.ext_for_token(token).unwrap_or_default().to_owned();
         self.with_private_view(&ext, |rt| rt.call_inner(origin, token, ctx, method, args, call_id))
+    }
+
+    /// A call from a page of an extension that is answering a question of the interceptor's
+    /// (`BlockingHub`), by the connection it was asked over: from the view its context is in.
+    /// None if there is no such context: it has not said yet that it is there.
+    pub fn call_while_asked(&mut self, ext: &str, document: &str, ctx: &str, method: &str, args: Value, call_id: i64) -> Option<Vec<Effect>> {
+        let c = self.ctxs.get(ctx).filter(|c| c.ext == ext && c.kind != "content")?;
+        let origin = Origin { view: c.view.clone(), tab_id: c.tab_id, window_id: c.window_id, document: document.to_owned() };
+        let token = self.token_of(ext)?.to_owned();
+        Some(self.call(&origin, &token, ctx, method, args, call_id))
     }
 
     /// Whether the extension runs in private windows.
@@ -591,7 +767,27 @@ impl Runtime {
         if ctx.is_empty() {
             return vec![];
         }
+        let result = result.map(|v| self.tabs_told(ctx, v));
         vec![Effect::Reply { view: view.into(), ctx: ctx.into(), call_id, result }]
+    }
+
+    /// An answer of the windows' (`tabs.create`, `windows.create` …) with its tabs as this
+    /// extension is told of them.
+    fn tabs_told(&self, ctx: &str, mut answer: Value) -> Value {
+        let Some(ext) = self.ctxs.get(ctx).and_then(|c| self.registry.get(&c.ext)) else { return answer };
+        let one = |v: &mut Value| {
+            if v.get("cookieStoreId").is_some() && v.get("windowId").is_some() {
+                *v = self.tab_for(ext, v);
+            }
+        };
+        if let Some(list) = answer.as_array_mut() {
+            list.iter_mut().for_each(one);
+        } else if let Some(list) = answer.get_mut("tabs").and_then(Value::as_array_mut) {
+            list.iter_mut().for_each(one);
+        } else {
+            one(&mut answer);
+        }
+        answer
     }
 
     /// A WebEngineView went away: drop its contexts.
@@ -712,6 +908,11 @@ impl Runtime {
     fn tab_for(&self, ext: &Extension, tab: &Value) -> Value {
         let mut t = tab.clone();
         let url = tab.get("url").and_then(Value::as_str).unwrap_or_default();
+        if is_new_tab_page(url) {
+            t["url"] = NEW_TAB_PAGE.into();
+        } else if url.is_empty() {
+            t["url"] = "about:blank".into();
+        }
         let granted = tab.get("id").and_then(Value::as_i64).is_some_and(|id| self.active_granted(ext, id, url));
         if !granted && !self.can_see_tab_details(ext, url) {
             if let Some(o) = t.as_object_mut() {
@@ -829,6 +1030,7 @@ impl Runtime {
                                 && title_re.as_ref().map(|r| r.is_match(t["title"].as_str().unwrap_or(""))).unwrap_or(true)
                         }
                         "incognito" => t["incognito"].as_bool().unwrap_or(false) == v.as_bool().unwrap_or(false),
+                        "cookieStoreId" => v.as_array().map_or(t["cookieStoreId"] == *v, |any| any.contains(&t["cookieStoreId"])),
                         _ => true,
                     };
                     if !ok {
@@ -895,8 +1097,15 @@ impl Runtime {
                 }
             }
             "tabUpdated" => {
-                let tab = d["tab"].clone();
-                let Some(id) = tab["id"].as_i64() else { return fx };
+                let mut tab = d["tab"].clone();
+                // (What changed is so from now on, even if the view says otherwise until it
+                // has told everyone: it is "loading" while it says that it has loaded.)
+                for (what, now) in d["changes"].as_object().into_iter().flatten() {
+                    tab[what] = now.clone();
+                }
+                // (Of a tab that is gone, its view may still tell that its load was ended: it
+                // isn't back with that.)
+                let Some(id) = tab["id"].as_i64().filter(|id| self.tabs.contains_key(id)) else { return fx };
                 let old = self.tabs.insert(id, tab.clone());
                 let changes = d["changes"].clone();
                 if changes.as_object().is_some_and(|c| !c.is_empty()) {
@@ -913,6 +1122,9 @@ impl Runtime {
                     fx.extend(self.fire_all("tabs.onUpdated", |e| {
                         let mut ch = changes.clone();
                         let url = tab["url"].as_str().unwrap_or_default();
+                        if ch["url"].as_str().is_some_and(is_new_tab_page) {
+                            ch["url"] = NEW_TAB_PAGE.into();
+                        }
                         if !self.can_see_tab_details(e, url) {
                             if let Some(o) = ch.as_object_mut() {
                                 o.remove("url");
@@ -2073,18 +2285,41 @@ impl Runtime {
                 now!(Ok(c.filter(|c| c.tab_id >= 0 && c.kind == "tab").and_then(|c| self.tabs.get(&c.tab_id)).map(|t| self.tab_for(e, t)).unwrap_or(Value::Null)))
             }
             ("tabs", "create") => {
-                let mut p = arg(args, 0);
+                let mut p = without_nulls(arg(args, 0));
                 if let Some(u) = p["url"].as_str() {
                     let abs = if u.contains(':') { u.to_owned() } else { e.url(u) };
                     if !tab_url_allowed(e, &abs) {
-                        return now!(Err("Illegal URL".into()));
+                        return now!(Err(format!("Illegal URL: {abs}")));
                     }
                     p["url"] = abs.into();
+                }
+                let window = p["windowId"].as_i64().filter(|w| *w >= 0).unwrap_or_else(|| self.last_focused_window());
+                let in_private = self.windows.get(&window).is_some_and(|w| w["incognito"] == true);
+                match p["cookieStoreId"].as_str() {
+                    Some(store) => match self.container_to_open(e, store, in_private) {
+                        Ok(container) => p["container"] = container.into(),
+                        Err(err) => return now!(Err(err)),
+                    },
+                    // (Without one, as Firefox has it: in its opener's.)
+                    None => {
+                        let opener = p["openerTabId"].as_i64().and_then(|t| self.tabs.get(&t)).and_then(|t| t["cookieStoreId"].as_str());
+                        if let Some(container) = opener.filter(|_| !in_private).and_then(|store| identities::container_of(&self.containers(), store)) {
+                            p["container"] = container.into();
+                        }
+                    }
+                }
+                // A tab that isn't loaded until it is looked at.
+                if p["discarded"] == true {
+                    if !p["url"].as_str().is_some_and(|u| !u.starts_with("about:")) {
+                        return now!(Err("Cannot create a discarded new tab or \"about\" urls.".into()));
+                    }
+                    p["active"] = false.into();
                 }
                 self.ui(origin, ctx, call_id, ext_id, "tabs.create", p)
             }
             ("tabs", "update") => {
                 let (tab, mut props) = if args.len() >= 2 { (arg_i64(args, 0), arg(args, 1)) } else { (None, arg(args, 0)) };
+                props = without_nulls(props);
                 let tab = match self.resolve_tab(origin, ctx, tab) {
                     Ok(t) => t,
                     Err(err) => return now!(Err(err)),
@@ -2092,7 +2327,7 @@ impl Runtime {
                 if let Some(u) = props["url"].as_str() {
                     let abs = if u.contains(':') { u.to_owned() } else { e.url(u) };
                     if !tab_url_allowed(e, &abs) {
-                        return now!(Err("Illegal URL".into()));
+                        return now!(Err(format!("Illegal URL: {abs}")));
                     }
                     props["url"] = abs.into();
                 }
@@ -2335,6 +2570,7 @@ impl Runtime {
             ("windows", "create") => {
                 let mut args = args.to_vec();
                 if let Some(d) = args.get_mut(0) {
+                    *d = without_nulls(d.take());
                     let urls: Vec<Value> = match &d["url"] {
                         Value::String(u) => vec![u.as_str().into()],
                         Value::Array(a) => a.clone(),
@@ -2344,12 +2580,18 @@ impl Runtime {
                     for u in urls.iter().filter_map(Value::as_str) {
                         let a = if u.contains(':') { u.to_owned() } else { e.url(u) };
                         if !tab_url_allowed(e, &a) {
-                            return now!(Err("Illegal URL".into()));
+                            return now!(Err(format!("Illegal URL: {a}")));
                         }
                         abs.push(Value::String(a));
                     }
                     if !d["url"].is_null() {
                         d["url"] = abs.into();
+                    }
+                    if let Some(store) = d["cookieStoreId"].as_str() {
+                        match self.container_to_open(e, store, d["incognito"] == true) {
+                            Ok(container) => d["container"] = container.into(),
+                            Err(err) => return now!(Err(err)),
+                        }
                     }
                 }
                 self.ui(origin, ctx, call_id, ext_id, method, Value::Array(args))
@@ -2647,37 +2889,29 @@ impl Runtime {
                 let d = arg(args, 0);
                 let hosts = MatchSet::parse(e.host_patterns().iter().map(String::as_str));
                 match name {
-                    "getAllCookieStores" => now!(Ok(json!([{"id": "firefox-default", "incognito": false, "tabIds": self.tabs.keys().collect::<Vec<_>>()}]))),
-                    "get" | "getAll" => {
-                        let url = d["url"].as_str();
-                        if let Some(u) = url {
-                            if !hosts.matches(u) {
-                                return now!(Ok(if name == "get" { Value::Null } else { json!([]) }));
-                            }
+                    "getAllCookieStores" => {
+                        // (Those of the open tabs, as in Firefox, and always the ordinary one.)
+                        let mut stores: BTreeMap<&str, Vec<i64>> = BTreeMap::from([(identities::DEFAULT_STORE, vec![])]);
+                        for (id, t) in &self.tabs {
+                            stores.entry(t["cookieStoreId"].as_str().unwrap_or(identities::DEFAULT_STORE)).or_default().push(*id);
                         }
-                        let jar = self.shared.cookies();
-                        let list: Vec<Value> = jar
-                            .iter()
-                            .filter(|c| {
-                                url.map(|u| c.matches_url(u)).unwrap_or_else(|| hosts.matches(&format!("https://{}/", c.domain.trim_start_matches('.'))))
-                                    && d["name"].as_str().map(|n| n == c.name).unwrap_or(true)
-                                    && d["domain"].as_str().map(|dm| {
-                                        let cd = c.domain.trim_start_matches('.');
-                                        let dm = dm.trim_start_matches('.');
-                                        cd == dm || cd.ends_with(&format!(".{dm}"))
-                                    }).unwrap_or(true)
-                                    && d["path"].as_str().map(|p| p == c.path).unwrap_or(true)
-                                    && d["secure"].as_bool().map(|s| s == c.secure).unwrap_or(true)
-                                    && d["session"].as_bool().map(|s| s == c.session).unwrap_or(true)
-                            })
-                            .map(|c| c.to_api())
-                            .collect();
-                        if name == "get" {
-                            let mut list = list;
-                            list.sort_by_key(|c| std::cmp::Reverse(c["path"].as_str().map(str::len).unwrap_or(0)));
-                            now!(Ok(list.into_iter().next().unwrap_or(Value::Null)))
-                        } else {
-                            now!(Ok(Value::Array(list)))
+                        now!(Ok(stores.iter().map(|(id, tabs)| json!({"id": id, "incognito": *id == identities::PRIVATE_STORE, "tabIds": tabs})).collect()))
+                    }
+                    "get" | "getAll" => {
+                        let none = if name == "get" { Value::Null } else { json!([]) };
+                        if d["url"].as_str().is_some_and(|u| !hosts.matches(u)) {
+                            return now!(Ok(none));
+                        }
+                        match d["storeId"].as_str().filter(|s| *s != identities::DEFAULT_STORE) {
+                            None => now!(Ok(cookies_answer(name, &d, &hosts, &self.shared.cookies(), identities::DEFAULT_STORE))),
+                            // (Of a store that isn't there, there are none.)
+                            Some(store) => match identities::container_of(&self.containers(), store) {
+                                None => now!(Ok(none)),
+                                Some(id) => {
+                                    let args = json!({"name": name, "details": d, "store": store, "container": id, "hosts": e.host_patterns()});
+                                    self.ui(origin, ctx, call_id, ext_id, "cookies.ofContainer", args)
+                                }
+                            },
                         }
                     }
                     "set" | "remove" => {
@@ -2685,11 +2919,21 @@ impl Runtime {
                         if !hosts.matches(url) {
                             return now!(Err(format!("Permission denied to set cookie for {url}")));
                         }
+                        let mut d = d;
+                        if let Some(store) = d["storeId"].as_str().filter(|s| *s != identities::DEFAULT_STORE) {
+                            match identities::container_of(&self.containers(), store) {
+                                Some(id) => d["container"] = id.into(),
+                                None => return now!(Err(format!("Invalid cookie store id: \"{store}\""))),
+                            }
+                        }
                         self.ui(origin, ctx, call_id, ext_id, method, d)
                     }
                     _ => now!(Err(format!("{method} is not supported"))),
                 }
             }
+
+            // ---------------- contextualIdentities ----------------
+            ("contextualIdentities", _) => self.identities_call(name, args),
 
             // ---------------- webRequest ----------------
             ("webRequest", "_listen") => {
@@ -2908,7 +3152,17 @@ impl Runtime {
                 if name == "settings" {
                     return now!(Ok(json!({"options": {"since": 0}, "dataToRemove": {"history": true, "cookies": true, "cache": true, "downloads": true}, "dataRemovalPermitted": {"history": true, "cookies": true, "cache": true, "downloads": true}})));
                 }
-                self.ui(origin, ctx, call_id, ext_id, method, Value::Array(args.to_vec()))
+                let mut args = args.to_vec();
+                if args.is_empty() {
+                    args.push(json!({}));
+                }
+                match self.limits_of_clearing(name, &args[0], &arg(&args, 1)) {
+                    Ok(container) => {
+                        args[0]["container"] = container;
+                        self.ui(origin, ctx, call_id, ext_id, method, Value::Array(args))
+                    }
+                    Err(err) => now!(Err(err)),
+                }
             }
             ("identity", "launchWebAuthFlow") => {
                 // A sign-in page on the web: the window for it is Kite's own load, which
@@ -3479,6 +3733,63 @@ mod tests {
         // The extension's page in a tab is a page.
         let tab_page = Origin { view: "tab:7".into(), tab_id: 7, window_id: 1, document: rt.registry.get("t@x").unwrap().url("options.html") };
         assert!(reply(&rt.call(&tab_page, &tok, "p", "tabs.query", json!([{}]), 10)).is_ok());
+    }
+
+    #[test]
+    fn containers_as_firefox_has_them() {
+        let events = |fx: &[Effect]| -> Vec<Value> {
+            fx.iter().filter_map(|e| if let Effect::Deliver { payload, .. } = e { Some(payload.clone()) } else { None }).collect()
+        };
+        // Without the permission there is nothing, and containers stay as they are.
+        let (_d, mut rt, tok) = with_permissions(r#"["cookies"]"#);
+        let bg = page(&rt, "one@x", "bg:one@x", -1);
+        assert!(reply(&rt.call(&bg, &tok, "bg", "contextualIdentities.query", json!([{}]), 1)).is_err());
+        assert!(rt.needs_containers().is_none() && !rt.containers_on());
+        // With it they are on from when it is installed.
+        let (_d, mut rt, tok) = with_permissions(r#"["contextualIdentities", "cookies", "tabs", "browsingData"]"#);
+        assert!(rt.needs_containers() == Some("One") && rt.containers_on());
+        let bg = page(&rt, "one@x", "bg:one@x", -1);
+        rt.call(&bg, &tok, "bg", "_.register", json!([{"kind": "background"}]), 1);
+        rt.call(&bg, &tok, "bg", "_.ready", json!([]), 1);
+        let fx = rt.call(&bg, &tok, "bg", "contextualIdentities.create", json!([{"name": "Travel", "color": "pink", "icon": "vacation"}]), 2);
+        let made = reply(&fx).unwrap();
+        assert_eq!((&made["name"], &made["color"], &made["icon"]), (&json!("Travel"), &json!("pink"), &json!("vacation")));
+        assert!(fx.iter().any(|e| matches!(e, Effect::Changed(what) if what == identities::LIST)));
+        assert!(events(&fx).iter().any(|e| e.to_string().contains("contextualIdentities.onCreated")), "{fx:?}");
+        // One change is told of once.
+        assert!(rt.containers_changed().is_empty());
+        // A tab in it: the windows are asked with Kite's own name for it.
+        let store = made["cookieStoreId"].as_str().unwrap().to_owned();
+        let id = rt.containers().last().unwrap()["id"].as_str().unwrap().to_owned();
+        let mut asked = |method: &str, args: Value| {
+            rt.call(&bg, &tok, "bg", method, args, 3).into_iter().find_map(|e| match e {
+                Effect::Ui { args, .. } => Some(Ok(args)),
+                Effect::Reply { result: Err(e), .. } => Some(Err(e)),
+                _ => None,
+            })
+        };
+        assert_eq!(asked("tabs.create", json!([{"cookieStoreId": store, "index": null}])).unwrap().unwrap(), json!({"cookieStoreId": store, "container": id}));
+        assert_eq!(
+            asked("tabs.create", json!([{"cookieStoreId": "firefox-container-99"}])).unwrap().unwrap_err(),
+            "No cookie store exists with ID firefox-container-99"
+        );
+        assert_eq!(asked("windows.create", json!([{"cookieStoreId": store}])).unwrap().unwrap()[0]["container"], json!(id));
+        // Clearing keeps to what was asked for, or doesn't happen.
+        assert_eq!(asked("browsingData.removeCookies", json!([{"cookieStoreId": store}])).unwrap().unwrap()[0]["container"], json!(id));
+        assert!(asked("browsingData.removeCookies", json!([{}])).unwrap().unwrap()[0]["container"].is_null());
+        for (method, args) in [
+            ("browsingData.removeCookies", json!([{"cookieStoreId": "firefox-container-99"}])),
+            ("browsingData.removeHistory", json!([{"cookieStoreId": store}])),
+            ("browsingData.removeLocalStorage", json!([{"hostnames": ["a.example"]}])),
+            ("browsingData.remove", json!([{"hostnames": []}, {"cookies": true, "history": true}])),
+            ("cookies.set", json!([{"url": "https://a.example/", "name": "a", "storeId": "firefox-container-99"}])),
+        ] {
+            assert!(asked(method, args).unwrap().is_err(), "{method}");
+        }
+        // Removed: what it kept goes with it.
+        let fx = rt.call(&bg, &tok, "bg", "contextualIdentities.remove", json!([store]), 4);
+        assert!(fx.iter().any(|e| matches!(e, Effect::Ui { method, args, .. } if method == "containers.removed" && *args == json!(id))));
+        assert_eq!(rt.containers().len(), 4);
     }
 
     /// The extension "one@x" with these permissions.
@@ -4363,6 +4674,56 @@ mod tests {
 }
 
 /// Pages no extension may script (Firefox keeps the add-on site too).
+/// What extensions are told a tab with Kite's start page shows: they know Firefox's address
+/// for a tab nothing was opened in yet (one may close it for the tab that takes its place).
+const NEW_TAB_PAGE: &str = "about:newtab";
+
+/// Options without those that are null: to Firefox they aren't there.
+fn without_nulls(mut options: Value) -> Value {
+    if let Some(o) = options.as_object_mut() {
+        o.retain(|_, v| !v.is_null());
+    }
+    options
+}
+
+fn is_new_tab_page(url: &str) -> bool {
+    url == "kite:start" || url.starts_with("kite:start?") || url.starts_with("kite:start#")
+}
+
+/// `cookies.get` and `getAll`: those of a store's cookies that `details` asks for and the
+/// extension may see.
+pub fn cookies_answer(name: &str, details: &Value, hosts: &MatchSet, jar: &[crate::shared::Cookie], store: &str) -> Value {
+    let d = details;
+    let mut list: Vec<Value> = jar
+        .iter()
+        .filter(|c| {
+            d["url"].as_str().map(|u| c.matches_url(u)).unwrap_or_else(|| hosts.matches(&format!("https://{}/", c.domain.trim_start_matches('.'))))
+                && d["name"].as_str().map(|n| n == c.name).unwrap_or(true)
+                && d["domain"]
+                    .as_str()
+                    .map(|dm| {
+                        let cd = c.domain.trim_start_matches('.');
+                        let dm = dm.trim_start_matches('.');
+                        cd == dm || cd.ends_with(&format!(".{dm}"))
+                    })
+                    .unwrap_or(true)
+                && d["path"].as_str().map(|p| p == c.path).unwrap_or(true)
+                && d["secure"].as_bool().map(|s| s == c.secure).unwrap_or(true)
+                && d["session"].as_bool().map(|s| s == c.session).unwrap_or(true)
+        })
+        .map(|c| {
+            let mut c = c.to_api();
+            c["storeId"] = store.into();
+            c
+        })
+        .collect();
+    if name != "get" {
+        return Value::Array(list);
+    }
+    list.sort_by_key(|c| std::cmp::Reverse(c["path"].as_str().map(str::len).unwrap_or(0)));
+    list.into_iter().next().unwrap_or(Value::Null)
+}
+
 fn is_restricted_host(url: &str) -> bool {
     url::Url::parse(url)
         .ok()
@@ -4418,6 +4779,7 @@ fn namespace_permissions(ns: &str) -> Option<&'static [&'static str]> {
         "identity" => &["identity"],
         "clipboard" => &["clipboardWrite"],
         "alarms" => &["alarms"],
+        "contextualIdentities" => &[identities::PERMISSION],
         // (After the alias: `contextMenus` is `menus` here.)
         "menus" => &["menus", "contextMenus"],
         _ => return None,

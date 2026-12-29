@@ -147,6 +147,79 @@ pub struct CookieStore {
     dirty: bool,
 }
 
+/// Deletes the cookies of these very domains from QtWebEngine's own database in its profile
+/// folder `dir`, if there is one. Not while QtWebEngine has that profile open.
+pub fn forget_in_chromium(dir: &Path, domains: &[String]) -> anyhow::Result<()> {
+    let path = dir.join(CHROMIUM_COOKIES[0]);
+    if !path.exists() {
+        return Ok(());
+    }
+    let db = rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    for d in domains {
+        db.execute("DELETE FROM cookies WHERE host_key = ?1 OR host_key = ?2", [d, &format!(".{d}")])?;
+    }
+    Ok(())
+}
+
+/// The lasting cookies in QtWebEngine's own plain database of its profile folder `dir`.
+fn in_chromium(dir: &Path) -> anyhow::Result<Vec<Cookie>> {
+    let db_path = dir.join(CHROMIUM_COOKIES[0]);
+    if !db_path.exists() {
+        return Ok(vec![]);
+    }
+    let db = rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut q =
+        db.prepare("SELECT host_key, name, value, length(encrypted_value), path, expires_utc, is_secure, is_httponly, is_persistent, samesite FROM cookies")?;
+    let rows = q.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+            r.get::<_, String>(4)?,
+            r.get::<_, i64>(5)?,
+            r.get::<_, i64>(6)?,
+            r.get::<_, i64>(7)?,
+            r.get::<_, i64>(8)?,
+            r.get::<_, i64>(9)?,
+        ))
+    })?;
+    let t = now();
+    let mut out = vec![];
+    for row in rows.flatten() {
+        let (domain, name, value, encrypted, path, expires_utc, secure, http_only, persistent, same_site) = row;
+        // (Chromium counts microseconds from 1601.)
+        let expires = expires_utc / 1_000_000 - 11_644_473_600;
+        if persistent == 0 || expires <= t || (value.is_empty() && encrypted > 0) {
+            continue;
+        }
+        let same_site = match same_site {
+            0 => "no_restriction",
+            1 => "lax",
+            2 => "strict",
+            _ => "unspecified",
+        }
+        .to_owned();
+        out.push(Cookie { name, value, domain, path, secure: secure != 0, http_only: http_only != 0, expires, same_site });
+    }
+    Ok(out)
+}
+
+/// The cookies a profile of QtWebEngine starts with, each as glue.cpp's `cookieJson` has it:
+/// the sealed ones, and those of its own database in `dir`, where it keeps them itself (it
+/// sends them to sites, but tells no one that they are there).
+pub fn known(sealed: Option<&CookieStore>, dir: Option<&Path>) -> anyhow::Result<Vec<serde_json::Value>> {
+    let mut all: BTreeMap<_, _> = dir.map(in_chromium).transpose()?.into_iter().flatten().map(|c| (c.id(), c)).collect();
+    let t = now();
+    all.extend(sealed.into_iter().flat_map(|s| &s.cookies).filter(|(_, c)| c.expires > t).map(|(id, c)| (id.clone(), c.clone())));
+    let of = |c: &Cookie| {
+        let mut v = serde_json::to_value(c).unwrap_or_default();
+        v["session"] = false.into();
+        v
+    };
+    Ok(all.values().map(of).collect())
+}
+
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
@@ -188,50 +261,11 @@ impl CookieStore {
     /// deletes it: what is in the sealed store already is kept where the database has
     /// nothing newer. How many were taken in.
     pub fn take_in_chromium(&mut self, dir: &Path) -> anyhow::Result<usize> {
-        let db_path = dir.join(CHROMIUM_COOKIES[0]);
-        if !db_path.exists() {
-            return Ok(0);
+        let cookies = in_chromium(dir)?;
+        let n = cookies.len();
+        for c in cookies {
+            self.add(c);
         }
-        let n = {
-            let db = rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let mut q = db.prepare(
-                "SELECT host_key, name, value, length(encrypted_value), path, expires_utc, is_secure, is_httponly, is_persistent, samesite FROM cookies",
-            )?;
-            let rows = q.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Option<i64>>(3)?.unwrap_or(0),
-                    r.get::<_, String>(4)?,
-                    r.get::<_, i64>(5)?,
-                    r.get::<_, i64>(6)?,
-                    r.get::<_, i64>(7)?,
-                    r.get::<_, i64>(8)?,
-                    r.get::<_, i64>(9)?,
-                ))
-            })?;
-            let t = now();
-            let mut n = 0;
-            for row in rows.flatten() {
-                let (domain, name, value, encrypted, path, expires_utc, secure, http_only, persistent, same_site) = row;
-                // (Chromium counts microseconds from 1601.)
-                let expires = expires_utc / 1_000_000 - 11_644_473_600;
-                if persistent == 0 || expires <= t || (value.is_empty() && encrypted > 0) {
-                    continue;
-                }
-                let same_site = match same_site {
-                    0 => "no_restriction",
-                    1 => "lax",
-                    2 => "strict",
-                    _ => "unspecified",
-                }
-                .to_owned();
-                self.add(Cookie { name, value, domain, path, secure: secure != 0, http_only: http_only != 0, expires, same_site });
-                n += 1;
-            }
-            n
-        };
         for name in CHROMIUM_COOKIES {
             let _ = std::fs::remove_file(dir.join(name));
         }
@@ -291,6 +325,13 @@ impl CookieStore {
             let d = c.domain.trim_start_matches('.');
             !hosts.iter().any(|h| d == h || d.ends_with(&format!(".{h}")))
         });
+        self.dirty |= self.cookies.len() != before;
+    }
+
+    /// Those of these very domains go (a leading dot or not), none of names under them.
+    pub fn remove_domains(&mut self, domains: &[String]) {
+        let before = self.cookies.len();
+        self.cookies.retain(|_, c| !domains.iter().any(|d| d == c.domain.trim_start_matches('.')));
         self.dirty |= self.cookies.len() != before;
     }
 
@@ -358,6 +399,35 @@ mod tests {
         let sid = back.iter().find(|c| c["name"] == "SID").unwrap();
         assert_eq!(sid["domain"], ".google.com");
         assert!(CookieStore::load(dir.path(), &[4u8; 32]).is_err());
+    }
+
+    /// An extension's "forget this site": the very domains, in both of the places a
+    /// container that isn't open has its cookies in.
+    #[test]
+    fn the_cookies_of_a_domain_go_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = CookieStore::load(dir.path(), &[1u8; 32]).unwrap();
+        let hosts = [".a.example", "a.example", "www.a.example", "b.example"];
+        for (n, d) in hosts.iter().enumerate() {
+            s.event(&cookie_json(&format!("c{n}"), d, now() + 3600, false), false);
+        }
+        s.remove_domains(&["a.example".into()]);
+        let mut left: Vec<String> = known(Some(&s), None).unwrap().iter().map(|c| c["domain"].as_str().unwrap().to_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["b.example", "www.a.example"]);
+        assert!(s.dirty());
+
+        // (No database: nothing to do.)
+        forget_in_chromium(dir.path(), &["a.example".into()]).unwrap();
+        let db = rusqlite::Connection::open(dir.path().join(CHROMIUM_COOKIES[0])).unwrap();
+        db.execute("CREATE TABLE cookies(host_key TEXT)", []).unwrap();
+        for d in hosts {
+            db.execute("INSERT INTO cookies VALUES (?1)", [d]).unwrap();
+        }
+        forget_in_chromium(dir.path(), &["a.example".into()]).unwrap();
+        let left: i64 = db.query_row("SELECT count(*) FROM cookies WHERE host_key IN ('b.example', 'www.a.example')", [], |r| r.get(0)).unwrap();
+        let all: i64 = db.query_row("SELECT count(*) FROM cookies", [], |r| r.get(0)).unwrap();
+        assert_eq!((left, all), (2, 2));
     }
 
     #[test]

@@ -115,7 +115,8 @@ QQC2.Popup {
     }
     ExtBridge {
         id: bridge
-        viewKey: "popup:" + (popup.action ? popup.action.ext : "")
+        // (The window's own: another window's would take what is meant for this one's page.)
+        viewKey: "popup:" + popup.win.windowId + ":" + (popup.action ? popup.action.ext : "")
         viewKind: "popup"
         onCalled: (token, ctx, method, args, callId) => Extensions.call(viewKey, tabId, windowId, ExtCall.documentOf(view.item), token, ctx, method, args, callId)
         tabId: popup.win.currentTab ? popup.win.currentTab.tabId : -1

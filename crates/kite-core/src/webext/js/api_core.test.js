@@ -192,6 +192,37 @@ test('blocking webRequest listeners answer over the hub socket', async () => {
   delete globalThis.WebSocket;
 });
 
+test('what a listener asks before it answers goes over the same connection', async () => {
+  const sockets = [];
+  globalThis.WebSocket = class { constructor() { this.readyState = 1; this.sent = []; sockets.push(this); } send(m) { this.sent.push(JSON.parse(m)); } close() {} };
+  const usual = [], waiting = new Map(); let api, n = 0;
+  // (As page_transport.js: the usual way, unless the API takes it.)
+  const transport = {
+    call: (method, args) => new Promise((resolve) => { const m = [method, JSON.stringify(args), ++n]; waiting.set(n, resolve); if (!api || !api.callWhileAsked('ctx', m)) usual.push(method); }),
+    answered: (d) => waiting.get(d.callId)(d.value),
+  };
+  const cfg = { id: 'x@y', uuid: 'u', token: 'tok', kind: 'page', blockingPort: 4321, locale: 'en', manifest: {}, messages: {} };
+  api = __kiteMakeAPI(cfg, transport);
+  api.browser.webRequest.onBeforeRequest.addListener(async (d) => ({ cancel: (await api.browser.tabs.get(d.tabId)).pinned }), { urls: ['<all_urls>'] }, ['blocking']);
+  const ws = sockets[0], before = usual.length;
+  ws.onmessage({ data: JSON.stringify({ id: 1, event: 'onBeforeRequest', details: { url: 'https://a.test/', type: 'main_frame', tabId: 5 } }) });
+  assert.deepStrictEqual(ws.sent.pop(), { call: { ctx: 'ctx', method: 'tabs.get', args: [5], callId: n } });
+  assert.strictEqual(usual.length, before);
+  ws.onmessage({ data: JSON.stringify({ kind: 'reply', ctx: 'ctx', callId: n, ok: true, value: { pinned: true } }) });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepStrictEqual(ws.sent.pop(), { id: 1, result: { cancel: true } });
+  // Answered: the next goes the usual way again.
+  api.browser.tabs.get(6);
+  assert.deepStrictEqual(usual.slice(before), ['tabs.get']);
+  delete globalThis.WebSocket;
+});
+
+test('containers are there with their permission only', () => {
+  const make = (permissions) => __kiteMakeAPI({ id: 'x@y', uuid: 'u', token: 'tok', kind: 'page', locale: 'en', manifest: { permissions }, messages: {} }, { call: () => Promise.resolve(null) }).browser;
+  assert.strictEqual(make(['tabs']).contextualIdentities, undefined);
+  assert.strictEqual(typeof make(['contextualIdentities']).contextualIdentities.onCreated.addListener, 'function');
+});
+
 test('the readiness question waits for the listener that judges requests', async () => {
   const sockets = [], had = { document: globalThis.document };
   globalThis.WebSocket = class { constructor() { this.sent = []; sockets.push(this); } send(m) { this.sent.push(JSON.parse(m)); } close() {} };

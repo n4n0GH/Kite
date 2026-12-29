@@ -685,7 +685,20 @@ pub(crate) fn serve(url: &str, initiator: &str, in_private: bool) -> (i32, Strin
             } else if mime == "text/css" {
                 // Firefox supports __MSG_*__ in extension CSS.
                 let css = String::from_utf8_lossy(&bytes);
-                (200, mime, ext.messages.localize(&css, &ext.info.uuid).into_bytes())
+                let css = ext.messages.localize(&css, &ext.info.uuid);
+                // (A filter's address is seen from the stylesheet: "/img/filters.svg#fill".)
+                let base = url::Url::parse(&ext.base_url()).and_then(|b| b.join(&path)).ok();
+                let paints = |address: &str| {
+                    let file = base.as_ref().and_then(|b| b.join(address).ok()).filter(|u| Some(u.host_str()) == base.as_ref().map(url::Url::host_str));
+                    let text = file.and_then(|u| ext.file(u.path())).and_then(|f| std::fs::read_to_string(f).ok());
+                    text.is_some_and(|t| t.contains("\"FillPaint\""))
+                };
+                (200, mime, kite_core::webext::compat::context_fill_css(&css, paints).into_owned().into_bytes())
+            } else if mime == "image/svg+xml" {
+                match std::str::from_utf8(&bytes) {
+                    Ok(svg) => (200, mime, kite_core::webext::compat::context_fill_svg(svg).into_owned().into_bytes()),
+                    Err(_) => (200, mime, bytes),
+                }
             } else {
                 (200, mime, bytes)
             }
@@ -876,7 +889,11 @@ pub(crate) fn ask_web_request_listeners(request: &PageRequest) -> ListenersSay {
         "type": kite_core::webext::dnr::resource_type(rtype), "tabId": tab, "frameId": frame.frame_id,
         "parentFrameId": frame.parent_frame_id, "originUrl": initiator, "frameAncestors": frame.frame_ancestors,
         "timeStamp": kite_core::util::now_ms(), "thirdParty": kite_core::util::host_of(url) != kite_core::util::host_of(first_party) && !first_party.is_empty(),
-        "incognito": a.private || in_private, "cookieStoreId": if in_private { "firefox-private" } else { "firefox-default" },
+        "incognito": a.private || in_private,
+        "cookieStoreId": match rt.tab(tab).map(|t| t["cookieStoreId"].clone()) {
+            Some(store) if !in_private => store,
+            _ => if in_private { "firefox-private" } else { "firefox-default" }.into(),
+        },
     });
     if let Some(doc) = frame.document_url {
         details["documentUrl"] = doc.into();
@@ -953,7 +970,8 @@ fn take_page_load_tab(url: &str) -> Option<i64> {
     Some(loads.remove(i).1)
 }
 
-/// Where a page load should go instead, or "". For WebTab's onNavigationRequested,
+/// Where a page load should go instead, or "", or "block" if an extension wants it not to
+/// happen: the tab stays where it is then, as in Firefox. For WebTab's onNavigationRequested,
 /// as a redirect from the request interceptor never finishes on a page a service
 /// worker answers for: the page just stays blank. Before the load starts, there's
 /// nothing to get in the way.
@@ -985,8 +1003,9 @@ pub fn page_load_redirect(url: &str, in_private: bool, tab: i64, redirect_here: 
     };
     match ask_web_request_listeners(&request) {
         ListenersSay::Redirect(to) if to != url => to,
-        // (Blocking is the interceptor's: it asks again.)
-        ListenersSay::Block | ListenersSay::Redirect(_) => {
+        ListenersSay::Block => "block".into(),
+        // (To where it goes anyway: the interceptor's, which asks again.)
+        ListenersSay::Redirect(_) => {
             note_page_load_tab(url, tab);
             String::new()
         }

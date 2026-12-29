@@ -19,6 +19,8 @@ use crate::state::app;
 
 extern "C" {
     fn kite_cpp_clear_container(id: *const std::ffi::c_char, cookies: std::ffi::c_int, cache: std::ffi::c_int) -> std::ffi::c_int;
+    fn kite_cpp_container_cookies(id: *const std::ffi::c_char) -> *const std::ffi::c_char;
+    fn kite_cpp_delete_cookies_on(id: *const std::ffi::c_char, domains: *const std::ffi::c_char) -> std::ffi::c_int;
 }
 
 /// QtWebEngine's folder for a container's profile.
@@ -72,10 +74,11 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// What of QtWebEngine's profile folder is cookies and site data (not its permissions).
+/// QtWebEngine's cookies in its profile folder, its own and those Kite keeps sealed.
+const WEBENGINE_COOKIES: &[&str] = &["Cookies", "Cookies-journal", "Cookies.sealed"];
+
+/// What else of that folder is site data (not its permissions).
 const WEBENGINE_SITE_DATA: &[&str] = &[
-    "Cookies",
-    "Cookies-journal",
     "Local Storage",
     "Session Storage",
     "IndexedDB",
@@ -93,7 +96,6 @@ const WEBENGINE_SITE_DATA: &[&str] = &[
     "InterestGroups-wal",
     "Network Persistent State",
     "TransportSecurity",
-    "Cookies.sealed",
 ];
 
 fn remove(path: &Path) {
@@ -102,7 +104,12 @@ fn remove(path: &Path) {
 
 /// Clears a container's cookies and site data (`cookies`) and/or cache, in both engines.
 pub(crate) fn clear(id: &str, cookies: bool, cache: bool) {
-    if !valid_id(id) || !(cookies || cache) {
+    clear_each(id, cookies, cookies, cache);
+}
+
+/// The same with the cookies and the other site data (`storage`) apart.
+pub(crate) fn clear_each(id: &str, cookies: bool, storage: bool, cache: bool) {
+    if !valid_id(id) || !(cookies || storage || cache) {
         return;
     }
     let root = app().shared.profile.root().to_owned();
@@ -117,8 +124,8 @@ pub(crate) fn clear(id: &str, cookies: bool, cache: bool) {
     }
     if !in_use {
         let dir = webengine_dir(&root, id);
-        if cookies {
-            for name in WEBENGINE_SITE_DATA {
+        for (wanted, names) in [(cookies, WEBENGINE_COOKIES), (storage, WEBENGINE_SITE_DATA)] {
+            for name in names.iter().filter(|_| wanted) {
                 remove(&dir.join(name));
             }
         }
@@ -129,7 +136,42 @@ pub(crate) fn clear(id: &str, cookies: bool, cache: bool) {
         }
     }
     #[cfg(feature = "kweb")]
-    crate::kwebview::clear_container(id, cookies, cache);
+    crate::kwebview::clear_container(id, cookies, storage, cache);
+}
+
+/// Deletes the cookies of these very domains (and nothing else of the sites, nor of names
+/// under them) in a container, or outside them (`None`), in both engines.
+pub(crate) fn forget_cookies_of(container: Option<&str>, domains: Vec<String>) {
+    let id = container.unwrap_or_default();
+    if domains.is_empty() || (container.is_some() && !valid_id(id)) {
+        return;
+    }
+    let (c, list) = (std::ffi::CString::new(id).unwrap_or_default(), std::ffi::CString::new(serde_json::to_string(&domains).unwrap_or_default()));
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; both are
+    // NUL-terminated CStrings that live through the call.
+    let in_use = unsafe { kite_cpp_delete_cookies_on(c.as_ptr(), list.unwrap_or_default().as_ptr()) } != 0;
+    crate::sealed::remove_domains(id, &domains);
+    if !in_use {
+        let root = app().shared.profile.root();
+        let dir = if id.is_empty() { root.join("webengine") } else { webengine_dir(root, id) };
+        if let Err(e) = kite_core::sealed::forget_in_chromium(&dir, &domains) {
+            log::warn!("containers: QtWebEngine's cookies in {} couldn't be changed: {e}", dir.display());
+        }
+    }
+    #[cfg(feature = "kweb")]
+    crate::kwebview::forget_cookies_of(container, domains);
+}
+
+/// QtWebEngine's cookies of a container, for extensions (`cookies.getAll`): from its
+/// profile if one of its tabs was opened this session, else those Kite keeps sealed.
+pub(crate) fn cookies(id: &str) -> Vec<kite_core::shared::Cookie> {
+    let c = std::ffi::CString::new(id).unwrap_or_default();
+    // SAFETY: a function of Kite's C++ (`cpp/`), with the C signature declared above; `c` is a
+    // NUL-terminated CString that lives through the call, and the string it gives back is
+    // C++'s, kept until its next call, and copied here at once.
+    let json = unsafe { crate::ffi::owned_text(kite_cpp_container_cookies(c.as_ptr())) };
+    let list: Vec<serde_json::Value> = if json.is_empty() { crate::sealed::cookies(id) } else { serde_json::from_str(&json).unwrap_or_default() };
+    list.into_iter().filter_map(|c| serde_json::from_value(c).ok()).collect()
 }
 
 /// QtWebEngine's files of the main profile, deleted by hand when QtWebEngine hasn't been

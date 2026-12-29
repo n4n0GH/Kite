@@ -361,12 +361,13 @@ tabs, windows, browserAction/action/pageAction, sidebarAction, menus/contextMenu
 scripting, contentScripts, alarms, permissions, management, commands, cookies,
 webNavigation, webRequest (incl. blocking onBeforeRequest), declarativeNetRequest, history, bookmarks,
 downloads, notifications, topSites, sessions, search, idle, theme, omnibox,
-browsingData, identity, dom, plus read-only privacy/proxy/browserSettings stubs.
+browsingData, identity, dom, contextualIdentities, plus read-only privacy/proxy/browserSettings stubs.
 
 Verified with unmodified AMO add-ons: **Dark Reader** (background, storage, tabs,
 content scripts, popup UI), **uBlock Origin** (blocking webRequest, scriptlets in the
 page's main world, popup), **uBlock Origin Lite** (DNR blocking incl. surrogate
-redirects), **Vimium** (content scripts in every frame).
+redirects), **Vimium** (content scripts in every frame), **Firefox Multi-Account Containers**
+(containers made, changed and removed, sites that always open in one, hiding and moving their tabs).
 
 ## Password manager
 
@@ -469,10 +470,14 @@ against.
   within 250 ms (Qt's request interceptor is synchronous; on pages kweb shows, within
   two seconds); header changes from blocking
   `onBeforeSendHeaders`/`onHeadersReceived` listeners aren't applied.
-* `webRequest.filterResponseData`, `runtime.getBackgroundPage`, the
-  containers (`contextualIdentities`) API, `find`, `dns`, `tabGroups` and themes are not
-  implemented. Tabs report their container (`cookieStoreId`), but extensions can't list or
-  manage containers, and the `cookies` API covers the main container only.
+* `webRequest.filterResponseData`, `runtime.getBackgroundPage`, `find`, `dns`, `tabGroups` and
+  themes are not implemented.
+* The containers (`contextualIdentities`) API works on Kite's own container tabs, in Kite's
+  colours; the icons extensions choose are shown by extensions only. A tab an extension moves to
+  another window is loaded again there. The `cookies` API sees the cookies of pages QtWebEngine
+  shows, in containers too, but not those of private windows. `browsingData` keeps to one container
+  or certain sites (`cookieStoreId`, `hostnames`) for cookies, and to one container for site
+  storage; asked to do that with anything else, it refuses.
 * Native messaging (`runtime.connectNative`, `runtime.sendNativeMessage`) works as in Firefox, for
   extensions with the `nativeMessaging` permission, from their pages rather than content scripts.
   It uses Firefox's host manifests, so a password manager set up for Firefox also works in Kite.

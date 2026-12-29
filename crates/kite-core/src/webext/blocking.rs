@@ -16,6 +16,14 @@
 //! * hub → page: `{"id": n, "event": "onBeforeRequest", "details": {...}}`
 //! * page → hub: `{"id": n, "result": {"cancel": true} | {"redirectUrl": ...} | null}`
 //!
+//! A listener may need the API for its answer (Firefox Multi-Account Containers looks up
+//! the tab, its settings and the container before it says). Over QWebChannel those calls
+//! would wait for the very thread that waits for the answer. So while a page has a question
+//! open, its calls come over this connection as well ([`BlockingHub::take_calls`]):
+//! * page → hub: `{"call": {"ctx", "method", "args", "callId"}}`
+//! * hub → page: the reply, as the page's transport takes it over QWebChannel, or
+//!   `{"again": callId}` for a call that has to go the usual way.
+//!
 //! A connection is an extension page's (the `Origin` its browser sends, which
 //! a web page can't choose), and its first message is the extension's
 //! per-session token: `{"token": "…"}`. The token is never part of the
@@ -27,7 +35,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::protocol::Role;
@@ -41,8 +49,12 @@ struct Conn {
 /// A reply from one extension: (extension id, listener result).
 pub type Verdict = (String, Value);
 
+/// Makes an API call of a page's: (extension, the page's origin, the call) → what to send back.
+pub type Calls = Box<dyn Fn(&str, &str, &Value) -> Vec<String> + Send + Sync>;
+
 #[derive(Default)]
 pub struct BlockingHub {
+    calls: OnceLock<Calls>,
     port: AtomicU16,
     tokens: Mutex<HashMap<String, String>>,
     conns: Mutex<HashMap<String, Vec<Arc<Conn>>>>,
@@ -65,6 +77,9 @@ const PROBE_TAB: i64 = i32::MAX as i64 - 1;
 
 /// How long a new connection gets to say whose it is.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Answers that took longer than this are in the debug log.
+const SLOW_ANSWER: Duration = Duration::from_millis(1);
 
 /// How long an extension that timed out is left out.
 const BACKOFF: Duration = Duration::from_secs(1);
@@ -109,6 +124,12 @@ impl BlockingHub {
         lock(&self.tokens).insert(token.to_owned(), ext.to_owned());
     }
 
+    /// Who makes the API calls that come over the connections (once, at start). Called from
+    /// the connections' threads, in the order a page made them.
+    pub fn take_calls(&self, calls: Calls) {
+        let _ = self.calls.set(calls);
+    }
+
     /// Has the extension answered its startup probe?
     pub fn is_ready(&self, ext: &str) -> bool {
         lock(&self.ready).contains(ext)
@@ -122,10 +143,11 @@ impl BlockingHub {
         let _ = stream.set_nodelay(true);
         // (Nothing may hold a thread here by saying nothing.)
         let _ = stream.set_read_timeout(Some(HELLO_TIMEOUT));
+        let mut origin = String::new();
         let accepted = tungstenite::accept_hdr(stream, |req: &Request, resp: Response| {
             // Only extension pages: a web page's connection says where it is from.
-            let from_extension = req.headers().get("origin").and_then(|o| o.to_str().ok()).is_some_and(|o| o.starts_with(EXTENSION_ORIGIN));
-            if from_extension {
+            origin = req.headers().get("origin").and_then(|o| o.to_str().ok()).unwrap_or_default().to_owned();
+            if origin.starts_with(EXTENSION_ORIGIN) {
                 Ok(resp)
             } else {
                 let mut r = ErrorResponse::new(Some("forbidden".into()));
@@ -169,6 +191,16 @@ impl BlockingHub {
             match reader.read() {
                 Ok(Message::Text(t)) => {
                     let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
+                    if v["call"].is_object() {
+                        let back = match self.calls.get() {
+                            Some(calls) => calls(&ext, &origin, &v["call"]),
+                            None => vec![json!({"again": v["call"]["callId"]}).to_string()],
+                        };
+                        for message in back {
+                            let _ = lock(&conn.ws).send(Message::Text(message.into()));
+                        }
+                        continue;
+                    }
                     let Some(id) = v["id"].as_u64() else { continue };
                     if lock(&self.probes).remove(&id).is_some() {
                         log::debug!("webRequest: {ext} ready after {:?}", since.elapsed());
@@ -233,6 +265,9 @@ impl BlockingHub {
                     break;
                 }
             }
+        }
+        if out.len() == ids.len() && now.elapsed() > SLOW_ANSWER {
+            log::debug!("webRequest: {event} answered after {:?} for {}", now.elapsed(), details["url"].as_str().unwrap_or_default());
         }
         // Forget unanswered questions and back off from those extensions.
         if out.len() < ids.len() {
@@ -439,10 +474,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(hub.is_ready("ext@x"));
+        // The page asks something back before it answers, and is answered while the asker
+        // waits: with whose call it is, and from where.
+        hub.take_calls(Box::new(|ext, origin, call| vec![json!({"callId": call["callId"], "value": [ext, origin, call["method"]]}).to_string()]));
         let page = std::thread::spawn(move || {
             let m = c.read().unwrap();
             let v: Value = serde_json::from_str(m.to_text().unwrap()).unwrap();
             assert_eq!(v["details"]["url"], "https://ads.example/");
+            c.send(Message::Text(json!({"call": {"ctx": "bg", "method": "tabs.get", "args": [1], "callId": 7}}).to_string().into())).unwrap();
+            let back: Value = serde_json::from_str(c.read().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(back, json!({"callId": 7, "value": ["ext@x", "moz-extension://0000", "tabs.get"]}));
             c.send(Message::Text(json!({"id": v["id"], "result": {"cancel": true}}).to_string().into())).unwrap();
             c
         });

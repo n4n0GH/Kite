@@ -889,6 +889,13 @@ QObject *kiteContainerProfile(const QString &id)
     return profiles.value(id).value<QObject *>();
 }
 
+// Makes a container's profile if it isn't there, and has it take up its cookies (Main.qml).
+void kiteWakeContainer(const QString &id)
+{
+    if (g_engine && !g_engine->rootObjects().isEmpty())
+        QMetaObject::invokeMethod(g_engine->rootObjects().first(), "wakeContainer", Q_ARG(QVariant, id));
+}
+
 extern "C" void kite_init_dns();
 
 extern "C" int kite_bootstrap(int argc, char **argv, const char *version)

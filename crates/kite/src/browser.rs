@@ -886,7 +886,7 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "pluginFile"]
         fn plugin_file(self: &Browser, path: &QString) -> QString;
-        /// Where a page load in a tab should go instead, or "" (ffi::page_load_redirect).
+        /// Where a page load in a tab should go instead, "block", or "" (ffi::page_load_redirect).
         #[qinvokable]
         #[cxx_name = "pageLoadRedirect"]
         fn page_load_redirect(self: &Browser, url: &QString, in_private: bool, tab_id: i32, redirect_here: bool) -> QString;
@@ -1170,6 +1170,18 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "clearContainerData"]
         fn clear_container_data(self: &Browser, id: &QString);
+        /// The runtime changed this setting itself (Extensions.changed): settingChanged.
+        #[qinvokable]
+        #[cxx_name = "settingWasChanged"]
+        fn setting_was_changed(self: Pin<&mut Browser>, key: &QString);
+        /// The name of an extension that works with containers, or "": they stay on for it.
+        #[qinvokable]
+        #[cxx_name = "needsContainers"]
+        fn needs_containers(self: &Browser) -> QString;
+        /// What extensions know a container by (`cookieStoreId`); "" for ordinary tabs.
+        #[qinvokable]
+        #[cxx_name = "cookieStoreId"]
+        fn cookie_store_id(self: &Browser, container: &QString) -> QString;
         /// A container was removed (Settings): its data is cleared, its folders go at the
         /// next start.
         #[qinvokable]
@@ -1339,6 +1351,11 @@ fn parent_pass(start: &mut std::process::Command) {
 fn apply_setting(key: &str, v: &serde_json::Value) {
     let a = app();
     match key {
+        // (Extensions that work with containers hear of it.)
+        kite_core::webext::identities::LIST => {
+            let fx = a.runtime().containers_changed();
+            crate::extensions::apply_effects_async(fx);
+        }
         "adblock.enabled" => a.adblock.set_enabled(v.as_bool().unwrap_or(true)),
         "adblock.allowlist" => a.adblock.set_allowlist(serde_json::from_value(v.clone()).unwrap_or_default()),
         "web.doNotTrack" => a.do_not_track.store(v.as_bool().unwrap_or(false), std::sync::atomic::Ordering::Relaxed),
@@ -1471,6 +1488,16 @@ impl qobject::Browser {
         let _ = a.shared.settings().set(&key, v.clone());
         apply_setting(&key, &v);
         self.setting_changed(q(&key), js(&v));
+    }
+    fn setting_was_changed(self: Pin<&mut Self>, key: &QString) {
+        let v = app().shared.settings().get(&key.to_string());
+        self.setting_changed(key.clone(), js(&v));
+    }
+    fn needs_containers(&self) -> QString {
+        q(app().runtime().needs_containers().unwrap_or_default())
+    }
+    fn cookie_store_id(&self, container: &QString) -> QString {
+        q(kite_core::webext::identities::store_id(&container.to_string()))
     }
     fn reset_setting(self: Pin<&mut Self>, key: &QString) {
         let key = key.to_string();

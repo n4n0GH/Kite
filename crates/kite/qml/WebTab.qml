@@ -551,8 +551,14 @@ Item {
         // within the view's binding, that binding would change what it reads.)
         app.profileFor(window.privateMode, container)
         qtWanted = true
+        const shown = web.url.toString()
+        if (shown !== "" && shown.replace(/#.*/, "") !== u.replace(/#.*/, "")) urlBefore = sourceOf(shown)
         web.url = u
     }
+    // What extensions are told the tab shows between being sent somewhere and going there:
+    // still the page before, as in Firefox. (The view has the new address at once, even if an
+    // extension then stops it. Multi-Account Containers looks whether it was an empty tab.)
+    property string urlBefore: ""
 
     // Where to go as there is no secure connection (Browser.insteadOfHttps).
     function goInstead(to) {
@@ -946,24 +952,28 @@ Item {
         return Object.assign({url: url, title: title, pinned: pinned, zoom: view.zoomFactor, history: [], history_index: 0, container: container, pane: pane, group: window.groupOf(tabId)}, window.treeState(tabId))
     }
 
+    readonly property string cookieStoreId: Browser.cookieStoreId(container)
     function extInfo() {
         return {
             id: tabId, index: window.indexOfTab(tabId), windowId: window.windowId, active: window.currentTab === wt,
-            highlighted: window.currentTab === wt, pinned: pinned, url: url, title: title,
+            highlighted: window.currentTab === wt, pinned: pinned, url: urlBefore !== "" ? urlBefore : url, title: title,
             favIconUrl: web.icon.toString().startsWith("image://favicon/") ? web.icon.toString().substring(16) : "",
             status: status, incognito: window.privateMode, audible: web.recentlyAudible, discarded: unloaded,
             mutedInfo: {muted: soundMuted}, width: web.width, height: web.height, lastAccessed: lastAccessed,
             openerTabId: openerTabId >= 0 ? openerTabId : undefined, hidden: false, isArticle: readerAvailable, isInReaderMode: isReader,
-            cookieStoreId: window.privateMode ? "firefox-private" : container ? "firefox-container-" + container : "firefox-default",
+            cookieStoreId: window.privateMode ? "firefox-private" : cookieStoreId,
         }
     }
 
     function sendUpdate(changes) {
+        // (Closed, or gone on in another window: that is the tab extensions know by this id.)
+        if (window.indexOfTab(tabId) < 0) return
         Extensions.browserEvent("tabUpdated", JSON.stringify({tab: extInfo(), changes: changes}))
         if (window.currentTab === wt) window.refreshToolbar()
     }
 
     function navEvent(ev, extra) {
+        if (window.indexOfTab(tabId) < 0) return
         Extensions.browserEvent("navigation", JSON.stringify(Object.assign({event: ev, tabId: tabId, url: url, frameId: 0}, extra || {})))
     }
 
@@ -1392,7 +1402,7 @@ Item {
                     }
                     // (A same-document navigation, perhaps: wt.sameDocumentNavigated.)
                     if (!loading) Qt.callLater(wt.sameDocumentNavigated, u)
-                    wt.sendUpdate({url: wt.sourceOf(u)})
+                    if (wt.urlBefore === "") wt.sendUpdate({url: wt.sourceOf(u)})
                     // (The icon may have gone before the address changed.)
                     if (u.startsWith("kite:reader?")) wt.showSiteIcon()
                 }
@@ -1419,6 +1429,7 @@ Item {
 
                 onLoadingChanged: info => {
                     const u = info.url.toString()
+                    wt.urlBefore = ""
                     // (Not on failing: a rejected load counts as that.)
                     if (info.status === WebEngineView.LoadSucceededStatus) wt.redirectHops = 0
                     switch (info.status) {
@@ -1542,6 +1553,8 @@ Item {
                         const to = Browser.pageLoadRedirect(u, wt.window.privateMode, wt.tabId, here)
                         if (to === "") return
                         request.reject()
+                        // (An extension stopped it: what is shown stays, as in Firefox.)
+                        if (to === "block") { wt.urlBefore = ""; return }
                         wt.redirectHops++
                         Qt.callLater(() => { web.url = to })
                         return

@@ -649,15 +649,23 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         servo.network_manager().clear_cache();
                     }
                 }
-                Cmd::ClearContainer { name, cookies_and_storage, cache } => {
-                    if cookies_and_storage {
+                Cmd::ClearContainer { name, cookies, storage, cache } => {
+                    if storage {
                         script::opfs::clear(Some(&name));
                         net_traits::window_access::forget(Some(&name), None);
                         service_workers::clear(Some(&name));
                     }
-                    if !servo.site_data_manager().clear_container(&name, cookies_and_storage, cache) {
+                    if !servo.site_data_manager().clear_container(&name, cookies, storage, cache) {
                         if let Some(profile) = &core.config.profile_dir {
-                            crate::Engine::clear_stored(&crate::Engine::container_dir(profile, &name), cookies_and_storage, cache);
+                            crate::Engine::clear_stored(&crate::Engine::container_dir(profile, &name), cookies, storage, cache);
+                        }
+                    }
+                }
+                Cmd::ForgetCookiesOf { container, domains } => {
+                    let is_of_them = |domain: &str| domains.iter().any(|d| d == domain);
+                    if !servo.site_data_manager().forget_cookies_of(container.as_deref(), &is_of_them) {
+                        if let (Some(profile), Some(name)) = (&core.config.profile_dir, &container) {
+                            crate::Engine::forget_stored_cookies_of(&crate::Engine::container_dir(profile, name), &domains);
                         }
                     }
                 }

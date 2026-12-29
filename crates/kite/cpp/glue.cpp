@@ -446,6 +446,7 @@ extern "C" const char *kite_cpp_file_name_filters(const char *accepted_json)
 }
 
 extern "C" KiteBuf kite_sealed_cookies(const char *store);
+extern "C" KiteBuf kite_known_cookies(const char *store);
 extern "C" int kite_cookies_sealed();
 extern "C" void kite_sealed_cookie_event(const char *store, const char *json, int removed);
 
@@ -471,20 +472,49 @@ static void restoreSealedCookies(QQuickWebEngineProfile *profile, const QByteArr
     });
 }
 
+QObject *kiteContainerProfile(const QString &id); // bootstrap.cpp
+void kiteWakeContainer(const QString &id); // bootstrap.cpp
+
+// The cookies of the containers opened this session, by id.
+static QHash<QString, QList<QNetworkCookie>> g_containerCookies;
+
+// A container's profile, to change its cookies. A profile does nothing about cookies before
+// its first page (one with only tabs that aren't loaded yet), so it is given one, once.
+static QQuickWebEngineProfile *awakeContainer(const QString &id)
+{
+    static QSet<QString> awake;
+    if (!awake.contains(id)) {
+        awake.insert(id);
+        kiteWakeContainer(id);
+    }
+    return static_cast<QQuickWebEngineProfile *>(kiteContainerProfile(id));
+}
+
+// The profile a cookie is for: that of its "container" (an id), or the primary one.
+static QQuickWebEngineProfile *profileOfCookie(const QJsonObject &o)
+{
+    const QString container = o["container"].toString();
+    return container.isEmpty() ? g_profile.data() : awakeContainer(container);
+}
+
 extern "C" void kite_cpp_set_cookie(const char *json)
 {
-    if (!g_profile) return;
+    const QJsonObject o = QJsonDocument::fromJson(json).object();
+    auto *profile = profileOfCookie(o);
+    if (!profile) return;
     QUrl origin;
-    const auto c = cookieFromJson(QJsonDocument::fromJson(json).object(), &origin);
-    g_profile->cookieStore()->setCookie(c, origin);
+    const auto c = cookieFromJson(o, &origin);
+    profile->cookieStore()->setCookie(c, origin);
 }
 
 extern "C" void kite_cpp_delete_cookie(const char *json)
 {
-    if (!g_profile) return;
+    const QJsonObject o = QJsonDocument::fromJson(json).object();
+    auto *profile = profileOfCookie(o);
+    if (!profile) return;
     QUrl origin;
-    const auto c = cookieFromJson(QJsonDocument::fromJson(json).object(), &origin);
-    g_profile->cookieStore()->deleteCookie(c, origin);
+    const auto c = cookieFromJson(o, &origin);
+    profile->cookieStore()->deleteCookie(c, origin);
 }
 
 // 1 when done through the profile; 0 when QtWebEngine hasn't been started this run
@@ -499,16 +529,61 @@ extern "C" int kite_cpp_delete_all_cookies()
 // All cookies of the primary profile (for deleting a site's cookies).
 static QList<QNetworkCookie> g_cookies;
 
+static void keepCookie(QList<QNetworkCookie> &list, const QNetworkCookie &c, bool there)
+{
+    list.removeIf([&c](const QNetworkCookie &o) { return o.hasSameIdentifier(c); });
+    if (there) list.append(c);
+}
+
+// The cookies a new profile has from earlier: QtWebEngine tells of those it keeps itself
+// only when they change (loadAllCookies() included).
+static QList<QNetworkCookie> knownCookies(const QByteArray &store)
+{
+    QList<QNetworkCookie> list;
+    for (const QJsonValue &v : QJsonDocument::fromJson(takeBuf(kite_known_cookies(store.constData()))).array())
+        list.append(cookieFromJson(v.toObject(), nullptr));
+    return list;
+}
+
+static QByteArray cookiesJson(const QList<QNetworkCookie> &cookies)
+{
+    QJsonArray list;
+    for (const QNetworkCookie &c : cookies)
+        list.append(QJsonDocument::fromJson(cookieJson(c)).object());
+    return QJsonDocument(list).toJson(QJsonDocument::Compact);
+}
+
 // All cookies of the primary profile, as a JSON array of cookieJson (for handing them to
 // kweb: kwebview.rs copy_cookies).
 extern "C" const char *kite_cpp_all_cookies()
 {
     static thread_local QByteArray out;
-    QJsonArray list;
-    for (const QNetworkCookie &c : g_cookies)
-        list.append(QJsonDocument::fromJson(cookieJson(c)).object());
-    out = QJsonDocument(list).toJson(QJsonDocument::Compact);
+    out = cookiesJson(g_cookies);
     return out.constData();
+}
+
+// Those of a container, or "" if none of its tabs was opened this session (Rust has them then).
+extern "C" const char *kite_cpp_container_cookies(const char *id)
+{
+    static thread_local QByteArray out;
+    const QString container = QString::fromUtf8(id);
+    out = g_containerCookies.contains(container) ? cookiesJson(g_containerCookies.value(container)) : QByteArray();
+    return out.constData();
+}
+
+// Deletes the cookies of these very domains (a JSON array), in a container or (id "") the
+// primary profile: 1, or 0 when that profile isn't there (Rust changes its files then).
+extern "C" int kite_cpp_delete_cookies_on(const char *id, const char *domainsJson)
+{
+    const QString container = QString::fromUtf8(id);
+    if (!(container.isEmpty() ? g_profile.data() : kiteContainerProfile(container))) return 0;
+    auto *profile = container.isEmpty() ? g_profile.data() : awakeContainer(container);
+    const QJsonArray domains = QJsonDocument::fromJson(domainsJson).array();
+    const QList<QNetworkCookie> all = container.isEmpty() ? g_cookies : g_containerCookies.value(container);
+    for (const QNetworkCookie &c : all)
+        if (domains.contains(c.domain().startsWith(QLatin1Char('.')) ? c.domain().mid(1) : c.domain()))
+            profile->cookieStore()->deleteCookie(c);
+    return 1;
 }
 
 // Delete the cookies of the given hosts and their subdomains (a JSON array).
@@ -551,7 +626,6 @@ extern "C" int kite_cpp_clear_http_cache()
     return 1;
 }
 
-QObject *kiteContainerProfile(const QString &id); // bootstrap.cpp
 
 // A container's cookies and/or cache, through its profile if one of its tabs was opened
 // this session: 1 then, 0 when it wasn't (its files are not in use, and Rust deletes
@@ -750,8 +824,8 @@ void kite_register_schemes()
 }
 
 // Called from bootstrap once the QML profile object exists.
-// kind: 0 = the main profile, 1 = private browsing, 2 = a container (only
-// the main profile's cookies are tracked, for the extension cookies API).
+// kind: 0 = the main profile, 1 = private browsing, 2 = a container. (Private browsing's
+// cookies aren't tracked: the extension cookies API has the others.)
 void kite_install_profile_hooks(QObject *profileObject, int kind)
 {
     auto *profile = static_cast<QQuickWebEngineProfile *>(profileObject);
@@ -775,22 +849,28 @@ void kite_install_profile_hooks(QObject *profileObject, int kind)
         restoreSealedCookies(profile, QByteArray());
     } else {
         const QString storage = profileObject->property("storageName").toString();
-        if (storage.startsWith(QLatin1String("container-")) && storage.size() > 10)
-            restoreSealedCookies(profile, storage.mid(10).toUtf8());
-        else
+        if (storage.startsWith(QLatin1String("container-")) && storage.size() > 10) {
+            const QString id = storage.mid(10);
+            auto *store = profile->cookieStore();
+            g_containerCookies[id] = knownCookies(id.toUtf8());
+            QObject::connect(store, &QWebEngineCookieStore::cookieAdded, profileObject, [id](const QNetworkCookie &c) { keepCookie(g_containerCookies[id], c, true); });
+            QObject::connect(store, &QWebEngineCookieStore::cookieRemoved, profileObject, [id](const QNetworkCookie &c) { keepCookie(g_containerCookies[id], c, false); });
+            restoreSealedCookies(profile, id.toUtf8());
+        } else
             qWarning("Kite: a container profile without its name (%s): its cookies aren't kept", qPrintable(storage));
     }
     if (kind == 2) return;
 
     g_profile = profile;
+    g_cookies = knownCookies(QByteArray());
+    for (const QNetworkCookie &c : std::as_const(g_cookies)) kite_cookie_event(cookieJson(c).constData(), 0, 1);
     auto *store = profile->cookieStore();
     QObject::connect(store, &QWebEngineCookieStore::cookieAdded, profileObject, [](const QNetworkCookie &c) {
-        g_cookies.removeIf([&c](const QNetworkCookie &o) { return o.hasSameIdentifier(c); });
-        g_cookies.append(c);
+        keepCookie(g_cookies, c, true);
         kite_cookie_event(cookieJson(c).constData(), 0, g_initialCookiesDone ? 0 : 1);
     });
     QObject::connect(store, &QWebEngineCookieStore::cookieRemoved, profileObject, [](const QNetworkCookie &c) {
-        g_cookies.removeIf([&c](const QNetworkCookie &o) { return o.hasSameIdentifier(c); });
+        keepCookie(g_cookies, c, false);
         kite_cookie_event(cookieJson(c).constData(), 1, 0);
     });
     store->loadAllCookies();

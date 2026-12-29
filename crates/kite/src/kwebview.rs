@@ -203,7 +203,7 @@ pub(crate) fn clear(cookies_and_storage: bool, cache: bool) {
     if STARTED.get().is_some() {
         engine().clear(cookies_and_storage, cache);
     } else {
-        kweb::Engine::clear_stored(&app().shared.profile.root.join("kweb"), cookies_and_storage, cache);
+        kweb::Engine::clear_stored(&app().shared.profile.root.join("kweb"), cookies_and_storage, cookies_and_storage, cache);
         if cookies_and_storage {
             crate::push::clear(|who| who.container.is_empty());
         }
@@ -212,16 +212,27 @@ pub(crate) fn clear(cookies_and_storage: bool, cache: bool) {
 
 /// A container's cookies and storage and/or cache (containers.rs): through the engine
 /// while it runs, else in its files.
-pub(crate) fn clear_container(id: &str, cookies_and_storage: bool, cache: bool) {
+pub(crate) fn clear_container(id: &str, cookies: bool, storage: bool, cache: bool) {
     if STARTED.get().is_some() {
-        engine().clear_container(id, cookies_and_storage, cache);
+        engine().clear_container(id, cookies, storage, cache);
     } else {
         let dir = kweb::Engine::container_dir(&app().shared.profile.root.join("kweb"), id);
-        kweb::Engine::clear_stored(&dir, cookies_and_storage, cache);
-        if cookies_and_storage {
+        kweb::Engine::clear_stored(&dir, cookies, storage, cache);
+        if storage {
             let id = id.to_owned();
             crate::push::clear(move |who| who.container == id);
         }
+    }
+}
+
+/// kweb's cookies of these very domains, and nothing else of the sites (an extension's
+/// `browsingData.removeCookies` with `hostnames`): a container's, or the profile's own (`None`).
+pub(crate) fn forget_cookies_of(container: Option<&str>, domains: Vec<String>) {
+    if STARTED.get().is_some() {
+        engine().forget_cookies_of(container, domains);
+    } else {
+        let dir = container.map_or_else(kweb_dir, |id| kweb::Engine::container_dir(&kweb_dir(), id));
+        kweb::Engine::forget_stored_cookies_of(&dir, &domains);
     }
 }
 

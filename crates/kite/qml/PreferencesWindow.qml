@@ -1939,14 +1939,27 @@ ManagerWindow {
             }
             SectionHeader { text: "Container Tabs" }
             Form {
-                Check { id: containersOn; Kirigami.FormData.label: "Containers:"; text: "Use container tabs"; key: "privacy.containers" }
+                Check { id: containersOn; Kirigami.FormData.label: "Containers:"; text: "Use container tabs"; key: "privacy.containers"
+                    // (As in Firefox: on as long as an extension works with them.)
+                    readonly property string neededBy: (Extensions.revision, Browser.needsContainers())
+                    enabled: neededBy === ""
+                }
+                Hint { visible: containersOn.neededBy !== ""; text: "The extension “" + containersOn.neededBy + "” works with containers, so they stay on while it is installed and enabled. It manages the containers below too." }
                 Hint { text: "Each container keeps its own cookies, site data and logins: sites in one container can't see what you do in another. Open them from the menu, the tab bar or a link's context menu." }
                 // ---- containers ------------------------------------------------
                 ColumnLayout {
                     id: containerEditor
                     visible: containersOn.checked
                     property var list: w.get("privacy.containerList")
-                    readonly property var swatches: ["#3daee9", "#f67400", "#27ae60", "#da4453", "#9b59b6", "#fdbc4b", "#1abc9c", "#7f8c8d"]
+                    readonly property var swatches: ["#3daee9", "#f67400", "#27ae60", "#da4453", "#9b59b6", "#fdbc4b", "#1abc9c", "#7f8c8d", "#e93a9a", "#6c5ce7"]
+                    // (An extension changed them while this is open.)
+                    Connections {
+                        target: Browser
+                        function onSettingChanged(key, json) {
+                            if (key !== "privacy.containerList" || json === JSON.stringify(containerEditor.list)) return
+                            containerEditor.save(JSON.parse(json))
+                        }
+                    }
                     function save(l) { list = l; w.set("privacy.containerList", l) }
                     Repeater {
                         model: containerEditor.list

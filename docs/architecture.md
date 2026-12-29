@@ -164,6 +164,7 @@ instead (`qml/ExtBridge.qml`).
 | `webext/manifest`, `i18n`, `matchpattern` | `manifest.json`, `_locales`, URL patterns |
 | `webext/scripts`, `js/` | The `browser.*` API injected into extension pages and content script worlds |
 | `webext/runtime` | The API backend: messaging, tabs and windows mirror, storage, alarms, menus and more |
+| `webext/identities` | The containers as extensions know them (`contextualIdentities`), with Firefox's icons |
 | `webext/storage`, `dnr`, `blocking`, `compat` | `browser.storage`; `declarativeNetRequest`; blocking `webRequest`; shims for Firefox internals |
 | `webext/native` | Native messaging: finding hosts, framing, running them |
 
@@ -273,6 +274,12 @@ tabs *lazily*: a restored tab has only a `pendingUrl` until it's on view (`WebTa
 the same hooks and scripts (`allProfiles`, `installUserScripts`). Extensions only run in private windows
 if allowed. `kite --private` uses a throwaway profile folder, deleted at exit.
 
+The containers are one setting, `privacy.containerList`. Settings and extensions
+(`contextualIdentities`, `webext/identities`) both change that list, and each hears of the other's
+changes: `Runtime::containers_changed` compares it with what extensions were last told. Extensions know
+a container by a number (`firefox-container-<n>`), made from its id so that it stays the same, and by
+Firefox's names for colours. While an extension with that permission is enabled, container tabs stay on.
+
 ## Getting out of trouble
 
 | Command | Does |
@@ -318,6 +325,9 @@ may come after Kite has gone. Tests never reach the real wallet: `KITE_TEST_WALL
 | A plugin's text renders as markup in Qt labels and dialog titles | `kite_core::plugins` refuses `<` in everything shown, because installed plugins come from anyone |
 | A property can't be called `left`, `right`, `top` and so on | They're `FINAL` on `Item`, and the file fails to load |
 | `kite_intercept` runs on the UI thread | Keep it fast |
+| The UI thread waits for blocking `webRequest` listeners | Their pages' API calls normally come through it, so a listener that asked for a tab before answering would wait for itself. While a page has a question open, its calls go over the connection the question came by (`blocking.rs`, `Runtime::call_while_asked`) and are answered from that thread; what they do to windows and tabs follows once the UI thread is free |
+| A QtWebEngine profile does nothing about cookies before its first page | In one with only unloaded tabs, what is set or deleted waits. `Main.wakeContainer` loads an empty page in it first |
+| QtWebEngine doesn't tell of the cookies it has stored itself | Without KDE Wallet it keeps them in its own database and sends them to sites, but `loadAllCookies()` lists none. So `kite_known_cookies` reads the database as the profile is made, before QtWebEngine opens it |
 | Blocking third-party cookies also denies those frames all storage | Chromium has one check for both, and Qt's cookie filter can't tell them apart. `src/js/third_party_storage.js` gives such frames `localStorage` and `sessionStorage` in memory only, so embedded players don't crash. IndexedDB and the Cache API stay refused |
 | A redirect from the request interceptor never finishes on a page a service worker answers for | The tab stays blank. So page loads are decided first, in `WebTab.onNavigationRequested` through `ffi::page_load_redirect`, which rejects them and loads the new address. The interceptor keeps redirecting only what can't be loaded again, like form posts. Either way the tab says which one it is (`tabId` for extensions' `webRequest` listeners): a request doesn't |
 | A page's Trusted Types policy binds content scripts too | QtWebEngine doesn't leave its script worlds out of `require-trusted-types-for 'script'` as Firefox and Chrome do, so `script.src = runtime.getURL(…)` and `innerHTML = …` throw on YouTube and the like. `js/trusted_types.js` lets an extension's own files through as script addresses, by a policy made in that world when first needed. Other strings stay refused, as does everything on a page that lists its policies (`trusted-types …`) |

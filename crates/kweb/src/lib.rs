@@ -1056,9 +1056,15 @@ pub(crate) enum Cmd {
         path: String,
         name: String,
     },
+    /// The cookies of these very domains, in a container or (`None`) outside them.
+    ForgetCookiesOf {
+        container: Option<String>,
+        domains: Vec<String>,
+    },
     ClearContainer {
         name: String,
-        cookies_and_storage: bool,
+        cookies: bool,
+        storage: bool,
         cache: bool,
     },
     /// What becomes of a request that was asked about elsewhere ([`Decision::Later`]).
@@ -1764,10 +1770,32 @@ impl Engine {
         }
     }
 
+    /// Forgets the cookies of these domains (just these, a leading dot or not; none of
+    /// names under them), and nothing else of the sites: of a container's jar, or of the
+    /// profile's own (`None`).
+    pub fn forget_cookies_of(&self, container: Option<&str>, domains: Vec<String>) {
+        let _ = self.tx.send(Cmd::ForgetCookiesOf { container: container.map(str::to_owned), domains });
+    }
+
+    /// What `forget_cookies_of` does, for a jar no engine is using, kept in `dir` (the
+    /// profile's folder, or a container's: `container_dir`).
+    pub fn forget_stored_cookies_of(dir: &std::path::Path, domains: &[String]) {
+        let mut jar = net::cookie_storage::CookieStorage::new(150);
+        net::sealed::read_json(&mut jar, dir, "cookie_jar.json");
+        let of_them: Vec<Cookie> = jar.listing().into_iter().filter(|c| domains.iter().any(|d| d == c.domain.trim_start_matches('.'))).collect();
+        if of_them.is_empty() {
+            return;
+        }
+        for c in of_them {
+            jar.forget(&c.domain, &c.path, &c.name);
+        }
+        net::sealed::write_json(&jar, dir, "cookie_jar.json");
+    }
+
     /// What `clear` does, for a container's own set (`new_view`'s `container`): through
     /// the engine if one of its views was opened, else in its files.
-    pub fn clear_container(&self, name: &str, cookies_and_storage: bool, cache: bool) {
-        let _ = self.tx.send(Cmd::ClearContainer { name: name.to_owned(), cookies_and_storage, cache });
+    pub fn clear_container(&self, name: &str, cookies: bool, storage: bool, cache: bool) {
+        let _ = self.tx.send(Cmd::ClearContainer { name: name.to_owned(), cookies, storage, cache });
     }
 
     /// Where a container's set keeps what it holds, in `profile_dir` (as Servo names it).
@@ -1778,38 +1806,12 @@ impl Engine {
 
     /// What `clear` does, for an engine that isn't running: the files it keeps them in,
     /// in `profile_dir` (the folder `Config::profile_dir` names).
-    pub fn clear_stored(profile_dir: &std::path::Path, cookies_and_storage: bool, cache: bool) {
-        let files: &[&str] = match (cookies_and_storage, cache) {
-            (true, true) => &[
-                "cookie_jar.json",
-                "cookie_jar.json.sealed",
-                net_traits::window_access::FILE,
-                "localstorage.json",
-                "webstorage",
-                "clientstorage",
-                "cachestorage",
-                "http-cache.sqlite3",
-                "http-cache.sqlite3-wal",
-                "http-cache.sqlite3-shm",
-                "opfs",
-                // (The Cache API's: site data, as in Firefox.)
-                "caches",
-                "serviceworkers",
-            ],
-            (true, false) => &[
-                "cookie_jar.json",
-                "cookie_jar.json.sealed",
-                net_traits::window_access::FILE,
-                "localstorage.json",
-                "webstorage",
-                "clientstorage",
-                "opfs",
-                "caches",
-                "serviceworkers",
-            ],
-            (false, true) => &["cachestorage", "http-cache.sqlite3", "http-cache.sqlite3-wal", "http-cache.sqlite3-shm"],
-            (false, false) => &[],
-        };
+    pub fn clear_stored(profile_dir: &std::path::Path, cookies: bool, storage: bool, cache: bool) {
+        const COOKIES: &[&str] = &["cookie_jar.json", "cookie_jar.json.sealed"];
+        // (The Cache API's, "caches", are site data, as in Firefox.)
+        const STORAGE: &[&str] = &[net_traits::window_access::FILE, "localstorage.json", "webstorage", "clientstorage", "opfs", "caches", "serviceworkers"];
+        const CACHE: &[&str] = &["cachestorage", "http-cache.sqlite3", "http-cache.sqlite3-wal", "http-cache.sqlite3-shm"];
+        let files = [(cookies, COOKIES), (storage, STORAGE), (cache, CACHE)].into_iter().filter(|(wanted, _)| *wanted).flat_map(|(_, files)| files);
         for name in files {
             let path = profile_dir.join(name);
             let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };

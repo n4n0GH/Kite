@@ -259,6 +259,34 @@ pub fn apply_effects_async(fx: Vec<Effect>) {
     }
 }
 
+fn reply_json(ctx: &str, call_id: i64, result: Result<Value, String>) -> String {
+    match result {
+        Ok(v) => json!({"kind": "reply", "ctx": ctx, "callId": call_id, "ok": true, "value": v}),
+        Err(e) => json!({"kind": "reply", "ctx": ctx, "callId": call_id, "ok": false, "error": e}),
+    }
+    .to_string()
+}
+
+/// An API call of an extension's page that has a question of the interceptor's to answer
+/// (`BlockingHub::take_calls`), on that connection's thread: the UI thread may be the one
+/// waiting for the answer. The call's own reply goes back at once; what else it brings
+/// about (a tab opened, an event for another page) is the UI thread's, and waits for it.
+pub fn call_while_asked(ext: &str, document: &str, call: &Value) -> Vec<String> {
+    let (ctx, call_id) = (call["ctx"].as_str().unwrap_or_default(), call["callId"].as_i64().unwrap_or(0));
+    let fx = app().runtime().call_while_asked(ext, document, ctx, call["method"].as_str().unwrap_or_default(), call["args"].clone(), call_id);
+    let Some(fx) = fx else { return vec![json!({"again": call_id}).to_string()] };
+    let mut back = vec![];
+    let mut later = vec![];
+    for e in fx {
+        match e {
+            Effect::Reply { ctx: c, call_id: id, result, .. } if c == ctx => back.push(reply_json(&c, id, result)),
+            other => later.push(other),
+        }
+    }
+    apply_effects_async(later);
+    back
+}
+
 impl cxx_qt::Initialize for qobject::Extensions {
     fn initialize(self: Pin<&mut Self>) {
         let _ = THREAD.set(self.qt_thread());
@@ -304,14 +332,11 @@ impl qobject::Extensions {
         for e in fx {
             match e {
                 Effect::Reply { view, ctx, call_id, result } => {
-                    let payload = match result {
-                        Ok(v) => json!({"kind": "reply", "ctx": ctx, "callId": call_id, "ok": true, "value": v}),
-                        Err(e) => json!({"kind": "reply", "ctx": ctx, "callId": call_id, "ok": false, "error": e}),
-                    };
+                    let payload = reply_json(&ctx, call_id, result);
                     if view.starts_with(crate::rpc::VIEW_PREFIX) {
-                        crate::rpc::deliver(&view, payload.to_string());
+                        crate::rpc::deliver(&view, payload);
                     } else {
-                        self.as_mut().post(view, payload.to_string());
+                        self.as_mut().post(view, payload);
                     }
                 }
                 Effect::Deliver { view, ctxs, payload } => {
@@ -1062,21 +1087,46 @@ fn handle_ui_in_rust(method: &str, args: &Value) -> Option<Result<Value, String>
                 c["domain"] = kite_core::util::host_of(c["url"].as_str().unwrap_or("")).into();
             }
             crate::ffi::set_cookie(&c.to_string());
-            let out = json!({"name": c["name"], "value": c["value"], "domain": c["domain"], "path": c["path"], "secure": c["secure"].as_bool().unwrap_or(false),
+            let store = c["storeId"].as_str().unwrap_or("firefox-default");
+            let mut out = json!({"name": c["name"], "value": c["value"], "domain": c["domain"], "path": c["path"], "secure": c["secure"].as_bool().unwrap_or(false),
                              "httpOnly": c["httpOnly"].as_bool().unwrap_or(false), "session": c["expirationDate"].is_null(), "hostOnly": !c["domain"].as_str().unwrap_or("").starts_with('.'),
-                             "storeId": "firefox-default", "sameSite": c["sameSite"].as_str().unwrap_or("no_restriction"), "expirationDate": c["expirationDate"], "firstPartyDomain": ""});
+                             "storeId": store, "sameSite": c["sameSite"].as_str().unwrap_or("unspecified"), "firstPartyDomain": "", "partitionKey": null});
+            if !c["expirationDate"].is_null() {
+                out["expirationDate"] = c["expirationDate"].clone();
+            }
             Some(Ok(out))
         }
         "cookies.remove" => {
             let url = args["url"].as_str().unwrap_or("");
             let name = args["name"].as_str().unwrap_or("");
-            let matches: Vec<kite_core::shared::Cookie> = app().shared.cookies().iter().filter(|c| c.name == name && c.matches_url(url)).cloned().collect();
+            let all = match args["container"].as_str() {
+                Some(id) => crate::containers::cookies(id),
+                None => app().shared.cookies().clone(),
+            };
+            let matches: Vec<kite_core::shared::Cookie> = all.into_iter().filter(|c| c.name == name && c.matches_url(url)).collect();
             for c in &matches {
                 let mut j = serde_json::to_value(c).unwrap_or_default();
                 j["url"] = url.into();
+                j["container"] = args["container"].clone();
                 crate::ffi::delete_cookie(&j.to_string());
             }
-            Some(Ok(if matches.is_empty() { Value::Null } else { json!({"url": url, "name": name, "storeId": "firefox-default", "firstPartyDomain": ""}) }))
+            Some(Ok(if matches.is_empty() {
+                Value::Null
+            } else {
+                json!({"url": url, "name": name, "storeId": args["storeId"].as_str().unwrap_or("firefox-default"), "firstPartyDomain": ""})
+            }))
+        }
+        // `get` and `getAll` with a container's `storeId`.
+        "cookies.ofContainer" => {
+            let hosts = kite_core::webext::matchpattern::MatchSet::parse(args["hosts"].as_array().into_iter().flatten().filter_map(Value::as_str));
+            let jar = crate::containers::cookies(args["container"].as_str().unwrap_or_default());
+            let (name, store) = (args["name"].as_str().unwrap_or_default(), args["store"].as_str().unwrap_or_default());
+            Some(Ok(kite_core::webext::runtime::cookies_answer(name, &args["details"], &hosts, &jar, store)))
+        }
+        // A container an extension removed: as when it is removed in Settings.
+        "containers.removed" => {
+            crate::containers::removed(args.as_str().unwrap_or_default());
+            Some(Ok(Value::Null))
         }
         m if m.starts_with("browsingData.") => {
             let what = &m["browsingData.".len()..];
@@ -1084,6 +1134,21 @@ fn handle_ui_in_rust(method: &str, args: &Value) -> Option<Result<Value, String>
             let types = args.get(1).cloned().unwrap_or(Value::Null);
             let want = |k: &str| what == "remove" && types[k].as_bool() == Some(true) || what.eq_ignore_ascii_case(&format!("remove{k}"));
             let a = app();
+            // Only a container's, or certain sites' (the runtime has refused what can't be
+            // kept to that).
+            let container = args[0]["container"].as_str();
+            let hosts = args[0]["hostnames"].as_array();
+            if container.is_some() || hosts.is_some() {
+                let storage = want("localStorage") || want("indexedDB");
+                match (container, hosts) {
+                    (_, Some(hosts)) if want("cookies") => {
+                        crate::containers::forget_cookies_of(container, hosts.iter().filter_map(|h| h.as_str().map(str::to_lowercase)).collect());
+                    }
+                    (Some(id), None) => crate::containers::clear_each(id, want("cookies"), storage, false),
+                    _ => {}
+                }
+                return Some(Ok(Value::Null));
+            }
             if want("history") {
                 let db = a.shared.db();
                 let _ = kite_core::history::delete_range(&db, since, i64::MAX);
