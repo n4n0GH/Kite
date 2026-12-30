@@ -35,6 +35,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.15" date="2026-12-30">
+      <description>
+        <p>In kweb, the databases that sites keep in the browser work properly: what sites saved before 1.1.11 can be read again, searches find what is there, and a change that is broken off, or a page that closes in the middle of one, leaves nothing half done.</p>
+        <p>Also in kweb: links of youtu.be open the video again, private windows no longer start QtWebEngine in the background, and text that you drag lands where you let go of it.</p>
+        <p>The library Kite speaks to the desktop with (zbus) is updated for a flaw by which another program on your computer could cut Kite off from it.</p>
+      </description>
+    </release>
     <release version="1.1.14" date="2026-12-29">
       <description>
         <p>In kweb, pages you had left stayed in memory: about 80 MB more with each load on GitHub. They are gone after a few seconds now.</p>
