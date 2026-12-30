@@ -82,7 +82,7 @@ pub fn find_program(program: &str) -> Option<PathBuf> {
 /// A program by its name in the folders of a `PATH`. Only folders named in full: an
 /// empty entry, or a relative one, would be the working folder, wherever Kite was
 /// started.
-fn find_on_path(path: &std::ffi::OsStr, program: &str) -> Option<PathBuf> {
+pub fn find_on_path(path: &std::ffi::OsStr, program: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let runnable = |p: &Path| p.is_file() && p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
     std::env::split_paths(path).filter(|d| d.is_absolute()).map(|d| d.join(program)).find(|p| runnable(p))

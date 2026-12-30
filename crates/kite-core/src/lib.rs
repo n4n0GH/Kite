@@ -42,6 +42,7 @@ pub mod passwords;
 pub mod paths;
 pub mod plasma;
 pub mod plugins;
+pub mod portable;
 pub mod privacy;
 pub mod privatecolors;
 pub mod profiles;

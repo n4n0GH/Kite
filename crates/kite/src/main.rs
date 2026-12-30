@@ -291,6 +291,7 @@ fn main() {
     crash::init_logging();
     #[cfg(feature = "kweb")]
     push::keep_messages_if_asked();
+    kite_core::portable::see_the_desktop();
     work_in_home();
     let mut profile = kite_core::profiles::DEFAULT.to_owned();
     let mut chosen = false;

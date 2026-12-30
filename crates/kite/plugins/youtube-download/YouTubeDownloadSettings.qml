@@ -30,6 +30,8 @@ ColumnLayout {
         id: tools
         onTools: (found, ver, hasFfmpeg) => { root.program = found; root.version = ver; root.ffmpeg = hasFfmpeg; root.checked = true }
     }
+    // The home folder beside the AppImage, if there is one: yt-dlp can go along in it.
+    readonly property string ownFolder: tools.ownFolder()
     Component.onCompleted: check()
 
     SettingsSectionHeader { text: "yt-dlp" }
@@ -37,7 +39,8 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: root.checked && root.program === ""
         type: Kirigami.MessageType.Warning
-        text: "yt-dlp isn't installed, so there's no download button in the address bar. Install it with your distribution's software manager (the package is called yt-dlp), then check again."
+        text: "yt-dlp isn't installed, so there's no download button in the address bar. Install it with your distribution's software manager (the package is called yt-dlp)"
+            + (root.ownFolder ? ", or put the program into " + root.ownFolder + " and make it executable" : "") + ", then check again."
         actions: [Kirigami.Action { text: "Check Again"; icon.name: "view-refresh"; onTriggered: root.check() }]
     }
     Kirigami.InlineMessage {
@@ -54,7 +57,7 @@ ColumnLayout {
             elide: Text.ElideMiddle
             Layout.maximumWidth: Kirigami.Units.gridUnit * 24
         }
-        SettingsHint { text: "yt-dlp is run from your PATH. It's the only program this plugin runs, and Kite builds what it's told to do, so a video's page can't make it do anything else." }
+        SettingsHint { text: (root.ownFolder ? "yt-dlp and ffmpeg are run from " + root.ownFolder + " if they're there, or else from your PATH. yt-dlp is" : "yt-dlp is run from your PATH. It's") + " the only program this plugin runs, and Kite builds what it's told to do, so a video's page can't make it do anything else." }
     }
 
     SettingsSectionHeader { text: "Saving" }

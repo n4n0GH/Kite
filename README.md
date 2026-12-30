@@ -276,6 +276,12 @@ APPIMAGE_EXTRACT_AND_RUN=1 ./Kite-<version>-x86_64.AppImage
 
 The unpacked files, some 900 MB, stay in `/tmp`, or where `TMPDIR` says, for the next start.
 
+To take Kite along with all it keeps, make a folder beside the AppImage, named as the file is with
+`.home` at the end (`Kite-<version>-x86_64.AppImage.home`): profiles, settings and downloads go in there
+instead of your home folder. Kite still looks as your desktop does. For the Video Download plugin, put
+`yt-dlp` (and `ffmpeg`, and `deno` for YouTube) into that folder and make them executable: Kite looks
+there first, then for the installed ones.
+
 ### Flatpak
 
 ```sh

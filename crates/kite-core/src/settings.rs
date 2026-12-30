@@ -10,7 +10,10 @@ pub struct Settings {
 }
 
 pub fn defaults() -> Map<String, Value> {
-    let downloads = directories::UserDirs::new().and_then(|u| u.download_dir().map(|p| p.to_string_lossy().into_owned())).unwrap_or_default();
+    // (A home that has no such folders named, as a new one beside an AppImage: files went
+    // loose into the home itself.)
+    let downloads = directories::UserDirs::new().map(|u| u.download_dir().map_or_else(|| u.home_dir().join("Downloads"), |p| p.to_owned()));
+    let downloads = downloads.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let v = json!({
         // General
         "general.homepage": "kite:start",

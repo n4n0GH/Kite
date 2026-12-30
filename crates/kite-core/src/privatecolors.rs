@@ -101,26 +101,32 @@ pub fn scheme_text(desktop_scheme: &str) -> String {
 /// The text of the desktop's color scheme file: the one `kdeglobals` names
 /// (Breeze when it names none), from the data directories.
 fn desktop_scheme() -> Option<String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
-    let globals = std::fs::read_to_string(config.join("kdeglobals")).unwrap_or_default();
+    let folders = |own: &str, inside: &str, list: &str, default: &str| {
+        let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+        let own = set(own).map(PathBuf::from).or_else(|| Some(PathBuf::from(set("HOME")?).join(inside)));
+        let others = set(list).unwrap_or_else(|| default.into());
+        own.into_iter().chain(std::env::split_paths(&others)).filter(|folder| folder.is_absolute()).collect::<Vec<_>>()
+    };
+    let name = folders("XDG_CONFIG_HOME", ".config", "XDG_CONFIG_DIRS", "/etc/xdg")
+        .iter()
+        .filter_map(|folder| std::fs::read_to_string(folder.join("kdeglobals")).ok())
+        .find_map(|globals| scheme_name(&globals))
+        .unwrap_or_else(|| "BreezeLight".to_owned());
+    let data = folders("XDG_DATA_HOME", ".local/share", "XDG_DATA_DIRS", "/usr/local/share:/usr/share");
+    data.iter().find_map(|folder| std::fs::read_to_string(folder.join("color-schemes").join(format!("{name}.colors"))).ok())
+}
+
+/// The scheme a `kdeglobals` names.
+fn scheme_name(globals: &str) -> Option<String> {
     let mut in_general = false;
-    let mut name = "BreezeLight".to_owned();
     for line in globals.lines() {
         if line.starts_with('[') {
             in_general = line.trim() == "[General]";
-        } else if in_general {
-            if let Some(v) = line.strip_prefix("ColorScheme=") {
-                if !v.trim().is_empty() {
-                    name = v.trim().to_owned();
-                }
-            }
+        } else if let Some(name) = line.strip_prefix("ColorScheme=").filter(|name| in_general && !name.trim().is_empty()) {
+            return Some(name.trim().to_owned());
         }
     }
-    let mut dirs = vec![std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"))];
-    let data_dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
-    dirs.extend(data_dirs.split(':').filter(|d| !d.is_empty()).map(PathBuf::from));
-    dirs.iter().find_map(|d| std::fs::read_to_string(d.join("color-schemes").join(format!("{name}.colors"))).ok())
+    None
 }
 
 /// The scheme file for private windows, made (again) from the desktop's current

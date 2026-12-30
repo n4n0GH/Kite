@@ -1,10 +1,10 @@
 //! `YtDownloader` — the only thing the Video Download plugin can run, and all
 //! it can run is yt-dlp. Narrowed on purpose: plugins are fully trusted
 //! (docs/plugins.md), so a general "run a program" door would hand a malicious
-//! plugin a shell. Here Rust picks the program (yt-dlp on PATH, never a path a
-//! plugin chose), validates the URL to a YouTube video or a post on X (Twitter)
-//! that it rebuilds itself, and builds every argument, so the worst a plugin can
-//! do is save a video from there.
+//! plugin a shell. Here Rust picks the program (yt-dlp on PATH, or in the home
+//! folder beside the AppImage, never a path a plugin chose), validates the URL to
+//! a YouTube video or a post on X (Twitter) that it rebuilds itself, and builds
+//! every argument, so the worst a plugin can do is save a video from there.
 //!
 //! The program runs in a process group of its own, so stopping it stops what it
 //! started (yt-dlp's ffmpeg); dropping the object stops everything.
@@ -12,6 +12,7 @@
 use cxx_qt::{CxxQtType, Threading};
 use cxx_qt_lib::QString;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "checkTools"]
         fn check_tools(self: Pin<&mut YtDownloader>);
+
+        /// The folder yt-dlp can be put into to have it along with the AppImage: the home
+        /// folder beside it, or "" if there is none.
+        #[qinvokable]
+        #[cxx_name = "ownFolder"]
+        fn own_folder(self: &YtDownloader) -> QString;
 
         /// Starts saving the YouTube video, or the videos of the post on X, at `url`
         /// in `quality` (one of best|1080|720|480|audio) to `folder`. False when
@@ -101,14 +108,18 @@ fn stop_group(pid: u32) {
     }
 }
 
-fn executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    p.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
+/// Where yt-dlp and what it uses (ffmpeg, a JavaScript runtime) are looked for: PATH, and
+/// before that the home folder beside the AppImage, if there is one (portable.rs).
+fn search_path() -> OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    // (Without empty entries, which would be the folder it is started in.)
+    let folders = kite_core::portable::programs().into_iter().chain(std::env::split_paths(&path)).filter(|folder| !folder.as_os_str().is_empty());
+    std::env::join_paths(folders).unwrap_or(path)
 }
 
-/// The first `name` on PATH, by name only: a plugin never chooses a path here.
+/// The first `name` there, by name only: a plugin never chooses a path here.
 fn on_path(name: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(name)).find(|p| executable(p)))
+    kite_core::external::find_on_path(&search_path(), name)
 }
 
 /// The canonical address of the one video a YouTube URL shows (its id is 11 of
@@ -405,13 +416,19 @@ impl qobject::YtDownloader {
             let ffmpeg = on_path("ffmpeg").is_some();
             let version = yt
                 .as_ref()
-                .and_then(|p| kite_core::external::command(p).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok())
+                .and_then(|p| {
+                    kite_core::external::command(p).env("PATH", search_path()).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()
+                })
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
                 .unwrap_or_default();
             let found = yt.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
             let _ = thread.queue(move |o| o.tools(QString::from(&found), QString::from(&version), ffmpeg));
         });
+    }
+
+    fn own_folder(&self) -> QString {
+        kite_core::portable::home().map(|home| QString::from(&*home.to_string_lossy())).unwrap_or_default()
     }
 
     fn start(mut self: Pin<&mut Self>, url: &QString, quality: &QString, folder: &QString) -> bool {
@@ -450,15 +467,21 @@ impl qobject::YtDownloader {
 
         // (Started as Kite's other outside programs are: without Kite's own environment
         // and open files, external.rs. It runs ffmpeg and a JavaScript runtime in turn.)
-        let mut child =
-            match kite_core::external::command(&yt_dlp).args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).spawn()
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    log::warn!("YtDownloader.start: yt-dlp didn't start: {e}");
-                    return false;
-                }
-            };
+        let mut child = match kite_core::external::command(&yt_dlp)
+            .env("PATH", search_path())
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!("YtDownloader.start: yt-dlp didn't start: {e}");
+                return false;
+            }
+        };
         let pid = child.id();
         self.as_mut().rust_mut().active.insert(url.clone(), pid);
 
