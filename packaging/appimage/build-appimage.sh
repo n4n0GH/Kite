@@ -27,6 +27,7 @@
 #   KITE_TOOLS_UNCHECKED  1 to use the downloaded tools without comparing them
 #                   with the checksums below (to try a newer one)
 #   KITE_DIST_DIR   where the AppImage goes (default: dist)
+#   APPIMAGETOOL    what packs the AppImage (default: the one in linuxdeploy's AppImage)
 #   LDAI_UPDATE_INFORMATION  where AppImageUpdate finds a newer Kite (default: this
 #                   project's releases on GitHub; empty leaves it out)
 set -euo pipefail
@@ -399,13 +400,12 @@ say "Bundling with linuxdeploy"
 export QMAKE
 export QML_SOURCES_PATHS="$ROOT/crates/kite/qml:$EXTRA_QML"
 export EXTRA_PLATFORM_PLUGINS="libqwayland.so"
-export LDAI_OUTPUT="$WORK/Kite-$VERSION-$ARCH.AppImage"
-export OUTPUT=$LDAI_OUTPUT
-# Where AppImageUpdate and the like find a newer Kite: the newest release on GitHub, with
-# pre-releases, which "latest" passes over. They fetch it through the .zsync file made here,
+OUTPUT=$WORK/Kite-$VERSION-$ARCH.AppImage
+# Where AppImageUpdate and the like find a newer Kite: the newest release on GitHub that is
+# not a pre-release. ("latest-all" has those too, but not every such program knows it:
+# AppManager takes it for a release's name.) They fetch it through the .zsync file made here,
 # so that has to be published beside the AppImage.
-: "${LDAI_UPDATE_INFORMATION=gh-releases-zsync|n4n0GH|Kite|latest-all|Kite-*-$ARCH.AppImage.zsync}"
-if [[ -n $LDAI_UPDATE_INFORMATION ]]; then export LDAI_UPDATE_INFORMATION; else unset LDAI_UPDATE_INFORMATION; fi
+: "${LDAI_UPDATE_INFORMATION=gh-releases-zsync|n4n0GH|Kite|latest|Kite-*-$ARCH.AppImage.zsync}"
 # What NSS loads at runtime from beside itself, which the scan can't see. Without it, a
 # system that doesn't happen to have them ends Kite at the first HTTPS connection.
 nss_modules=()
@@ -427,18 +427,36 @@ done
     --plugin qt)
 use_plain_cpu_builds
 add_own_glibc
-(cd "$WORK" && "$LINUXDEPLOY" --appdir "$APPDIR" --output appimage)
+(cd "$WORK" && "$LINUXDEPLOY" --appdir "$APPDIR")
+
+# As tight as zstd goes, in blocks of 1 MiB: a twelfth less to download than with appimagetool's
+# own choice (level 15, 128 KiB), for 0.3 s more at the start (1.1.16: 312 MB for 341, 2.5 s for
+# 2.1). Any change here makes the update to that release a whole download once, as no block is
+# as it was. It is linuxdeploy's appimagetool, started here because linuxdeploy hands on no options.
+say "Packing"
+if [[ -z ${APPIMAGETOOL:-} ]]; then
+    rm -rf "$WORK/squashfs-root"
+    (cd "$WORK" && "$LINUXDEPLOY" --appimage-extract > /dev/null)
+    APPIMAGETOOL=$WORK/squashfs-root/plugins/linuxdeploy-plugin-appimage/usr/bin/appimagetool
+fi
+[[ -x $APPIMAGETOOL ]] || { echo "no appimagetool in $LINUXDEPLOY: name one with APPIMAGETOOL" >&2; exit 1; }
+packing=(--comp zstd --runtime-file "$LDAI_RUNTIME_FILE")
+for option in -Xcompression-level 22 -b 1M; do packing+=(--mksquashfs-opt "$option"); done
+[[ -z $LDAI_UPDATE_INFORMATION ]] || packing+=(--updateinformation "$LDAI_UPDATE_INFORMATION")
+rm -f "$OUTPUT" "$OUTPUT.zsync"
+(cd "$WORK" && ARCH=$ARCH "$APPIMAGETOOL" "${packing[@]}" "$APPDIR" "$OUTPUT")
+rm -rf "$WORK/squashfs-root"
 
 mkdir -p "$DIST"
-mv -f "$LDAI_OUTPUT" "$DIST/"
-say "Done: $DIST/$(basename "$LDAI_OUTPUT")"
-if [[ -f $LDAI_OUTPUT.zsync ]]; then
-    mv -f "$LDAI_OUTPUT.zsync" "$DIST/"
-    say "With $(basename "$LDAI_OUTPUT").zsync, to publish beside it"
+mv -f "$OUTPUT" "$DIST/"
+say "Done: $DIST/$(basename "$OUTPUT")"
+if [[ -f $OUTPUT.zsync ]]; then
+    mv -f "$OUTPUT.zsync" "$DIST/"
+    say "With $(basename "$OUTPUT").zsync, to publish beside it"
 fi
 [[ -z $NO_DIR_ICON ]] || say "$NO_DIR_ICON"
 
 if [[ $ACTION == install ]]; then
     say "Installing"
-    install_kite "$DIST/$(basename "$LDAI_OUTPUT")"
+    install_kite "$DIST/$(basename "$OUTPUT")"
 fi

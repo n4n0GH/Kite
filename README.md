@@ -26,6 +26,18 @@ carries `kite.flatpak` as a single file to download, which updates from the same
 AppImage that needs no Flatpak (see [AppImage](#appimage) below). Each keeps its profiles apart: the
 Flatpak's are in `~/.var/app/io.github.n4n0gh.kite/data/kite`, the AppImage's in `~/.local/share/kite`.
 
+**Updating the AppImage with little data.** Between two releases mostly Kite's own program changes, about a
+fifth of the file. `appimageupdatetool`, from
+[AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate/releases), fetches only that (some 70 MB
+instead of more than 300; more when Qt or other libraries are newer too) and keeps the file's name:
+
+```sh
+./appimageupdatetool-x86_64.AppImage -O -r /path/to/Kite.AppImage
+```
+
+`-O` replaces the file, `-r` removes the old one afterwards. Some programs that look after AppImages, Gear
+Lever for one, find the new version but download all of it.
+
 Discover and other software centres show Kite's icon and what an update changes when the repository is
 one they list. An install from before that was arranged (December 2026), or from the `kite.flatpak`
 file, has it as `kite-origin`, which they pass over: `flatpak remote-modify --user --enumerate kite-origin`
@@ -260,7 +272,7 @@ a PNG made from the SVG with `rsvg-convert` or Inkscape; with neither installed 
 leaves it out.
 
 The AppImage says where a newer one is found (`gh-releases-zsync`, this project's newest release on
-GitHub, pre-releases included), so [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate)
+GitHub, pre-releases left out), so [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate)
 and similar tools can update it. They fetch it through `dist/Kite-<version>-<arch>.AppImage.zsync`,
 which the build writes and a release has to carry beside the AppImage. `LDAI_UPDATE_INFORMATION` sets
 another place, and leaves it out when empty.

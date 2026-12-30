@@ -1,9 +1,9 @@
 # Builds Kite as an AppImage when a release is published and attaches it to
 # the release, together with its .zsync file. The AppImage carries where its
 # releases are (LDAI_UPDATE_INFORMATION in the build script), so AppImageUpdate,
-# Gear Lever and the like find a newer Kite by themselves and fetch only what
-# changed; the .zsync file is what they read for that, so both files belong to
-# every release.
+# Gear Lever and the like find a newer Kite by themselves, and AppImageUpdate
+# fetches only what changed (Gear Lever all of it); the .zsync file is what they
+# read for that, so both files belong to every release.
 #
 # Can also be started by hand from the Actions page. The files are then an
 # artifact of the run, with a list of what the AppImage holds beside them.
