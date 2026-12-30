@@ -176,8 +176,9 @@ in December 2026 it goes up to 6.10.
 * **Settings:** laid out like System Settings, with changes waiting for Apply (or Cancel) at the
   bottom; leaving a page with changes asks first. A search field (Ctrl+F) finds settings, their
   choices and hints, plugins' and Parental Controls' too. Spell checking uses the system's
-  dictionaries (Hunspell's for kweb, QtWebEngine's own kind for QtWebEngine), listed in Settings →
-  Browsing; a right click on a marked word offers others for it.
+  dictionaries (Hunspell's for kweb, QtWebEngine's own kind for QtWebEngine, which the AppImage
+  makes from Hunspell's where the system has none), listed in Settings → Browsing; a right click on
+  a marked word offers others for it.
 * **Languages for pages:** sites are asked for pages in your system's languages, as other browsers
   ask (`Accept-Language`, and `navigator.languages` for the page); or in the ones you list, the
   one you'd like most first (Settings → Browsing).

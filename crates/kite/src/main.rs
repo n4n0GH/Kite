@@ -33,6 +33,7 @@ mod push;
 mod rpc;
 mod sealed;
 mod siteanswers;
+mod spelldicts;
 mod startpage;
 mod state;
 mod translator;
@@ -466,13 +467,8 @@ fn main() {
         }
         std::env::set_var("QTWEBENGINE_CHROMIUM_FLAGS", flags.join(" "));
     }
-    // Spelling dictionaries: QtWebEngine looks beside its own Qt, which in an
-    // AppImage has none; the system's are found (util.rs) and named to it.
-    if std::env::var_os("QTWEBENGINE_DICTIONARIES_PATH").is_none() {
-        if let Some(dir) = kite_core::util::spell_dictionary_dir() {
-            std::env::set_var("QTWEBENGINE_DICTIONARIES_PATH", dir);
-        }
-    }
+    // (QtWebEngine looks beside its own Qt, which in an AppImage has none.)
+    spelldicts::init();
 
     plasma_defaults_in_flatpak();
     kite_core::desktopcolors::watch(ffi::set_desktop_color_scheme);

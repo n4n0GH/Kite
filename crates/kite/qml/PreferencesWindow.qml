@@ -1486,7 +1486,7 @@ ManagerWindow {
             }
             Hint {
                 text: spellLangs.available.length > 0
-                    ? "Unless you choose others, the system's languages are checked. The menu offers those with a dictionary installed on this computer. More come with your distribution's Hunspell dictionary packages, or in a Flatpak with the languages that Flatpak installs. Pages shown by QtWebEngine need its own kind of dictionary, which many of those packages also have."
+                    ? "Unless you choose others, the system's languages are checked. The menu offers those with a dictionary installed on this computer. More come with your distribution's Hunspell dictionary packages, or in a Flatpak with the languages that Flatpak installs. Pages shown by QtWebEngine need its own kind of dictionary, which many of those packages also have; the AppImage makes its own from the others."
                     : "No spelling dictionaries were found, so nothing is checked. Your distribution's Hunspell dictionary packages add them, or in a Flatpak the languages that Flatpak installs."
             }
             // The words added from the page menu (kweb's pages: QtWebEngine has no such list).

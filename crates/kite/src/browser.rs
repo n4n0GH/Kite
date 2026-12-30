@@ -1422,15 +1422,10 @@ fn apply_setting(key: &str, v: &serde_json::Value) {
     }
 }
 
-/// The languages that QtWebEngine has a spelling dictionary for (its own `.bdic` files).
-fn qtwebengine_spell_dictionaries() -> Vec<String> {
-    kite_core::util::spell_dictionary_dir().map(|dir| kite_core::util::spell_dictionaries(&dir)).unwrap_or_default()
-}
-
 /// Those that any of Kite's engines has one for: kweb takes the system's Hunspell ones.
 fn all_spell_dictionaries() -> Vec<String> {
     #[allow(unused_mut)]
-    let mut names = qtwebengine_spell_dictionaries();
+    let mut names = crate::spelldicts::names();
     #[cfg(feature = "kweb")]
     names.extend(kweb::spelling::dictionaries::installed().into_keys());
     names.sort();
@@ -2369,8 +2364,15 @@ impl qobject::Browser {
         js(&json!(kite_core::util::spell_languages(&wanted, &all_spell_dictionaries())))
     }
     fn spell_check_languages(&self) -> QString {
-        let wanted: Vec<String> = serde_json::from_value(app().shared.settings().get("web.spellcheckLanguages")).unwrap_or_default();
-        js(&json!(kite_core::util::spell_languages(&wanted, &qtwebengine_spell_dictionaries())))
+        const KEY: &str = "web.spellcheckLanguages";
+        let chosen = || app().shared.settings().get(KEY);
+        let on = app().shared.settings().get_bool("web.spellcheck");
+        let wanted: Vec<String> = serde_json::from_value(chosen()).unwrap_or_default();
+        let languages = kite_core::util::spell_languages(&wanted, &crate::spelldicts::names());
+        // (With one more made, the profiles are given them anew, as after a change in Settings.)
+        let thread = self.qt_thread();
+        let made = move || drop(thread.queue(move |o| o.setting_changed(q(KEY), js(&chosen()))));
+        js(&json!(crate::spelldicts::ready(languages, on, made)))
     }
     fn accept_language(&self) -> QString {
         let languages = kite_core::util::page_languages(&app().shared.settings().get_str("web.languages"));

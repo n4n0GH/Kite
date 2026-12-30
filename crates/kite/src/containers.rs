@@ -32,7 +32,7 @@ fn webengine_dir(profile_root: &Path, id: &str) -> PathBuf {
 
 /// Kite's cache folder, as Qt names it (`QStandardPaths::CacheLocation`:
 /// `$XDG_CACHE_HOME/kde/kite`).
-fn cache_root() -> Option<PathBuf> {
+pub(crate) fn cache_root() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)

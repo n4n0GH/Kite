@@ -268,6 +268,14 @@ for p in clipboardplugin emailplugin kdeconnectplugin saveasplugin barcodeplugin
 done
 [[ -d /usr/share/kf6/purpose ]] && { mkdir -p "$APPDIR/usr/share/kf6"; cp -a /usr/share/kf6/purpose "$APPDIR/usr/share/kf6/"; }
 for d in wayland-decoration-client wayland-graphics-integration-client wayland-shell-integration; do copy_plugins "$d"; done
+# QtWebEngine has a kind of spelling dictionaries of its own. On systems without them, Kite
+# makes them from the usual ones, Hunspell's, with this (crates/kite/src/spelldicts.rs).
+CONVERTER=$("$QMAKE" -query QT_INSTALL_LIBEXECS)/qwebengine_convert_dict
+if [[ -x $CONVERTER ]]; then
+    install -Dm755 "$CONVERTER" "$APPDIR/usr/libexec/qwebengine_convert_dict"
+else
+    say "QtWebEngine's qwebengine_convert_dict is not on this system: left out"
+fi
 
 # Started through a symlink, as linuxdeploy would have it, Qt doesn't find qt.conf beside
 # the executable, and takes its plugins and QML from where Qt was on the build machine:
@@ -366,17 +374,22 @@ add_own_glibc() {
         done < <(ldd "$libdir/$lib")
     done
     cp "$APPDIR/usr/bin/qt.conf" "$own/"
-    local process=$APPDIR/usr/libexec/QtWebEngineProcess
-    mv "$process" "$process.bin"
-    cat > "$process" <<EOF
+    through_loader QtWebEngineProcess QtWebEngineProcess
+    [[ ! -e $APPDIR/usr/libexec/qwebengine_convert_dict ]] || through_loader qwebengine_convert_dict "$LOADER"
+}
+# A program in usr/libexec that Kite or QtWebEngine starts: on that glibc too, if Kite is.
+through_loader() { # program, the loader's name in usr/glibc
+    local program=$APPDIR/usr/libexec/$1
+    mv "$program" "$program.bin"
+    cat > "$program" <<EOF
 #!/bin/sh
 HERE="\$(dirname "\$(readlink -f "\$0")")"
 if [ "\$KITE_OWN_GLIBC" = 1 ]; then
-    exec "\$HERE/../glibc/QtWebEngineProcess" --library-path "\$HERE/../glibc:\$HERE/../lib" --argv0 "\$0" "\$HERE/QtWebEngineProcess.bin" "\$@"
+    exec "\$HERE/../glibc/$2" --library-path "\$HERE/../glibc:\$HERE/../lib" --argv0 "\$0" "\$HERE/$1.bin" "\$@"
 fi
-exec "\$HERE/QtWebEngineProcess.bin" "\$@"
+exec "\$HERE/$1.bin" "\$@"
 EOF
-    chmod +x "$process"
+    chmod +x "$program"
 }
 OWN_GLIBC_LIBS=(libc.so.6 libm.so.6 libmvec.so.1 libdl.so.2 libpthread.so.0 librt.so.1 libutil.so.1 libresolv.so.2 libanl.so.1 libnss_compat.so.2 libgcc_s.so.1 libstdc++.so.6)
 OWN_SYSTEM_LIBS=(libharfbuzz.so.0 libfreetype.so.6 libfontconfig.so.1 libfribidi.so.0 libexpat.so.1 libz.so.1 libgmp.so.10 libcom_err.so.2 libICE.so.6 libSM.so.6 libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1)
@@ -404,6 +417,7 @@ deps_only=()
 for d in "$APPDIR"/usr/plugins/kf6/kirigami/platform "$APPDIR"/usr/plugins/kf6/purpose "$APPDIR"/usr/plugins/kf6/kio "$APPDIR"/usr/plugins/kf6/kwindowsystem "$APPDIR"/usr/plugins/platformthemes "$APPDIR"/usr/plugins/styles "$APPDIR"/usr/plugins/wayland-* "$APPDIR"/usr/lib/gstreamer-1.0; do
     [[ -d $d ]] && deps_only+=(--deploy-deps-only "$d")
 done
+[[ ! -e $APPDIR/usr/libexec/qwebengine_convert_dict ]] || deps_only+=(--deploy-deps-only "$APPDIR/usr/libexec/qwebengine_convert_dict")
 (cd "$WORK" && "$LINUXDEPLOY" --appdir "$APPDIR" \
     --executable "$APPDIR/usr/bin/kite" \
     --custom-apprun "$APPRUN" \

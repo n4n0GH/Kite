@@ -177,7 +177,8 @@ tested without a browser. See [An extension API call](#an-extension-api-call).
 
 | File | Responsibility |
 |---|---|
-| `main.rs` | The entry point, arguments, Chromium flags, the spelling dictionaries' folder |
+| `main.rs` | The entry point, arguments, Chromium flags |
+| `spelldicts.rs` | Where QtWebEngine finds its spelling dictionaries: the system's folder, or in an AppImage those made here from the Hunspell ones |
 | `crash.rs` | The logger (stderr and `kite.log`), the panic hook and the signal handler for native crashes |
 | `postscreen.rs` | For the screen of a crashed tab or a failed load (`PostScreen.qml`): what Kite and the machine are, and the games under way |
 | `state.rs` | `App`, the process-wide state, and background updaters |

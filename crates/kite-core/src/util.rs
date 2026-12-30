@@ -186,13 +186,11 @@ pub fn local_time(t: std::time::SystemTime) -> String {
 }
 
 /// Where QtWebEngine finds spelling dictionaries (`.bdic` files): the folder
-/// QTWEBENGINE_DICTIONARIES_PATH names, else the first of the usual system
-/// ones that exists (as packaged by distributions, also for an AppImage's Qt).
+/// QTWEBENGINE_DICTIONARIES_PATH names, else one of the usual system ones (as packaged
+/// by distributions, also for an AppImage's Qt): the first that has any.
 pub fn spell_dictionary_dir() -> Option<std::path::PathBuf> {
-    if let Some(d) = std::env::var_os("QTWEBENGINE_DICTIONARIES_PATH").filter(|d| !d.is_empty()) {
-        return Some(d.into());
-    }
-    [
+    let named = std::env::var_os("QTWEBENGINE_DICTIONARIES_PATH").filter(|d| !d.is_empty());
+    let usual = [
         // (In a Flatpak: the QtWebEngine base app's.)
         "/app/qtwebengine_dictionaries",
         "/usr/share/qt6/qtwebengine_dictionaries",
@@ -203,10 +201,11 @@ pub fn spell_dictionary_dir() -> Option<std::path::PathBuf> {
         "/usr/share/qt/qtwebengine_dictionaries",
         "/usr/share/qt5/qtwebengine_dictionaries",
         "/usr/lib/x86_64-linux-gnu/qt5/qtwebengine_dictionaries",
-    ]
-    .into_iter()
-    .map(std::path::PathBuf::from)
-    .find(|d| d.is_dir())
+        // (Debian's own place, since Debian 13: its Hunspell packages bring both kinds.)
+        "/usr/share/hunspell-bdic",
+    ];
+    let mut folders = named.map(std::path::PathBuf::from).into_iter().chain(usual.map(std::path::PathBuf::from));
+    folders.find(|folder| !spell_dictionaries(folder).is_empty())
 }
 
 /// The languages a dictionary folder has (its `.bdic` files' names), sorted. (Not links that

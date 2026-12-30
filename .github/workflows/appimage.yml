@@ -135,7 +135,7 @@ jobs:
           missing=0
           for path in \
             .DirIcon \
-            usr/libexec/QtWebEngineProcess \
+            usr/libexec/QtWebEngineProcess usr/libexec/qwebengine_convert_dict \
             usr/resources/qtwebengine_resources.pak \
             usr/translations/qtbase_de.qm \
             'usr/share/icu/*/icudt*.dat' \
