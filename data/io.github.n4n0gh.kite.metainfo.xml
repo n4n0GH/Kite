@@ -35,6 +35,12 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.16" date="2026-12-30">
+      <description>
+        <p>Kite no longer takes minutes to start if KDE Wallet doesn't answer. And one start without the wallet no longer makes kweb forget all your logins.</p>
+        <p>With a home folder beside the AppImage, Kite looks as your desktop does, saves downloads in that folder, and uses a yt-dlp that you put there.</p>
+      </description>
+    </release>
     <release version="1.1.15" date="2026-12-30">
       <description>
         <p>In kweb, the databases that sites keep in the browser work properly: what sites saved before 1.1.11 can be read again, searches find what is there, and a change that is broken off, or a page that closes in the middle of one, leaves nothing half done.</p>
