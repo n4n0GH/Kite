@@ -77,7 +77,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Takes the associated window proxy out of "delaying-load-events-mode",
      /// used if a scheduled navigated was refused by the embedder.
      /// <https://html.spec.whatwg.org/multipage/#delaying-load-events-mode>
-@@ -183,6 +182,20 @@
+@@ -183,30 +182,39 @@
      ResizeInactive(PipelineId, ViewportDetails),
      /// Window switched from fullscreen mode.
      ExitFullScreen(PipelineId),
@@ -96,9 +96,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
 +    /// (`ScriptToConstellationMessage::KwebNameFrame`, `KwebNameWindow`).
 +    KwebFrameNamed(PipelineId, BrowsingContextId, String),
      /// Notifies the script that the document associated with this pipeline should 'unload'.
-     UnloadDocument(PipelineId),
+-    UnloadDocument(PipelineId),
++    /// (kweb) Whether it goes for good: the frame it is in is taken out of its page.
++    UnloadDocument(PipelineId, bool),
      /// Notifies the script that a pipeline should be closed.
-@@ -191,22 +204,16 @@
+     ExitPipeline(WebViewId, PipelineId, DiscardBrowsingContext),
+     /// Notifies the script that the whole thread should be closed.
      ExitScriptThread,
      /// Sends a DOM event.
      SendInputEvent(WebViewId, PipelineId, ConstellationInputEvent),
@@ -125,7 +128,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Notifies script thread of a change to one of its document's activity
      SetDocumentActivity(PipelineId, DocumentActivity),
      /// Set whether to use less resources by running timers at a heavily limited rate.
-@@ -220,6 +227,9 @@
+@@ -220,6 +228,9 @@
          NavigationHistoryBehavior,
          TargetSnapshotParams,
      ),
@@ -135,7 +138,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
      /// Post a message to a given window.
      PostMessage {
          /// The target of the message.
-@@ -289,12 +299,16 @@
+@@ -289,12 +300,16 @@
          aborted: bool,
          /// Whether the document that loaded was the initial about:blank.
          initial_about_blank: bool,
@@ -152,7 +155,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-scr
          ServoUrl,
          Option<String>,
          Option<String>,
-@@ -304,14 +318,12 @@
+@@ -304,14 +319,12 @@
      #[cfg(feature = "devtools")]
      ReportCSSError(PipelineId, String, u32, u32, String),
      /// Reload the given page.

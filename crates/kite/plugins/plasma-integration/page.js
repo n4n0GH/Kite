@@ -2,7 +2,8 @@
 // page-world.js adds what only the page's own world can see (QtWebEngine); in kweb's
 // pages that comes from kweb itself: the session's metadata from the page's own object,
 // the actions it handles and doing them from the world's __kwebMediaActions and
-// __kwebMediaAction, so nothing of the page's is changed. Reports say how things
+// __kwebMediaAction, so nothing of the page's is changed; and kweb calls __kwebMediaHeard
+// for what no listener here hears of (below). Reports say how things
 // stand, whole: the browser works out what changed, and keeps the position running.
 (function () {
   'use strict';
@@ -57,9 +58,11 @@
       next: session.actions.includes('nexttrack'), previous: session.actions.includes('previoustrack'),
     };
   }
+  // Played outside the document (an Audio object): not being in it doesn't mean gone.
+  const loose = new WeakSet();
   function send() {
     soon = 0;
-    if (current && !current.isConnected) current = Array.from(document.querySelectorAll('video, audio')).find((m) => !m.paused && worthControlling(m)) || null;
+    if (current && !current.isConnected && !loose.has(current)) current = Array.from(document.querySelectorAll('video, audio')).find((m) => !m.paused && worthControlling(m)) || null;
     clearTimeout(again);
     if (current) {
       reported = true;
@@ -75,8 +78,9 @@
     if (!soon) soon = setTimeout(send, 50);
   }
   function onMedia(e) {
-    const el = e.target;
-    if (!(el instanceof HTMLMediaElement)) return;
+    if (e.target instanceof HTMLMediaElement) heard(e.target);
+  }
+  function heard(el) {
     if (el !== current) {
       if (el.paused || !worthControlling(el)) return;
       current = el;
@@ -84,6 +88,13 @@
     schedule();
   }
   for (const name of WATCHING) document.addEventListener(name, onMedia, true);
+  // kweb: the same of what isn't in the document itself (an Audio object, a video in a web
+  // component), and with null that the page's session is another.
+  if (KWEB) Object.defineProperty(globalThis, '__kwebMediaHeard', { value(el) {
+    if (!el) { if (current) schedule(); return; }
+    if (!el.isConnected && !el.paused) loose.add(el);
+    heard(el);
+  } });
 
   window.addEventListener('kite-plasma-session', (e) => {
     try { session = Object.assign(session, JSON.parse(e.detail)); } catch (error) { return; }

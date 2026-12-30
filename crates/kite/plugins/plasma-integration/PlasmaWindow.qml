@@ -11,7 +11,8 @@ Item {
     property var plugin
 
     function setting(key) { return !!app.pluginSetting(plugin, key) }
-    // This window's tabs the desktop has been told about.
+    // This window's tabs the desktop has been told about: tab → {frame: its document}, by the
+    // name the frame gave itself. What the desktop asks of it goes there (WebTab.runInDocument).
     property var told: ({})
 
     function reportsAllowed() { return setting("mediaControls") && (!win.privateMode || setting("privateWindows")) }
@@ -39,7 +40,9 @@ Item {
                 // (Without a name and password in front of the host: anything on the
                 // session bus reads this.)
                 state.url = String(tab.url).replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\/?#@]*@/i, "$1")
-                root.told[tab.tabId] = true
+                root.told[tab.tabId] = Object.assign(root.told[tab.tabId] || {}, {[message.m.frame]: message.document})
+            } else if (root.told[tab.tabId]) {
+                delete root.told[tab.tabId][message.m.frame]
             }
             Browser.plasmaMedia(tab.tabId, String(message.m.frame), JSON.stringify(state))
         }
@@ -65,7 +68,7 @@ Item {
                 root.win.requestActivate()
                 root.win.setCurrentIndex(root.win.indexOfTab(c.tab))
             } else {
-                tab.runInFrames("globalThis.__kitePlasma && __kitePlasma.command(" + JSON.stringify(c.frame) + ", " + JSON.stringify(c.cmd) + ", " + Number(c.value) + ")")
+                tab.runInDocument((root.told[c.tab] || {})[c.frame], "globalThis.__kitePlasma && __kitePlasma.command(" + JSON.stringify(c.frame) + ", " + JSON.stringify(c.cmd) + ", " + Number(c.value) + ")")
             }
         }
         function onSettingChanged(key) {

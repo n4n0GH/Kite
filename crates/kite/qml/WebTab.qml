@@ -366,6 +366,13 @@ Item {
         frames.forEach((frame, at) => frame.runJavaScript(code, 1, r => { if (each) each(frame, r, at === 0) }))
         return frames.length
     }
+    // Run code where a plugin's message came from: `document` is the message's own. kweb's
+    // messages have it, and only so is a frame of another site's reached there; without,
+    // the code runs in all frames, as QtWebEngine reaches them all.
+    function runInDocument(document, code) {
+        if (document && shownByKweb) view.runInDocument(code, 1, document)
+        else runInFrames(code)
+    }
     // The documents of the tab for an extension, the page's first (Runtime.frames_in says
     // what is in each), and `run(one of them, code, world, then)`.
     function extFrames(ownWorld, then) {
@@ -446,9 +453,7 @@ Item {
         const f = JSON.parse(json).f
         const selectors = Browser.adblockGeneric(json)
         if (selectors === "[]") return
-        const fill = "globalThis.__kiteAbFill && __kiteAbFill(" + JSON.stringify(f) + ", " + selectors + ")"
-        if (document) view.runInDocument(fill, 1, document)
-        else runInFrames(fill)
+        runInDocument(document, "globalThis.__kiteAbFill && __kiteAbFill(" + JSON.stringify(f) + ", " + selectors + ")")
     }
 
     function frameMessage(text) {
