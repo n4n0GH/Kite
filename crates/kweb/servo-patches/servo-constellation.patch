@@ -3428,7 +3428,28 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
  
          self.close_browsing_context_children(
              webview_id,
-@@ -6529,7 +7784,11 @@
+@@ -6261,6 +7516,20 @@
+     // Discard the pipeline for a given document, udpdate the joint session history.
+     #[servo_tracing::instrument(skip_all)]
+     fn handle_discard_document(&mut self, webview_id: WebViewId, pipeline_id: PipelineId) {
++        // (kweb) A page may say this while it is kept, too. Of a frame that is as it was, all of
++        // the page around it is to be loaded anew; and a page that is shown (again) stays.
++        let mut pipeline_id = pipeline_id;
++        while let Some(shown_in) = self
++            .pipelines
++            .get(&pipeline_id)
++            .and_then(|pipeline| self.browsing_contexts.get(&pipeline.browsing_context_id))
++            .filter(|browsing_context| browsing_context.pipeline_id == pipeline_id)
++        {
++            let Some(around) = shown_in.parent_pipeline_id else {
++                return;
++            };
++            pipeline_id = around;
++        }
+         let Some(load_data) = self.refresh_load_data(pipeline_id) else {
+             return warn!("{}: Discarding closed pipeline", pipeline_id);
+         };
+@@ -6529,7 +7798,11 @@
  
      fn create_canvas_paint_thread(
          &self,
@@ -3441,7 +3462,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          CanvasPaintThread::start(
              self.paint_proxy.cross_process_paint_api.clone(),
              self.mem_profiler_chan.clone(),
-@@ -6547,6 +7806,16 @@
+@@ -6547,6 +7820,16 @@
              return;
          };
  
@@ -3458,7 +3479,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
          if let Err(error) = pipeline
              .event_loop
              .send(ScriptThreadMessage::EmbedderControlResponse(id, response))
-@@ -6622,12 +7891,7 @@
+@@ -6622,12 +7905,7 @@
              }
          }
  
@@ -3989,7 +4010,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-constellation/gate.rs b/servo-constellation/gate.rs
 --- a/servo-constellation/gate.rs
 +++ b/servo-constellation/gate.rs
-@@ -0,0 +1,1649 @@
+@@ -0,0 +1,1675 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -4650,11 +4671,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    })?;
 +    *own_door.lock().unwrap_or_else(|e| e.into_inner()) = Some(client.clone());
 +
-+    let to_databases: GenericSender<IndexedDBThreadMsg> = behind.sender();
++    let to_databases = OpenDatabases {
++        process,
++        thread: behind.sender(),
++    };
 +    let (site, bottle) = (whose.clone(), own_bottle.clone());
 +    let databases = listener.hear(process, move |mut asked: IndexedDBThreadMsg| {
-+        if passes(process, may_ask_databases(&site, &bottle, &mut asked)) {
-+            let _ = to_databases.send(asked);
++        if passes(process, may_ask_databases(process, &site, &bottle, &mut asked)) {
++            let _ = to_databases.thread.send(asked);
 +        }
 +    })?;
 +
@@ -4704,6 +4728,20 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    Ok(StorageThreads::new(client, databases, web_storage, caches))
 +}
 +
++/// The databases a process has open: when it has ended, they are closed.
++struct OpenDatabases {
++    process: u64,
++    thread: GenericSender<IndexedDBThreadMsg>,
++}
++
++impl Drop for OpenDatabases {
++    fn drop(&mut self) {
++        let _ = self
++            .thread
++            .send(IndexedDBThreadMsg::PageProcessEnded(self.process));
++    }
++}
++
 +type BottleAnswer = Result<StorageProxyMap, String>;
 +
 +/// The answer for `to` comes by here: which bottle it is, is noted.
@@ -4736,13 +4774,18 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +}
 +
 +fn may_ask_databases(
++    process: u64,
 +    whose: &Whose,
 +    own_bottle: &impl Fn(&mut StorageProxyMap) -> May,
 +    asked: &mut IndexedDBThreadMsg,
 +) -> May {
 +    let origin = match asked {
 +        IndexedDBThreadMsg::Sync(asked) => match asked {
-+            SyncOperation::OpenDatabase(_, origin, _, _, _, map) |
++            SyncOperation::OpenDatabase(_, origin, _, _, _, map, by) => {
++                *by = process;
++                own_bottle(map)?;
++                origin
++            },
 +            SyncOperation::DeleteDatabase(_, origin, _, map, _) |
 +            SyncOperation::GetDatabases(_, origin, map) |
 +            SyncOperation::AbortPendingUpgrades {
@@ -4753,12 +4796,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +                own_bottle(map)?;
 +                origin
 +            },
-+            SyncOperation::UpgradeVersion(_, origin, ..) |
 +            SyncOperation::GetObjectStore(_, origin, ..) |
 +            SyncOperation::Commit(_, origin, ..) |
 +            SyncOperation::Abort(_, origin, ..) |
 +            SyncOperation::UpgradeTransactionFinished { origin, .. } |
 +            SyncOperation::RequestHandled { origin, .. } |
++            SyncOperation::CommitCalled { origin, .. } |
 +            SyncOperation::CreateTransaction { origin, .. } |
 +            SyncOperation::TxnMaybeCommit { origin, .. } |
 +            SyncOperation::TransactionFinished { origin, .. } |
@@ -4768,8 +4811,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +            SyncOperation::Exit(_) => return Err("end the storage".into()),
 +        },
 +        IndexedDBThreadMsg::Async(origin, ..) |
-+        IndexedDBThreadMsg::AsyncSchemaOperation { origin, .. } |
-+        IndexedDBThreadMsg::EngineTxnBatchComplete { origin, .. } => origin,
++        IndexedDBThreadMsg::AsyncSchemaOperation { origin, .. } => origin,
++        IndexedDBThreadMsg::EngineTxnBatchComplete { .. } |
++        IndexedDBThreadMsg::EngineTxnCommitted { .. } |
++        IndexedDBThreadMsg::PageProcessEnded(_) => {
++            return Err("speak for the storage".into());
++        },
 +        IndexedDBThreadMsg::Forget { .. } | IndexedDBThreadMsg::CollectMemoryReport(_) => {
 +            return Err("have what everybody keeps".into());
 +        },

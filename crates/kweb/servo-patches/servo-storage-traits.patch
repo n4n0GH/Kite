@@ -158,7 +158,29 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
      },
  }
  
-@@ -431,6 +467,8 @@
+@@ -369,6 +405,11 @@
+         unique: bool,
+         multi_entry: bool,
+     },
++    /// (kweb) Rename the object store. (Upstream the page alone knew its new name.)
++    RenameObjectStore {
++        callback: GenericCallback<BackendError>,
++        new_name: String,
++    },
+     /// Rename an index
+     RenameIndex {
+         callback: GenericCallback<BackendError>,
+@@ -398,7 +439,8 @@
+             AsyncSchemaOperation::CreateIndex { .. } |
+             AsyncSchemaOperation::RenameIndex { .. } |
+             AsyncSchemaOperation::DeleteIndex { .. } => {},
+-            AsyncSchemaOperation::CreateObjectStore { callback, .. } => {
++            AsyncSchemaOperation::CreateObjectStore { callback, .. } |
++            AsyncSchemaOperation::RenameObjectStore { callback, .. } => {
+                 let _ = callback.send(error);
+             },
+             AsyncSchemaOperation::DeleteObjectStore { callback, .. } => {
+@@ -431,6 +473,8 @@
  pub enum CreateObjectResult {
      Created,
      AlreadyExists,
@@ -167,7 +189,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
  }
  
  #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
-@@ -486,6 +524,9 @@
+@@ -486,6 +530,9 @@
      },
      /// Ask script to recheck whether a transaction can commit now.
      TxnMaybeCommit { db_name: String, txn: u64 },
@@ -177,19 +199,77 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
  }
  
  #[derive(Clone, Debug, Deserialize, MallocSizeOf, Serialize)]
-@@ -508,6 +549,8 @@
+@@ -508,15 +555,8 @@
      GetDatabases(
          GenericCallback<BackendResult<Vec<DatabaseInfo>>>,
          ImmutableOrigin,
+-    ),
+-    /// Upgrades the version of the database
+-    UpgradeVersion(
+-        /// Sender to send new version as the result of the operation
+-        GenericSender<BackendResult<u64>>,
+-        ImmutableOrigin,
+-        String, // Database
+-        u64,    // Serial number for the transaction
+-        u64,    // Version to upgrade to
 +        // (kweb) Where those are that nobody has opened yet.
 +        StorageProxyMap,
      ),
-     /// Upgrades the version of the database
-     UpgradeVersion(
-@@ -660,6 +703,15 @@
-         txn: u64,
+     /// Get object store info
+     GetObjectStore(
+@@ -565,6 +605,17 @@
+         db_name: String,
+         mode: IndexedDBTxnMode,
+         scope: Vec<String>,
++        /// (kweb) The connection it is made with: it closes once its transactions have ended.
++        connection: Uuid,
++        /// (kweb) Whether it is to be on the disk by when it is complete.
++        strict: bool,
++    },
++    /// (kweb) The page has called `commit()`: what it has asked for up to here is done and kept,
++    /// also if the page goes before that.
++    CommitCalled {
++        origin: ImmutableOrigin,
++        db_name: String,
++        txn: u64,
      },
+     /// Request script to recheck transaction commit eligibility.
+     TxnMaybeCommit {
+@@ -597,6 +648,8 @@
+         Uuid,
+         // The Storage proxy map.
+         StorageProxyMap,
++        // (kweb) The number of the process that asks, which its gate writes here (0 is Kite's own).
++        u64,
+     ),
  
+     /// Deletes the database
+@@ -618,6 +671,7 @@
+     ),
+ 
+     /// Abort pending database upgrades
++    /// (kweb) And closes these connections, for their page has gone.
+     AbortPendingUpgrades {
+         pending_upgrades: HashMap<String, HashSet<Uuid>>,
+         origin: ImmutableOrigin,
+@@ -658,6 +712,27 @@
+         origin: ImmutableOrigin,
+         db_name: String,
+         txn: u64,
++        /// (kweb) How many requests were answered, and whether one of them failed.
++        answered: u64,
++        failed: bool,
++    },
++    /// (kweb) What a transaction did is kept, or none of it.
++    EngineTxnCommitted {
++        origin: ImmutableOrigin,
++        db_name: String,
++        txn: u64,
++        result: BackendResult<()>,
++    },
++    /// (kweb) The page process of this number has ended, and what it had open is closed.
++    PageProcessEnded(u64),
++
 +    /// (kweb) Does away with all databases of these origins (`ascii_serialization`), or of all:
 +    /// their connections are closed, and what they are kept in is deleted by the client storage
 +    /// this names. Answered when they are gone. The embedder's to ask, no page's.
@@ -197,11 +277,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-sto
 +        origins: Option<Vec<String>>,
 +        client_storage: ClientStorageThreadHandle,
 +        sender: GenericSender<()>,
-+    },
-+
+     },
+ 
      /// Measure memory used by this thread and send the report over the provided channel.
-     CollectMemoryReport(ReportsChan),
- }
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-storage-traits/lib.rs b/servo-storage-traits/lib.rs
 --- a/servo-storage-traits/lib.rs
 +++ b/servo-storage-traits/lib.rs

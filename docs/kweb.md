@@ -1160,8 +1160,34 @@ Checked with the drivers in `target/kite-test/kwebt` (Xvfb) and with `shot`:
   got all of its range, with their values, at each). `kwebt/idbindex.py` compares 284 answers with
   Firefox's; where Firefox and the standard differ (`advance()` of a cursor that skips the same
   key) kweb does as the standard and Chromium. `crates/kweb/tests/index_keys.rs`.
-  Missing: `getAllRecords()`, options for `getAll()` and `getAllKeys()`, and the undoing of
-  what a transaction did that is aborted: its records stay.
+  Missing: `getAllRecords()`, and options for `getAll()` and `getAllKeys()`.
+- IndexedDB's transactions (2026-12-30). Each request was kept as it was answered: what a
+  transaction had done stayed when it was aborted, and an upgrade that failed gave deleted stores
+  back empty. A page's transaction that writes is now one of SQLite's
+  (`indexeddb/engines/sqlite/writing.rs` in `servo-storage`), on a connection that is kept for it:
+  `complete` comes once it is committed, and `abort`, with the reason, once it is undone; a single
+  request that fails is undone alone (a savepoint). An upgrade's version is part of it. SQLite
+  lets one write at a time, so a second transaction that writes waits, also if it has other stores;
+  Firefox does the same. With that, what the standard says of connections: one closes when its
+  transactions have ended, and what waits for that (another version, deleting the database) waits.
+  - *Pages that go.* A page that is closed, or whose process crashes, loses what it had not
+    committed, as in Firefox and Chromium, but not what it had called `commit()` for: that is
+    done to its end. (The gate of a page process says when it has ended.) Before, such a
+    transaction stood in the way of all others until Kite was started again.
+  - *Pages kept for Back.* What they do with databases goes on, so that something written as a page
+    is left is kept. One that others wait for (another version of a database it has open), or that
+    goes on for a thousand requests, is given up, and Back loads it anew. That holds for its
+    workers too, as in Chromium (`idbrestw`; in Firefox the others wait).
+  - *On the disk.* A transaction is written without waiting for the disk, as in the other two
+    browsers; with `durability: "strict"` it waits. On a full disk all of it fails with
+    `QuotaExceededError`, and what it had taken of the disk is given back at once (SQLite's log
+    keeps its size otherwise, until the database is closed). Sites can't write into the last
+    32 MB of a disk: SQLite needs some of it to tidy up.
+  - *Renamed stores.* A store's new name (`store.name = …` in an upgrade) was known to the page
+    alone: the next request asked the database for a store that it didn't have.
+
+  `kwebt/idbindex.py idbabort`, `idbmore`, `idbleave` and `idbrest` (held against Firefox's answers),
+  `kwebt/idbcrash.py`, `kwebt/idbfull.py`.
 - IndexedDB stores with a list of key paths (`keyPath: ["key", "clientName"]`, as
   YouTube's `ResponseStore`): every `put()` threw `DataError`, as the key was made a
   plain object, not the Array the standard asks for (`dom/indexeddb/key.rs`).
@@ -2690,6 +2716,7 @@ walk through `WebTab.qml`):
 | A search in a database's index found nothing | 2026-12-29, found with the row above: see "IndexedDB's indexes". Found with it: a store with keys of its own making (`autoIncrement`) that are part of the value (`keyPath`) gave two records the same one when they were added in two transactions right after each other, so the second was refused, or took the first one's place with `put()`. The page gave the number, by what it knew when the transaction began; the database gives it now and writes it into the value (`set_number`). A record put under a small number set the counter back, and the next one took the place of an older one. `site/idbkeygen.html` (`kwebt/idbindex.py idbkeygen`). |
 | Links of youtu.be ended in an error page | 2026-12-29, the user (work.txt): "A service worker's response is of a kind that the request can't have". YouTube's service worker answers with the page that is asked for ahead while the worker starts (navigation preload). That response had with it by which addresses the user was led there, so after a redirect from another site it counted as one that had been redirected itself, which a worker may not answer with. The worker is told of the page's own address alone, as in Firefox and Chromium. `kwebt/swhop.py`. |
 | Text went into a text field it was only flicked over | 2026-12-29. A drop counted for what was under the pointer at the last move that the page had heard of. The page is now asked once more, where the button was let go. `kwebt/seldrop.sh`. |
+| What a site's database had done stayed when it was aborted | 2026-12-30, known since the row about indexes: see "IndexedDB's transactions". Found with it: a page that left, or crashed, in the middle of a transaction that writes blocked that database for all other pages of the site until Kite was started again; and a database could be deleted, or get another version, while a page that had closed it was still writing. |
 
 ### A process for each site
 
