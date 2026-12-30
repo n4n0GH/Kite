@@ -104,6 +104,7 @@ separately**. A new command needs adding to each one where it belongs.
 | Bookmark folders | Everywhere bookmarks are listed | `BookmarkFolderMenu.qml` (loads itself recursively) |
 | Containers, profiles, sessions | Submenus of the above | `ContainerMenu.qml`, `ProfileMenu.qml`, `SessionMenu.qml` |
 | Send to Session | Submenu of the tab menu and of a tab group's menu | `SendToSessionMenu.qml`, `BrowserWindow.sendTabsToSession` |
+| Address bar's menu, with Paste and Go (Ctrl+Shift+V) and Clear All | Right-click in the address bar, or the menu key | `LocationBarMenu.qml`, through `LocationBar.openMenu`, in place of the desktop style's own |
 | Extension's menu | Right-click on an extension's button | `extMenu` in `ExtensionButtons.qml` |
 | Library's lists | Right-click in the Library | `LibraryWindow.qml` |
 

@@ -29,7 +29,7 @@ QQC2.TextField {
     }
     // An address longer than the field shows the site's name: a field set from code scrolls to
     // its end, where a page can write anything.
-    SiteInView { id: siteInView; field: field }
+    SiteInView { id: siteInView; field: field; held: field.menuOpen }
 
     text: editing ? text : (tab ? displayUrl(tab.url) : "")
     placeholderText: "Search with " + win.app.setting("general.searchEngine") + " or enter address"
@@ -39,6 +39,42 @@ QQC2.TextField {
     inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoPredictiveText
 
     function focusAndSelect() { forceActiveFocus(); selectAll(); editing = true }
+    // (Not `text = "? "`: that ended the binding above, and the bar no longer followed the page.)
+    function startSearch() { focusAndSelect(); clear(); insert(0, "? ") }
+
+    // ---- the right-click menu (LocationBarMenu.qml), in place of the desktop style's ----
+    // The style opens its own from a handler on the field, which doesn't hear of a press that
+    // something above it took, and from the menu key.
+    MouseArea {
+        anchors.fill: parent
+        acceptedButtons: Qt.RightButton
+        // (A little beside the pointer: no entry is under it then.)
+        onPressed: mouse => field.openMenu(mouse.x + 1, mouse.y + 1)
+    }
+    Keys.onMenuPressed: openMenu(cursorRectangle.right, cursorRectangle.bottom)
+    Component { id: menuComponent; LocationBarMenu {} }
+    property bool menuOpen: false
+    persistentSelection: menuOpen
+    function openMenu(x, y) {
+        menuOpen = true
+        menuComponent.createObject(field, {field: field, selectionStart: selectionStart, selectionEnd: selectionEnd, wasActive: activeFocus}).popup(field, x, y)
+    }
+    // What is on the clipboard, as if it was typed over what is there and Return pressed.
+    // (It's loaded at once: nothing is suggested for it, nor sent anywhere to be.)
+    property bool goingAtOnce: false
+    function pasteAndGo() {
+        if (!canPaste) return
+        selectAll()
+        goingAtOnce = true
+        paste()
+        goingAtOnce = false
+        go(Browser.withoutScript(text), "")
+    }
+    function clearAll() {
+        editing = true
+        popup.close()
+        clear()
+    }
 
     function refreshBookmark() { bookmark = tab && tab.url ? JSON.parse(Browser.bookmarkForUrl(tab.url)) : null }
     onTabChanged: refreshBookmark()
@@ -77,6 +113,7 @@ QQC2.TextField {
     onTextEdited: {
         editing = true
         selected = -1
+        if (goingAtOnce) return
         const t = text.trim()
         if (t === "") { popup.close(); return }
         completions = JSON.parse(Browser.complete(t, win.privateMode))
@@ -131,6 +168,7 @@ QQC2.TextField {
         if (event.key === Qt.Key_Down && popup.opened) { selected = Math.min(rows.length - 1, selected + 1); event.accepted = true }
         else if (event.key === Qt.Key_Up && popup.opened) { selected = Math.max(-1, selected - 1); event.accepted = true }
         else if (event.key === Qt.Key_Escape) { editing = false; popup.close(); if (tab) tab.focusPage(); event.accepted = true }
+        else if (event.key === Qt.Key_V && event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier)) { pasteAndGo(); event.accepted = true }
         else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.AltModifier)) { go(text, "tab"); event.accepted = true }
         else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (event.modifiers & Qt.ControlModifier)) {
             // Ctrl+Enter: add www. and .com like Falkon

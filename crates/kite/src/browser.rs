@@ -731,6 +731,10 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "isExternalUrl"]
         fn is_external_url(self: &Browser, url: &QString) -> bool;
+        /// What was pasted to be loaded at once (search::without_script).
+        #[qinvokable]
+        #[cxx_name = "withoutScript"]
+        fn without_script(self: &Browser, text: &QString) -> QString;
         /// Forms in frames (webext::scripts::frame_forms_js): the script, and the
         /// random secret starting its console messages, for this run.
         #[qinvokable]
@@ -2530,6 +2534,10 @@ impl qobject::Browser {
 
     fn is_external_url(&self, url: &QString) -> bool {
         search::is_external_url(&url.to_string())
+    }
+
+    fn without_script(&self, text: &QString) -> QString {
+        q(search::without_script(&text.to_string()))
     }
 
     fn kweb_forms_script(&self) -> QString {

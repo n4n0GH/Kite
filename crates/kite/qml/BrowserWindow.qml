@@ -1206,7 +1206,7 @@ QQC2.ApplicationWindow {
         case "fullScreen": visibility === Window.FullScreen ? showNormal() : showFullScreen(); break
         case "quit": app.quit(); break
         case "focusAddress": if (locationBar) locationBar.focusAndSelect(); break
-        case "searchWeb": if (locationBar) { locationBar.focusAndSelect(); locationBar.text = "? "; locationBar.cursorPosition = 2 } break
+        case "searchWeb": if (locationBar) locationBar.startSearch(); break
         case "back": if (t) t.goBack(); break
         case "forward": if (t) t.view.goForward(); break
         case "home": if (t) t.load(app.homeUrl()); break
@@ -1233,6 +1233,7 @@ QQC2.ApplicationWindow {
         case "historySidebar": showSidebar("history"); break
         case "bookmarksLibrary": app.showLibrary("bookmarks"); break
         case "historyLibrary": app.showLibrary("history"); break
+        case "clearHistory": app.showClearHistory(); break
         case "downloads": downloadsNew = []; app.showLibrary("downloads"); break
         case "addons": app.showAddons(); break
         case "settings": app.showPreferences(); break

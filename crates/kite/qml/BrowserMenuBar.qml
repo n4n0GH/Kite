@@ -101,7 +101,7 @@ QQC2.MenuBar {
         QQC2.MenuSeparator {}
         QQC2.MenuItem { text: "Show &All History"; icon.name: "document-open-recent"; onTriggered: menuBar.app.showLibrary("history") }
         QQC2.MenuItem { text: "Reopen Closed &Tab"; icon.name: "edit-undo"; onTriggered: menuBar.win.reopenClosedTab(0) }
-        QQC2.MenuItem { text: "&Clear Recent History…"; icon.name: "edit-clear-history"; onTriggered: menuBar.app.showPreferences("privacy") }
+        QQC2.MenuItem { text: "&Clear Recent History…"; icon.name: "edit-clear-history"; onTriggered: menuBar.app.showClearHistory() }
     }
     BarMenu {
         title: "&Bookmarks"

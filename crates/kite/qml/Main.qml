@@ -374,6 +374,7 @@ QtObject {
         {id: "historySidebar", group: "Bookmarks and history", name: "History sidebar", keys: ["Ctrl+H"]},
         {id: "bookmarksLibrary", group: "Bookmarks and history", name: "Manage bookmarks", keys: ["Ctrl+Shift+O"]},
         {id: "historyLibrary", group: "Bookmarks and history", name: "Show all history", keys: ["Ctrl+Shift+H"]},
+        {id: "clearHistory", group: "Bookmarks and history", name: "Clear recent history", keys: ["Ctrl+Shift+Del"]},
         {id: "downloads", group: "Tools", name: "Downloads", keys: ["Ctrl+Shift+Y", "Ctrl+J"]},
         {id: "addons", group: "Tools", name: "Extensions", keys: ["Ctrl+Shift+A"]},
         {id: "settings", group: "Tools", name: "Settings", keys: ["Ctrl+Shift+,", "Ctrl+,"]},
@@ -382,9 +383,18 @@ QtObject {
     function shortcutKeys(id, defaults) {
         const o = liveSettings["shortcuts"] || {}
         if (o[id] !== undefined) return o[id]
-        if (defaults !== undefined) return defaults
-        const a = shortcutActions.find(x => x.id === id)
-        return a ? a.keys : []
+        if (defaults === undefined) {
+            const a = shortcutActions.find(x => x.id === id)
+            defaults = a ? a.keys : []
+        }
+        return freeKeys(id, defaults, o)
+    }
+    // Default keys without those the user (`changed`) gave to another action: a default that
+    // a new version of Kite brings would else leave the same keys on two, and Qt then does
+    // neither.
+    function freeKeys(id, defaults, changed) {
+        const theirs = shortcutActions.filter(a => a.id !== id && changed[a.id] !== undefined)
+        return defaults.filter(k => !theirs.some(a => changed[a.id].includes(k)))
     }
 
 
@@ -2171,6 +2181,8 @@ QtObject {
         if (text) w.showSetting(page || "general", text)
         return w
     }
+    // Privacy's "Clear Recent History": the menus and Ctrl+Shift+Del.
+    function showClearHistory() { showPreferences("privacy").showClearHistory() }
     function showPluginSettings(plugin) { showPreferences("extensions").openPluginSettings(plugin) }
     function showAddons(page) { return showSingleton("addons", addonsComponent, {page: page || "installed"}) }
     function showAbout() { WebLinks.take(); return showSingleton("about", aboutComponent) }

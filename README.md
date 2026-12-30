@@ -80,6 +80,8 @@ in December 2026 it goes up to 6.10.
   let go; with it go its group or, in a tree, the tabs under it. Or "Move to New Window" in its menu.
 * **Toolbar and menus:** customizable toolbar, optional classic menu bar (Alt shows it),
   bookmarks toolbar, an extensions panel with pin/unpin.
+* **Address bar:** its right-click menu has Paste and Go (Ctrl+Shift+V) and Clear All, as Falkon's.
+* **Clear Recent History:** Ctrl+Shift+Del, or the menus; it starts out as you last used it.
 * **Keyboard shortcuts:** every Kite action can get its own keys (Settings → Shortcuts),
   with conflict warnings and reset to the defaults. Extensions keep the keys they declare.
 * **Printing:** the system's print dialog (printer, paper, margins, copies, pages, duplex), with

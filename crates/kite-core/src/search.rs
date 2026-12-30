@@ -135,6 +135,22 @@ pub fn parse_suggestions(body: &str) -> Vec<String> {
     vec![]
 }
 
+/// What was pasted to be loaded at once, without the `javascript:` in front that would run it
+/// in the page being shown. (People are told to paste such things; Firefox and Chromium drop
+/// it too.)
+pub fn without_script(text: &str) -> &str {
+    let mut rest = text;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c.is_control());
+        // (An address's scheme may have tabs and line ends in it, which are passed over.)
+        let mut letters = rest.char_indices().filter(|(_, c)| !matches!(c, '\t' | '\r' | '\n'));
+        if !"javascript:".chars().all(|want| letters.next().is_some_and(|(_, c)| c.eq_ignore_ascii_case(&want))) {
+            return rest;
+        }
+        rest = letters.next().map_or("", |(at, _)| &rest[at..]);
+    }
+}
+
 /// Schemes the browser itself deals with, besides those it can be told to load.
 const BROWSER_SCHEMES: &[&str] = &["ws", "wss", "qrc", "filesystem", "kite-res", "cid"];
 
@@ -455,6 +471,23 @@ mod tests {
     #[test]
     fn selection_with_a_path_is_an_address_even_if_it_ends_like_a_file() {
         assert_eq!(selected("example.rs/docs").as_deref(), Some("https://example.rs/docs"));
+    }
+
+    #[test]
+    fn pasted_scripts_are_not_run() {
+        for (pasted, left) in [
+            ("https://kde.org/", "https://kde.org/"),
+            ("  kde.org\n", "kde.org\n"),
+            ("javascript:alert(1)", "alert(1)"),
+            (" \u{1}JavaScript: javascript:\talert(1)", "alert(1)"),
+            ("java\nscript\t:alert(1)", "alert(1)"),
+            ("javascript:", ""),
+            ("javascript", "javascript"),
+            ("what is javascript: a language", "what is javascript: a language"),
+            ("", ""),
+        ] {
+            assert_eq!(without_script(pasted), left, "{pasted:?}");
+        }
     }
 
     #[test]

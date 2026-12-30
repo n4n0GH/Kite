@@ -439,7 +439,7 @@ ManagerWindow {
             width: w.columnWidthIn(sp)
             x: w.columnXIn(sp)
             // (A page opened from a search: its match is shown once it is laid out.)
-            onLoaded: if (w.highlightQuery) Qt.callLater(w.highlightNow); else if (w.markQuery) Qt.callLater(w.markMatches)
+            onLoaded: if (w.clearHistoryAsked) Qt.callLater(w.goToClearHistory); else if (w.highlightQuery) Qt.callLater(w.highlightNow); else if (w.markQuery) Qt.callLater(w.markMatches)
             enabled: !w.pageLocked(w.page)
             sourceComponent: {
                 switch (w.page) {
@@ -659,6 +659,48 @@ ManagerWindow {
             pageStack.push(cookiesPage)
         })
     }
+    // Privacy's last section, ready to be used with Space.
+    property bool clearHistoryAsked: false
+    function showClearHistory() {
+        leavePage(() => {
+            if (pageStack.depth > 1) pageStack.pop(pageStack.initialPage)
+            clearHistoryAsked = true
+            if (page !== "privacy") page = "privacy"
+            else if (pageLoader.status === Loader.Ready) Qt.callLater(goToClearHistory)
+        })
+    }
+    function goToClearHistory() {
+        if (!clearHistoryAsked || page !== "privacy" || !pageLoader.item) return
+        clearHistoryAsked = false
+        clearHistorySettles.restart()
+        scrollToClearHistory()
+        clearNowWaits = true
+        focusClearNow()
+    }
+    // (A page just opened still grows for a second or so, and the button would be left out of
+    // sight: followed, until the user scrolls.)
+    property real clearHistoryAt: 0
+    Timer { id: clearHistorySettles; interval: 5000 }
+    function scrollToClearHistory() {
+        if (page !== "privacy" || !pageLoader.item) return
+        scrollPageTo(pageLoader.item.clearHistory.mapToItem(sp.flickable.contentItem, 0, 0).y)
+        clearHistoryAt = sp.flickable.contentY
+    }
+    Connections {
+        target: sp.flickable
+        enabled: clearHistorySettles.running
+        function onContentHeightChanged() { if (sp.flickable.contentY === w.clearHistoryAt) Qt.callLater(w.scrollToClearHistory) }
+        function onHeightChanged() { if (sp.flickable.contentY === w.clearHistoryAt) Qt.callLater(w.scrollToClearHistory) }
+    }
+    // (Only in the active window: focus given before is not drawn, and one should see what
+    // Space would press.)
+    property bool clearNowWaits: false
+    function focusClearNow() {
+        if (!clearNowWaits || !active || page !== "privacy" || !pageLoader.item) return
+        clearNowWaits = false
+        pageLoader.item.clearHistory.button.forceActiveFocus(Qt.TabFocusReason)
+    }
+    onActiveChanged: if (active && clearNowWaits) Qt.callLater(focusClearNow)
     // A plugin's settings: a submenu each, so the list stays a list.
     function openPluginSettings(plugin) {
         leavePage(() => {
@@ -697,7 +739,7 @@ ManagerWindow {
             readonly property var actions: w.app.shortcutActions
             readonly property var groups: actions.reduce((g, a) => g.includes(a.group) ? g : g.concat([a.group]), [])
             property string filter: ""
-            function keys(a) { return sc.overrides[a.id] !== undefined ? sc.overrides[a.id] : a.keys }
+            function keys(a) { return sc.overrides[a.id] !== undefined ? sc.overrides[a.id] : w.app.freeKeys(a.id, a.keys, sc.overrides) }
             function same(x, y) { return x.length === y.length && x.every((k, i) => k === y[i]) }
             function setKeys(a, list) {
                 const o = Object.assign({}, sc.overrides)
@@ -1758,6 +1800,7 @@ ManagerWindow {
     Component {
         id: privacy
         PageColumn {
+            readonly property Item clearHistory: clearHistoryHeader
             SectionHeader { text: "History" }
             Form {
                 Check { Kirigami.FormData.label: "History:"; text: "Remember browsing history"; key: "privacy.saveHistory" }
@@ -2035,20 +2078,27 @@ ManagerWindow {
                     Hint { text: "Removing a container clears its cookies, site data and cache, and what is left of it goes when Kite next starts. It closes nothing: its open tabs act as normal tabs after Kite restarts. “Clear Recent History” below clears the containers too." }
                 }
             }
-            SectionHeader { text: "Clear Recent History" }
+            SectionHeader { id: clearHistoryHeader; text: "Clear Recent History"; property Item button: clearNow }
             Form {
-                QQC2.ComboBox { id: since; Kirigami.FormData.label: "Time range:"; model: ["Last hour", "Today", "Last 7 days", "Everything"] }
-                QQC2.CheckBox { id: cHistory; Kirigami.FormData.label: "Clear:"; text: "Browsing history"; checked: true }
-                QQC2.CheckBox { id: cCookies; text: "Cookies and site data"; checked: true }
-                QQC2.CheckBox { id: cCache; text: "Cache"; checked: true }
-                QQC2.CheckBox { id: cDownloads; text: "Download history"; checked: false }
-                QQC2.CheckBox { id: cClosed; text: "Recently closed tabs and windows"; checked: false }
+                id: clearForm
+                // It starts out as it was last used, as in Firefox.
+                readonly property var last: JSON.parse(Browser.setting("privacy.clearRecent")) || {}
+                readonly property var ranges: ["hour", "today", "week", "all"]
+                QQC2.ComboBox { id: since; Kirigami.FormData.label: "Time range:"; model: ["Last hour", "Today", "Last 7 days", "Everything"]; currentIndex: Math.max(0, clearForm.ranges.indexOf(clearForm.last.range)) }
+                QQC2.CheckBox { id: cHistory; Kirigami.FormData.label: "Clear:"; text: "Browsing history"; checked: !!clearForm.last.history }
+                QQC2.CheckBox { id: cCookies; text: "Cookies and site data"; checked: !!clearForm.last.cookies }
+                QQC2.CheckBox { id: cCache; text: "Cache"; checked: !!clearForm.last.cache }
+                QQC2.CheckBox { id: cDownloads; text: "Download history"; checked: !!clearForm.last.downloads }
+                QQC2.CheckBox { id: cClosed; text: "Recently closed tabs and windows"; checked: !!clearForm.last.closedTabs }
                 QQC2.Button {
+                    id: clearNow
                     text: "Clear Now"; icon.name: "edit-clear-history"
                     onClicked: {
                         const now = Date.now()
                         const s = [now - 3600000, new Date().setHours(0, 0, 0, 0), now - 7 * 86400000, 0][since.currentIndex]
-                        Browser.clearPrivateData(JSON.stringify({since: s, history: cHistory.checked, cookies: cCookies.checked, cache: cCache.checked, downloads: cDownloads.checked, closedTabs: cClosed.checked}))
+                        const what = {history: cHistory.checked, cookies: cCookies.checked, cache: cCache.checked, downloads: cDownloads.checked, closedTabs: cClosed.checked}
+                        Browser.clearPrivateData(JSON.stringify(Object.assign({since: s}, what)))
+                        w.setNow("privacy.clearRecent", Object.assign({range: clearForm.ranges[since.currentIndex]}, what))
                         w.app.toast("Browsing data cleared", "edit-clear-history")
                     }
                 }

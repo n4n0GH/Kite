@@ -127,7 +127,6 @@ const CHOICES = [
     {page: "privacy", text: "Secure DNS (DNS over HTTPS)"},
     {page: "privacy", text: "Proxy"},
     {page: "privacy", text: "Manage containers"},
-    {page: "privacy", text: "Clear recent history"},
     {page: "passwords", text: "Manage passwords"},
     {page: "passwords", text: "Password generator length"},
     {page: "passwords", text: "Where logins are stored (KDE Wallet, master password)"},
@@ -162,5 +161,5 @@ const ACTION_ICONS = {
     reloadBypass: "view-refresh", find: "edit-find", findNext: "go-down-search", findPrevious: "go-up-search", zoomIn: "zoom-in", zoomOut: "zoom-out",
     zoomReset: "zoom-original", viewSource: "text-html", pageInfo: "documentinfo", print: "document-print", switchEngine: "preferences-system-windows-effect-flipswitch", copyCookiesToKweb: "edit-copy", savePage: "document-save", savePageAs: "document-save-as", openFile: "document-open", devTools: "utilities-terminal",
     bookmarkPage: "bookmark-new", bookmarkAllTabs: "bookmarks", bookmarksSidebar: "view-sidetree",
-    historySidebar: "view-sidetree", bookmarksLibrary: "bookmarks-organize", historyLibrary: "document-open-recent", downloads: "download", addons: "kite-extension", settings: "settings-configure",
+    historySidebar: "view-sidetree", bookmarksLibrary: "bookmarks-organize", historyLibrary: "document-open-recent", clearHistory: "edit-clear-history", downloads: "download", addons: "kite-extension", settings: "settings-configure",
 }

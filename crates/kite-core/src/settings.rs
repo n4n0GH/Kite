@@ -145,6 +145,9 @@ pub fn defaults() -> Map<String, Value> {
         "privacy.saveHistory": true,
         "privacy.cookies": "noThirdParty",    // "all" | "noThirdParty" | "none"
         "privacy.clearOnExit": false,
+        // What "Clear Recent History" starts out with: as it was last used. (The range:
+        // "hour" | "today" | "week" | "all".)
+        "privacy.clearRecent": {"range": "hour", "history": true, "cookies": true, "cache": true, "downloads": false, "closedTabs": false},
         "privacy.sealCookies": true,          // cookies sealed on disk, the key in KDE Wallet (from the next start)
         "privacy.windowCookies": true,         // kweb: a site's window the user used has its cookies in the page that opened it
         "privacy.sendReferer": true,

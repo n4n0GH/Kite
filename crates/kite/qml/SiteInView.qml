@@ -9,7 +9,9 @@ import org.kde.kirigami as Kirigami
 Item {
     id: inView
     required property QQC2.TextField field
-    readonly property bool resting: !field.activeFocus
+    // (The user is in the field's menu: what is selected stays in view.)
+    property bool held: false
+    readonly property bool resting: !field.activeFocus && !held
     readonly property int hostEnd: { const m = /^[a-z][a-z0-9+.-]*:\/\/[^\/?#]*/i.exec(field.text); return m ? m[0].length : 0 }
     readonly property real room: field.width - field.leftPadding - field.rightPadding
     readonly property bool cut: resting && hostEnd > 0 && room > 0 && metrics.advanceWidth(field.text.substring(0, hostEnd)) > room

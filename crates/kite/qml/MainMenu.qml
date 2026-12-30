@@ -53,7 +53,7 @@ QQC2.Menu {
         icon.name: "document-open-recent"
         QQC2.MenuItem { text: "Show All History"; icon.name: "document-open-recent"; onTriggered: app.showLibrary("history") }
         QQC2.MenuItem { text: "History Sidebar"; icon.name: "view-sidetree"; onTriggered: win.showSidebar("history") }
-        QQC2.MenuItem { text: "Clear Recent History…"; icon.name: "edit-clear-history"; onTriggered: app.showPreferences("privacy") }
+        QQC2.MenuItem { text: "Clear Recent History…"; icon.name: "edit-clear-history"; onTriggered: app.showClearHistory() }
         QQC2.MenuSeparator {}
         QQC2.Menu {
             id: closedTabsMenu
