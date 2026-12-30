@@ -1764,7 +1764,7 @@ impl Engine {
     /// [`set_storage_key`] gave.
     pub fn stored_cookies(profile_dir: &std::path::Path) -> Vec<Cookie> {
         let mut jar = net::cookie_storage::CookieStorage::new(150);
-        net::sealed::read_json(&mut jar, profile_dir, "cookie_jar.json");
+        net::sealed::read_json(&mut jar, profile_dir, "cookie_jar.json", net::cookie_storage::CookieStorage::take_in);
         // (Those of the session ended with it: the engine drops them as it starts, from
         // jars written before it left them out.)
         jar.clear_session_cookies();
@@ -1776,7 +1776,7 @@ impl Engine {
     /// as it ends.
     pub fn forget_stored_cookie(profile_dir: &std::path::Path, domain: &str, path: &str, name: &str) {
         let mut jar = net::cookie_storage::CookieStorage::new(150);
-        net::sealed::read_json(&mut jar, profile_dir, "cookie_jar.json");
+        net::sealed::read_json(&mut jar, profile_dir, "cookie_jar.json", net::cookie_storage::CookieStorage::take_in);
         if jar.forget(domain, path, name) {
             net::sealed::write_json(&jar, profile_dir, "cookie_jar.json");
         }
@@ -1793,7 +1793,7 @@ impl Engine {
     /// profile's folder, or a container's: `container_dir`).
     pub fn forget_stored_cookies_of(dir: &std::path::Path, domains: &[String]) {
         let mut jar = net::cookie_storage::CookieStorage::new(150);
-        net::sealed::read_json(&mut jar, dir, "cookie_jar.json");
+        net::sealed::read_json(&mut jar, dir, "cookie_jar.json", net::cookie_storage::CookieStorage::take_in);
         let of_them: Vec<Cookie> = jar.listing().into_iter().filter(|c| domains.iter().any(|d| d == c.domain.trim_start_matches('.'))).collect();
         if of_them.is_empty() {
             return;

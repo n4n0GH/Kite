@@ -1630,15 +1630,13 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  // Undo the removal.
                  cookies.push(c);
                  Err(RemoveCookieError::NonHTTP)
-@@ -177,12 +184,47 @@
+@@ -177,10 +184,66 @@
              // This is safe because higher-level cookie accessors always call
              // `remove_expired_cookies_for_url` / `remove_all_expired_cookies`.
              // Consider whether we should instead delete the entries directly.
 -            if let Some(cookies) = self.cookies_map.get_mut(site) {
 -                for cookie in cookies.iter_mut() {
 -                    cookie.set_expiry_time_in_past();
--                }
--            }
 +            // (kweb) Gone, not only expired: an expired cookie is still written to the jar
 +            // on disk, value and all, until something reads that site's cookies again,
 +            // and these are cookies the user asked to be rid of (a site's "until Kite
@@ -1677,13 +1675,32 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +            .collect();
 +        if cookies.is_empty() {
 +            entry.remove_entry();
-         }
++        }
 +        gone.retain(|change| !is_cookie_expired(&change.cookie));
 +        self.process_cookie_changes(&gone);
++    }
++
++    /// (kweb) Takes in the cookies of a jar kept after this one: each in the place of the
++    /// one it would have replaced.
++    pub fn take_in(&mut self, newer: CookieStorage) {
++        for (host, cookies) in newer.cookies_map {
++            let here = self.cookies_map.entry(host).or_default();
++            for cookie in cookies {
++                here.retain(|c| {
++                    !(c.cookie.domain() == cookie.cookie.domain() &&
++                        c.cookie.path() == cookie.cookie.path() &&
++                        c.cookie.name() == cookie.cookie.name() &&
++                        c.partition == cookie.partition)
++                });
++                let beside = here.iter().filter(|c| c.partition == cookie.partition).count();
++                if beside >= self.max_per_host {
++                    evict_one_cookie(true, cookie.partition.as_deref(), here);
+                 }
++                here.push(cookie);
+             }
+         }
      }
- 
-     pub fn clear_session_cookies(&mut self) {
-@@ -218,13 +260,24 @@
+@@ -218,13 +281,24 @@
      }
  
      // http://tools.ietf.org/html/rfc6265#section-5.3
@@ -1710,7 +1727,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              // This new cookie is not allowed to overwrite an existing one.
              return;
          };
-@@ -257,14 +310,19 @@
+@@ -257,14 +331,19 @@
          let domain = reg_host(cookie.cookie.domain().as_ref().unwrap_or(&""));
          let cookies = self.cookies_map.entry(domain).or_default();
  
@@ -1734,7 +1751,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
                  else {
                      return;
                  };
-@@ -350,9 +408,9 @@
+@@ -350,9 +429,9 @@
      }
  
      // http://tools.ietf.org/html/rfc6265#section-5.4
@@ -1746,7 +1763,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          let reducer = |acc: String, cookie: Cookie<'static>| -> String {
              // Serialize the cookie-list into a cookie-string by processing each cookie in the cookie-list in order:
-@@ -380,9 +438,14 @@
+@@ -380,9 +459,14 @@
      }
  
      /// <https://cookiestore.spec.whatwg.org/#query-cookies>
@@ -1763,7 +1780,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
  
          // 3. For each cookie in cookie-list, run these steps:
          // 3.2. If name is given, then run these steps:
-@@ -403,14 +466,14 @@
+@@ -403,14 +487,14 @@
      pub fn cookies_data_for_url<'a>(
          &'a mut self,
          url: &'a ServoUrl,
@@ -1780,7 +1797,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
              .sorted_by(|a: &&mut ServoCookie, b: &&mut ServoCookie| {
                  // The user agent SHOULD sort the cookie-list
                  CookieStorage::cookie_comparator(a, b)
-@@ -429,10 +492,72 @@
+@@ -429,10 +513,72 @@
              .map(SiteDescriptor::new)
              .collect()
      }
@@ -1854,7 +1871,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      // > The observable changes for url are the set of cookie changes to cookies in a cookie store
      // > which meet the requirements in step 1 of Cookies § Retrieval Algorithm’s steps to compute
      // > the "cookie-string from a given cookie store" with url as request-uri, for a "non-HTTP" API.
-@@ -441,7 +566,7 @@
+@@ -441,7 +587,7 @@
          .filter(|change| {
              change
                  .cookie
@@ -1863,7 +1880,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          })
          .map(|change| CookieChange {
              cookie: Serde(change.cookie.cookie.clone()),
-@@ -467,9 +592,13 @@
+@@ -467,9 +613,13 @@
      matches!(cookie.expiry_time, Some(date_time) if date_time <= SystemTime::now())
  }
  
@@ -1879,7 +1896,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
          return Some(cookies.remove(index));
      }
  
-@@ -477,7 +606,7 @@
+@@ -477,7 +627,7 @@
      if !is_secure_cookie {
          return None;
      }
@@ -1888,7 +1905,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
      Some(cookies.remove(index))
  }
  
-@@ -495,11 +624,13 @@
+@@ -495,11 +645,13 @@
  
  fn get_oldest_accessed(
      is_secure_cookie: bool,
@@ -7845,7 +7862,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +        if let Ok(list) = servo_base::read_json_from_file(config_dir, "hsts_list.json") {
 +            hsts_list = list;
 +        }
-+        crate::sealed::read_json(&mut cookie_jar, config_dir, "cookie_jar.json");
++        crate::sealed::read_json(&mut cookie_jar, config_dir, "cookie_jar.json", CookieStorage::take_in);
 +        // (kweb: cookies of the session end with it, as in QtWebEngine and Firefox;
 +        // jars written before they were left out kept them.)
 +        cookie_jar.clear_session_cookies();
@@ -8363,7 +8380,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net/sealed.rs b/servo-net/sealed.rs
 --- a/servo-net/sealed.rs
 +++ b/servo-net/sealed.rs
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,156 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
@@ -8374,11 +8391,12 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +//! ciphertext of the JSON, the file's name as associated data. Kept beside the plain
 +//! file as `<name>.sealed`.
 +//!
-+//! - With a key: the newer of the sealed and the plain file is read (a run without the
-+//!   key wrote the plain one); when sealing, the sealed one is written and the plain
-+//!   one removed; when not, the plain one is written and the sealed one removed.
++//! - With a key: the sealed file is read, and a newer plain one is taken into it (a run
++//!   without the key wrote that, which knew nothing of what is sealed); when sealing, the
++//!   sealed one is written and the plain one removed; when not, the plain one is written
++//!   and the sealed one removed.
 +//! - Without a key: the plain file only; a sealed one is left alone for a run that has
-+//!   the key.
++//!   the key, unless everything is to be forgotten ([`forget`]).
 +
 +use std::path::{Path, PathBuf};
 +use std::sync::RwLock;
@@ -8392,6 +8410,14 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +const MAGIC: &[u8] = b"KITESEAL1\n";
 +
 +static KEY: RwLock<Option<([u8; 32], bool)>> = RwLock::new(None);
++
++/// Without a key: the sealed file goes, as all that is in it is to be forgotten. (Or it
++/// would be back at the next start with the key. With one, it is written anew.)
++pub fn forget(dir: &Path, name: &str) {
++    if key().is_none() {
++        let _ = std::fs::remove_file(sealed_path(dir, name));
++    }
++}
 +
 +/// The key, and whether to seal what is written. Set before the resource threads start.
 +pub fn set(key: Option<[u8; 32]>, seal: bool) {
@@ -8438,29 +8464,39 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-net
 +    std::fs::metadata(path).and_then(|m| m.modified()).ok()
 +}
 +
-+/// In place of `servo_base::read_json_from_file`.
-+pub fn read_json<T: DeserializeOwned>(data: &mut T, dir: &Path, name: &str) {
++/// In place of `servo_base::read_json_from_file`. `take_in` puts what a run without the
++/// key kept into what was sealed before it.
++pub fn read_json<T: DeserializeOwned>(
++    data: &mut T,
++    dir: &Path,
++    name: &str,
++    take_in: impl FnOnce(&mut T, T),
++) {
 +    let plain = dir.join(name);
 +    let sealed = sealed_path(dir, name);
-+    if let Some((key, _)) = key() {
-+        let sealed_is_newer = match (modified(&sealed), modified(&plain)) {
-+            (Some(s), Some(p)) => s >= p,
-+            (Some(_), None) => true,
-+            _ => false,
-+        };
-+        if sealed_is_newer {
-+            match std::fs::read(&sealed).ok().and_then(|bytes| open(&key, name, &bytes)) {
-+                Some(json) => match serde_json::from_slice(&json) {
-+                    Ok(decoded) => *data = decoded,
-+                    Err(e) => warn!("could not read the sealed {name}: {e}"),
++    let mut has_sealed = false;
++    if let (Some((key, _)), Some(sealed_at)) = (key(), modified(&sealed)) {
++        match std::fs::read(&sealed).ok().and_then(|bytes| open(&key, name, &bytes)) {
++            Some(json) => match serde_json::from_slice(&json) {
++                Ok(decoded) => {
++                    *data = decoded;
++                    has_sealed = true;
 +                },
-+                None => warn!("the sealed {name} does not open with this key"),
-+            }
++                Err(e) => warn!("could not read the sealed {name}: {e}"),
++            },
++            None => warn!("the sealed {name} does not open with this key"),
++        }
++        // (An older plain one is what the sealed one was made of.)
++        if modified(&plain).is_none_or(|plain_at| sealed_at >= plain_at) {
 +            return;
 +        }
 +    }
 +    if let Ok(decoded) = servo_base::read_json_from_file(dir, name) {
-+        *data = decoded;
++        if has_sealed {
++            take_in(data, decoded);
++        } else {
++            *data = decoded;
++        }
 +    }
 +}
 +

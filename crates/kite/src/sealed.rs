@@ -40,6 +40,13 @@ fn state() -> std::sync::MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether kweb keeps sealed cookies in this profile: its own jar, or a container's.
+fn kweb_has_sealed(profile_root: &Path) -> bool {
+    let is_there = |dir: &Path| dir.join("cookie_jar.json.sealed").exists();
+    let kweb = profile_root.join("kweb");
+    is_there(&kweb) || std::fs::read_dir(kweb.join("containers")).is_ok_and(|dirs| dirs.flatten().any(|dir| is_there(&dir.path())))
+}
+
 /// QtWebEngine's folder for a store.
 fn store_dir(profile_root: &Path, store: &str) -> PathBuf {
     if store.is_empty() {
@@ -66,10 +73,14 @@ fn all_stores(profile_root: &Path) -> Vec<String> {
 /// exit), so nothing is sealed or asked of the wallet.
 pub fn init(profile_root: &Path, wanted: bool, private: bool) {
     let stores = all_stores(profile_root);
-    let any_sealed = stores.iter().any(|s| CookieStore::exists(&store_dir(profile_root, s)));
+    let any_sealed = stores.iter().any(|s| CookieStore::exists(&store_dir(profile_root, s))) || kweb_has_sealed(profile_root);
     let mut st = State { key: None, seal: false, trouble: String::new(), profile_root: profile_root.to_owned(), stores: HashMap::new() };
     if !private && (wanted || any_sealed) {
-        match kite_core::sealed::key_from_wallet(wanted) {
+        // No window is there before this is known. Sealed cookies are worth waiting for, as
+        // all sites have you logged out without them. With none yet, a wallet that hangs is
+        // done without this time, and what is set meanwhile is sealed at the next start.
+        let patience = if any_sealed { kite_core::kwallet::ANSWER_WAIT } else { std::time::Duration::from_secs(3) };
+        match kite_core::sealed::key_from_wallet(wanted, patience) {
             Ok(Some(key)) => st.key = Some(key),
             Ok(None) if wanted => {
                 log::warn!("cookies: KDE Wallet is not available, so they are kept unsealed");
@@ -161,10 +172,15 @@ pub fn save_all(exit: bool) {
 }
 
 /// A store's cookies go (Clear Browsing Data, a container cleared): at once here, as
-/// QtWebEngine's own telling of it may come after Kite has gone.
+/// QtWebEngine's own telling of it may come after Kite has gone. Without the key they go
+/// with their file, or they would be back at the next start that has it.
 pub fn clear(store: &str) {
-    if let Some(c) = state().as_mut().and_then(|s| s.stores.get_mut(store)) {
-        c.clear();
+    if let Some(s) = state().as_mut() {
+        if let Some(c) = s.stores.get_mut(store) {
+            c.clear();
+        } else if s.key.is_none() && valid_store(store) {
+            let _ = std::fs::remove_file(store_dir(&s.profile_root, store).join(kite_core::sealed::COOKIES_FILE));
+        }
     }
     save_all(false);
 }

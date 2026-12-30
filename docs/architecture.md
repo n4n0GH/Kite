@@ -303,11 +303,13 @@ QtWebEngine's profiles keep cookies in memory only (`NoPersistentCookies`, Main.
 `restoreSealedCookies` gives each profile its stored cookies as it is made and tells Kite every
 change; a thread writes the stores that changed every 3 s, and `main` once more after the event
 loop. QtWebEngine's own `Cookies` database is taken in and deleted at start. kweb gets the same key
-(`kweb::set_storage_key`) and seals its jar. Without a key (no wallet, or it refused) QtWebEngine
-keeps cookies itself as before, the sealed files are left, and the next start with the key takes
-in what was set meanwhile; the first window says why sites have logged you out. Clearing goes to
-the sealed store at once (`sealed::clear`, `remove_hosts`), since QtWebEngine's own telling of it
-may come after Kite has gone. Tests never reach the real wallet: `KITE_TEST_WALLET=none`, or
+(`kweb::set_storage_key`) and seals its jar. Without a key (no wallet, or it refused) both engines
+keep cookies unsealed for that run, the sealed files are left, and the next start with the key puts
+the two together; the first window says why sites have logged you out. No window is there before the
+wallet has said whether it is: that is waited for 25 s if there are sealed cookies, else 3 s
+(`KWallet::available_within`). Clearing goes to the sealed store at once (`sealed::clear`,
+`remove_hosts`), since QtWebEngine's own telling of it may come after Kite has gone; without the key
+the sealed files go as well. Tests never reach the real wallet: `KITE_TEST_WALLET=none`, or
 `KITE_TEST_WALLET_BUS` for a stand-in on a private bus (`kwallet.rs`).
 
 ## Things that will bite you

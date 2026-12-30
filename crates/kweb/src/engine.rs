@@ -636,6 +636,9 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                     let sites = servo.site_data_manager();
                     if cookies_and_storage {
                         sites.clear_cookies(None);
+                        if let Some(profile) = &core.config.profile_dir {
+                            net::sealed::forget(profile, "cookie_jar.json");
+                        }
                         net_traits::window_access::forget(None, None);
                         let all = StorageType::all();
                         let names: Vec<String> = sites.site_data(all).iter().map(|s| s.name()).collect();
@@ -655,10 +658,14 @@ fn run(config: Config, rx: Receiver<Cmd>, waker: Sender<Cmd>, tx: Sender<Cmd>) {
                         net_traits::window_access::forget(Some(&name), None);
                         service_workers::clear(Some(&name));
                     }
+                    let dir = core.config.profile_dir.as_ref().map(|profile| crate::Engine::container_dir(profile, &name));
                     if !servo.site_data_manager().clear_container(&name, cookies, storage, cache) {
-                        if let Some(profile) = &core.config.profile_dir {
-                            crate::Engine::clear_stored(&crate::Engine::container_dir(profile, &name), cookies, storage, cache);
+                        if let Some(dir) = &dir {
+                            crate::Engine::clear_stored(dir, cookies, storage, cache);
                         }
+                    }
+                    if let Some(dir) = dir.filter(|_| cookies) {
+                        net::sealed::forget(&dir, "cookie_jar.json");
                     }
                 }
                 Cmd::ForgetCookiesOf { container, domains } => {

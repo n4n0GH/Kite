@@ -128,7 +128,8 @@ pub fn kept(folder: &std::path::Path, name: &str) -> Option<Vec<kweb_push::Subsc
         return None;
     }
     let mut subscriptions = Vec::new();
-    net::sealed::read_json(&mut subscriptions, folder, name);
+    // (With sealed ones there, a run without the key keeps none: nothing to put together.)
+    net::sealed::read_json(&mut subscriptions, folder, name, |all, newer| *all = newer);
     if is_sealed && net::sealed::seals() == Some(false) {
         // (Nothing is sealed any more: the next start may have no key to read them with.)
         keep(folder, name, &subscriptions);

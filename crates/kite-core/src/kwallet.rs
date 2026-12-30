@@ -6,10 +6,16 @@
 //! `host`, `username`, `password`, `updated`, `data`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::{Duration, Instant};
 use zbus::{Connection, OwnedVariant};
 
 pub const FOLDER: &str = "FalkonPasswords";
 const APP_ID: &str = "Kite";
+/// How long the wallet's service may take to say whether it is there: as long as Qt's
+/// programs wait. (Nobody is asked anything for that, unlike for opening it.) Without a
+/// limit it is the bus's, two minutes for each service: one that is started for the
+/// question and hangs, or ends without a word, is waited for that long.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(25);
 const SERVICES: [(&str, &str); 2] = [("org.kde.kwalletd6", "/modules/kwalletd6"), ("org.kde.kwalletd5", "/modules/kwalletd5")];
 
 // ---- QDataStream encoding of QMap<QString, QString> -------------------------
@@ -88,8 +94,26 @@ pub struct KWallet {
 impl KWallet {
     /// Is a KWallet daemon available and enabled?
     pub fn available() -> bool {
+        Self::available_within(ANSWER_WAIT)
+    }
+
+    /// The same, known after `time` at the latest: a wallet that hasn't answered by then
+    /// counts as none.
+    pub fn available_within(time: Duration) -> bool {
         let Ok(conn) = bus() else { return false };
-        SERVICES.iter().any(|at| ask(&conn, *at, "isEnabled", &()).and_then(|m| m.body().deserialize::<bool>()).unwrap_or(false))
+        let until = Instant::now() + time;
+        for (service, path) in SERVICES {
+            let question = conn.call_method(Some(service), path, Some("org.kde.KWallet"), "isEnabled", &());
+            match zbus::block_on(kite_bus::within(until.saturating_duration_since(Instant::now()), question)) {
+                Some(Ok(answer)) if answer.body().deserialize::<bool>().unwrap_or(false) => return true,
+                Some(_) => {}
+                None => {
+                    log::warn!("KDE Wallet: {service} didn't answer within {time:?}");
+                    return false;
+                }
+            }
+        }
+        false
     }
 
     /// Open the network wallet. May block while KWallet asks for the wallet

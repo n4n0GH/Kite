@@ -32,9 +32,9 @@ const WALLET_ENTRY: &str = "Kite Safe Storage";
 
 /// The key from KDE Wallet; made and stored there when missing and `create`. None when
 /// there is no wallet to keep it in. May block while KWallet asks for its password.
-pub fn key_from_wallet(create: bool) -> anyhow::Result<Option<SealKey>> {
+pub fn key_from_wallet(create: bool, patience: std::time::Duration) -> anyhow::Result<Option<SealKey>> {
     use base64::Engine as _;
-    if !crate::kwallet::KWallet::available() {
+    if !crate::kwallet::KWallet::available_within(patience) {
         return Ok(None);
     }
     let wallet = crate::kwallet::KWallet::open_folder(0, WALLET_FOLDER)?;
