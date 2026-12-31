@@ -270,7 +270,7 @@ pub fn defaults() -> Map<String, Value> {
         "extensions.firefoxUserAgent": true,
         "extensions.siteInstalls": true,
         "extensions.unpinned": [],
-        // Window
+        // A new window (only kite:config sets these; one that is restored has its own size)
         "window.width": 1280,
         "window.height": 840,
         "window.maximized": false
