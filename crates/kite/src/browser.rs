@@ -1409,7 +1409,7 @@ fn parental_allows() -> Value {
     use kite_core::parental::Permission;
     let allows = |p| app().parental.allows(p);
     json!({"extensions": allows(Permission::Extensions), "plugins": allows(Permission::Plugins), "settings": allows(Permission::Settings),
-           "privateWindows": allows(Permission::PrivateWindows), "clearHistory": allows(Permission::ClearHistory)})
+           "privateWindows": app().parental.allows_private_windows(), "clearHistory": allows(Permission::ClearHistory)})
 }
 
 /// A Kite started from a profile that isn't a child's opens any profile: the parent

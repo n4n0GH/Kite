@@ -1041,9 +1041,9 @@ pub unsafe extern "C" fn kite_intercept(
                 if !(url.starts_with("http") || url.starts_with("ws")) {
                     return String::new();
                 }
-                // A child's profile that may not open private windows: nothing loads in one.
-                // (The interface doesn't open them there; this is what holds if a way to was missed.)
-                if in_private != 0 && !a.parental.allows(kite_core::parental::Permission::PrivateWindows) {
+                // A child's profile has no private windows: nothing loads in one. (The
+                // interface doesn't open them there; this is what holds if a way to was missed.)
+                if in_private != 0 && !a.parental.allows_private_windows() {
                     return "block".into();
                 }
                 // The connections of extensions' blocking listeners to Kite itself

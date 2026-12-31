@@ -577,6 +577,11 @@ impl ParentalSession {
         self.unlocked.load(Relaxed) || self.child.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_none_or(|r| r.allows(what))
     }
 
+    /// Private windows: never in a child's profile, whatever the parent unlocked.
+    pub fn allows_private_windows(&self) -> bool {
+        !self.is_child()
+    }
+
     /// What this profile is held to changed (Settings): followed from here on.
     pub fn set(&self, restrictions: Option<kite_core::parental::Restrictions>) {
         self.filter.configure(restrictions.as_ref());

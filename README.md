@@ -120,8 +120,8 @@ in December 2026 it goes up to 6.10.
   Profiles menu to open another or manage them (`--profile` still works).
 * **Parental controls:** a profile can be a child's. It blocks adult sites by community-kept lists
   (about 550,000 sites, updated by themselves), holds Google, YouTube, Bing, DuckDuckGo and Ecosia to
-  safe search that can't be switched off, and can't install extensions or plugins, change settings,
-  open private windows or delete history unless allowed. Leaving it for another profile takes the
+  safe search that can't be switched off, has no private windows, and can't install extensions or
+  plugins, change settings or delete history unless allowed. Leaving it for another profile takes the
   parent password. Set in Settings → Parental Controls; it works inside Kite, and a child's own
   system account is what holds beyond that ([docs/parental-controls.md](docs/parental-controls.md)).
 * **Plasma Integration:** control what's playing with Plasma's media controls and media

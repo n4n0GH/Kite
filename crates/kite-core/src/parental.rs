@@ -49,7 +49,6 @@ pub struct Restrictions {
     pub extensions: bool,
     pub plugins: bool,
     pub settings: bool,
-    pub private_windows: bool,
     pub clear_history: bool,
 }
 
@@ -65,7 +64,6 @@ impl Default for Restrictions {
             extensions: false,
             plugins: false,
             settings: false,
-            private_windows: false,
             clear_history: false,
         }
     }
@@ -77,7 +75,6 @@ pub enum Permission {
     Extensions,
     Plugins,
     Settings,
-    PrivateWindows,
     ClearHistory,
 }
 
@@ -87,7 +84,6 @@ impl Restrictions {
             Permission::Extensions => self.extensions,
             Permission::Plugins => self.plugins,
             Permission::Settings => self.settings,
-            Permission::PrivateWindows => self.private_windows,
             Permission::ClearHistory => self.clear_history,
         }
     }

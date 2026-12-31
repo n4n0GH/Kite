@@ -642,7 +642,7 @@ QtObject {
 
     function newWindow(opts) {
         opts = opts || {}
-        // A child's profile that may not open private windows gets an ordinary one.
+        // A child's profile has no private windows: it gets an ordinary one.
         if (opts.privateMode && !Browser.isPrivate() && !parentalSession.allows.privateWindows) {
             opts = Object.assign({}, opts, {privateMode: false})
             Qt.callLater(() => toast("Private windows aren't available in this profile", "view-private"))

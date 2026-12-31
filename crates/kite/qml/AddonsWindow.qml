@@ -161,7 +161,8 @@ ManagerWindow {
                                 Layout.fillWidth: true
                                 ColumnLayout {
                                     Kirigami.FormData.label: "Private windows:"
-                                    visible: !card.modelData.broken
+                                    // (A child's profile has none.)
+                                    visible: !card.modelData.broken && w.app.parentalSession.allows.privateWindows
                                     spacing: 0
                                     QQC2.Switch {
                                         text: "Allow"

@@ -273,10 +273,8 @@ ColumnLayout {
                 QQC2.CheckBox { text: "Install and remove plugins, and switch them on or off"; checked: !!page.cur.plugins; onToggled: page.patch({plugins: checked}) }
                 QQC2.CheckBox { text: "Change settings"; checked: !!page.cur.settings; onToggled: page.patch({settings: checked}) }
                 SettingsHint { text: "Without it, four pages of Settings stay open: Appearance, Tabs, Site Settings and Shortcuts." }
-                QQC2.CheckBox { text: "Open private windows"; checked: !!page.cur.privateWindows; onToggled: page.patch({privateWindows: checked}) }
-                SettingsHint { text: "Sites stay blocked in them, but they leave no history." }
                 QQC2.CheckBox { text: "Delete history"; checked: !!page.cur.clearHistory; onToggled: page.patch({clearHistory: checked}) }
-                SettingsHint { text: "Opening a profile that isn't a child's always takes the parent password, as set above." }
+                SettingsHint { text: "There are no private windows in a child's profile. Opening a profile that isn't a child's always takes the parent password, as set above." }
             }
             SettingsHint {
                 visible: page.editing !== page.st.profile && !!page.profileOf(page.editing).inUse

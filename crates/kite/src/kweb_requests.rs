@@ -71,9 +71,9 @@ pub(crate) fn decide(request: &kweb::Request) -> kweb::Decision {
     if !(request.url.starts_with("http") || request.url.starts_with("ws")) {
         return Verdict::Allow.into();
     }
-    // A child's profile that may not open private windows: nothing loads in one. (The
-    // interface doesn't open them there; this holds if a way to was missed.)
-    if request.private && !app().parental.allows(kite_core::parental::Permission::PrivateWindows) {
+    // A child's profile has no private windows: nothing loads in one. (The interface
+    // doesn't open them there; this holds if a way to was missed.)
+    if request.private && !app().parental.allows_private_windows() {
         return Verdict::Block.into();
     }
     // A child's profile: nothing is fetched from a site it is kept from, whatever asks. (A

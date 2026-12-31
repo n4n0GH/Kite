@@ -129,8 +129,8 @@ A profile can be marked as a child's. Such a profile:
 - doesn't open adult sites, going by downloaded lists (about 550,000 sites with the lists that are on
   at first), plus the parent's own "always allowed" and "always blocked";
 - holds search engines to their safe search, and blocks the ones that have none;
-- may not install extensions, change most settings, open private windows or delete history, unless
-  the parent allows each;
+- may not install extensions, change most settings or delete history, unless the parent allows each;
+- has no private windows;
 - can't be left for another profile without the parent password.
 
 What it's good for: it works inside Kite. It doesn't stop another browser on the same computer, and

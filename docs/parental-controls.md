@@ -140,17 +140,22 @@ Each of these is off for a new child's profile and can be allowed in Settings:
   (`may_change_setting` in `src/browser.rs`): open are the settings of those pages and what the
   window changes as one goes (toolbars, the bookmarks bar, sizes). `palette.test.js` keeps the
   two in step: a setting put on an open page that Rust would refuse fails it.
-- **Open private windows.** Sites stay blocked in them, but they leave no history.
 - **Delete history.** Without it, history entries can't be deleted, and "clear on exit" leaves
   history, downloads and closed tabs alone.
+
+**Private windows** there are none in a child's profile, also while Parental Controls is unlocked
+(`allows_private_windows`): the menu entries are greyed out, what opens one otherwise (an extension)
+gets an ordinary window, and nothing would load in one. Up to 1.1.17 a parent could allow them; that
+choice in an older `parental.json` is left out of account.
 
 The checks are in Rust (`ParentalSession::allows`), so a menu entry that was missed changes
 nothing; the interface greys out what it knows of. Left open on purpose, even with settings
 locked: the shield's switch for a site, going on past a certificate warning, and making or
 choosing a start page file.
 
-While Parental Controls is unlocked with the password, the profile may do all of this, so that a
-parent can install an extension or change a setting. It locks again when Settings is closed.
+While Parental Controls is unlocked with the password, the profile may do all that is in the list,
+so that a parent can install an extension or change a setting. It locks again when Settings is
+closed.
 
 ## Testing
 
