@@ -35,6 +35,13 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="1.1.17" date="2026-12-31">
+      <description>
+        <p>Plasma's media controls no longer go online for the picture of what you play: Kite downloads it for them. In kweb they work with every player now, embedded videos included.</p>
+        <p>The address bar has Paste and Go, and a double click selects the whole address. Clear Recent History opens with Ctrl+Shift+Del, as you last used it.</p>
+        <p>The AppImage is about 27 MB smaller, and checks spelling in QtWebEngine's pages on every system.</p>
+      </description>
+    </release>
     <release version="1.1.16" date="2026-12-30">
       <description>
         <p>Kite no longer takes minutes to start if KDE Wallet doesn't answer. And one start without the wallet no longer makes kweb forget all your logins.</p>
