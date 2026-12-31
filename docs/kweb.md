@@ -4644,7 +4644,10 @@ decoders are back now (only the old `vaapi` plugin stays out): video is decoded 
 graphics card where it can be, its frames come as NV12 (the UV plane drawn from a
 two-channel picture), and Settings → Web Engine, "Decode video with the graphics
 card" (`engine.kwebHardwareVideo`, on by default) turns it off for a driver that
-misbehaves. A 1080p H.264 video went from 18.4–18.8 % to 11.6–11.9 % (QtWebEngine
+misbehaves (since 2026-12-31 NVIDIA's decoders too, GStreamer's `nvcodec`; not tried on such a
+card). The AppImage has both plugins since then, and looks for the system's drivers in the folders
+distributions keep them in (`LIBVA_DRIVERS_PATH` in its `AppRun`; `kwebt/hwdec.py`, also with
+Ubuntu 24.04's driver). A 1080p H.264 video went from 18.4–18.8 % to 11.6–11.9 % (QtWebEngine
 15.4–17.0 %), a 1080p AV1 video from 21.1 % to 11.8 %; what is left of it is copying the
 frames out of the graphics card's memory and into the renderer's.
 

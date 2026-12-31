@@ -1167,7 +1167,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
          let reader = audio_stream_reader::GStreamerAudioStreamReader::new(id, sample_rate)
              .map_err(AudioSinkError::Backend)?;
          Ok(Box::new(reader))
-@@ -388,3 +409,56 @@
+@@ -388,3 +409,58 @@
          }
      }
  }
@@ -1209,7 +1209,9 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-med
 +    let mut ranks = RANKS.lock().unwrap();
 +    let ranks = ranks.get_or_insert_with(Default::default);
 +    let registry = gstreamer::Registry::get();
-+    for feature in registry.features_by_plugin("va") {
++    // (AMD's and Intel's cards; NVIDIA's.)
++    let plugins = ["va", "nvcodec"];
++    for feature in plugins.into_iter().flat_map(|plugin| registry.features_by_plugin(plugin)) {
 +        let Ok(factory) = feature.clone().downcast::<gstreamer::ElementFactory>() else {
 +            continue;
 +        };

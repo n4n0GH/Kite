@@ -26,6 +26,10 @@ pub fn command(program: &Path) -> Command {
         for var in ["LD_LIBRARY_PATH", "LD_PRELOAD", "APPDIR", "APPIMAGE", "ARGV0", "OWD"] {
             c.env_remove(var);
         }
+        // (GStreamer's plugins in there are for the libraries beside them.)
+        for var in ["GST_PLUGIN_SYSTEM_PATH_1_0", "GST_PLUGIN_PATH_1_0", "GST_REGISTRY_1_0", "GST_REGISTRY_FORK"] {
+            c.env_remove(var);
+        }
     }
     // Nor is what Kite has open theirs, such as the profile's files: Chromium doesn't
     // mark all of it to close when a program starts. (Marked rather than closed

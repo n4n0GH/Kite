@@ -246,13 +246,18 @@ copy_plugins kf6/kwindowsystem
 # pages play (WebM, MP4, Ogg; VP8/9, Opus, Vorbis, FLAC; H.264, AAC and AV1 through
 # gst-libav, on the ffmpeg QtWebEngine has here too), cameras (crates/kweb-capture;
 # many give JPEG), and calls (crates/kweb-rtc: RTP packing, the jitter buffer, G.711; echo cancelling), and a
-# shared screen (PipeWire, from the desktop's portal). Their own libraries are bundled below.
+# shared screen (PipeWire, from the desktop's portal). Then video decoded on the graphics card
+# (va: AMD's and Intel's; nvcodec: NVIDIA's; the drivers are the system's), VP8 and VP9 with
+# transparency (codecalpha), AV1 written (aom), and files of older kinds (MPEG-TS, AVI, FLV).
+# Their own libraries are bundled below. Not here: an encoder for H.264 (x264, openh264), whose
+# patents may still hold in some countries; calls use VP8 then.
 GST_PLUGINS_FROM=$(pkg-config --variable=pluginsdir gstreamer-1.0 2>/dev/null || echo /usr/lib64/gstreamer-1.0)
 GST_PLUGINS=(coreelements app audioconvert audiofx audioresample audiorate audiotestsrc audiobuffersplit
     playback typefindfunctions videoconvertscale videorate volume rawparse subparse pbtypes
     opengl ogg opus vorbis flac autodetect pulseaudio matroska isomp4 vpx audioparsers wavparse
     id3demux interleave deinterlace videoparsersbad proxy libav dav1d video4linux2 jpeg
-    rtp rtpmanager alaw mulaw webrtcdsp audiomixer pipewire)
+    rtp rtpmanager alaw mulaw webrtcdsp audiomixer pipewire
+    va nvcodec codecalpha aom mpegtsdemux avi flv)
 mkdir -p "$APPDIR/usr/lib/gstreamer-1.0"
 for p in "${GST_PLUGINS[@]}"; do
     if [[ -f $GST_PLUGINS_FROM/libgst$p.so ]]; then
@@ -296,6 +301,8 @@ fi
 GLIBC_VERSION=$(getconf GNU_LIBC_VERSION | cut -d' ' -f2)
 LOADER=$(basename "$(readelf -l "$BIN" | sed -n 's/.*interpreter: \(.*\)]/\1/p')")
 APPRUN=$WORK/AppRun
+# (All that are there are gone through, and a driver that can't be loaded is passed over.)
+LIBVA_FOLDERS=/usr/lib64/dri-nonfree:/usr/lib64/dri-freeworld:/usr/lib64/dri:/usr/lib/$ARCH-linux-gnu/dri:/usr/lib/dri
 cat > "$APPRUN" <<EOF
 #!/bin/sh
 HERE="\$(dirname "\$(readlink -f "\$0")")"
@@ -307,6 +314,11 @@ export GST_PLUGIN_SYSTEM_PATH_1_0="\$HERE/usr/lib/gstreamer-1.0"
 export GST_PLUGIN_PATH_1_0="\$HERE/usr/lib/gstreamer-1.0"
 export GST_REGISTRY_1_0="\${XDG_CACHE_HOME:-\$HOME/.cache}/kite/gstreamer-registry-$VERSION.bin"
 export GST_REGISTRY_FORK=no
+# (Where the system has its drivers for video on the graphics card: the libva carried here knows
+# only the folder of the system it was built on.)
+if [ -z "\${LIBVA_DRIVERS_PATH:-}" ]; then
+    export LIBVA_DRIVERS_PATH=$LIBVA_FOLDERS
+fi
 # Older than $GLIBC_VERSION, or not telling? KITE_OWN_GLIBC=1 or 0 decides instead, for testing.
 own=\${KITE_OWN_GLIBC:-}
 if [ -z "\$own" ]; then

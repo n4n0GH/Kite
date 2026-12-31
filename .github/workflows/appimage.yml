@@ -163,7 +163,11 @@ jobs:
             usr/qml/org/kde/qqc2desktopstyle usr/qml/org/kde/purpose \
             'usr/lib/libgstreamer-1.0.so.*' usr/lib/gstreamer-1.0/libgstplayback.so \
             usr/lib/gstreamer-1.0/libgstlibav.so usr/lib/gstreamer-1.0/libgstvpx.so \
-            usr/lib/gstreamer-1.0/libgstpulseaudio.so usr/lib/gstreamer-1.0/libgstpipewire.so
+            usr/lib/gstreamer-1.0/libgstpulseaudio.so usr/lib/gstreamer-1.0/libgstpipewire.so \
+            usr/lib/gstreamer-1.0/libgstva.so usr/lib/gstreamer-1.0/libgstnvcodec.so \
+            usr/lib/gstreamer-1.0/libgstcodecalpha.so usr/lib/gstreamer-1.0/libgstaom.so \
+            usr/lib/gstreamer-1.0/libgstmpegtsdemux.so usr/lib/gstreamer-1.0/libgstavi.so \
+            usr/lib/gstreamer-1.0/libgstflv.so
           do
             # (A pattern stands for whatever it matches.)
             if ! compgen -G "$path" > /dev/null; then
