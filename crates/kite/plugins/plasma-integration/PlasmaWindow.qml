@@ -40,6 +40,8 @@ Item {
                 // (Without a name and password in front of the host: anything on the
                 // session bus reads this.)
                 state.url = String(tab.url).replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\/?#@]*@/i, "$1")
+                // (Kite fetches it, for the desktop to show: kite_core::plasma::pictures.)
+                if (!root.setting("mediaPictures")) state.art = ""
                 root.told[tab.tabId] = Object.assign(root.told[tab.tabId] || {}, {[message.m.frame]: message.document})
             } else if (root.told[tab.tabId]) {
                 delete root.told[tab.tabId][message.m.frame]

@@ -33,6 +33,7 @@ pub fn defaults() -> Map<String, Value> {
         "general.welcome": "done",
         "general.searchFromLocationBar": true,
         "general.showSearchSuggestions": true,
+        "general.doubleClickSelectsAll": true, // in the address bar, as in Falkon; off, a word
         "general.crashReportNotice": true,     // the crash report dialog at the start after a crash
         // Appearance
         "appearance.showBookmarksToolbar": true,

@@ -42,6 +42,13 @@ QQC2.TextField {
     // (Not `text = "? "`: that ended the binding above, and the bar no longer followed the page.)
     function startSearch() { focusAndSelect(); clear(); insert(0, "? ") }
 
+    // A double click selects all of it (of itself the field selects a word), a third one too.
+    // (On the release, before the field hears of it: what a middle click pastes is copied then.)
+    TapHandler {
+        acceptedButtons: Qt.LeftButton
+        onDoubleTapped: if (field.win.app.setting("general.doubleClickSelectsAll")) field.focusAndSelect()
+    }
+
     // ---- the right-click menu (LocationBarMenu.qml), in place of the desktop style's ----
     // The style opens its own from a handler on the field, which doesn't hear of a press that
     // something above it took, and from the menu key.

@@ -509,19 +509,55 @@ pub fn is_google_sign_in(url: &str) -> bool {
 /// user, who would then see or swap what Kite puts there.
 static TEMP_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
-pub fn private_temp_dir() -> std::io::Result<&'static std::path::Path> {
-    if let Some(d) = TEMP_DIR.get() {
-        return Ok(d);
-    }
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir);
-    let made = tempfile::Builder::new().prefix("kite-").tempdir_in(base)?.keep();
-    Ok(TEMP_DIR.get_or_init(|| made))
+fn runtime_dir() -> std::path::PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(std::env::temp_dir)
 }
 
-/// Remove this process's temporary folder (on quitting).
+fn temp_dir_once(once: &'static std::sync::OnceLock<std::path::PathBuf>, base: std::path::PathBuf) -> std::io::Result<&'static std::path::Path> {
+    if let Some(d) = once.get() {
+        return Ok(d);
+    }
+    // (Said so here: by itself it is as open as the user's other new folders, 0755 mostly.)
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    let made = tempfile::Builder::new().prefix("kite-").permissions(mode).tempdir_in(base)?.keep();
+    Ok(once.get_or_init(|| made))
+}
+
+pub fn private_temp_dir() -> std::io::Result<&'static std::path::Path> {
+    temp_dir_once(&TEMP_DIR, runtime_dir())
+}
+
+/// Another such folder, for files that the desktop is to open: at a place that is the same
+/// outside a Flatpak's sandbox, whose runtime directory is its own but for the part with
+/// its name.
+static DESKTOP_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+pub fn desktop_temp_dir() -> std::io::Result<&'static std::path::Path> {
+    let base = runtime_dir();
+    let base = match std::env::var_os("FLATPAK_ID") {
+        Some(id) if std::path::Path::new("/.flatpak-info").exists() => base.join("app").join(id),
+        _ => base,
+    };
+    temp_dir_once(&DESKTOP_DIR, base)
+}
+
+/// Remove this process's temporary folders (on quitting).
 pub fn remove_private_temp_dir() {
-    if let Some(d) = TEMP_DIR.get() {
+    for d in [&TEMP_DIR, &DESKTOP_DIR].into_iter().filter_map(|d| d.get()) {
         let _ = std::fs::remove_dir_all(d);
+    }
+}
+
+#[cfg(test)]
+mod temp_dir_tests {
+    #[test]
+    fn they_are_this_users_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (own, desktops) = (super::private_temp_dir().unwrap(), super::desktop_temp_dir().unwrap());
+        assert_ne!(own, desktops);
+        for dir in [own, desktops] {
+            assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700, "{dir:?}");
+        }
     }
 }
 

@@ -146,7 +146,7 @@ instead (`qml/ExtBridge.qml`).
 | `backup`, `browser_import` | The settings file; importing bookmarks from other browsers |
 | `plugins` | Parses and checks plugin manifests; installs, lists and removes plugin files |
 | `translate` | Offline translation for the Translate plugin: Firefox's models, run by the `fxtranslate` engine. Only the list of models and the models a user picks are downloaded, each checked against its hash ([plugins.md](plugins.md)) |
-| `plasma/` | The Plasma Integration plugin's side of the desktop: downloads in the panel's progress (`jobs`), KDE Connect (`kdeconnect`), KRunner finding open tabs (`krunner`), media controls (`mpris`, with `players` choosing which page's media the desktop controls) |
+| `plasma/` | The Plasma Integration plugin's side of the desktop: downloads in the panel's progress (`jobs`), KDE Connect (`kdeconnect`), KRunner finding open tabs (`krunner`), media controls (`mpris`, with `players` choosing which page's media the desktop controls, and `pictures` fetching what it shows of it: the desktop is given a file and never an address, or it goes online for it itself) |
 | `desktopcolors`, `privatecolors` | The desktop's colours inside a Flatpak when they change while Kite runs (the sandbox keeps the `kdeglobals` it started with); the purple of private windows, and the colour scheme that gives their titlebar the same |
 | `midi` | MIDI devices for Web MIDI, through ALSA's sequencer, loaded when needed |
 | `instance` | One Kite to a profile: what's started on an open profile hands its URLs to the Kite that has it, and ends |

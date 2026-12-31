@@ -38,6 +38,7 @@
     ],
     "settings": {
         "mediaControls": true,
+        "mediaPictures": true,
         "privateWindows": false,
         "kdeConnect": true,
         "downloads": true,

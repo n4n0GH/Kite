@@ -1099,6 +1099,7 @@ ManagerWindow {
                 }
                 Check { Kirigami.FormData.label: "Location bar:"; text: "Search when input isn't an address"; key: "general.searchFromLocationBar" }
                 Check { text: "Show search suggestions"; key: "general.showSearchSuggestions" }
+                Check { text: "Select the whole address with a double click"; key: "general.doubleClickSelectsAll" }
             }
             SectionHeader { text: "Profile and Diagnostics" }
             Form {

@@ -52,8 +52,8 @@ fn finite(value: f64, otherwise: f64) -> f64 {
 }
 
 impl Report {
-    /// Within what the desktop should be handed. In particular, artwork comes from the
-    /// web only: the desktop would open any address it's given, as a `file:` one.
+    /// Within what the desktop should be handed, and what Kite should fetch for it: artwork
+    /// comes from the web only, and as safely as the page did, as a picture in it would.
     pub fn clean(mut self) -> Self {
         cut(&mut self.title, MAX_TEXT);
         cut(&mut self.artist, MAX_TEXT);
@@ -62,6 +62,9 @@ impl Report {
         cut(&mut self.src, MAX_ADDRESS);
         if !(self.art.starts_with("https://") || self.art.starts_with("http://")) || self.art.len() > MAX_ADDRESS {
             self.art.clear();
+        }
+        if self.url.starts_with("https://") && self.art.starts_with("http://") {
+            self.art.insert(4, 's');
         }
         self.position = finite(self.position, 0.0).max(0.0);
         self.duration = self.duration.filter(|d| d.is_finite() && *d > 0.0);
@@ -325,6 +328,8 @@ mod tests {
         let art = |a: &str| Report { art: a.into(), ..Default::default() }.clean().art;
         assert_eq!(art("https://x.example/a.png"), "https://x.example/a.png");
         assert_eq!(art("http://x.example/a.png"), "http://x.example/a.png");
+        let on = |url: &str| Report { art: "http://x.example/a.png".into(), url: url.into(), ..Default::default() }.clean().art;
+        assert_eq!((on("https://y.example/"), on("http://y.example/")), ("https://x.example/a.png".into(), "http://x.example/a.png".into()));
         for bad in ["file:///etc/passwd", "kite:config", "data:image/png;base64,AA", "/a.png", "smb://x/y"] {
             assert_eq!(art(bad), "", "{bad}");
         }

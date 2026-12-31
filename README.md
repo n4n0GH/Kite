@@ -92,7 +92,8 @@ in December 2026 it goes up to 6.10.
   let go; with it go its group or, in a tree, the tabs under it. Or "Move to New Window" in its menu.
 * **Toolbar and menus:** customizable toolbar, optional classic menu bar (Alt shows it),
   bookmarks toolbar, an extensions panel with pin/unpin.
-* **Address bar:** its right-click menu has Paste and Go (Ctrl+Shift+V) and Clear All, as Falkon's.
+* **Address bar:** its right-click menu has Paste and Go (Ctrl+Shift+V) and Clear All, as Falkon's,
+  and a double click selects the whole address (or a word: Settings → General).
 * **Clear Recent History:** Ctrl+Shift+Del, or the menus; it starts out as you last used it.
 * **Keyboard shortcuts:** every Kite action can get its own keys (Settings → Shortcuts),
   with conflict warnings and reset to the defaults. Extensions keep the keys they declare.
@@ -122,7 +123,8 @@ in December 2026 it goes up to 6.10.
   parent password. Set in Settings → Parental Controls; it works inside Kite, and a child's own
   system account is what holds beyond that ([docs/parental-controls.md](docs/parental-controls.md)).
 * **Plasma Integration:** control what's playing with Plasma's media controls and media
-  keys (MPRIS), follow, pause and open downloads in the notification area, find tabs,
+  keys (MPRIS; Kite downloads the picture for it, so the desktop never goes online for
+  it), follow, pause and open downloads in the notification area, find tabs,
   bookmarks and history from KRunner, share with KDE's share menu (the Web Share API), and
   send pages and links to devices with KDE Connect. Private windows are left out by default.
   KRunner needs restarting once to find Kite (`systemctl --user restart plasma-krunner`), and

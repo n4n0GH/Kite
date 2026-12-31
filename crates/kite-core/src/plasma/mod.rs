@@ -4,4 +4,5 @@ pub mod jobs;
 pub mod kdeconnect;
 pub mod krunner;
 pub mod mpris;
+mod pictures;
 pub mod players;

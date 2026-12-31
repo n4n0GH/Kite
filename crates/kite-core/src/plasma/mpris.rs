@@ -6,6 +6,7 @@
 //! show an empty player. D-Bus runs on its own thread, so that it can't hold up the
 //! interface; what's asked of the player arrives there too, through `Handler`.
 
+use super::pictures::{fetch, Picture, Pictures};
 use super::players::{Changes, Key, Players, Report};
 use futures_channel::mpsc::{unbounded, UnboundedReceiver, UnboundedSender};
 use futures_util::StreamExt;
@@ -36,12 +37,20 @@ pub type Handler = Arc<dyn Fn(Command) + Send + Sync>;
 #[derive(Clone)]
 struct Shared {
     players: Arc<Mutex<Players>>,
+    pictures: Arc<Mutex<Pictures>>,
     handler: Handler,
 }
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Players> {
         self.players.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn pictures(&self) -> MutexGuard<'_, Pictures> {
+        self.pictures.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// The address of the picture of what the desktop controls, or nothing.
+    fn wanted(&self) -> String {
+        self.lock().active().map(|r| r.art.clone()).unwrap_or_default()
     }
     fn send(&self, cmd: &'static str, value: f64) {
         let key = self.lock().active_key().cloned();
@@ -96,7 +105,7 @@ fn value<'a>(v: impl Into<Variant<'a>>) -> Option<OwnedVariant> {
     v.into().try_to_owned().ok()
 }
 
-fn metadata(players: &Players) -> HashMap<String, OwnedVariant> {
+fn metadata(players: &Players, pictures: &Pictures) -> HashMap<String, OwnedVariant> {
     let mut out = HashMap::new();
     let Some(r) = players.active() else { return out };
     let mut put = |key: &str, v: Option<OwnedVariant>| {
@@ -118,8 +127,8 @@ fn metadata(players: &Players) -> HashMap<String, OwnedVariant> {
     if !r.album.is_empty() {
         put("xesam:album", value(r.album.as_str()));
     }
-    if !r.art.is_empty() {
-        put("mpris:artUrl", value(r.art.as_str()));
+    if let Some(file) = pictures.file(&r.art) {
+        put("mpris:artUrl", value(file.as_str()));
     }
     if !r.url.is_empty() {
         put("xesam:url", value(r.url.as_str()));
@@ -178,7 +187,7 @@ impl Player {
     }
     #[zbus(property)]
     fn metadata(&self) -> HashMap<String, OwnedVariant> {
-        metadata(&self.0.lock())
+        metadata(&self.0.lock(), &self.0.pictures())
     }
     #[zbus(property)]
     fn rate(&self) -> f64 {
@@ -246,6 +255,8 @@ impl Player {
 enum Message {
     Report(Key, Option<Report>),
     ForgetTab(i32),
+    /// What was at this address, or that there is no picture there.
+    Picture(String, Option<Picture>),
 }
 
 /// Talking to the bus.
@@ -321,7 +332,7 @@ impl Bus {
 
 /// Has the desktop know of what plays, until the browser says no more. On this one thread the
 /// desktop is answered too.
-async fn run(shared: Shared, mut from_browser: UnboundedReceiver<Message>) {
+async fn run(shared: Shared, to_here: UnboundedSender<Message>, mut from_browser: UnboundedReceiver<Message>) {
     let mut bus: Option<Bus> = None;
     let mut warned = false;
     while let Some(message) = from_browser.next().await {
@@ -329,7 +340,24 @@ async fn run(shared: Shared, mut from_browser: UnboundedReceiver<Message>) {
         let changes = match message {
             Message::Report(key, report) => shared.lock().report(key, report.map(Report::clean), now),
             Message::ForgetTab(tab) => shared.lock().forget_tab(tab, now),
+            Message::Picture(address, picture) => {
+                let still = shared.wanted() == address;
+                Changes { metadata: shared.pictures().came(address, picture) && still, ..Default::default() }
+            }
         };
+        // (Also one that came too late.)
+        if shared.lock().active().is_none() {
+            shared.pictures().forget();
+        }
+        let wanted = shared.wanted();
+        if shared.pictures().want(&wanted) {
+            let to_here = to_here.clone();
+            let fetching = std::thread::Builder::new().name("kite-picture".into());
+            let _ = fetching.spawn(move || {
+                let picture = fetch(&wanted);
+                let _ = to_here.unbounded_send(Message::Picture(wanted, picture));
+            });
+        }
         if changes == Changes::default() {
             continue;
         }
@@ -368,8 +396,9 @@ impl Mpris {
     /// `handler` gets what the desktop asks for, on a thread of its own.
     pub fn start(handler: impl Fn(Command) + Send + Sync + 'static) -> Self {
         let (to_bus, from_browser) = unbounded();
-        let shared = Shared { players: Arc::default(), handler: Arc::new(handler) };
-        std::thread::Builder::new().name("kite-mpris".into()).spawn(move || zbus::block_on(run(shared, from_browser))).expect("media controls thread");
+        let shared = Shared { players: Arc::default(), pictures: Arc::default(), handler: Arc::new(handler) };
+        let to_here = to_bus.clone();
+        std::thread::Builder::new().name("kite-mpris".into()).spawn(move || zbus::block_on(run(shared, to_here, from_browser))).expect("media controls thread");
         Self { to_bus }
     }
 
@@ -393,7 +422,7 @@ mod tests {
         let mut players = Players::default();
         let report = Report { title: "t".into(), playing: true, ..Default::default() };
         players.report(Key { tab: 1, frame: "f".into() }, Some(report), Instant::now());
-        let metadata = metadata(&players);
+        let metadata = metadata(&players, &Pictures::default());
         assert!(metadata.contains_key("xesam:title"));
         assert!(!metadata.contains_key("kde:pid"));
     }
