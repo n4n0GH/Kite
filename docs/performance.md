@@ -245,7 +245,7 @@ later, they would come after the page's own.
 
 ## Limits
 
-- One machine, one day for each benchmark, live sites fetched from Germany, with consent banners left unanswered.
+- One machine, one day for each benchmark, live sites, with consent banners left unanswered.
 - Empty profiles without extensions. Each browser at its default window size.
 - Three repetitions per measurement. Where two ranges overlap, the browsers aren't told apart.
 - The scripts that made these measurements are not in the repository yet.

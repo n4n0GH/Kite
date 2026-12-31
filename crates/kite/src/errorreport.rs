@@ -1,5 +1,5 @@
-//! What "copy" on Kite's error pages puts on the clipboard (the user's ask, 2026-12-20: "so
-//! it's easier to paste issues into an agent for debugging"): a report in Markdown of a page
+//! What "copy" on Kite's error pages puts on the clipboard, to be pasted
+//! where somebody looks into the fault: a report in Markdown of a page
 //! that could not be loaded, a tab that crashed or a certificate that was refused. What is
 //! known of the failure, which Kite, engines and system these are, what the tab's console
 //! and Kite's log said last, and for a crash where it happened.

@@ -3,7 +3,7 @@
 # the README's test command. And `cargo audit`: Cargo.lock against RustSec's advisories,
 # also once a week, as advisories come out without a push.
 #
-# And the layout of Kite's own Rust code: rustfmt's, by rustfmt.toml (the user's choice,
+# And the layout of Kite's own Rust code: rustfmt's, by rustfmt.toml (since
 # 2026-12-17). Not here yet: `cargo clippy -D warnings`, as the code has clippy's warnings.
 #
 # As in appimage.yml and flatpak.yml, what runs here is named by what it is: each action

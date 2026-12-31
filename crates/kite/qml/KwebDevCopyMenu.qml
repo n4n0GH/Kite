@@ -3,7 +3,7 @@ import QtQuick.Controls as QQC2
 import org.kde.kite
 
 // What can be copied from where the right button was pressed in kweb's developer tools
-// (work.txt 2026-12-15: there was nothing): the text selected there, if any; what the
+// (since 2026-12-15): the text selected there, if any; what the
 // panel names ("Copy Value", "Copy Message"…) and does ("Open in Sources"); and Select
 // All for a text. Each panel shows it with show(text, items).
 QQC2.Menu {

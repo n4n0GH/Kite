@@ -55,7 +55,8 @@ pub fn defaults() -> Map<String, Value> {
         "tabs.position": "top",                // "top" | "belowToolbar" | "bottom" | "vertical" (left) | "verticalRight"
         "tabs.hideWhenSingle": false,
         "tabs.openPopupsInTabs": false,
-        "tabs.newTabAfterActive": true,       // new tabs (Ctrl+T, the + button) after the current tab
+        // What is opened from the current tab (its source, say) comes right after it. Not Ctrl+T or the + button.
+        "tabs.newTabAfterActive": true,
         // Tabs opened from a link: "afterRelated" (after its tab and the tabs it
         // opened before, as Firefox does) | "afterOpener" (right after its tab) | "end".
         "tabs.linkTabPosition": "afterRelated",

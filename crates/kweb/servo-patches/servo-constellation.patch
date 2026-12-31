@@ -6786,7 +6786,7 @@ diff -ruN -x target -x '*.orig' -x '*.rej' -x __pycache__ -x '*.pyc' a/servo-con
 +    /// loaded again at their addresses (`old_load_data`, the replaced document's) when
 +    /// gone to: Servo gave them all to the new document, so going back from a page an
 +    /// app had replaced with a new document stayed in that document, which never had
-+    /// the entry's page (work.txt 2026-12-14: Back from a Reddit notification). The
++    /// the entry's page (2026-12-14: Back from a Reddit notification). The
 +    /// step into the current entry becomes a step between documents.
 +    pub fn replace_current_document(
 +        &mut self,
